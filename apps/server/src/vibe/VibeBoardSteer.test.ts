@@ -15,6 +15,7 @@ import {
   TurnId,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_THREAD_ID_PREFIX,
+  VIBE_STEER_THREAD_TITLE,
   isVibeSteerThreadId,
   type ModelSelection,
   type OrchestrationCommand,
@@ -23,6 +24,7 @@ import {
   type OrchestrationThreadShell,
   type UploadChatImageAttachment,
 } from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,6 +49,7 @@ import {
   VibeBoardsLive,
   resolveVibeBoardSteeringState,
 } from "./VibeBoards.ts";
+import { decideOrchestrationCommand } from "../orchestration/decider.ts";
 
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
@@ -149,6 +152,31 @@ const makeTestLayer = (world: TestWorld) => {
                   ${modelSelectionJson}, ${command.runtimeMode}, ${command.interactionMode},
                   ${command.branch}, ${command.worktreePath}, ${command.createdAt}, ${command.createdAt}
                 )
+              `.pipe(Effect.ignoreCause({ log: false }));
+            } else if (command.type === "thread.meta.update") {
+              const shell = world.shells.get(command.threadId);
+              if (shell) {
+                world.shells.set(command.threadId, {
+                  ...shell,
+                  ...(command.title !== undefined ? { title: command.title } : {}),
+                  ...(command.modelSelection !== undefined
+                    ? { modelSelection: command.modelSelection }
+                    : {}),
+                });
+              }
+              if (command.title !== undefined) {
+                yield* sql`
+                  UPDATE projection_threads SET title = ${command.title} WHERE thread_id = ${command.threadId}
+                `.pipe(Effect.ignoreCause({ log: false }));
+              }
+            } else if (command.type === "thread.archive") {
+              const now = IsoDateTime.make("2026-12-15T10:10:00.000Z");
+              const shell = world.shells.get(command.threadId);
+              if (shell) {
+                world.shells.set(command.threadId, { ...shell, archivedAt: now });
+              }
+              yield* sql`
+                UPDATE projection_threads SET archived_at = ${now} WHERE thread_id = ${command.threadId}
               `.pipe(Effect.ignoreCause({ log: false }));
             } else if (command.type === "thread.turn.start") {
               if (world.failTurnStart) {
@@ -380,12 +408,35 @@ describe("resolveVibeBoardSteeringState", () => {
       nowMs: startedAtMs + 60_000,
     });
     assert.isTrue(followUp.state?.active);
+
+    // Reused chat carrying a prior turn's terminal shell stays active during dispatch grace window
+    const stalePriorTerminal = resolveVibeBoardSteeringState({
+      board: baseBoard,
+      shell: {
+        archivedAt: null,
+        session: {
+          status: "ready",
+          activeTurnId: null,
+          updatedAt: "2026-12-15T09:58:00.000Z",
+        } as never,
+        latestTurn: {
+          state: "completed",
+          requestedAt: "2026-12-15T09:57:00.000Z",
+          startedAt: "2026-12-15T09:57:01.000Z",
+          completedAt: "2026-12-15T09:58:00.000Z",
+        } as never,
+        pendingWork: null,
+        backgroundTasks: null,
+      },
+      nowMs: startedAtMs + 2_000,
+    });
+    assert.isTrue(stalePriorTerminal.state?.active);
   });
 });
 
 describe("VibeBoards board-level steering lifecycle", () => {
   it.effect(
-    "keeps project titles and prompt summaries separate across follow-ups and reloads",
+    "forces the generic 'Steering chat' title and keeps prompt summaries separate across follow-ups and reloads",
     () => {
       const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
       return Effect.gen(function* () {
@@ -393,13 +444,14 @@ describe("VibeBoards board-level steering lifecycle", () => {
         const boards = yield* VibeBoards;
         const engine = yield* OrchestrationEngineService;
         const sql = yield* SqlClient.SqlClient;
-        for (const [id, prompt, title] of [
-          [projectId, "Check release blockers", "Steering chat for Acme"],
-          [secondProjectId, "Prioritize mobile work", "Steering chat for North & South"],
+        for (const [id, prompt] of [
+          [projectId, "Check release blockers"],
+          [secondProjectId, "Prioritize mobile work"],
         ] as const) {
           const { threadId, steering } = yield* boards.steerBoard({ projectId: id, prompt });
+          assert.strictEqual(threadId, ThreadId.make(`${VIBE_STEER_THREAD_ID_PREFIX}${id}`));
           assert.strictEqual(steering.promptSummary, prompt);
-          assert.strictEqual(world.shells.get(threadId)?.title, title);
+          assert.strictEqual(world.shells.get(threadId)?.title, VIBE_STEER_THREAD_TITLE);
           const start = world.commands.find(
             (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
               cmd.type === "thread.turn.start" && cmd.threadId === threadId,
@@ -419,10 +471,252 @@ describe("VibeBoards board-level steering lifecycle", () => {
           const [stored] = yield* sql<{ title: string }>`
           SELECT title FROM projection_threads WHERE thread_id = ${threadId} AND project_id = ${id}
         `;
-          assert.strictEqual(stored?.title, title);
+          assert.strictEqual(stored?.title, VIBE_STEER_THREAD_TITLE);
           assert.strictEqual((yield* boards.snapshot(id)).steering?.promptSummary, prompt);
         }
       }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
+
+  it.effect(
+    "reuses the single project steering chat across sequential runs, force-resets legacy titles, updates modelSelection, and rotates on archive/delete/turn-cap",
+    () => {
+      const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
+      const alternateModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("mock-provider"),
+        model: "mock-model-v2",
+      };
+      const prevMaxSteerTurns = process.env.T3CODE_VIBE_MAX_STEER_THREAD_TURNS;
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const sql = yield* SqlClient.SqlClient;
+          const now = IsoDateTime.make("2026-12-15T09:00:00.000Z");
+
+          // 1. Seed a legacy steering chat with an old project-specific title on the board.
+          const legacyThreadId = ThreadId.make(
+            `${VIBE_STEER_THREAD_ID_PREFIX}${projectId}:legacy1`,
+          );
+          world.shells.set(legacyThreadId, {
+            id: legacyThreadId,
+            projectId,
+            title: "Steering chat for Acme",
+            isSideChat: false,
+            sideChatParentThreadId: null,
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            branch: null,
+            worktreePath: null,
+            latestTurn: {
+              turnId: TurnId.make("turn-legacy"),
+              state: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              assistantMessageId: null,
+            },
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            pendingWork: null,
+            session: {
+              threadId: legacyThreadId,
+              status: "ready",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: now,
+            },
+            latestUserMessageAt: now,
+            hasPendingApprovals: false,
+            hasPendingUserInput: false,
+            hasActionableProposedPlan: false,
+          } as OrchestrationThreadShell);
+          yield* sql`
+            INSERT INTO projection_threads
+              (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode, created_at, updated_at)
+            VALUES (${legacyThreadId}, ${projectId}, 'Steering chat for Acme', '{}', 'full-access', 'agent', ${now}, ${now})
+          `;
+          yield* boards.ensureBoard(projectId);
+          yield* boards.store.updateBoardSteering({
+            projectId,
+            steeringThreadId: legacyThreadId,
+            steeringStartedAt: now,
+            steeringPromptSummary: "Old prompt",
+            steeringActive: false,
+            updatedAt: now,
+          });
+
+          // Reusing the legacy steering chat keeps the thread ID, force-resets title to "Steering chat",
+          // and updates modelSelection in a single thread.meta.update.
+          const reusedLegacy = yield* boards.steerBoard({
+            projectId,
+            prompt: "Audit stale tickets",
+            modelSelection: alternateModel,
+          });
+          assert.strictEqual(reusedLegacy.threadId, legacyThreadId);
+          assert.strictEqual(reusedLegacy.steering.promptSummary, "Audit stale tickets");
+          assert.strictEqual(world.shells.get(legacyThreadId)?.title, VIBE_STEER_THREAD_TITLE);
+          assert.deepStrictEqual(world.shells.get(legacyThreadId)?.modelSelection, alternateModel);
+          const metaUpdate = world.commands.find(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.meta.update" }> =>
+              cmd.type === "thread.meta.update" && cmd.threadId === legacyThreadId,
+          );
+          assert.isDefined(metaUpdate);
+          assert.strictEqual(metaUpdate.title, VIBE_STEER_THREAD_TITLE);
+          assert.deepStrictEqual(metaUpdate.modelSelection, alternateModel);
+
+          // Complete that turn, then archive the legacy thread -> next run creates canonical epoch 0.
+          const legacyShell = world.shells.get(legacyThreadId)!;
+          world.shells.set(legacyThreadId, {
+            ...legacyShell,
+            archivedAt: IsoDateTime.make("2026-12-15T10:02:00.000Z"),
+            latestTurn: {
+              ...legacyShell.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-12-15T10:01:00.000Z"),
+            },
+            session: { ...legacyShell.session!, status: "ready", activeTurnId: null },
+          });
+          yield* sql`
+            UPDATE projection_threads SET archived_at = '2026-12-15T10:02:00.000Z' WHERE thread_id = ${legacyThreadId}
+          `;
+
+          const canonical0 = ThreadId.make(`${VIBE_STEER_THREAD_ID_PREFIX}${projectId}`);
+          const runCanonical = yield* boards.steerBoard({
+            projectId,
+            prompt: "Run on canonical epoch 0",
+          });
+          assert.strictEqual(runCanonical.threadId, canonical0);
+          assert.strictEqual(world.shells.get(canonical0)?.title, VIBE_STEER_THREAD_TITLE);
+
+          // Complete canonical epoch 0 and submit again -> reuses canonical0 with no extra thread.create.
+          const shell0 = world.shells.get(canonical0)!;
+          world.shells.set(canonical0, {
+            ...shell0,
+            latestTurn: {
+              ...shell0.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-12-15T10:03:00.000Z"),
+            },
+            session: { ...shell0.session!, status: "ready", activeTurnId: null },
+          });
+          const createsBeforeReuse = world.commands.filter(
+            (cmd) => cmd.type === "thread.create",
+          ).length;
+          const runCanonical2 = yield* boards.steerBoard({
+            projectId,
+            prompt: "Second run on canonical epoch 0",
+          });
+          assert.strictEqual(runCanonical2.threadId, canonical0);
+          assert.strictEqual(
+            world.commands.filter((cmd) => cmd.type === "thread.create").length,
+            createsBeforeReuse,
+          );
+          assert.strictEqual(
+            runCanonical2.steering.promptSummary,
+            "Second run on canonical epoch 0",
+          );
+
+          // Hit turn cap (2 turns recorded on canonical0) -> archives canonical0 and rotates to :e1!
+          process.env.T3CODE_VIBE_MAX_STEER_THREAD_TURNS = "2";
+          const shell0After2 = world.shells.get(canonical0)!;
+          world.shells.set(canonical0, {
+            ...shell0After2,
+            latestTurn: {
+              ...shell0After2.latestTurn!,
+              state: "completed",
+              completedAt: IsoDateTime.make("2026-12-15T10:04:00.000Z"),
+            },
+            session: { ...shell0After2.session!, status: "ready", activeTurnId: null },
+          });
+          const rotated = yield* boards.steerBoard({
+            projectId,
+            prompt: "Rotate after cap",
+          });
+          const canonical1 = ThreadId.make(`${VIBE_STEER_THREAD_ID_PREFIX}${projectId}:e1`);
+          assert.strictEqual(rotated.threadId, canonical1);
+          assert.strictEqual(world.shells.get(canonical1)?.title, VIBE_STEER_THREAD_TITLE);
+          assert.isTrue(
+            world.commands.some(
+              (cmd) => cmd.type === "thread.archive" && cmd.threadId === canonical0,
+            ),
+          );
+
+          // Decider locks vibe-steer: titles against arbitrary renames while allowing "Steering chat" & model updates.
+          const readModel = {
+            snapshotSequence: 1,
+            projects: [],
+            threads: [
+              {
+                id: canonical1,
+                projectId,
+                title: "Steer: legacy",
+                previousTitles: [],
+                modelSelection: model,
+                runtimeMode: "full-access",
+                interactionMode: "agent",
+                session: null,
+                messages: [],
+                proposedPlans: [],
+                turnDiffSummaries: [],
+                activities: [],
+                latestTurn: null,
+                branch: null,
+                worktreePath: null,
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+            updatedAt: now,
+          } as never;
+          const arbitraryRename = yield* decideOrchestrationCommand({
+            command: {
+              type: "thread.meta.update",
+              commandId: CommandId.make("test-arbitrary-rename"),
+              threadId: canonical1,
+              title: "Auto generated title",
+              modelSelection: alternateModel,
+            },
+            readModel,
+          }).pipe(Effect.provide(NodeServices.layer));
+          const renameEvent = Array.isArray(arbitraryRename) ? arbitraryRename[0] : arbitraryRename;
+          assert.strictEqual(renameEvent.type, "thread.meta-updated");
+          if (renameEvent.type === "thread.meta-updated") {
+            assert.isUndefined(renameEvent.payload.title);
+            assert.deepStrictEqual(renameEvent.payload.modelSelection, alternateModel);
+          }
+
+          const canonicalRename = yield* decideOrchestrationCommand({
+            command: {
+              type: "thread.meta.update",
+              commandId: CommandId.make("test-canonical-rename"),
+              threadId: canonical1,
+              title: VIBE_STEER_THREAD_TITLE,
+            },
+            readModel,
+          }).pipe(Effect.provide(NodeServices.layer));
+          const canonicalEvent = Array.isArray(canonicalRename)
+            ? canonicalRename[0]
+            : canonicalRename;
+          assert.strictEqual(canonicalEvent.type, "thread.meta-updated");
+          if (canonicalEvent.type === "thread.meta-updated") {
+            assert.strictEqual(canonicalEvent.payload.title, VIBE_STEER_THREAD_TITLE);
+          }
+        }).pipe(Effect.provide(makeTestLayer(world))),
+        Effect.sync(() => {
+          if (prevMaxSteerTurns === undefined)
+            delete process.env.T3CODE_VIBE_MAX_STEER_THREAD_TURNS;
+          else process.env.T3CODE_VIBE_MAX_STEER_THREAD_TURNS = prevMaxSteerTurns;
+        }),
+      );
     },
   );
 
@@ -724,7 +1018,7 @@ describe("VibeBoards board-level steering lifecycle", () => {
             prompt: "Triage the UI overlap shown here",
             attachments: [makeUpload("overlap.png")],
           });
-          const turnCmd = world.commands.find(
+          const turnCmd = world.commands.findLast(
             (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
               cmd.type === "thread.turn.start" && cmd.threadId === steered.threadId,
           );
@@ -753,7 +1047,7 @@ describe("VibeBoards board-level steering lifecycle", () => {
           });
           assert.strictEqual(createdFromSteer.attachments?.[0]?.id, persisted.id);
 
-          // Complete first steering run, then verify image-only board steering succeeds cleanly.
+          // Complete first steering run, then verify image-only board steering reuses the same chat cleanly.
           const firstShell = world.shells.get(steered.threadId)!;
           world.shells.set(steered.threadId, {
             ...firstShell,
@@ -778,8 +1072,9 @@ describe("VibeBoards board-level steering lifecycle", () => {
             prompt: "",
             attachments: [makeUpload("solo-screenshot.png")],
           });
+          assert.strictEqual(imageOnly.threadId, steered.threadId);
           assert.strictEqual(imageOnly.steering.promptSummary, "Attached solo-screenshot.png");
-          const secondTurnCmd = world.commands.find(
+          const secondTurnCmd = world.commands.findLast(
             (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
               cmd.type === "thread.turn.start" && cmd.threadId === imageOnly.threadId,
           );

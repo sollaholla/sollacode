@@ -8,6 +8,8 @@ import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 import {
   AGENT_BUILDER_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
+  VIBE_STEER_THREAD_TITLE,
+  isVibeSteerThreadId,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationReadModel,
@@ -800,13 +802,13 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
           ? thread.branch
           : command.branch;
       const occurredAt = yield* nowIso;
-      // The orchestrator keeps its name. A client's first message used to
-      // retitle it after that message, and a connected computer's orchestrator
-      // then showed up in other lists under a name nobody could find. The rest
-      // of the update (its model, say) still applies; only putting the name
-      // back is allowed.
+      // The orchestrator and board steering chat keep their canonical titles.
+      // A client's first message or automatic title generator must never retitle
+      // them to something arbitrary; other metadata updates (model, etc.) still
+      // apply, and resetting back to the canonical title is always allowed.
       const title =
-        isOrchestratorThreadId(command.threadId) && command.title !== ORCHESTRATOR_THREAD_TITLE
+        (isOrchestratorThreadId(command.threadId) && command.title !== ORCHESTRATOR_THREAD_TITLE) ||
+        (isVibeSteerThreadId(command.threadId) && command.title !== VIBE_STEER_THREAD_TITLE)
           ? undefined
           : command.title;
       const previousTitles =

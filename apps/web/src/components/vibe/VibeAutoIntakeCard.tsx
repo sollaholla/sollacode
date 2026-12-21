@@ -123,17 +123,21 @@ export function describeAutoIntakeStatus(
 export function VibeAutoIntakeCard({
   environmentId,
   thread,
+  run,
   cancelling,
   onCancel,
   onSteer,
 }: {
   readonly environmentId: EnvironmentId;
   readonly thread: VibeAutoIntakeThread;
+  readonly run?: VibeAutoIntakeRun | null | undefined;
   readonly cancelling: boolean;
   readonly onSteer: (turnId: string, message: string) => Promise<void>;
   readonly onCancel: () => void;
 }) {
-  const displayTitle = formatAutoIntakeTitle(thread.title);
+  const displayTitle = run
+    ? formatAutoIntakePromptSummary(run.prompt, run.attachments.length)
+    : formatAutoIntakeTitle(thread.title);
   const turnId = thread.session?.activeTurnId;
   const trigger = useRef<HTMLButtonElement>(null);
   const sending = useRef(false);
@@ -319,6 +323,23 @@ export function VibeAutoIntakeCard({
 }
 
 /**
+ * Selects queued Auto-route requests waiting for the shared Auto-route chat,
+ * ordered FIFO (oldest first) with deterministic ID tie-breaking.
+ */
+export function selectQueuedAutoIntakeRuns(
+  runs: ReadonlyArray<VibeAutoIntakeRun> | undefined,
+): ReadonlyArray<VibeAutoIntakeRun> {
+  if (!runs || runs.length === 0) return [];
+  return runs
+    .filter((run) => run.status === "queued")
+    .toSorted((left, right) => {
+      const timeDiff = left.createdAt.localeCompare(right.createdAt);
+      if (timeDiff !== 0) return timeDiff;
+      return left.intakeId.localeCompare(right.intakeId);
+    });
+}
+
+/**
  * Selects failed Auto-route requests from the board snapshot, ordered newest
  * failure first with deterministic ID tie-breaking.
  */
@@ -335,8 +356,8 @@ export function selectFailedAutoIntakeRuns(
     });
 }
 
-/** Formats a compact readable title for a failed Auto-route request. */
-export function formatAutoIntakeFailureTitle(prompt: string, attachmentCount: number): string {
+/** Formats a compact readable per-request summary for an Auto-route card. */
+export function formatAutoIntakePromptSummary(prompt: string, attachmentCount: number): string {
   const firstLine = prompt
     .split(/\r?\n/u)
     .map((line) => line.trim())
@@ -345,6 +366,105 @@ export function formatAutoIntakeFailureTitle(prompt: string, attachmentCount: nu
   if (attachmentCount === 1) return "1 image attachment";
   if (attachmentCount > 1) return `${attachmentCount} image attachments`;
   return "Auto-route request";
+}
+
+/** Formats a compact readable title for a failed Auto-route request. */
+export const formatAutoIntakeFailureTitle = formatAutoIntakePromptSummary;
+
+/**
+ * Compact card representing a queued Auto-route request waiting for the
+ * project's shared Auto-route chat to finish its current turn.
+ */
+export function VibeQueuedAutoIntakeCard({
+  environmentId,
+  run,
+  cancelling,
+  onCancel,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly run: VibeAutoIntakeRun;
+  readonly cancelling: boolean;
+  readonly onCancel: () => void;
+}) {
+  const displayTitle = formatAutoIntakePromptSummary(run.prompt, run.attachments.length);
+  const canOpenChat = run.threadId !== null && run.threadExists !== false;
+
+  return (
+    <div
+      data-slot="vibe-queued-auto-intake-card"
+      data-intake-id={run.intakeId}
+      data-thread-id={run.threadId ?? undefined}
+      className="group relative flex min-w-0 flex-col gap-2 rounded-xl border border-sky-500/25 bg-sky-500/[0.03] p-3.5 text-left shadow-2xs transition-[border-color,background-color] hover:border-sky-500/45 dark:border-sky-400/25 dark:bg-sky-400/[0.04] dark:hover:border-sky-400/40"
+    >
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 border border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+            )}
+          >
+            <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>Auto-route</span>
+          </span>
+          <span
+            role="status"
+            className="inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium text-muted-foreground"
+          >
+            <span>{cancelling ? "Cancelling…" : "Queued"}</span>
+          </span>
+        </div>
+        <div
+          title={displayTitle}
+          className="line-clamp-2 min-w-0 wrap-anywhere text-[13px] font-medium leading-snug text-foreground"
+        >
+          {displayTitle}
+        </div>
+        <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+          {cancelling
+            ? "Removing queued Auto-route request…"
+            : "Waiting for the current Auto-route request to finish…"}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-sky-500/15 pt-2">
+        {canOpenChat && run.threadId ? (
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(scopeThreadRef(environmentId, run.threadId))}
+            aria-label={`Open Auto-route chat: ${displayTitle}`}
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "inline-flex shrink-0 items-center border border-sky-500/30 bg-sky-500/10 text-sky-700 transition-colors hover:bg-sky-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-sky-300",
+            )}
+          >
+            <ExternalLinkIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>Open chat</span>
+          </Link>
+        ) : null}
+        <span className="ml-auto inline-flex shrink-0">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-label={`Cancel queued Auto-route: ${displayTitle}`}
+            disabled={cancelling}
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+            )}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCancel();
+            }}
+          >
+            <XIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>{cancelling ? "Cancelling…" : "Cancel"}</span>
+          </Button>
+        </span>
+      </div>
+    </div>
+  );
 }
 
 /** Produces plain-language failure explanation and safe chat availability note. */

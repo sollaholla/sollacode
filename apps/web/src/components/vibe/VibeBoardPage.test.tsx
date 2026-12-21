@@ -9780,6 +9780,123 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("resets Auto-route cancelling state when a queued request takes over the reused chat without an idle gap", async () => {
+    const sharedThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}` as ThreadId;
+    const run1 = {
+      intakeId: "intake-run-1",
+      projectId: PROJECT_ID,
+      prompt: "First active request",
+      attachments: [],
+      keepWorktree: null,
+      modelSelection: null,
+      threadId: sharedThreadId,
+      threadExists: true,
+      status: "running",
+      failureKind: null,
+      failureMessage: null,
+      routedOutcome: null,
+      routedItemId: null,
+      routedThreadId: null,
+      createdAt: "2026-12-10T11:59:00.000Z",
+      updatedAt: "2026-12-10T11:59:00.000Z",
+    } as const;
+    const run2Queued = {
+      ...run1,
+      intakeId: "intake-run-2",
+      prompt: "Second queued request",
+      status: "queued",
+      createdAt: "2026-12-10T11:59:10.000Z",
+      updatedAt: "2026-12-10T11:59:10.000Z",
+    } as const;
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ status: "running", items: [] }),
+      activeAutoIntakeRuns: [run1, run2Queued],
+    } as never);
+    fixture.projectThreads = [
+      {
+        id: sharedThreadId,
+        title: "Auto-route chat",
+        createdAt: "2026-12-10T11:59:00.000Z",
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-1" },
+        latestTurn: {
+          state: "running",
+          startedAt: "2026-12-10T11:59:00.000Z",
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const activeCard1 = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-auto-intake-card"]',
+      );
+      expect(activeCard1?.textContent).toContain("First active request");
+      expect(container.querySelectorAll('[data-slot="vibe-queued-auto-intake-card"]')).toHaveLength(
+        1,
+      );
+
+      // Cancel Run 1 -> switches Run 1's card into Cancelling…
+      const cancelBtn1 = activeCard1?.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      );
+      await act(async () => {
+        cancelBtn1?.click();
+      });
+      expect(activeCard1?.textContent).toContain("Cancelling…");
+
+      // Run 2 immediately takes over the exact same reused thread.id without any idle gap.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", items: [] }),
+        activeAutoIntakeRuns: [{ ...run2Queued, status: "running" }],
+      } as never);
+      fixture.projectThreads = [
+        {
+          id: sharedThreadId,
+          title: "Auto-route chat",
+          createdAt: "2026-12-10T11:59:00.000Z",
+          archivedAt: null,
+          session: { status: "running", activeTurnId: "turn-2" },
+          latestTurn: {
+            state: "running",
+            startedAt: "2026-12-10T11:59:20.000Z",
+            completedAt: null,
+          },
+          pendingWork: null,
+          backgroundTasks: null,
+          latestToolSummary: null,
+        },
+      ];
+      await render();
+
+      const activeCard2 = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-auto-intake-card"]',
+      );
+      expect(activeCard2?.textContent).toContain("Second queued request");
+      expect(activeCard2?.textContent).not.toContain("Cancelling…");
+      const steerBtn2 = activeCard2?.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Steer Auto-route:"]',
+      );
+      const cancelBtn2 = activeCard2?.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Cancel Auto-route:"]',
+      );
+      expect(steerBtn2?.disabled).toBe(false);
+      expect(cancelBtn2?.disabled).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("re-enables Cancel on interrupt failure and supports remote environment boards without interfering with regular queue ordering", async () => {
     const remoteEnvId = "env-remote-2" as EnvironmentId;
     const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:rem789` as ThreadId;

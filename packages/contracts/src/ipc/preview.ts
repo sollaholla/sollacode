@@ -26,6 +26,7 @@ import {
   PreviewAutomationTypeInput,
   PreviewAutomationUploadInput,
   PreviewAutomationWaitForDownloadInput,
+  PreviewAutomationWaitForDownloadResult,
   PreviewAutomationWaitForInput,
   PreviewCredentialRemoveInput,
   PreviewCredentialSaveInput,
@@ -42,7 +43,6 @@ import type {
   PreviewAutomationSelectOptionResult,
   PreviewAutomationSnapshot,
   PreviewAutomationUploadResult,
-  PreviewAutomationWaitForDownloadResult,
   PreviewCredentialId,
   PreviewCredentialKind,
   PreviewCredentialSummary,
@@ -172,6 +172,13 @@ export const DesktopPreviewAutomationStatusSchema = Schema.Struct({
   tabId: Schema.NullOr(DesktopPreviewTabIdSchema),
 });
 export type DesktopPreviewAutomationStatus = typeof DesktopPreviewAutomationStatusSchema.Type;
+
+export const DesktopPreviewAutomationWaitForDownloadResultSchema = Schema.Struct({
+  ...PreviewAutomationWaitForDownloadResult.fields,
+  tabId: DesktopPreviewTabIdSchema,
+});
+export type DesktopPreviewAutomationWaitForDownloadResult =
+  typeof DesktopPreviewAutomationWaitForDownloadResultSchema.Type;
 
 export const DesktopPreviewNavStatusSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("Idle") }),
@@ -981,7 +988,7 @@ export interface DesktopPreviewBridge {
     waitForDownload: (
       tabId: string,
       input: PreviewAutomationWaitForDownloadInput,
-    ) => Promise<PreviewAutomationWaitForDownloadResult>;
+    ) => Promise<DesktopPreviewAutomationWaitForDownloadResult>;
   };
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onPointerEvent: (listener: (event: DesktopPreviewPointerEvent) => void) => () => void;

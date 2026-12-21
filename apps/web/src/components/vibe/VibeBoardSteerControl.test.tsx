@@ -233,6 +233,32 @@ describe("resolveEffectiveBoardSteering", () => {
     expect(resolved?.active).toBe(true);
     expect(resolved?.threadId).toBe(STEER_THREAD_ID);
   });
+
+  it("keeps Steering active during dispatch grace when a reused steering chat still shows a prior turn's terminal state", () => {
+    const restarted = makeSteering({
+      active: true,
+      startedAt: IsoDateTime.make("2026-12-15T10:05:00.000Z"),
+    });
+    const resolved = resolveEffectiveBoardSteering({
+      snapshotSteering: restarted,
+      threadShell: {
+        archivedAt: null,
+        session: {
+          status: "ready",
+          activeTurnId: null,
+          updatedAt: "2026-12-15T10:01:00.000Z",
+        },
+        latestTurn: {
+          state: "completed",
+          startedAt: "2026-12-15T10:00:00.000Z",
+          completedAt: "2026-12-15T10:01:00.000Z",
+        },
+        pendingWork: null,
+      },
+      nowMs: Date.parse("2026-12-15T10:05:02.000Z"),
+    });
+    expect(resolved?.active).toBe(true);
+  });
 });
 
 describe("VibeBoardSteeringStrip", () => {

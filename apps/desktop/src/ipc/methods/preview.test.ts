@@ -84,6 +84,46 @@ describe("preview IPC methods", () => {
     );
   });
 
+  effectIt.effect("encodes composite runtime tab ids in automationWaitForDownload", () => {
+    const tabId = JSON.stringify([
+      "6e0f84a4-7d9a-4d13-99da-d824bbd64a2f",
+      "vibe-item:11111111-2222-4333-8444-555555555555:deadbeef",
+      null,
+      "tab_f6081bc1-1fdb-4fc8-9441-183bdea7e152",
+    ]);
+    expect(tabId.length).toBeGreaterThan(128);
+    const manager = PreviewManager.PreviewManager.of({
+      automationWaitForDownload: () =>
+        Effect.succeed({
+          tabId,
+          settled: true,
+          outcome: "downloaded" as const,
+          downloads: [
+            {
+              fileName: "report.pdf",
+              path: "/Users/me/workspace/downloads/report.pdf",
+              completedAt: "2026-08-27T00:00:00.000Z",
+              succeeded: true,
+            },
+          ],
+          pendingDownloadApprovals: [],
+        }),
+    } as never);
+
+    return Effect.map(
+      PreviewIpc.automationWaitForDownload
+        .handler({ tabId, input: { timeoutMs: 1_000 } })
+        .pipe(Effect.provideService(PreviewManager.PreviewManager, manager)),
+      (result) => {
+        expect(result).toMatchObject({
+          tabId,
+          settled: true,
+          outcome: "downloaded",
+        });
+      },
+    );
+  });
+
   effectIt.effect(
     "uses the IPC sender for video capture instead of a caller-supplied requester",
     () =>

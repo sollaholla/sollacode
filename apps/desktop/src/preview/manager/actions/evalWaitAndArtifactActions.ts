@@ -196,7 +196,6 @@ export function makeEvalWaitAndArtifactActions(ctx: PreviewControlContext) {
             outcome: "denied" as const,
             downloads: [],
             pendingDownloadApprovals: [],
-            accountPrompts: [],
           };
         }
         if ((yield* Clock.currentTimeMillis) - startedAtMs >= deadlineMs) {

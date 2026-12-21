@@ -30,6 +30,7 @@ import {
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_TITLE,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_RELEASE_THREAD_ID_PREFIX,
@@ -476,11 +477,19 @@ const makeLayer = (
               if (existing) {
                 world.shells.set(command.threadId, {
                   ...existing,
+                  ...(command.title !== undefined ? { title: command.title } : {}),
                   ...(command.modelSelection ? { modelSelection: command.modelSelection } : {}),
                   ...(command.worktreePath !== undefined
                     ? { worktreePath: command.worktreePath }
                     : {}),
                 });
+              }
+              if (command.title !== undefined) {
+                yield* sql`
+                  UPDATE projection_threads
+                  SET title = ${command.title}
+                  WHERE thread_id = ${command.threadId}
+                `.pipe(Effect.ignoreCause({ log: false }));
               }
               if (command.worktreePath !== undefined) {
                 yield* sql`
@@ -6818,12 +6827,15 @@ describe("VibeScheduler deploy failure recovery", () => {
         }
         assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
 
-        // A distinct failed attempt after the fix landed reopens the same ticket and pauses work again.
+        // A distinct failed attempt after the fix landed reuses the project's shared
+        // deploy chat, ignores stale failDeploy observations from the earlier attempt,
+        // and reopens the same ticket when the new attempt fails.
         yield* boards.deployRelease({ releaseId: deploy.releaseId });
         yield* scheduler.drain;
         yield* boards.failDeploy(observedDeploy, "Stale observation of the previous attempt.");
         const retried = Option.getOrUndefined(yield* store.getRelease(deploy.releaseId));
-        assert.ok(retried?.deployThreadId && retried.deployThreadId !== deploy.threadId);
+        assert.ok(retried?.deployThreadId);
+        assert.strictEqual(retried.deployThreadId, deploy.threadId);
         assert.strictEqual(retried.deployStatus, "running");
         yield* boards.submitDeployResult({
           threadId: retried.deployThreadId,
@@ -12395,8 +12407,9 @@ describe("VibeBoards", () => {
         );
         assert.strictEqual(retriedRelease?.deployStatus, "running");
         assert.ok(retriedRelease?.deployThreadId);
-        assert.notStrictEqual(retriedRelease.deployThreadId, firstThreadId);
+        assert.strictEqual(retriedRelease.deployThreadId, firstThreadId);
 
+        yield* TestClock.adjust(Duration.seconds(1));
         yield* boards.submitDeployResult({
           threadId: retriedRelease.deployThreadId,
           status: "failed",
@@ -13294,6 +13307,8 @@ describe("VibeBoards", () => {
             (cmd) => cmd.type === "thread.settle" && cmd.threadId === raceThreadId,
           ),
         );
+        // Archive the settled orphan epoch so case 2 exercises fresh thread creation on the next epoch.
+        yield* archiveThread(world, raceThreadId!);
 
         // 2. TOCTOU: newer release is queued while an older release is creating its deploy thread -> older retired + orphan settled.
         const older2 = makeRelease("rel-toctou-3", "2026-12-10T12:00:00.000Z");
@@ -13321,6 +13336,7 @@ describe("VibeBoards", () => {
             (cmd) => cmd.type === "thread.settle" && cmd.threadId === deferredThreadId,
           ),
         );
+        yield* archiveThread(world, deferredThreadId!);
 
         // Clear older2 & newer2 so case 3 runs cleanly.
         yield* store.saveRelease({ ...older2After!, deployStatus: null, deployExecution: null });
@@ -13353,6 +13369,197 @@ describe("VibeBoards", () => {
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+        Effect.provide(makeLayer(world)),
+      );
+    },
+  );
+
+  it.effect(
+    "reuses a single project Deploy chat across sequential releases, updates model/workspace metadata, protects active shared chats from archival, and rotates on archive/turn-cap",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-reuse-")),
+      );
+      const workspaceA = NodePath.join(scratch, "ws-a");
+      const workspaceB = NodePath.join(scratch, "ws-b");
+      NodeFS.mkdirSync(workspaceA, { recursive: true });
+      NodeFS.mkdirSync(workspaceB, { recursive: true });
+      world.workspaceRoot = workspaceA;
+      const altDeployModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4-deploy-v2",
+      };
+      const prevMaxDeployTurns = process.env.T3CODE_VIBE_MAX_DEPLOY_THREAD_TURNS;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployPrompt: "Deploy release.",
+          deployModelSelection: model,
+        });
+
+        const makeRelease = (id: string, ts: string, ws = workspaceA) =>
+          makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(id),
+            projectId,
+            workspaceRoot: ws,
+            baseBranch: "main",
+            releaseVersion: id as never,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: [id],
+            landedCommits: [],
+            createdAt: ts,
+            shippedAt: ts,
+          });
+
+        const canonical0 = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${projectId}`);
+        const rel1 = makeRelease("v1.0.1", "2026-12-10T10:00:00.000Z", workspaceA);
+        const rel2 = makeRelease("v1.0.2", "2026-12-10T11:00:00.000Z", workspaceB);
+        const rel3 = makeRelease("v1.0.3", "2026-12-10T12:00:00.000Z", workspaceB);
+        yield* store.insertRelease(rel1);
+        yield* store.insertRelease(rel2);
+        yield* store.insertRelease(rel3);
+
+        // 1. First deploy creates canonical `vibe-deploy:<projectId>` titled "Deploy chat".
+        yield* boards.deployRelease({ releaseId: rel1.releaseId });
+        yield* scheduler.drain;
+        const r1Running = Option.getOrThrow(yield* store.getRelease(rel1.releaseId));
+        assert.strictEqual(r1Running.deployThreadId, canonical0);
+        assert.strictEqual(world.shells.get(canonical0)?.title, VIBE_DEPLOY_THREAD_TITLE);
+        assert.strictEqual(world.shells.get(canonical0)?.worktreePath, workspaceA);
+
+        // Canonical deploy thread is never auto-archived even if settled and old.
+        const oldSettled = "2020-01-01T00:00:00.000Z";
+        yield* sql`
+          UPDATE projection_threads
+          SET settled_override = 'settled', settled_at = ${oldSettled}
+          WHERE thread_id = ${canonical0}
+        `;
+        const eligibleDuringRun = yield* store.listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          doneSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          limit: 50,
+        });
+        assert.notInclude(eligibleDuringRun, canonical0);
+
+        yield* boards.submitDeployResult({
+          threadId: canonical0,
+          status: "succeeded",
+          summary: "Deployed v1.0.1.",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(rel1.releaseId)).deployStatus,
+          "succeeded",
+        );
+
+        // 2. Second release with a different model & deploy workspace reuses canonical0 via thread.meta.update.
+        yield* boards.updateBoard({
+          projectId,
+          deployWorkspacePath: workspaceB,
+          deployPrompt: "Deploy release.",
+          deployModelSelection: altDeployModel,
+        });
+        yield* boards.deployRelease({ releaseId: rel2.releaseId });
+        yield* scheduler.drain;
+
+        const r2Running = Option.getOrThrow(yield* store.getRelease(rel2.releaseId));
+        assert.strictEqual(r2Running.deployThreadId, canonical0);
+        assert.strictEqual(
+          world.commands.filter(
+            (cmd) => cmd.type === "thread.create" && isVibeDeployThreadId(cmd.threadId),
+          ).length,
+          1,
+        );
+        const metaUpdate = world.commands.find(
+          (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.meta.update" }> =>
+            cmd.type === "thread.meta.update" && cmd.threadId === canonical0,
+        );
+        assert.ok(metaUpdate);
+        assert.deepStrictEqual(metaUpdate.modelSelection, altDeployModel);
+        assert.strictEqual(metaUpdate.worktreePath, workspaceB);
+
+        // submitDeployResult matches the currently running release (rel2), never clobbering rel1.
+        yield* boards.submitDeployResult({
+          threadId: canonical0,
+          status: "succeeded",
+          summary: "Deployed v1.0.2.",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(rel1.releaseId)).deploySummary,
+          "Deployed v1.0.1.",
+        );
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(rel2.releaseId)).deploySummary,
+          "Deployed v1.0.2.",
+        );
+
+        // 3. Hitting turn cap (2 user turns on canonical0) archives canonical0 and rotates to :e1.
+        process.env.T3CODE_VIBE_MAX_DEPLOY_THREAD_TURNS = "2";
+        yield* boards.deployRelease({ releaseId: rel3.releaseId });
+        yield* scheduler.drain;
+        const canonical1 = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${projectId}:e1`);
+        const r3Running = Option.getOrThrow(yield* store.getRelease(rel3.releaseId));
+        assert.strictEqual(r3Running.deployThreadId, canonical1);
+        assert.strictEqual(world.shells.get(canonical1)?.title, VIBE_DEPLOY_THREAD_TITLE);
+        assert.isTrue(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.archive" && cmd.threadId === canonical0,
+          ),
+        );
+
+        // Active AND idle settled rotated epoch :e1 remain protected from auto-archival,
+        // while legacy per-release deploy threads stay archive-eligible once idle.
+        yield* sql`
+          UPDATE projection_threads
+          SET settled_override = 'settled', settled_at = ${oldSettled}
+          WHERE thread_id = ${canonical1}
+        `;
+        const legacyDeployId = ThreadId.make(`${VIBE_DEPLOY_THREAD_ID_PREFIX}rel-legacy:old1`);
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, created_at, updated_at, settled_override, settled_at
+          ) VALUES (
+            ${legacyDeployId}, ${projectId}, 'Legacy deploy', ${oldSettled}, ${oldSettled}, 'settled', ${oldSettled}
+          )
+        `;
+        const eligibleWhileE1Running = yield* store.listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          doneSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          limit: 50,
+        });
+        assert.notInclude(eligibleWhileE1Running, canonical1);
+        assert.include(eligibleWhileE1Running, legacyDeployId);
+
+        yield* boards.submitDeployResult({
+          threadId: canonical1,
+          status: "succeeded",
+          summary: "Deployed v1.0.3.",
+        });
+        const eligibleAfterE1Idle = yield* store.listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          doneSettledBeforeIso: "2026-12-10T00:00:00.000Z",
+          limit: 50,
+        });
+        assert.notInclude(eligibleAfterE1Idle, canonical1);
+        assert.include(eligibleAfterE1Idle, legacyDeployId);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (prevMaxDeployTurns === undefined)
+              delete process.env.T3CODE_VIBE_MAX_DEPLOY_THREAD_TURNS;
+            else process.env.T3CODE_VIBE_MAX_DEPLOY_THREAD_TURNS = prevMaxDeployTurns;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
         ),
         Effect.provide(makeLayer(world)),
       );
@@ -13544,7 +13751,7 @@ describe("VibeBoards", () => {
               cmd.type === "thread.create" && cmd.threadId === deploying.deployThreadId,
           );
           assert.ok(deployCreate);
-          assert.strictEqual(deployCreate.title, `Deploy ${expectedVersion}`);
+          assert.strictEqual(deployCreate.title, VIBE_DEPLOY_THREAD_TITLE);
           const deployPrompt = world.commands.findLast(
             (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
               cmd.type === "thread.turn.start" && cmd.threadId === deploying.deployThreadId,
@@ -19729,9 +19936,7 @@ describe("scheduler stall", () => {
                 cmd.type === "thread.create" && isVibeDeployThreadId(cmd.threadId),
             );
           assert.lengthOf(
-            deployCreates().filter((cmd) =>
-              cmd.threadId.startsWith(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${release2Id}:`),
-            ),
+            deployCreates(),
             0,
             "second queued deploy on the same project must not start in the same pass",
           );
@@ -20226,15 +20431,20 @@ describe("VibeScheduler pre-install drain", () => {
           status: "succeeded",
           summary: "Installed",
         });
+        const deployTurns = () =>
+          turnStarts(world).filter((command) => isVibeDeployThreadId(command.threadId));
         yield* scheduler.drain;
         assert.lengthOf(deployThreads(world), 1, "the next deploy opens a fresh drain");
+        assert.lengthOf(deployTurns(), 1, "the next deploy waits on the fresh drain");
+        assert.strictEqual(Option.getOrThrow(yield* store.getRelease(next)).deployStatus, "queued");
         yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 0 });
         yield* scheduler.drain;
-        assert.lengthOf(deployThreads(world), 2);
-        assert.strictEqual(
-          Option.getOrThrow(yield* store.getRelease(next)).deployDrain?.state,
-          "off",
-        );
+        const nextRunning = Option.getOrThrow(yield* store.getRelease(next));
+        assert.lengthOf(deployThreads(world), 1, "the next deploy reuses the project deploy chat");
+        assert.lengthOf(deployTurns(), 2);
+        assert.strictEqual(nextRunning.deployStatus, "running");
+        assert.strictEqual(nextRunning.deployThreadId, running.deployThreadId);
+        assert.strictEqual(nextRunning.deployDrain?.state, "off");
       }),
     ),
   );

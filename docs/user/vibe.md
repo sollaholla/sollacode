@@ -68,6 +68,8 @@ If the builder cannot start after recovery ends, open the item under **Needs you
 
 Auto-route checks the selected provider before sending a new or edited request. Quick retry keeps a usable assignment. If it is unavailable, retry can use the replacement you chose for this project. With no usable selection the request and images stay available while you choose a provider. Shared mode uses the configured shared account for that provider.
 
+Board steering, Auto-route, and the Deploy Agent each reuse a single project-scoped chat (**Steering chat**, **Auto-route chat**, and **Deploy chat**) across sequential runs instead of creating a new thread every time, rotating cleanly to a fresh chat only if the previous one is archived, deleted, or reaches its turn cap. If another Auto-route request arrives while one is still running, it queues in order onto the same Auto-route chat.
+
 Vibe roles check the brief, project conventions and existing receipts before asking for help. A shared reviewer can independently reassess earlier work unless the brief requires separate people.
 
 Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. The web and desktop apps carry an existing opt-in over to each connected environment that has no saved choice. An explicit opt-out on another computer stays off. Turn it off on the same kind of card to stop adding the guidance to future turns.

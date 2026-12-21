@@ -31,6 +31,7 @@ import {
   PreviewAutomationUploadInput,
   PreviewAutomationWaitForDownloadResult,
 } from "./previewAutomation.ts";
+import { DesktopPreviewAutomationWaitForDownloadResultSchema } from "./ipc/preview.ts";
 import { WsPreviewCloseRpc } from "./rpc.ts";
 
 const decodePreviewEvent = Schema.decodeUnknownSync(PreviewEvent);
@@ -58,6 +59,9 @@ const decodeAutomationStatus = Schema.decodeUnknownSync(PreviewAutomationStatus)
 const decodeUploadInput = Schema.decodeUnknownSync(PreviewAutomationUploadInput);
 const decodeWaitForDownloadResult = Schema.decodeUnknownSync(
   PreviewAutomationWaitForDownloadResult,
+);
+const decodeDesktopWaitForDownloadResult = Schema.decodeUnknownSync(
+  DesktopPreviewAutomationWaitForDownloadResultSchema,
 );
 
 describe("preview close RPC compatibility", () => {
@@ -706,6 +710,25 @@ describe("PreviewAutomationStatus", () => {
         message: "Do not retry the fetch. End the turn now; in Agent mode emit AGENT_STOP.",
       }).message,
     ).toContain("AGENT_STOP");
+  });
+
+  it("allows composite runtime tab ids in desktop IPC wait-for-download results while keeping public tabId bounded", () => {
+    const compositeRuntimeTabId = JSON.stringify([
+      "6e0f84a4-7d9a-4d13-99da-d824bbd64a2f",
+      "vibe-item:11111111-2222-4333-8444-555555555555:deadbeef",
+      null,
+      "tab_f6081bc1-1fdb-4fc8-9441-183bdea7e152",
+    ]);
+    expect(compositeRuntimeTabId.length).toBeGreaterThan(128);
+    const payload = {
+      tabId: compositeRuntimeTabId,
+      settled: true,
+      outcome: "downloaded" as const,
+      downloads: [],
+      pendingDownloadApprovals: [],
+    };
+    expect(decodeDesktopWaitForDownloadResult(payload)).toEqual(payload);
+    expect(() => decodeWaitForDownloadResult(payload)).toThrow();
   });
 });
 

@@ -13,6 +13,7 @@ import {
   type TurnId,
   type ProviderPendingContextRecovery,
   type ProviderLiveSteerTarget,
+  isVibeThreadId,
 } from "@t3tools/contracts";
 import { withVibeWorkerQuestionGuidance } from "../../../vibe/vibePrompts.ts";
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
@@ -894,6 +895,7 @@ export function makeTurnDispatch(
       readonly titleSeed?: string;
     }) {
       const attachments = input.attachments ?? [];
+      if (isVibeThreadId(input.threadId)) return;
       yield* Effect.gen(function* () {
         const settings = yield* serverSettingsService.getSettings;
         if (settings.chatMode === "shared-backend") return;

@@ -65,12 +65,14 @@ export interface VibeBoardSteeringThreadShell {
     | {
         readonly status: string;
         readonly activeTurnId?: string | null | undefined;
+        readonly updatedAt?: string | null | undefined;
       }
     | null
     | undefined;
   readonly latestTurn?:
     | {
         readonly state?: string | null | undefined;
+        readonly requestedAt?: string | null | undefined;
         readonly startedAt?: string | null | undefined;
         readonly completedAt?: string | null | undefined;
       }
@@ -85,6 +87,26 @@ export interface VibeBoardSteeringThreadShell {
       }
     | null
     | undefined;
+}
+
+const STEERING_DISPATCH_GRACE_MS = 15_000;
+
+function latestSteeringShellActivityMs(shell: VibeBoardSteeringThreadShell): number | null {
+  const candidates = [
+    shell.latestTurn?.completedAt,
+    shell.latestTurn?.startedAt,
+    shell.latestTurn?.requestedAt,
+    shell.session?.updatedAt,
+  ];
+  let newest: number | null = null;
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && (newest === null || ms > newest)) {
+      newest = ms;
+    }
+  }
+  return newest;
 }
 
 const BOARD_STEER_SUGGESTIONS = [
@@ -129,6 +151,15 @@ export function resolveEffectiveBoardSteering(input: {
     (latestTurnState !== null && latestTurnState !== "running");
 
   if (hasTerminalShellState && base.active) {
+    // On a reused steering chat, the shell may still carry the previous turn's
+    // terminal state briefly right after a new steering turn is dispatched.
+    const startedAtMs = Date.parse(base.startedAt);
+    const withinGrace =
+      Number.isFinite(startedAtMs) && input.nowMs - startedAtMs < STEERING_DISPATCH_GRACE_MS;
+    const latestActivityMs = latestSteeringShellActivityMs(shell);
+    if (withinGrace && latestActivityMs !== null && latestActivityMs < startedAtMs) {
+      return base;
+    }
     return { ...base, active: false };
   }
   return base;
@@ -160,7 +191,9 @@ export function VibeBoardSteeringStrip({
   readonly className?: string | undefined;
 }) {
   const activeStopKey =
-    steering?.active && onStop ? `${environmentId}\0${steering.threadId}` : null;
+    steering?.active && onStop
+      ? `${environmentId}\0${steering.threadId}\0${steering.startedAt}`
+      : null;
   const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
   const confirmDispatchedRef = useRef(false);
   const stopButtonRef = useRef<HTMLButtonElement | null>(null);

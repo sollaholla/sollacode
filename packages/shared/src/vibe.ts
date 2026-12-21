@@ -1,10 +1,12 @@
 import {
   NonNegativeInt,
   VIBE_DEFAULT_TAGS,
+  VIBE_DEPLOY_THREAD_TITLE,
   VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
   VIBE_HOST_RESOURCE_MODES,
   VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
+  VIBE_INTAKE_THREAD_TITLE,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_KNOWN_ITEM_STATUSES,
@@ -16,6 +18,7 @@ import {
   VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RESOURCE_UNITS,
+  VIBE_STEER_THREAD_TITLE,
   VIBE_TAG_MAX_LENGTH,
   VibeItemId,
   isVibeAdvisorThreadId,
@@ -2564,16 +2567,16 @@ export function resolveVibeThreadRole(
     return { role: "release", label: "Release chat", shortLabel: "Release" };
   }
   if (isVibeDeployThreadId(threadId)) {
-    return { role: "deploy", label: "Deploy chat", shortLabel: "Deploy" };
+    return { role: "deploy", label: VIBE_DEPLOY_THREAD_TITLE, shortLabel: "Deploy" };
   }
   if (isVibeIntakeThreadId(threadId)) {
-    return { role: "intake", label: "Auto-route chat", shortLabel: "Auto-route" };
+    return { role: "intake", label: VIBE_INTAKE_THREAD_TITLE, shortLabel: "Auto-route" };
   }
   if (isVibeTagThreadId(threadId)) {
     return { role: "tag", label: "Auto-tag chat", shortLabel: "Auto-tag" };
   }
   if (isVibeSteerThreadId(threadId)) {
-    return { role: "steer", label: "Steering chat", shortLabel: "Steer" };
+    return { role: "steer", label: VIBE_STEER_THREAD_TITLE, shortLabel: "Steer" };
   }
   return null;
 }

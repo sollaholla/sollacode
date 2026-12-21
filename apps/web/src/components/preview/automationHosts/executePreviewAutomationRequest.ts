@@ -6,6 +6,7 @@ import type {
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
   PreviewAutomationStatus,
+  PreviewAutomationWaitForDownloadResult,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 
@@ -534,10 +535,14 @@ export async function executePreviewAutomationRequest({
         // No inspectAfterAction: this wait can sit for minutes on a person
         // answering the download card, and re-inspecting the page after it
         // tells the caller nothing it asked for.
-        return await ready.bridge.automation.waitForDownload(
+        const result = await ready.bridge.automation.waitForDownload(
           ready.runtimeTabId,
           request.input as Parameters<typeof ready.bridge.automation.waitForDownload>[1],
         );
+        return {
+          ...result,
+          tabId: ready.tabId,
+        } satisfies PreviewAutomationWaitForDownloadResult;
       }
       case "recordingStart": {
         const ready = await requireReadyTab();

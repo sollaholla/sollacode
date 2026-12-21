@@ -13,9 +13,9 @@ import type {
   DesktopPreviewRecordingArtifact,
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewAutomationStatus,
+  DesktopPreviewAutomationWaitForDownloadResult,
   PreviewAccountEvent,
   PreviewAccountPrompt,
-  PreviewAutomationWaitForDownloadResult,
   PreviewAutomationClickInput,
   PreviewAutomationContextMenuInput,
   PreviewAutomationContextMenuResult,
@@ -537,7 +537,7 @@ export class PreviewManager extends Context.Service<
     readonly automationWaitForDownload: (
       tabId: string,
       input: { readonly timeoutMs?: number | undefined },
-    ) => Effect.Effect<PreviewAutomationWaitForDownloadResult, PreviewManagerError>;
+    ) => Effect.Effect<DesktopPreviewAutomationWaitForDownloadResult, PreviewManagerError>;
     readonly subscribeStateChanges: (listener: Listener) => Effect.Effect<void, never, Scope.Scope>;
     readonly subscribeVideoSourceChanges: (
       listener: VideoSourceListener,
