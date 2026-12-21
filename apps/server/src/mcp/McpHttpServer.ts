@@ -29,7 +29,11 @@ import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { getActiveSharedToolResultStore } from "./SharedToolResultStore.ts";
-import { isChatInSharedMode, sharedHostOwnsChat } from "../provider/sharedConversationRegistry.ts";
+import {
+  getSharedBackendMaxSubagents,
+  isChatInSharedMode,
+  sharedHostOwnsChat,
+} from "../provider/sharedConversationRegistry.ts";
 import { isSharedHost } from "../provider/Layers/sharedConversationProtocol.ts";
 import { SharedEvidenceToolkitHandlersLive } from "./toolkits/evidence/handlers.ts";
 import { SharedEvidenceToolkit } from "./toolkits/evidence/tools.ts";
@@ -270,8 +274,15 @@ function normalizeMcpJsonPayload(
   invocation: McpInvocationContext.McpInvocationScope | undefined,
   toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
 ): boolean {
+  const sharedMode =
+    invocation !== undefined &&
+    (isSharedHost(invocation.threadId) || isChatInSharedMode(invocation.threadId))
+      ? { maxSubagents: getSharedBackendMaxSubagents() }
+      : undefined;
   const instructions =
-    invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
+    invocation === undefined
+      ? undefined
+      : mcpServerInstructionsForScope(invocation, { sharedMode });
   const applyEntryNormalization = (entry: unknown): boolean => {
     let entryChanged = false;
     if (instructions !== undefined) {

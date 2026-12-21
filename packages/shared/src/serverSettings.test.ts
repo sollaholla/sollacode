@@ -741,9 +741,21 @@ describe("serverSettings helpers", () => {
     expect(cleared.chatMode).toBe("shared-backend");
     expect(cleared.sharedBackend).toEqual({
       maxActiveThreads: 6,
+      maxSubagents: 0,
       instances: { [other]: { maxActiveThreads: 8 } },
     });
     expect(configured.sharedBackend.instances[instance]?.maxActiveThreads).toBe(2);
+
+    const withSubagentLimit = applyServerSettingsPatch(cleared, {
+      sharedBackend: { maxSubagents: 4 },
+    });
+    expect(withSubagentLimit.sharedBackend.maxSubagents).toBe(4);
+    expect(withSubagentLimit.sharedBackend.maxActiveThreads).toBe(6);
+
+    const resetSubagentLimit = applyServerSettingsPatch(withSubagentLimit, {
+      sharedBackend: { maxSubagents: 0 },
+    });
+    expect(resetSubagentLimit.sharedBackend.maxSubagents).toBe(0);
 
     // Prototype-pollution keys in sharedBackend.instances are ignored defensively.
     const hostileInstances = JSON.parse(

@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { BoxesIcon, GaugeIcon, UserRoundIcon } from "lucide-react";
+import { BoxesIcon, GaugeIcon, UserRoundIcon, UsersIcon } from "lucide-react";
 import {
   sharedProviderRows,
   type SharedProviderRow,
 } from "@t3tools/client-runtime/state/provider-capacity";
-import { type ServerSettingsPatch } from "@t3tools/contracts";
+import { DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS, type ServerSettingsPatch } from "@t3tools/contracts";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
 import { primaryServerProvidersAtom } from "../../../state/server";
 import { ProviderInstanceIcon } from "../../chat/ProviderInstanceIcon";
@@ -15,6 +15,14 @@ import { RedactedInlineText } from "../RedactedSensitiveText";
 import { SettingResetButton, SettingsRow } from "../settingsLayout";
 
 const fieldIcons = { Account: UserRoundIcon, Model: BoxesIcon, Effort: GaugeIcon };
+const SHARED_SUBAGENT_LIMIT_PRESETS = [0, 2, 3, 4, 6, 8, 12, 16, 32] as const;
+
+function formatSubagentLimitLabel(limit: number): string {
+  if (limit <= 0) return "Off (no subagents)";
+  if (limit === 1) return "1 total agent (0 subagents)";
+  const subagents = limit - 1;
+  return `${limit} total (${subagents} ${subagents === 1 ? "subagent" : "subagents"} + self)`;
+}
 
 function ProviderSettings({
   row,
@@ -124,6 +132,13 @@ export function GeneralChatModeRow() {
     [enabled, sharedBackend, providers],
   );
 
+  const maxSubagents = sharedBackend.maxSubagents ?? DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS;
+  const subagentLimitOptions = useMemo(() => {
+    const values = new Set<number>(SHARED_SUBAGENT_LIMIT_PRESETS);
+    values.add(maxSubagents);
+    return Array.from(values).sort((a, b) => a - b);
+  }, [maxSubagents]);
+
   const save = async (patch: ServerSettingsPatch | undefined) => {
     if (!patch || saving) return;
     setFailed(false);
@@ -160,6 +175,52 @@ export function GeneralChatModeRow() {
       )}
       {enabled && (
         <div className="mt-3 space-y-2.5">
+          <div className="rounded-xl border border-border/80 bg-background/40 px-3 py-2">
+            <div className="flex min-h-9 min-w-0 items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
+                  <UsersIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                  Subagent limit
+                </span>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Max total active agents in shared mode, including the main agent. Set to Off to
+                  forbid subagents.
+                </p>
+              </div>
+              <Select
+                value={String(maxSubagents)}
+                disabled={saving}
+                onValueChange={(next) => {
+                  if (next === null) return;
+                  const parsed = Number.parseInt(next, 10);
+                  if (!Number.isFinite(parsed) || parsed === maxSubagents) return;
+                  void save({ sharedBackend: { maxSubagents: parsed } });
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  variant="ghost"
+                  aria-label="Shared Backend subagent limit"
+                  className="-mr-1 shrink-0 justify-end gap-1.5 px-1.5 text-[13px] font-medium text-foreground sm:text-[13px]"
+                >
+                  <SelectValue className="flex-initial text-right">
+                    {formatSubagentLimitLabel(maxSubagents)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup
+                  align="end"
+                  alignItemWithTrigger={false}
+                  popupClassName="min-w-48 max-w-[min(22rem,85vw)]"
+                >
+                  {subagentLimitOptions.map((value) => (
+                    <SelectItem key={value} value={String(value)}>
+                      {formatSubagentLimitLabel(value)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          </div>
           <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2.5">
             {rows.map((row) => {
               const provider = providers.find((p) => p.instanceId === row.selection?.instanceId);

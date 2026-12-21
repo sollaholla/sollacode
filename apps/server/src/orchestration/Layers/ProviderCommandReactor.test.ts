@@ -1837,6 +1837,7 @@ describe("ProviderCommandReactor", () => {
               chatMode: "shared-backend",
               sharedBackend: {
                 maxActiveThreads: 1,
+                maxSubagents: 0,
                 instances: {},
                 providerSelections: { [driver]: initial },
               },

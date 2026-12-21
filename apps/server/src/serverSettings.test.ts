@@ -1336,6 +1336,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         assert.strictEqual(legacyLoaded.enableAssistantStreaming, true);
         assert.strictEqual(legacyLoaded.chatMode, "standard");
         assert.strictEqual(legacyLoaded.sharedBackend.maxActiveThreads, 4);
+        assert.strictEqual(legacyLoaded.sharedBackend.maxSubagents, 0);
         assert.deepEqual(legacyLoaded.sharedBackend.instances, {});
 
         const agyId = ProviderInstanceId.make("antigravity");
@@ -1365,12 +1366,14 @@ it.layer(NodeServices.layer)("server settings", (it) => {
           assert.strictEqual(upgraded.chatMode, "shared-backend");
           assert.deepEqual(upgraded.sharedBackend, {
             maxActiveThreads: 5,
+            maxSubagents: 0,
             instances: { [agyId]: { maxActiveThreads: 3 } },
           });
           yield* service.updateSettings({
             chatMode: "shared-backend",
             sharedBackend: {
               maxActiveThreads: 6,
+              maxSubagents: 4,
               providerSelections: { [ProviderDriverKind.make("antigravity")]: sharedChoice },
               instances: {
                 [agyId]: {
@@ -1387,6 +1390,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         }).pipe(Effect.provide(freshSettingsLayer()));
         assert.strictEqual(reloaded.chatMode, "shared-backend");
         assert.strictEqual(reloaded.sharedBackend.maxActiveThreads, 6);
+        assert.strictEqual(reloaded.sharedBackend.maxSubagents, 4);
         assert.deepEqual(
           reloaded.sharedBackend.providerSelections?.[ProviderDriverKind.make("antigravity")],
           sharedChoice,
