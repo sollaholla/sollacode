@@ -191,7 +191,9 @@ export function VibeBoardSteeringStrip({
   readonly className?: string | undefined;
 }) {
   const activeStopKey =
-    steering?.active && onStop ? `${environmentId}\0${steering.threadId}` : null;
+    steering?.active && onStop
+      ? `${environmentId}\0${steering.threadId}\0${steering.startedAt}`
+      : null;
   const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
   const confirmDispatchedRef = useRef(false);
   const stopButtonRef = useRef<HTMLButtonElement | null>(null);

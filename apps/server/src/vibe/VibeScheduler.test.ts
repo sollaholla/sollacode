@@ -20431,15 +20431,20 @@ describe("VibeScheduler pre-install drain", () => {
           status: "succeeded",
           summary: "Installed",
         });
+        const deployTurns = () =>
+          turnStarts(world).filter((command) => isVibeDeployThreadId(command.threadId));
         yield* scheduler.drain;
         assert.lengthOf(deployThreads(world), 1, "the next deploy opens a fresh drain");
+        assert.lengthOf(deployTurns(), 1, "the next deploy waits on the fresh drain");
+        assert.strictEqual(Option.getOrThrow(yield* store.getRelease(next)).deployStatus, "queued");
         yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 0 });
         yield* scheduler.drain;
-        assert.lengthOf(deployThreads(world), 2);
-        assert.strictEqual(
-          Option.getOrThrow(yield* store.getRelease(next)).deployDrain?.state,
-          "off",
-        );
+        const nextRunning = Option.getOrThrow(yield* store.getRelease(next));
+        assert.lengthOf(deployThreads(world), 1, "the next deploy reuses the project deploy chat");
+        assert.lengthOf(deployTurns(), 2);
+        assert.strictEqual(nextRunning.deployStatus, "running");
+        assert.strictEqual(nextRunning.deployThreadId, running.deployThreadId);
+        assert.strictEqual(nextRunning.deployDrain?.state, "off");
       }),
     ),
   );
