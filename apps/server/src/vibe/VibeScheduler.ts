@@ -2374,7 +2374,40 @@ export const make = Effect.gen(function* () {
       if (input.desiredModel === null) return false;
       if (sameModelSelection(input.shell.modelSelection, input.desiredModel)) {
         lastSyncedModel.delete(input.threadId);
+        yield* boards.clearChatModelSelectionApplied(input.threadId);
         return false;
+      }
+      if (yield* boards.isChatModelSelectionApplied(input.threadId, input.desiredModel)) {
+        return false;
+      }
+      if (input.roleLabel !== "release") {
+        const latestItem = Option.getOrNull(
+          yield* store
+            .getItem(input.item.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+        );
+        if (latestItem !== null) {
+          const snapshotOverride =
+            input.roleLabel === "builder"
+              ? (input.item.builderModelSelection ?? null)
+              : input.roleLabel === "reviewer"
+                ? (input.item.reviewerModelSelection ?? null)
+                : (input.item.advisorModelSelection ?? null);
+          const latestOverride =
+            input.roleLabel === "builder"
+              ? (latestItem.builderModelSelection ?? null)
+              : input.roleLabel === "reviewer"
+                ? (latestItem.reviewerModelSelection ?? null)
+                : (latestItem.advisorModelSelection ?? null);
+          const sameOverride =
+            snapshotOverride === latestOverride ||
+            (snapshotOverride !== null &&
+              latestOverride !== null &&
+              sameModelSelection(snapshotOverride, latestOverride));
+          if (!sameOverride) {
+            return false;
+          }
+        }
       }
       // A settings prompt cannot replace a brief still owned by the
       // delivery queue, or revive an interrupt before the board observes it.

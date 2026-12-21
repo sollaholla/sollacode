@@ -36,6 +36,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ProviderSession,
   ThreadId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_RELEASE_APPROVAL,
@@ -54,8 +55,10 @@ import {
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
   VIBE_STEER_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
   VibeAutoIntakeRunId,
   VibeItemId,
@@ -1133,6 +1136,29 @@ export interface VibeBoardsShape {
   }) => Effect.Effect<MergeWaitStatusResult, VibeError>;
   /** Owner action: clears an item's merge wait so it resumes ahead of queued items. */
   readonly clearMergeWait: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Syncs a user-initiated model, provider account, or effort change from an
+   * active Vibe Builder, Reviewer, or Advisor chat back to that item's role
+   * model setting (normalized against the inherited default).
+   */
+  readonly syncRoleModelFromChat: (input: {
+    readonly threadId: ThreadId;
+    readonly modelSelection: ModelSelection;
+  }) => Effect.Effect<{
+    readonly synced: boolean;
+    readonly itemId?: VibeItemId;
+    readonly role?: "builder" | "reviewer" | "advisor";
+  }>;
+  /**
+   * True when the user recently applied `modelSelection` directly in `threadId`
+   * so `syncActiveChatModel` avoids dispatching a duplicate switch turn while
+   * the provider session is still transitioning.
+   */
+  readonly isChatModelSelectionApplied: (
+    threadId: ThreadId,
+    modelSelection: ModelSelection,
+  ) => Effect.Effect<boolean>;
+  readonly clearChatModelSelectionApplied: (threadId: ThreadId) => Effect.Effect<void>;
 }
 
 export class VibeBoards extends Context.Service<VibeBoards, VibeBoardsShape>()(
@@ -1785,6 +1811,35 @@ const sameNullableModelSelection = (
   const leftSorted = leftOptions.map(sortKey).toSorted();
   const rightSorted = rightOptions.map(sortKey).toSorted();
   return leftSorted.every((value, index) => value === rightSorted[index]);
+};
+
+const canonicalModelSelectionKey = (selection: ModelSelection): string => {
+  const options = [...(selection.options ?? [])]
+    .toSorted((left, right) => left.id.localeCompare(right.id))
+    .map((entry) => `${entry.id}=${JSON.stringify(entry.value)}`)
+    .join("&");
+  return `${selection.instanceId}:${selection.model}:${options}`;
+};
+
+type VibeChatRole = "builder" | "reviewer" | "advisor";
+
+const parseVibeRoleChatThread = (
+  threadId: ThreadId,
+): { readonly role: VibeChatRole; readonly itemId: VibeItemId } | null => {
+  const raw = String(threadId);
+  if (raw.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)) {
+    const itemId = raw.slice(VIBE_WORKER_THREAD_ID_PREFIX.length).split(":", 1)[0] ?? "";
+    return itemId.length > 0 ? { role: "builder", itemId: VibeItemId.make(itemId) } : null;
+  }
+  if (raw.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX)) {
+    const itemId = raw.slice(VIBE_ADVISOR_THREAD_ID_PREFIX.length).split(":", 1)[0] ?? "";
+    return itemId.length > 0 ? { role: "advisor", itemId: VibeItemId.make(itemId) } : null;
+  }
+  if (raw.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX)) {
+    const itemId = raw.slice(VIBE_REVIEW_THREAD_ID_PREFIX.length).split(":", 1)[0] ?? "";
+    return itemId.length > 0 ? { role: "reviewer", itemId: VibeItemId.make(itemId) } : null;
+  }
+  return null;
 };
 
 /** The item's newest review round that was not invalidated. */
@@ -3160,6 +3215,39 @@ export const make = Effect.gen(function* () {
     PubSub.publish(changes, projectId).pipe(Effect.asVoid);
   const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
   const takeWake = Queue.take(wakeQueue);
+
+  const chatAppliedModelKeys = new Map<ThreadId, string>();
+  const isChatModelSelectionApplied: VibeBoardsShape["isChatModelSelectionApplied"] = (
+    threadId,
+    modelSelection,
+  ) =>
+    Effect.sync(
+      () => chatAppliedModelKeys.get(threadId) === canonicalModelSelectionKey(modelSelection),
+    );
+  const clearChatModelSelectionApplied: VibeBoardsShape["clearChatModelSelectionApplied"] = (
+    threadId,
+  ) =>
+    Effect.sync(() => {
+      chatAppliedModelKeys.delete(threadId);
+    });
+  const clearItemChatModelSelectionsApplied = (itemId: VibeItemId) => {
+    const workerPrefix = `${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}`;
+    const advisorPrefix = `${VIBE_ADVISOR_THREAD_ID_PREFIX}${itemId}`;
+    const reviewPrefix = `${VIBE_REVIEW_THREAD_ID_PREFIX}${itemId}`;
+    for (const threadId of chatAppliedModelKeys.keys()) {
+      const raw = String(threadId);
+      if (
+        raw === workerPrefix ||
+        raw.startsWith(`${workerPrefix}:`) ||
+        raw === advisorPrefix ||
+        raw.startsWith(`${advisorPrefix}:`) ||
+        raw === reviewPrefix ||
+        raw.startsWith(`${reviewPrefix}:`)
+      ) {
+        chatAppliedModelKeys.delete(threadId);
+      }
+    }
+  };
 
   const activeSchedulerSteps = yield* Ref.make(new Map<symbol, VibeSchedulerStep>());
   const beginSchedulerStep: VibeBoardsShape["beginSchedulerStep"] = (step) =>
@@ -6447,6 +6535,9 @@ export const make = Effect.gen(function* () {
             !sameNullableModelSelection(board.releaseModelSelection, next.releaseModelSelection)) ||
           (input.deployModelSelection !== undefined &&
             !sameNullableModelSelection(board.deployModelSelection, next.deployModelSelection));
+        if (modelChanged) {
+          chatAppliedModelKeys.clear();
+        }
         if (modelChanged && next.status === "running") {
           const gate = yield* activationGate(input.projectId);
           const items = yield* store
@@ -7318,6 +7409,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (roleModelsChanged) {
+          clearItemChatModelSelectionsApplied(item.itemId);
           if (revivedNotice !== null) {
             yield* addNote({
               item: next,
@@ -15564,6 +15656,135 @@ export const make = Effect.gen(function* () {
       }
     });
 
+  const syncRoleModelFromChat: VibeBoardsShape["syncRoleModelFromChat"] = (input) => {
+    const parsed = parseVibeRoleChatThread(input.threadId);
+    if (parsed === null) {
+      return Effect.succeed({ synced: false });
+    }
+    return withLock(
+      Effect.gen(function* () {
+        const item = Option.getOrNull(
+          yield* store
+            .getItem(parsed.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+        );
+        if (item === null) return { synced: false };
+
+        if (parsed.role === "builder") {
+          const isActiveBuilder =
+            item.workerThreadId === input.threadId &&
+            (item.status === "needs-you" ||
+              ((item.status === "working" ||
+                item.status === "waiting-resource" ||
+                item.status === "waiting-merge") &&
+                item.advisorThreadId === null));
+          if (!isActiveBuilder) return { synced: false };
+        } else if (parsed.role === "advisor") {
+          const isActiveAdvisor =
+            item.advisorThreadId === input.threadId &&
+            (item.status === "working" ||
+              item.status === "waiting-resource" ||
+              item.status === "needs-you");
+          if (!isActiveAdvisor) return { synced: false };
+        } else {
+          if (
+            item.activeReviewId === null ||
+            (item.status !== "reviewing" && item.status !== "needs-you")
+          ) {
+            return { synced: false };
+          }
+          const review = Option.getOrNull(
+            yield* store
+              .getReview(VibeReviewId.make(item.activeReviewId))
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>())),
+          );
+          if (
+            review === null ||
+            review.reviewerThreadId !== input.threadId ||
+            (review.status !== "running" && review.status !== "paused")
+          ) {
+            return { synced: false };
+          }
+        }
+
+        const board = yield* ensureBoard(item.projectId);
+        const projectShell = yield* projections
+          .getProjectShellById(item.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const projectDefault = Option.isSome(projectShell)
+          ? (projectShell.value.defaultModelSelection ?? null)
+          : null;
+
+        let normalizedOverride: ModelSelection | null;
+        let currentOverride: ModelSelection | null;
+        if (parsed.role === "builder") {
+          const inheritedBuilder = board.modelSelection ?? projectDefault;
+          normalizedOverride =
+            inheritedBuilder !== null &&
+            sameNullableModelSelection(input.modelSelection, inheritedBuilder)
+              ? null
+              : input.modelSelection;
+          currentOverride = item.builderModelSelection ?? null;
+        } else if (parsed.role === "reviewer") {
+          const effectiveBuilder =
+            item.builderModelSelection ?? board.modelSelection ?? projectDefault;
+          const inheritedReviewer = board.reviewerModelSelection ?? effectiveBuilder;
+          normalizedOverride =
+            inheritedReviewer !== null &&
+            sameNullableModelSelection(input.modelSelection, inheritedReviewer)
+              ? null
+              : input.modelSelection;
+          currentOverride = item.reviewerModelSelection ?? null;
+        } else {
+          const inheritedAdvisor = board.advisorModelSelection ?? null;
+          normalizedOverride =
+            inheritedAdvisor !== null &&
+            sameNullableModelSelection(input.modelSelection, inheritedAdvisor)
+              ? null
+              : input.modelSelection;
+          currentOverride = item.advisorModelSelection ?? null;
+        }
+
+        chatAppliedModelKeys.set(input.threadId, canonicalModelSelectionKey(input.modelSelection));
+
+        if (sameNullableModelSelection(currentOverride, normalizedOverride)) {
+          return { synced: false };
+        }
+
+        const now = yield* nowIso;
+        const next: VibeItemRecord = {
+          ...item,
+          ...(parsed.role === "builder"
+            ? { builderModelSelection: normalizedOverride }
+            : parsed.role === "reviewer"
+              ? { reviewerModelSelection: normalizedOverride }
+              : { advisorModelSelection: normalizedOverride }),
+          updatedAt: now,
+        };
+        yield* store.saveItem(next);
+
+        const roleLabel =
+          parsed.role === "builder"
+            ? "Builder"
+            : parsed.role === "reviewer"
+              ? "Reviewer"
+              : "Advisor";
+        const targetDesc =
+          normalizedOverride === null
+            ? `board default (${describeItemModelSelection(input.modelSelection)})`
+            : describeItemModelSelection(normalizedOverride);
+        yield* addNote({
+          item: next,
+          kind: "system",
+          text: `Synced ${roleLabel} model from chat → ${targetDesc}.`,
+        }).pipe(Effect.ignoreCause({ log: true }));
+
+        yield* changed(item.projectId);
+        return { synced: true, itemId: item.itemId, role: parsed.role };
+      }).pipe(Effect.orElseSucceed(() => ({ synced: false }))),
+    );
+  };
+
   return {
     withLock,
     beginSchedulerStep,
@@ -15671,6 +15892,9 @@ export const make = Effect.gen(function* () {
     clearWorkerMergeWait,
     mergeWaitStatus,
     clearMergeWait,
+    syncRoleModelFromChat,
+    isChatModelSelectionApplied,
+    clearChatModelSelectionApplied,
   } satisfies VibeBoardsShape;
 });
 

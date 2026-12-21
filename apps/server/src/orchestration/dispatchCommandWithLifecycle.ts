@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 
 import { OrchestrationCommandReceiptRepository } from "../persistence/Services/OrchestrationCommandReceipts.ts";
 import type { VibeStore } from "../persistence/Services/VibeStore.ts";
+import type { VibeBoardsShape } from "../vibe/VibeBoards.ts";
 import type * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type * as TerminalManager from "../terminal/Manager.ts";
 import { nowIso } from "../ws/helpers.ts";
@@ -34,6 +35,7 @@ export interface OrchestrationDispatchLifecycleDeps {
   readonly terminalManager?: TerminalManager.TerminalManager["Service"];
   readonly commandReceipts?: OrchestrationCommandReceiptRepository["Service"];
   readonly vibeStore?: VibeStore["Service"];
+  readonly vibeBoards?: Pick<VibeBoardsShape, "syncRoleModelFromChat">;
   readonly dispatchBootstrapTurnStart?: (
     command: Extract<OrchestrationCommand, { type: "thread.turn.start" }>,
   ) => Effect.Effect<{ readonly sequence: number }, OrchestrationDispatchCommandError>;
@@ -60,6 +62,7 @@ export function makeOrchestrationCommandLifecycleDispatcher(
     terminalManager,
     commandReceipts,
     vibeStore,
+    vibeBoards,
     dispatchBootstrapTurnStart,
     toDispatchCommandError = defaultToDispatchCommandError,
   } = deps;
@@ -143,6 +146,30 @@ export function makeOrchestrationCommandLifecycleDispatcher(
             )
           : false;
       const result = yield* dispatchNormalizedCommand(normalizedCommand);
+      if (vibeBoards !== undefined) {
+        if (
+          normalizedCommand.type === "thread.meta.update" &&
+          normalizedCommand.modelSelection !== undefined
+        ) {
+          yield* vibeBoards
+            .syncRoleModelFromChat({
+              threadId: normalizedCommand.threadId,
+              modelSelection: normalizedCommand.modelSelection,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        } else if (
+          normalizedCommand.type === "thread.turn.start" &&
+          !normalizedCommand.bootstrap &&
+          normalizedCommand.modelSelection !== undefined
+        ) {
+          yield* vibeBoards
+            .syncRoleModelFromChat({
+              threadId: normalizedCommand.threadId,
+              modelSelection: normalizedCommand.modelSelection,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+      }
       if (normalizedCommand.type === "thread.archive") {
         if (shouldStopSessionAfterArchive) {
           yield* Effect.gen(function* () {
