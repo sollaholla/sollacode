@@ -217,6 +217,13 @@ export function makeProviderTurnDispatch(
             operation: "ProviderService.sendTurn",
             allowRecovery: input.liveSteerTarget === undefined,
             sourceMessageId: input.messageId ?? null,
+            ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+            ...(input.autoCompactionThresholdPercentage !== undefined
+              ? { autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage }
+              : {}),
+            ...(input.tokenOptimizerEnabled !== undefined
+              ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
+              : {}),
           });
           const sendWithContextRecoveryCheck = Effect.fn("sendWithContextRecoveryCheck")(
             function* (route: {
@@ -600,6 +607,18 @@ export function makeProviderTurnDispatch(
                     binding,
                     operation: "ProviderService.sendTurn",
                     sourceMessageId: input.messageId ?? null,
+                    ...(input.modelSelection !== undefined
+                      ? { modelSelection: input.modelSelection }
+                      : {}),
+                    ...(input.autoCompactionThresholdPercentage !== undefined
+                      ? {
+                          autoCompactionThresholdPercentage:
+                            input.autoCompactionThresholdPercentage,
+                        }
+                      : {}),
+                    ...(input.tokenOptimizerEnabled !== undefined
+                      ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
+                      : {}),
                   });
                   const recoveredInstanceId = yield* requireBindingInstanceId(
                     "ProviderService.sendTurn",

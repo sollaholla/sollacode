@@ -14,6 +14,7 @@ import {
   type ProviderSessionStartInput,
   type RuntimeTurnState,
 } from "@t3tools/contracts";
+import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -62,7 +63,6 @@ import {
 import type { SharedConversationCheckpointStoreShape } from "../../persistence/Services/SharedConversationCheckpoints.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
-  completionHint,
   encodeSharedMessage,
   isSharedCursor,
   isSharedHost,
@@ -73,6 +73,7 @@ import {
   sharedProtocolPolicyVersion,
   sharedReplyReader,
   sharedRequest,
+  sharedStatusCheckMessage,
   sharedWaitMessage,
 } from "./sharedConversationProtocol.ts";
 
@@ -248,9 +249,24 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const lock = yield* Semaphore.make(1);
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
+  let hostAutoCompactionThresholdPercentage: number | undefined;
+  let hostTokenOptimizerEnabled: boolean | undefined;
   let hasOpenedHost = false;
   let nativeTurn: TurnId | undefined;
   let turnCompletedChat = false;
+  const hostTurnDefaults = (turnOptions?: {
+    readonly steer?: boolean;
+    readonly messageText?: string | undefined;
+  }) => ({
+    ...(turnOptions?.steer ? {} : { interactionMode: "default" as const }),
+    ...(turnOptions?.messageText !== undefined ? { messageText: turnOptions.messageText } : {}),
+    ...(hostAutoCompactionThresholdPercentage !== undefined
+      ? { autoCompactionThresholdPercentage: hostAutoCompactionThresholdPercentage }
+      : {}),
+    ...(hostTokenOptimizerEnabled !== undefined
+      ? { tokenOptimizerEnabled: hostTokenOptimizerEnabled }
+      : {}),
+  });
   // Admission happens before native prompt assembly. The durable work obligation
   // stays queued, so it needs neither a host transcript entry nor a status probe.
   const requestedLimit =
@@ -477,10 +493,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
   });
   const open = Effect.fnUntraced(function* (input: ProviderSessionStartInput) {
+    if (input.autoCompactionThresholdPercentage !== undefined) {
+      hostAutoCompactionThresholdPercentage = input.autoCompactionThresholdPercentage;
+    }
+    if (input.tokenOptimizerEnabled !== undefined) {
+      hostTokenOptimizerEnabled = input.tokenOptimizerEnabled;
+    }
     let sessionReason: SharedProtocolInvalidationReason = hasOpenedHost
       ? "restart"
       : "fresh_session";
-    if (host && !Equal.equals(host.selection, input.modelSelection)) {
+    if (
+      host &&
+      input.modelSelection !== undefined &&
+      !Equal.equals(host.selection, input.modelSelection)
+    ) {
       // The settings listener moves chats independently. Keep the other
       // active IDs valid for its guarded handoffs, but never send their IDs
       // to the replacement conversation as missing replies.
@@ -505,8 +531,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       runtimeMode: "full-access",
       cwd: root,
       modelSelection: input.modelSelection,
-      autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage,
-      tokenOptimizerEnabled: input.tokenOptimizerEnabled,
+      ...(hostAutoCompactionThresholdPercentage !== undefined
+        ? { autoCompactionThresholdPercentage: hostAutoCompactionThresholdPercentage }
+        : {}),
+      ...(hostTokenOptimizerEnabled !== undefined
+        ? { tokenOptimizerEnabled: hostTokenOptimizerEnabled }
+        : {}),
     });
     admitted = 0;
     contextBytes = 0;
@@ -670,9 +700,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             requestId,
             ...(reminders?.has(chatId) ? { visualReminder } : {}),
           })),
-          message:
-            "Report working or waiting for unfinished requests using their JSON IDs. " +
-            completionHint,
+          message: sharedStatusCheckMessage,
         })
       : sharedEventWake(entries);
 
@@ -683,6 +711,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       .sendTurn({
         threadId: host.id,
         modelSelection: host.selection,
+        ...hostTurnDefaults({
+          steer: nativeTurn !== undefined,
+          messageText: AGENT_CONTINUE_PROMPT,
+        }),
         ...(nativeTurn
           ? { liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn } }
           : {}),
@@ -810,6 +842,16 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
     if (!host || (!nativeTurn && !pending.size)) return;
 
+    // When a single chat owns the host and a native tool call is actively in
+    // flight, refresh its local liveness so long-running reads/tests/builds
+    // never trigger a mid-turn statusCheck interruption or false timeout.
+    if (pending.size === 1 && inFlightHostTools.size > 0) {
+      const soleChatId = pending.keys().next().value;
+      if (soleChatId !== undefined) {
+        monitor.recordHostActivity(soleChatId, time);
+      }
+    }
+
     const evaluation = monitor.evaluateStalls(time);
     for (const { chatId, reason } of evaluation.timedOut) {
       if (pending.has(chatId)) {
@@ -902,10 +944,41 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
     ) {
       inFlightHostTools.add(event.itemId);
+      if (pending.size === 1) {
+        const soleChatId = pending.keys().next().value;
+        if (soleChatId !== undefined) {
+          monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
+        }
+      }
+    } else if (
+      event.type === "item.updated" &&
+      TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
+    ) {
+      if (pending.size === 1) {
+        const soleChatId = pending.keys().next().value;
+        if (soleChatId !== undefined) {
+          monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
+        }
+      }
     } else if (event.type === "item.completed") {
       const tracked = event.itemId ? inFlightHostTools.delete(event.itemId) : false;
       if (tracked || TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)) {
         completedToolsInTurn += 1;
+        if (pending.size === 1) {
+          const soleChatId = pending.keys().next().value;
+          if (soleChatId !== undefined) {
+            monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
+          }
+        }
+      }
+    } else if (
+      event.type === "content.delta" &&
+      event.payload.streamKind === "reasoning_text" &&
+      pending.size === 1
+    ) {
+      const soleChatId = pending.keys().next().value;
+      if (soleChatId !== undefined) {
+        monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
       }
     }
     if (event.type === "request.opened" && event.requestId) {
@@ -926,8 +999,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       return;
     }
     if (
-      (event.type === "task.started" && event.payload.taskType === "local_agent") ||
-      (event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call")
+      currentMaxSubagents() <= 1 &&
+      ((event.type === "task.started" && event.payload.taskType === "local_agent") ||
+        (event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call"))
     ) {
       yield* failOutstanding("Shared mode stopped a provider request to create a subagent.");
       yield* retire();
@@ -1186,6 +1260,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         .sendTurn({
           threadId: host.id,
           modelSelection: host.selection,
+          ...hostTurnDefaults({ messageText: AGENT_CONTINUE_PROMPT }),
           input: recoveryInput,
         })
         .pipe(Effect.result);
@@ -1416,13 +1491,30 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   input.liveSteerTarget.providerInstanceId !== instanceId))
             )
               return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+            if (input.autoCompactionThresholdPercentage !== undefined) {
+              hostAutoCompactionThresholdPercentage = input.autoCompactionThresholdPercentage;
+            }
+            if (input.tokenOptimizerEnabled !== undefined) {
+              hostTokenOptimizerEnabled = input.tokenOptimizerEnabled;
+            }
             // Never retire a busy host, including after a sibling final while
-            // its native turn is still delivering tool receipts.
+            // its native turn is still delivering tool receipts. When idle,
+            // reopen if the requested model/effort selection changed so
+            // session-scoped effort options (e.g. Claude fixed/auto effort)
+            // propagate identically to non-shared mode.
             const selection = input.modelSelection ?? host?.selection;
+            const selectionChangedWhileIdle =
+              !previous &&
+              host !== undefined &&
+              input.modelSelection !== undefined &&
+              !Equal.equals(host.selection, input.modelSelection) &&
+              !pending.size &&
+              !nativeTurn;
             if (
               !previous &&
               host &&
-              shouldRotateWhenIdle(Buffer.byteLength(input.input ?? "")) &&
+              (selectionChangedWhileIdle ||
+                shouldRotateWhenIdle(Buffer.byteLength(input.input ?? ""))) &&
               !pending.size &&
               !nativeTurn
             ) {
@@ -1433,8 +1525,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 threadId,
                 modelSelection: selection,
                 runtimeMode: "full-access",
+                ...(hostAutoCompactionThresholdPercentage !== undefined
+                  ? { autoCompactionThresholdPercentage: hostAutoCompactionThresholdPercentage }
+                  : {}),
+                ...(hostTokenOptimizerEnabled !== undefined
+                  ? { tokenOptimizerEnabled: hostTokenOptimizerEnabled }
+                  : {}),
               });
             if (!host) return yield* failure("Shared provider unavailable.");
+            if (host.selection === undefined && input.modelSelection !== undefined) {
+              host = { id: host.id, selection: input.modelSelection };
+            }
+            const effectiveSelection = input.modelSelection ?? host.selection;
             registerSharedHostChat(host.id, threadId);
             const turnId = previous ?? TurnId.make(NodeCrypto.randomUUID());
             // Only the saved path crosses the JSON boundary. A clipboard
@@ -1520,6 +1622,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]))[0]
               : undefined;
             const maxSubagents = currentMaxSubagents();
+            const activeRequestCount = pending.has(threadId) ? pending.size : pending.size + 1;
             const request = sharedRequest(
               input,
               turnId,
@@ -1539,9 +1642,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     installReview: decision.installReview,
                     installReason: decision.reason,
                     maxSubagents,
+                    activeRequestCount,
                     activeRecord,
                   },
             );
+            const isSteeringHost = Boolean(nativeTurn && canSteer());
             const result = yield* native
               .sendTurn(
                 {
@@ -1553,8 +1658,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     ? { attachments: input.attachments }
                     : {}),
                   messageId: input.messageId,
-                  modelSelection: host.selection,
-                  ...(nativeTurn && canSteer()
+                  modelSelection: effectiveSelection,
+                  ...hostTurnDefaults({
+                    steer: isSteeringHost,
+                    messageText: input.messageText ?? input.input,
+                  }),
+                  ...(isSteeringHost && nativeTurn
                     ? {
                         liveSteerTarget: {
                           providerInstanceId: instanceId,

@@ -95,12 +95,12 @@ export interface SharedHostProtocolState {
   readonly invalidatedReason: SharedProtocolInvalidationReason | null;
 }
 
-const MAX_INTENT_CHARS = 360;
+const MAX_INTENT_CHARS = 1_200;
 const MAX_STEERING_ITEMS = 4;
-const MAX_STEERING_ITEM_CHARS = 240;
-const MAX_CONSTRAINTS = 6;
+const MAX_STEERING_ITEM_CHARS = 480;
+const MAX_CONSTRAINTS = 8;
 const MAX_DECISIONS = 6;
-const MAX_ITEM_CHARS = 180;
+const MAX_ITEM_CHARS = 240;
 const MAX_RECEIPTS = 8;
 
 function clipCompact(text: string, maxChars: number): string {
@@ -132,9 +132,17 @@ function extractConstraintsFromText(text: string): ReadonlyArray<string> {
   const found: string[] = [];
   for (const rawLine of text.split(/\r?\n/u)) {
     const line = rawLine.trim();
-    if (!line || line.length > 240) continue;
-    if (/^(?:constraint|rule|never|must|do not|don't|keep|avoid|only)\b/iu.test(line)) {
-      found.push(clipCompact(line, MAX_ITEM_CHARS));
+    if (!line || line.length > 320) continue;
+    const strippedBullet = line.replace(/^(?:[-*•]|\d+[.)])\s+/u, "");
+    const isDirectConstraint =
+      /^(?:constraint|rule|never|must|do not|don't|keep|avoid|only)\b/iu.test(strippedBullet);
+    const isRequirementBullet =
+      strippedBullet !== line &&
+      /\b(?:must|should|verify|tests?|ensure|confirm|never|keep|do not|don't|avoid|only|require|preserve|accept|complete)\b/iu.test(
+        strippedBullet,
+      );
+    if (isDirectConstraint || isRequirementBullet) {
+      found.push(clipCompact(strippedBullet, MAX_ITEM_CHARS));
       if (found.length >= MAX_CONSTRAINTS) break;
     }
   }

@@ -50,6 +50,7 @@ import {
 } from "../../../providerFailureMessage.ts";
 import { providerOverloadRetryReason } from "../../../providerOverloadRetry.ts";
 import { isSharedHost } from "../../sharedConversationProtocol.ts";
+import { getSharedBackendMaxSubagents } from "../../../sharedConversationRegistry.ts";
 import * as SessionAgentContext from "../../../sessionAgentContext.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../../../sideChatContext.ts";
 import { ensureSollaSkillsPlugin, resolveBundledSkillsDir } from "../../../sollaSkills.ts";
@@ -601,7 +602,9 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     ...(input.cwd ? { cwd: input.cwd } : {}),
     ...(apiModelId ? { model: apiModelId } : {}),
     pathToClaudeCodeExecutable: claudeBinaryPath,
-    ...(isSharedHost(input.threadId) ? { disallowedTools: ["Task", "Agent"] } : {}),
+    ...(isSharedHost(input.threadId) && getSharedBackendMaxSubagents() <= 1
+      ? { disallowedTools: ["Task", "Agent"] }
+      : {}),
     systemPrompt: {
       type: "preset",
       preset: "claude_code",

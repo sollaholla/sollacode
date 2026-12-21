@@ -10,6 +10,7 @@ import {
   ProviderSessionStartInput,
   ProviderStopSessionInput,
   type MessageId,
+  type ModelSelection,
   type ProviderInstanceId,
   type ProviderSession,
   type ThreadId,
@@ -55,6 +56,9 @@ export interface RecoverSessionForThreadInput {
   readonly binding: ProviderSessionDirectory.ProviderRuntimeBinding;
   readonly operation: string;
   readonly sourceMessageId?: MessageId | null | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
+  readonly autoCompactionThresholdPercentage?: number | undefined;
+  readonly tokenOptimizerEnabled?: boolean | undefined;
 }
 
 export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
@@ -122,6 +126,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       const persistedCwd = readPersistedCwd(input.binding.runtimePayload);
       const persistedScratchDir = readPersistedScratchDir(input.binding.runtimePayload);
       const persistedModelSelection = readPersistedModelSelection(input.binding.runtimePayload);
+      const effectiveModelSelection = input.modelSelection ?? persistedModelSelection;
       if (!hasResumeCursor && persistedCwd === undefined) {
         return yield* toValidationError(
           input.operation,
@@ -152,7 +157,13 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
               providerInstanceId: bindingInstanceId,
               ...(persistedCwd ? { cwd: persistedCwd } : {}),
               ...(effectiveScratchDir ? { scratchDir: effectiveScratchDir } : {}),
-              ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+              ...(effectiveModelSelection ? { modelSelection: effectiveModelSelection } : {}),
+              ...(input.autoCompactionThresholdPercentage !== undefined
+                ? { autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage }
+                : {}),
+              ...(input.tokenOptimizerEnabled !== undefined
+                ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
+                : {}),
               ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
               runtimeMode: input.binding.runtimeMode ?? "full-access",
             }),
@@ -278,6 +289,9 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
     readonly operation: string;
     readonly allowRecovery: boolean;
     readonly sourceMessageId?: MessageId | null | undefined;
+    readonly modelSelection?: ModelSelection | undefined;
+    readonly autoCompactionThresholdPercentage?: number | undefined;
+    readonly tokenOptimizerEnabled?: boolean | undefined;
   }) {
     const bindingOption = yield* directory.getBinding(input.threadId);
     const binding = Option.getOrUndefined(bindingOption);
@@ -313,6 +327,13 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       binding,
       operation: input.operation,
       ...(input.sourceMessageId !== undefined ? { sourceMessageId: input.sourceMessageId } : {}),
+      ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+      ...(input.autoCompactionThresholdPercentage !== undefined
+        ? { autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage }
+        : {}),
+      ...(input.tokenOptimizerEnabled !== undefined
+        ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
+        : {}),
     });
     const recoveredInstanceId = yield* requireBindingInstanceId(input.operation, recovered.session);
     return {

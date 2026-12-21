@@ -66,6 +66,7 @@ export interface AutoEffortInput {
 // hard their request is, and it is long enough to look like a hard one.
 const APP_BLOCKS = [
   /\[Solla [^\]\n]+\][\s\S]*?\[\/Solla [^\]\n]+\]/gu,
+  /<solla_initialization>[\s\S]*?<\/solla_initialization>/gu,
   /<system-reminder>[\s\S]*?<\/system-reminder>/gu,
 ];
 
