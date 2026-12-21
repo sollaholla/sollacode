@@ -10,11 +10,11 @@ import {
   DesktopPreviewAutomationTypeInputSchema,
   DesktopPreviewAutomationUploadInputSchema,
   DesktopPreviewAutomationWaitForDownloadInputSchema,
+  DesktopPreviewAutomationWaitForDownloadResultSchema,
   DesktopPreviewAutomationWaitForInputSchema,
   DesktopPreviewTabInputSchema,
   PreviewAutomationContextMenuResult,
   PreviewAutomationSnapshot,
-  PreviewAutomationWaitForDownloadResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -217,7 +217,7 @@ export const automationWaitFor = DesktopIpc.makeIpcMethod({
 export const automationWaitForDownload = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_AUTOMATION_WAIT_FOR_DOWNLOAD_CHANNEL,
   payload: DesktopPreviewAutomationWaitForDownloadInputSchema,
-  result: PreviewAutomationWaitForDownloadResult,
+  result: DesktopPreviewAutomationWaitForDownloadResultSchema,
   handler: Effect.fn("desktop.ipc.preview.automationWaitForDownload")(function* ({ tabId, input }) {
     const manager = yield* PreviewManager.PreviewManager;
     return yield* manager.automationWaitForDownload(tabId, input);
