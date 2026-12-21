@@ -1853,6 +1853,7 @@ describe("ProviderCommandReactor", () => {
                 },
                 sharedBackend: {
                   maxActiveThreads: 2,
+                  maxSubagents: 0,
                   instances: {},
                   providerSelections: { [spec.driver]: fastOn },
                 },
