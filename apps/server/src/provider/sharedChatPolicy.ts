@@ -15,7 +15,7 @@ export function normalizeSharedBackendMaxSubagents(value: number | undefined): n
 }
 
 const SHARED_CHAT_COMMON_BOUNDARIES =
-  "Do not disable schedules or hold ordinary items solely because of shared mode. Only with explicit authorization, use workspace_consult with an existing threadId (never projectId) for scoped messages, handoffs or independent reviews. Keep isolation, owner approvals, human signoff and external-action gates.";
+  "Do not disable schedules or hold ordinary items solely because of shared mode. If explicitly authorized, use workspace_consult with an existing threadId (never projectId) for messages, handoffs or independent reviews. Keep isolation, owner approvals, human signoff and external-action gates.";
 
 /**
  * Builds the shared-mode subagent policy for the configured total active agent limit.
@@ -26,7 +26,7 @@ const SHARED_CHAT_COMMON_BOUNDARIES =
 export function buildSharedChatPolicy(maxSubagents?: number): string {
   const limit = normalizeSharedBackendMaxSubagents(maxSubagents);
   if (limit <= 0) {
-    return `In shared mode never spawn subagents, delegate to them or open chats. This ban does not apply to authorized vibe_board triage, queueing or automatic board processing. ${SHARED_CHAT_COMMON_BOUNDARIES} If a task, rule or skill asks to spawn/delegate (e.g. separate copy/media audits, investigation, testing), do it yourself keeping scope, checks and deliverables—never stop over spawning, and point the user to the Shared Backend subagent limit setting in Settings if subagents are needed. For reviews, take a fresh pass against requirements/evidence, report as self-review (never claim another agent participated), fix in-scope issues and recheck.`;
+    return `In shared mode never spawn subagents, delegate to them or open chats. This ban does not apply to authorized vibe_board triage, queueing or automatic board processing. ${SHARED_CHAT_COMMON_BOUNDARIES} If asked to spawn/delegate (copy/media audits, investigation, testing), do it yourself keeping scope, checks and deliverables—never stop over spawning; cite Shared Backend subagent limit if needed. For reviews, take a fresh pass vs requirements as self-review (never claim another agent participated), fix in-scope issues and recheck.`;
   }
   const concurrentSubagents = Math.max(0, limit - 1);
   const allowanceText =
