@@ -1,5 +1,6 @@
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
+import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { makeOrchestrationCommandLifecycleDispatcher } from "../orchestration/dispatchCommandWithLifecycle.ts";
 import {
   assembleProjectStatistics,
@@ -79,6 +80,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
     const path = yield* Path.Path;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
     const vibeStore = yield* Effect.serviceOption(VibeStore);
+    const vibeBoards = yield* Effect.serviceOption(VibeBoards);
     const threadSubscriptionRegistry = yield* ThreadSubscriptionRegistry.ThreadSubscriptionRegistry;
     const orchestrationEngine = yield* OrchestrationEngine.OrchestrationEngineService;
     const pausedThreadResumer = yield* PausedThreadResumer;
@@ -120,6 +122,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
         terminalManager,
         commandReceipts,
         ...(Option.isSome(vibeStore) ? { vibeStore: vibeStore.value } : {}),
+        ...(Option.isSome(vibeBoards) ? { vibeBoards: vibeBoards.value } : {}),
         dispatchBootstrapTurnStart,
         toDispatchCommandError,
       });
@@ -353,7 +356,18 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
       [ORCHESTRATION_WS_METHODS.resumePausedThreads]: (input) =>
         observeRpcEffect(
           ORCHESTRATION_WS_METHODS.resumePausedThreads,
-          pausedThreadResumer.resume(input),
+          pausedThreadResumer.resume(
+            input,
+            Option.isSome(vibeBoards)
+              ? {
+                  onThreadModelSwitched: (threadId, modelSelection) =>
+                    vibeBoards.value
+                      .syncRoleModelFromChat({ threadId, modelSelection })
+                      .pipe(Effect.asVoid),
+                  withChatModelUpdateGuard: vibeBoards.value.withChatModelUpdateGuard,
+                }
+              : undefined,
+          ),
           { "rpc.aggregate": "orchestration" },
         ),
       [ORCHESTRATION_WS_METHODS.stopResumingThreads]: () =>

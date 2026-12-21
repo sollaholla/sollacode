@@ -1827,6 +1827,84 @@ describe("ProviderRuntimeIngestion", () => {
     ]);
   });
 
+  it("settles an AGENT_STOP turn as completed when interruptTurn reports turn.completed interrupted", async () => {
+    const harness = await createHarness({ interactionMode: "agent" });
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("turn-agent-stop-interrupted");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("seed-antigravity-agent-stop-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "antigravity",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-12-21T13:00:00.000Z",
+        },
+        createdAt: "2026-12-21T13:00:00.000Z",
+      }),
+    );
+
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-agent-stop-int-start"),
+      provider: ProviderDriverKind.make("antigravity"),
+      threadId,
+      createdAt: "2026-12-21T13:00:01.000Z",
+      turnId,
+    });
+    await harness.drain();
+
+    harness.emit({
+      type: "content.delta",
+      eventId: asEventId("evt-agent-stop-int-delta"),
+      provider: ProviderDriverKind.make("antigravity"),
+      threadId,
+      createdAt: "2026-12-21T13:00:10.000Z",
+      turnId,
+      itemId: asItemId("item-agent-stop-int"),
+      payload: {
+        streamKind: "assistant_text",
+        delta: "Final guidance for the builder.\n\nAGENT_STOP",
+      },
+    });
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-agent-stop-int-item"),
+      provider: ProviderDriverKind.make("antigravity"),
+      threadId,
+      createdAt: "2026-12-21T13:00:11.000Z",
+      turnId,
+      itemId: asItemId("item-agent-stop-int"),
+      payload: { itemType: "assistant_message", status: "completed" },
+    });
+    await harness.drain();
+    expect(harness.interruptTurnCalls).toEqual([{ threadId, turnId }]);
+
+    // Providers that cancel the active turn on interruptTurn emit turn.completed
+    // with state "interrupted". Because AGENT_STOP triggered that interrupt, the
+    // turn must settle as completed/ready rather than interrupted.
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-agent-stop-int-completed"),
+      provider: ProviderDriverKind.make("antigravity"),
+      threadId,
+      createdAt: "2026-12-21T13:00:12.000Z",
+      turnId,
+      payload: { state: "interrupted" },
+    });
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.session?.status).toBe("ready");
+    expect(thread?.latestTurn?.state).toBe("completed");
+  });
+
   it("keeps a finished-but-unverified Muse delivery silent while recovery is live", async () => {
     // Observed 2026-09-14: the watchdog's "delivery of its final reply could
     // not be verified" failure flashed a warning even though the turn had
