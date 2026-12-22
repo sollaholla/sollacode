@@ -144,6 +144,45 @@ it.layer(NodeSqliteClient.layerMemory())("MessageErasure", (it) => {
   );
 });
 
+it.layer(NodeSqliteClient.layerMemory())("MessageErasure of a Vibe answer", (it) => {
+  it.effect("removes the owner decision a message carried, and its note", () =>
+    Effect.gen(function* () {
+      yield* runMigrations();
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO vibe_boards (project_id, status, max_concurrent_agents, target_grade,
+          max_review_rounds, created_at, updated_at)
+        VALUES ('project-acme', 'running', 1, 'A', 4, 'now', 'now')`;
+      yield* sql`INSERT INTO vibe_items (item_id, project_id, title, description, status, position,
+          review_round_limit, created_at, updated_at)
+        VALUES ('acme', 'project-acme', 'Icons', '', 'working', 1, 4, 'now', 'now')`;
+      const decide = (id: string, requestId: string, messageId: string | null) =>
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO vibe_item_decisions (decision_id, item_id, thread_id, request_id, role,
+              schedule_run, questions_json, criteria_json, asked_at, answers_json, answered_at,
+              answered_sequence, message_id)
+            VALUES (${id}, 'acme', ${THREAD}, ${requestId}, 'builder', 0, '[]', '{}', 'now',
+              ${JSON.stringify({ q: SECRET })}, 'now', 1, ${messageId})`;
+          yield* sql`INSERT INTO vibe_item_notes (note_id, item_id, kind, text, created_at)
+            VALUES (${`owner-decision:${id}`}, 'acme', 'system', ${SECRET}, 'now')`;
+        });
+      yield* decide("typed", "r1", "chat-reply");
+      yield* decide("card", "r2", null);
+      yield* decide("other", "r3", null);
+      for (const messageId of ["chat-reply", "user-input-response:r2"]) {
+        const target = { threadId: THREAD, messageId };
+        yield* blankErasedMessage(target, yield* readErasedMessageContent(target));
+      }
+      const left = yield* sql<{ readonly id: string }>`
+        SELECT decision_id AS "id" FROM vibe_item_decisions
+        UNION ALL SELECT note_id AS "id" FROM vibe_item_notes`;
+      assert.deepStrictEqual(
+        left.map((row) => row.id),
+        ["other", "owner-decision:other"],
+      );
+    }),
+  );
+});
+
 it("keeps only what the person typed from an answer", () => {
   assert.deepStrictEqual(
     typedAnswerValues(

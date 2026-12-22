@@ -57,6 +57,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { SPARK_ANSWER_COMMAND_ID_PREFIX } from "../vibe/ownerDecisions.ts";
 import { AgentCalls } from "../vm/AgentCalls.ts";
 import { expandHostHomePath } from "../assets/ThreadAssetAuthorization.ts";
 import { sparkMessageImagePaths, sparkMessageLinks, sparkMessagePdfPaths } from "./sparkImages.ts";
@@ -845,7 +846,7 @@ export const makeSparkService = Effect.gen(function* () {
         if (input.kind === "question") {
           yield* engine.dispatch({
             type: "thread.user-input.respond",
-            commandId: CommandId.make(randomId()),
+            commandId: CommandId.make(`${SPARK_ANSWER_COMMAND_ID_PREFIX}${randomId()}`),
             threadId: ThreadId.make(threadId),
             requestId: requestId.value,
             answers: input.answers,

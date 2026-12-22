@@ -5,7 +5,7 @@
  * layer so they can be unit tested without building the Effect runtime.
  */
 import {
-  QUESTION_PREFERENCE_NOTES,
+  splitQuestionPreference,
   formatUserInputResponseQuestion,
   USER_INPUT_RESPONSE_ID_PREFIX,
   USER_INPUT_RESPONSE_PREFIX,
@@ -843,20 +843,8 @@ export function unroutableUserInputMessage(input: {
     .map(([question, answer]) => {
       // A provider receives a multi-select note as the final array element.
       // The transcript instead needs a standalone footer after all questions.
-      let selection = answer;
-      for (const note of QUESTION_PREFERENCE_NOTES) {
-        const suffix = `\n\n${note}`;
-        if (Array.isArray(answer) && answer.length > 1 && answer.at(-1) === note) {
-          selection = answer.slice(0, -1);
-          footer = suffix;
-          break;
-        }
-        if (typeof answer === "string" && answer.endsWith(suffix)) {
-          selection = answer.slice(0, -suffix.length);
-          footer = suffix;
-          break;
-        }
-      }
+      const { answer: selection, note } = splitQuestionPreference(answer);
+      if (note !== null) footer = `\n\n${note}`;
       const value =
         typeof selection === "string"
           ? selection

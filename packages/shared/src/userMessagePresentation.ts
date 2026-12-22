@@ -21,6 +21,26 @@ export const QUESTION_PREFERENCE_NOTES = [
   ASK_FEWER_QUESTIONS_NOTE,
 ] as const;
 
+/**
+ * Splits the "Ask fewer questions" footer from one card answer. It is appended
+ * to a typed or single choice, and is the last entry of a multi-select answer.
+ */
+export function splitQuestionPreference(answer: unknown): {
+  readonly answer: unknown;
+  readonly note: string | null;
+} {
+  for (const note of QUESTION_PREFERENCE_NOTES) {
+    if (Array.isArray(answer) && answer.length > 1 && answer.at(-1) === note) {
+      return { answer: answer.slice(0, -1), note };
+    }
+    const suffix = `\n\n${note}`;
+    if (typeof answer === "string" && answer.endsWith(suffix)) {
+      return { answer: answer.slice(0, -suffix.length), note };
+    }
+  }
+  return { answer, note: null };
+}
+
 export const USER_INPUT_RESPONSE_PREFIX = "Answering the question you asked:\n\n";
 export const USER_INPUT_RESPONSE_ID_PREFIX = "user-input-response:";
 const USER_INPUT_QUESTION_PREFIX = "> Question:\n";

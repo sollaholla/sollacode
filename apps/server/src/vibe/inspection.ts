@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 import { VIBE_MAX_REVIEW_CHECKS, type VibeReviewEvidence } from "@t3tools/contracts";
+import { cardWaiverWording } from "./waiverWording.ts";
 
 const field = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(600));
 const id = Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u));
@@ -278,7 +279,8 @@ function requiresMotion(state: Inspection, text: string, brief: string) {
   );
 }
 
-function waiverApplies(quote: string, brief: string, criterion: Criteria[number]) {
+/** Whether a quoted line of owner text waives this criterion outright. */
+export function waiverApplies(quote: string, brief: string, criterion: Criteria[number]) {
   const clean = (line: string) => line.replace(/^\s*(?:[-*+] |\d+[.)] )?/u, "").trim();
   const directive = clean(quote);
   if (
@@ -321,12 +323,64 @@ function waiverApplies(quote: string, brief: string, criterion: Criteria[number]
     " " + name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ",
   );
 }
+/** What one answered owner card says about one criterion, as the server read it. */
+export interface CardWaiver {
+  readonly card: string;
+  readonly criterion: string;
+  /**
+   * `whole` and `part` hold. `changed` waived earlier wording of the criterion,
+   * and `withdrawn` was taken back by a later owner instruction.
+   */
+  readonly state: "whole" | "part" | "changed" | "withdrawn";
+  /** The chosen option's sentence, or the owner's typed line. */
+  readonly text: string;
+}
+/**
+ * The owner's answered cards on this item, oldest first. Passed apart from the
+ * brief because a role writes the question and its options: quoting that text
+ * back must never count as an owner directive.
+ */
+export interface OwnerCards {
+  readonly ids: ReadonlyArray<string>;
+  readonly waivers: ReadonlyArray<CardWaiver>;
+}
+export const NO_OWNER_CARDS: OwnerCards = { ids: [], waivers: [] };
+
+const CARD_CITATION = /^card:\s*(.*)$/iu;
+/** The card a `waiver` field cites (`card:<id>`), or null for a quoted directive. */
+const citedCard = (waiver: string | undefined) =>
+  waiver === undefined ? null : (CARD_CITATION.exec(waiver)?.[1]?.toLowerCase() ?? null);
+const holds = (waiver: CardWaiver) => waiver.state === "whole" || waiver.state === "part";
+
+const askOnce = (criterion: string) =>
+  "If the owner has not decided, ask once with your question tool and put the waiver in the option itself: " +
+  cardWaiverWording(criterion) +
+  " with no condition. When they pick it, cite waiver card:<id> from inspection status. Never ask them to type a phrase or open another surface.";
+
+/** The cited card's waiver of this criterion, or why the citation does not count. */
+function verifyCard(cards: OwnerCards, card: string, criterion: string): CardWaiver | string {
+  if (!cards.ids.includes(card))
+    return "No card " + card + " answered by the owner exists on this item. " + askOnce(criterion);
+  const waiver = cards.waivers.find((w) => w.card === card && w.criterion === criterion);
+  if (!waiver)
+    return "The answer on that card does not say it waives this criterion. " + askOnce(criterion);
+  if (waiver.state === "changed")
+    return (
+      "That card was asked about earlier wording of this criterion, so it no longer applies. " +
+      askOnce(criterion)
+    );
+  if (waiver.state === "withdrawn")
+    return "A later owner instruction took that waiver back. Do the work, or record a blocker.";
+  return waiver;
+}
+
 export function recordChecks(
   state: Inspection,
   input: Extract<InspectionAction, { action: "record" }>,
   revision: string,
   criteria: Criteria,
   brief: string,
+  cards: OwnerCards,
 ): Inspection | string {
   if (input.revision !== revision)
     return "Stale inspection. Read status and recheck the changed content.";
@@ -337,13 +391,32 @@ export function recordChecks(
     const criterion = criteria.find((c) => c.id === check.criterion);
     if (!criterion || criterion.required === "owner")
       return "Record only the listed builder checks. Leave owner attestations to the owner.";
+    const issue = (reason: string) => check.criterion + " · " + reason;
+    const active = cards.waivers.filter((w) => w.criterion === check.criterion && holds(w));
+    const card = citedCard(check.waiver);
+    const cited = card === null ? null : verifyCard(cards, card, check.criterion);
+    if (typeof cited === "string") return issue(cited);
+    if (check.status === "waived" && cited?.state === "part")
+      return issue(
+        "That card waives only part of this criterion: " +
+          JSON.stringify(cited.text) +
+          ". Check the rest and record it as passed with the same waiver citation.",
+      );
     const token = digest([revision, normalizeObservation(check)]);
     const prior = last(next, check.criterion);
     if (prior?.token === token) continue;
     const related = next.records.filter((r) => r.criterion === check.criterion);
     const failure = related.findLast((r) => r.status === "failed");
-    const unresolved = failure && (prior?.status === "blocked" || prior?.status === "failed");
-    const issue = (reason: string) => check.criterion + " · " + reason;
+    // A pass that leaned on a card settles an earlier failure only while cited.
+    const excused = !cited && citedCard(prior?.waiver) !== null;
+    const unresolved =
+      failure && (prior?.status === "blocked" || prior?.status === "failed" || excused);
+    // A part the owner waived after this failure needs no fix. Newer failures
+    // carry the waiver they already allowed for, so they concern the rest.
+    const failureWaived =
+      check.status === "passed" &&
+      cited?.state === "part" &&
+      cards.ids.indexOf(cited.card) > cards.ids.indexOf(citedCard(failure?.waiver) ?? "");
     if (
       ![check.expected, check.risk, check.observed, check.steps].every(specific) ||
       ((check.status === "passed" || check.status === "failed") &&
@@ -360,10 +433,19 @@ export function recordChecks(
         "Describe expected behavior, a plausible failure, reproduction steps and a distinct observed result naming the affected subject and what happened, with a source reference. A build or clean claim is insufficient.",
       );
     if (check.status === "waived") {
-      if (!check.waiver || !waiverApplies(check.waiver, brief, criterion))
+      if (!cited && (!check.waiver || !waiverApplies(check.waiver, brief, criterion))) {
+        const answered = active.at(-1);
         return issue(
-          "Quote the explicit owner waiver for this criterion from the brief or owner steering. Otherwise record a blocker.",
+          "Quote the explicit owner waiver for this criterion from the brief or owner steering. Otherwise record a blocker. " +
+            (answered
+              ? "The owner's answered card already waives " +
+                (answered.state === "whole" ? "it" : "part of it") +
+                ": cite waiver card:" +
+                answered.card +
+                "."
+              : askOnce(check.criterion)),
         );
+      }
     } else if (check.status !== "blocked") {
       if (check.kind === "static" && criterion.required === "execution")
         return issue("Record a behavioral check for this execution criterion.");
@@ -403,7 +485,12 @@ export function recordChecks(
           return issue(
             "The failure observation is unchanged. Record failed if it persists, or describe the changed behavior on retest.",
           );
-        if (
+        if (failureWaived) {
+          if (check.retestOf !== failure.token)
+            return issue(
+              "Supply retestOf " + failure.token + " with evidence for the part still in force.",
+            );
+        } else if (
           check.retestOf !== failure.token ||
           !check.fix ||
           !specific(check.fix) ||
@@ -418,7 +505,7 @@ export function recordChecks(
               failure.token +
               ", the fix and a nearby working control.",
           );
-        if (failure.revision === revision || failure.fix === check.fix)
+        else if (failure.revision === revision || failure.fix === check.fix)
           return issue(
             "The defect persists. Change approach and record fresh evidence on the fixed revision.",
           );
@@ -429,13 +516,26 @@ export function recordChecks(
     const keep = next.records.filter(
       (r) => r.criterion !== check.criterion || r === first || r === failure,
     );
-    next = { ...state, retries: 0, records: [...keep, { ...check, revision, token }] };
+    const allowedFor = active.findLast((w) => w.state === "part");
+    const row = {
+      ...check,
+      ...(check.status === "failed" && allowedFor ? { waiver: "card:" + allowedFor.card } : {}),
+      revision,
+      token,
+    };
+    next = { ...state, retries: 0, records: [...keep, row] };
   }
   if (Buffer.byteLength(JSON.stringify(next)) > 512 * 1024)
     return "Shorten observations and use artifact references. The inspection exceeds 512 KiB.";
   return next;
 }
-export function inspectionStatus(state: Inspection, revision: string, criteria: Criteria) {
+/** `cards` is required so a waiver the owner took back can never hold a hand-in open. */
+export function inspectionStatus(
+  state: Inspection,
+  revision: string,
+  criteria: Criteria,
+  cards: OwnerCards,
+) {
   const missing: string[] = [];
   const blocked: string[] = [];
   for (const c of criteria) {
@@ -447,10 +547,16 @@ export function inspectionStatus(state: Inspection, revision: string, criteria: 
     else if (row.status === "failed" || row.status === "blocked")
       missing.push(c.id + " " + row.status + " " + row.token);
     else if (row.revision !== revision) missing.push(c.id + " stale");
+    else {
+      const card = citedCard(row.waiver);
+      const cited = card === null ? null : verifyCard(cards, card, c.id);
+      if (typeof cited === "string" || (row.status === "waived" && cited?.state === "part"))
+        missing.push(c.id + " waiver no longer holds");
+    }
   }
   return { revision, missing, blocked, ready: missing.length === 0 };
 }
 export const inspectionGuide =
-  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and immediately display_image representative before/after here. Include motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage} with returned messageId. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. Explain inapplicable checks with static proof. For waived quote full owner directive naming check or ID in waiver. Mark blockers blocked. Leave owner checks to owner. Submit once with inspectionRevision from status.";
+  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and immediately display_image representative before/after here. Include motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage} with returned messageId. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. Explain inapplicable checks with static proof. For waived quote full owner directive naming check or ID in waiver, or cite an owner's answered card from status as waiver card:<id>. A card that waives part of a criterion still needs the rest checked: record passed with that citation. Mark blockers blocked. Leave owner checks to owner. Submit once with inspectionRevision from status.";
 export const independentGuide =
   "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Describe the new behavior or explain with fresh evidence why the original observation met the expectation. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";

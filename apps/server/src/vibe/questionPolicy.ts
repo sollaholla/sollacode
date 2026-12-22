@@ -22,12 +22,17 @@ import {
   isVibeAdvisorThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH,
   VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH,
   VIBE_ITEM_QUESTION_OPTIONS_MAX,
   VIBE_ITEM_QUESTION_PROMPTS_MAX,
   VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   type VibeItemQuestionPrompt,
   type VibeQuestionOwnerReason,
   type VibeQuestionRole,
@@ -44,6 +49,22 @@ export function vibeQuestionRole(threadId: string): VibeQuestionRole | null {
   if (isVibeReviewThreadId(threadId)) return "reviewer";
   if (isVibeAdvisorThreadId(threadId)) return "advisor";
   return null;
+}
+
+/**
+ * The item a Vibe role chat belongs to, or "" when it has none. Builder,
+ * Reviewer, Advisor and Release chat IDs all lead with the item ID; Deploy
+ * chats belong to a release.
+ */
+export function itemIdOfVibeThread(threadId: string): string {
+  if (threadId.startsWith(VIBE_DEPLOY_THREAD_ID_PREFIX)) return "";
+  const prefix =
+    [
+      VIBE_REVIEW_THREAD_ID_PREFIX,
+      VIBE_ADVISOR_THREAD_ID_PREFIX,
+      VIBE_RELEASE_THREAD_ID_PREFIX,
+    ].find((entry) => threadId.startsWith(entry)) ?? VIBE_WORKER_THREAD_ID_PREFIX;
+  return threadId.slice(prefix.length).split(":", 1)[0] ?? "";
 }
 
 /** Text longer than this is not read for the boundary at all; it goes to the owner. */
@@ -116,7 +137,7 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
     [
       /\[owner\]|\bacceptance criteri(?:on|a)\b/u,
       /\bowner(?:'s)? (?:decision|call|approval|choice|sign[- ]?off|answer|preference)\b/u,
-      /\b(?:waive|waives|waiving|waiver|descope|de-scope|scope|defer|deferring|postpone|postponing)\b/u,
+      /\b(?:waive|waives|waived|waiving|waivers?|descope|de-scope|scope|defer|deferring|postpone|postponing)\b/u,
       /\b(?:grant|grants|granting|permission|permissions|authori[sz]e|authori[sz]ation|approve|approval|allowed to|allow me|may i|am i allowed)\b/u,
       /\b(?:accept|pause|cancel|abandon|stop) (?:the |this )?(?:item|ticket|work|review|build)\b/u,
       /\b(?:reverse|revert|override|overrule|contradict)\w* (?:the |your |an? )?(?:owner|decision|criteri|requirement|brief|instruction)/u,
@@ -126,7 +147,8 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
   ],
 ];
 
-interface ParsedQuestion {
+/** One question as asked, with its text trimmed and malformed entries dropped. */
+export interface ParsedQuestion {
   readonly id: string;
   readonly header: string;
   readonly question: string;
@@ -136,7 +158,7 @@ interface ParsedQuestion {
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
-function parseQuestions(payload: unknown): ReadonlyArray<ParsedQuestion> {
+export function parseQuestions(payload: unknown): ReadonlyArray<ParsedQuestion> {
   if (typeof payload !== "object" || payload === null) return [];
   const { questions } = payload as Record<string, unknown>;
   if (!Array.isArray(questions)) return [];

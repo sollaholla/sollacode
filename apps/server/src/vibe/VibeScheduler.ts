@@ -142,7 +142,8 @@ import { missingSharedReply } from "../provider/Errors.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
-import { vibeQuestionRole } from "./questionPolicy.ts";
+import { ownerCards, ownerDecisionLines, ownerWaiverLines } from "./ownerDecisions.ts";
+import { itemIdOfVibeThread, vibeQuestionRole } from "./questionPolicy.ts";
 import { recoverDurableJobs } from "./durableJobs.ts";
 import {
   storagePolicy,
@@ -616,18 +617,6 @@ const VIBE_ADVISOR_GUIDANCE_MAX_LENGTH = 8_000;
 
 const randomSuffix = () => NodeCrypto.randomBytes(4).toString("hex");
 const isoMs = (iso: string | null) => (iso === null ? null : Date.parse(iso));
-/** Vibe chat IDs (`vibe-item:`, `vibe-review:`, `vibe-advisor:`, `vibe-release:`) all lead with the item id. Deploy threads are release-scoped and have no item id. */
-const itemIdOfVibeThread = (threadId: string) =>
-  threadId.startsWith(VIBE_DEPLOY_THREAD_ID_PREFIX)
-    ? ""
-    : ((threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX)
-        ? threadId.slice(VIBE_REVIEW_THREAD_ID_PREFIX.length)
-        : threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX)
-          ? threadId.slice(VIBE_ADVISOR_THREAD_ID_PREFIX.length)
-          : threadId.startsWith(VIBE_RELEASE_THREAD_ID_PREFIX)
-            ? threadId.slice(VIBE_RELEASE_THREAD_ID_PREFIX.length)
-            : threadId.slice(VIBE_WORKER_THREAD_ID_PREFIX.length)
-      ).split(":", 1)[0] ?? "");
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 
@@ -3462,7 +3451,12 @@ export const make = Effect.gen(function* () {
           return;
         }
         const revision = contentRevision(state, stamp);
-        const status = inspectionStatus(state, revision, reviewCriteria(item));
+        const status = inspectionStatus(
+          state,
+          revision,
+          reviewCriteria(item),
+          ownerCards(item, yield* store.listOwnerDecisions(item.itemId)),
+        );
         if (status.blocked.length) {
           yield* needsYou(
             item,
@@ -5646,6 +5640,17 @@ export const make = Effect.gen(function* () {
     ].join("\n");
   });
 
+  /** The owner's answered cards for a handoff prompt. */
+  const ownerDecisionsBrief = (item: VibeItemRecord) =>
+    store.listOwnerDecisions(item.itemId).pipe(
+      Effect.map((decisions) => ownerDecisionLines(item, decisions)),
+      Effect.catch((error) =>
+        Effect.logWarning("vibe.owner-decisions.unreadable", { itemId: item.itemId, error }).pipe(
+          Effect.as(null),
+        ),
+      ),
+    );
+
   const reviewerBrief = Effect.fn("VibeScheduler.reviewerBrief")(function* (
     item: VibeItemRecord,
     review: VibeReviewRecord,
@@ -5666,6 +5671,7 @@ export const make = Effect.gen(function* () {
         .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
         .pipe(Effect.orElseSucceed(() => [])),
     );
+    const ownerDecisions = yield* ownerDecisionsBrief(item);
     if (!isWarmReusedReviewer) {
       return {
         text: vibeReviewerPrompt({
@@ -5674,6 +5680,7 @@ export const make = Effect.gen(function* () {
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
+          ownerDecisions,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -5710,6 +5717,7 @@ export const make = Effect.gen(function* () {
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
+          ownerDecisions,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -5725,6 +5733,7 @@ export const make = Effect.gen(function* () {
         round: review.round,
         workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
         ownerSteering,
+        ownerDecisions,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
         priorPassedCommit,
@@ -7667,6 +7676,7 @@ export const make = Effect.gen(function* () {
           suggestedNextVersion: versionContext.suggestedNextVersion,
           fast: board.fastRelease === true,
           ownerSteering: releaseOwnerSteering,
+          ownerDecisions: yield* ownerDecisionsBrief(item),
           unreviewedResolution,
           ...(flaggedDocsScreenshots.length > 0 ? { flaggedDocsScreenshots } : {}),
         });
@@ -9766,14 +9776,26 @@ export const make = Effect.gen(function* () {
         members.push({ ...member, title: `${member.title} (carried: ${carried.label})` });
       }
     }
-    const exclusions: { itemTitle: string; steering: string }[] = [];
+    const exclusions: { itemTitle: string; steering: string; waivers: string | null }[] = [];
     for (const member of members.slice(0, 24)) {
       const steering = ownerSteeringFromNotes(
         yield* store
           .listItemNotes(member.itemId, VIBE_MAX_NOTES_PER_ITEM)
           .pipe(Effect.orElseSucceed(() => [])),
       );
-      if (steering) exclusions.push({ itemTitle: member.title, steering });
+      const item = Option.getOrNull(
+        yield* store
+          .getItem(member.itemId)
+          .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+      );
+      const waivers =
+        item &&
+        ownerWaiverLines(
+          item,
+          yield* store.listOwnerDecisions(item.itemId).pipe(Effect.orElseSucceed(() => [])),
+        );
+      if (steering || waivers)
+        exclusions.push({ itemTitle: member.title, steering: steering ?? "", waivers });
     }
     return exclusions;
   });
@@ -9783,7 +9805,11 @@ export const make = Effect.gen(function* () {
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
     context: VibeProjectContext,
     workspaceRoot: string,
-    ownerExclusions: ReadonlyArray<{ itemTitle: string; steering: string }> = [],
+    ownerExclusions: ReadonlyArray<{
+      itemTitle: string;
+      steering: string;
+      waivers: string | null;
+    }> = [],
   ) => {
     const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
     return vibeDeployAgentPrompt({

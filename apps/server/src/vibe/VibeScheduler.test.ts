@@ -49,6 +49,7 @@ import {
   type VibeDisciplineGrade,
   type VibeTag,
 } from "@t3tools/contracts";
+import { VIBE_WORKTREE_QUESTION_NOTE } from "@t3tools/shared/userMessagePresentation";
 import { isVibeMergeCancelled } from "@t3tools/shared/vibe";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
@@ -114,6 +115,7 @@ import {
   gitStderrExcerpt,
 } from "../vcs/gitDriver/failureDetail.ts";
 import { acquireItemRequiredResourcesTx } from "./hostResources.ts";
+import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
@@ -17048,6 +17050,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       threadId: ThreadId,
       requestId: string,
       question = "Accept the item as it is?",
+      options = [{ label: "Accept", description: "Accept it" }],
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -17059,7 +17062,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
               id: "decision",
               header: "Decision",
               question,
-              options: [{ label: "Accept", description: "Accept it" }],
+              options,
             },
           ],
         });
@@ -17117,6 +17120,126 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       world.commands.filter(
         (command) => command.type === "thread.turn.start" && command.threadId === threadId,
       ).length;
+
+    it.effect("takes one answered card from the builder to Reviewer and Release", () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+          const { itemId } = yield* boards.createItem({
+            projectId,
+            title: "Icons on project cards",
+            description:
+              "## Acceptance\n- Icons show the project status\n- A tap on the icon does nothing",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const asking = yield* getItem(itemId);
+          const askedIn = asking.workerThreadId!;
+          NodeFS.writeFileSync(NodePath.join(asking.worktreePath!, "app.txt"), "icons\n");
+          const requestId = "icon-taps";
+          yield* askOwner(world, askedIn, requestId, "Should icon taps still open the panel?", [
+            {
+              label: "Keep the taps (Recommended)",
+              description: "Waives the part of C2 about icon taps.",
+            },
+            { label: "Fix the taps", description: "Takes another hour." },
+          ]);
+          yield* recordOwnerAnswer(
+            store,
+            {
+              threadId: askedIn,
+              requestId,
+              answers: {
+                decision: `Keep the taps (Recommended)\n\n${VIBE_WORKTREE_QUESTION_NOTE}`,
+              },
+              sequence: 1,
+            },
+            answerOwner(world, askedIn, requestId).pipe(Effect.as(true)),
+          );
+
+          // A fresh builder chat picks the work up and finds the decision by itself.
+          const threadId = ThreadId.make(`${askedIn}-next`);
+          world.shells.set(threadId, { ...world.shells.get(askedIn)!, id: threadId });
+          yield* store.saveItem({ ...(yield* getItem(itemId)), workerThreadId: threadId });
+          const report = (
+            inspection: NonNullable<Parameters<typeof boards.reportProgress>[0]["inspection"]>,
+          ) => boards.reportProgress({ threadId, text: "Checking the icons", inspection });
+          const status = String(yield* report({ action: "status" }));
+          const { revision } = decodeInspectionRevision(status);
+          const citation = /card:[0-9a-f]{16}/u.exec(status)?.[0];
+          assert.ok(citation, "status lists the answered card");
+
+          const check = (criterion: string, observed: string) => ({
+            criterion,
+            kind: "behavior" as const,
+            status: "passed" as const,
+            expected: `The ${criterion} icon behaviour matches the brief`,
+            risk: `A ${criterion} icon click opens the panel unexpectedly`,
+            steps: `Click the ${criterion} icon and watch the panel`,
+            observed,
+            artifact: "icons.test.ts:12",
+          });
+          const icons = check("C1", "The C1 icon showed the project status without a panel");
+          const taps = check("C2", "The C2 icon ignored the keyboard and the panel stayed shut");
+          // The card covers part of C2, so it cannot stand in for the whole of it.
+          const refused = yield* Effect.flip(
+            report({
+              action: "record",
+              revision,
+              checks: [icons, { ...taps, status: "waived", waiver: citation }],
+            }),
+          );
+          assert.include(refused.message, "part of C2");
+          yield* report({ action: "record", revision, checks: [icons] });
+          const early = yield* Effect.flip(
+            boards.submitWork({ threadId, summary: "Icons done", inspectionRevision: revision }),
+          );
+          assert.include(early.message, "C2 missing");
+          yield* report({
+            action: "record",
+            revision,
+            checks: [{ ...taps, waiver: citation }],
+          });
+          yield* boards.submitWork({
+            threadId,
+            summary: "Icons done",
+            inspectionRevision: revision,
+          });
+          assert.ok((yield* getItem(itemId)).submittedAt);
+
+          yield* settleTurn(world, {
+            threadId,
+            messageId: asking.promptMessageId!,
+            state: "completed",
+          });
+          yield* drainSettled;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(itemId);
+          const review = Option.getOrThrow(
+            yield* store.getReview(reviewing.activeReviewId as never),
+          );
+          const bound = "Waives only this part of C2";
+          const reviewPrompt = lastTurnStart(world);
+          assert.strictEqual(reviewPrompt.threadId, review.reviewerThreadId);
+          assert.include(reviewPrompt.message.text, bound);
+          assert.include(reviewPrompt.message.text, "Should icon taps still open the panel?");
+          assert.notInclude(reviewPrompt.message.text, VIBE_WORKTREE_QUESTION_NOTE);
+
+          yield* gradeAndSettle(world, review as never, passingGrades);
+          yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(itemId);
+          const releasePrompt = lastTurnStart(world);
+          assert.strictEqual(releasePrompt.threadId, auditing.releaseThreadId);
+          assert.include(releasePrompt.message.text, bound);
+          assert.lengthOf(yield* store.listOwnerDecisions(itemId), 1);
+        }),
+      ),
+    );
 
     it.effect(
       "dismisses orphaned pending user-input requests when settling a Done Vibe item's idle thread",

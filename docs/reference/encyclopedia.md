@@ -217,6 +217,10 @@ In a chat in Agent mode, with Settings › Agent mode answers for you on, the se
 
 A Vibe Builder, Reviewer or Advisor question keeps its item in its lane. The board snapshot carries each open card as `VibeItem.openQuestions` ([vibe.ts](../../packages/contracts/src/vibe.ts)), derived from the role chats when the board is read, and the board answers it through `thread.user-input.respond`. The Agent mode countdown answers a role's question only inside the safety boundary in [questionPolicy.ts](../../apps/server/src/vibe/questionPolicy.ts). See [vibe.md](../user/vibe.md#when-an-agent-asks-you).
 
+#### Owner decision
+
+The owner's answer to a Vibe role's question card, saved once on the item with the question and the criteria wording it was asked against (`vibe_item_decisions`, [ownerDecisions.ts](../../apps/server/src/vibe/ownerDecisions.ts)). Only answers from the owner's own surfaces count. A builder cites one as `card:<id>` in an inspection record; the server reads what the chosen option waives ([waiverWording.ts](../../apps/server/src/vibe/waiverWording.ts)) and checks the citation in [inspection.ts](../../apps/server/src/vibe/inspection.ts). See [vibe.md](../user/vibe.md#your-answer-is-the-decision).
+
 #### Waiting on you
 
 Spark's list of every question and approval open on the host, from agents' chats and ordinary chats ([SparkInbox.ts](../../apps/server/src/spark/SparkInbox.ts), `GET /inbox`). See [spark.md](../user/spark.md#channels).

@@ -7,6 +7,8 @@ import * as Schema from "effect/Schema";
 import {
   Inspection,
   Observation,
+  NO_OWNER_CARDS,
+  type OwnerCards,
   contentRevision,
   folderStamp,
   inspectionFor,
@@ -41,6 +43,7 @@ function record(
   revision: string,
   changes: Partial<typeof Observation.Type> = {},
   brief = "",
+  cards: OwnerCards = NO_OWNER_CARDS,
 ) {
   return recordChecks(
     state,
@@ -48,6 +51,7 @@ function record(
     revision,
     criteria,
     brief,
+    cards,
   );
 }
 function accepted(value: Inspection | string) {
@@ -99,6 +103,7 @@ describe("builder inspection", () => {
         "a",
         [{ id: "C1", text: criterion, required: "execution" }],
         description,
+        NO_OWNER_CARDS,
       );
     };
     const task = "Fix the reload animation";
@@ -128,10 +133,10 @@ describe("builder inspection", () => {
       inspection: decodeInspection(JSON.parse(JSON.stringify(saved))),
     });
     expect(record(state, rev)).toBe(state);
-    expect(inspectionStatus(state, rev, criteria).ready).toBe(true);
-    expect(inspectionStatus(state, contentRevision(state, "changed"), criteria).missing).toEqual([
-      "C1 stale",
-    ]);
+    expect(inspectionStatus(state, rev, criteria, NO_OWNER_CARDS).ready).toBe(true);
+    expect(
+      inspectionStatus(state, contentRevision(state, "changed"), criteria, NO_OWNER_CARDS).missing,
+    ).toEqual(["C1 stale"]);
     expect(
       recordChecks(
         state,
@@ -139,6 +144,7 @@ describe("builder inspection", () => {
         "changed",
         criteria,
         "",
+        NO_OWNER_CARDS,
       ),
     ).toMatch(/Stale/);
     for (const changes of [
@@ -156,11 +162,11 @@ describe("builder inspection", () => {
     const blocked = accepted(
       record(failed, "a", { status: "blocked", observed: "The preferences service is offline" }),
     );
-    expect(inspectionStatus(blocked, "a", criteria).ready).toBe(false);
-    expect(inspectionStatus(blocked, "a", criteria).blocked).toEqual([
+    expect(inspectionStatus(blocked, "a", criteria, NO_OWNER_CARDS).ready).toBe(false);
+    expect(inspectionStatus(blocked, "a", criteria, NO_OWNER_CARDS).blocked).toEqual([
       "C1 · The preferences service is offline",
     ]);
-    expect(inspectionStatus(blocked, "b", criteria).blocked).toEqual([]);
+    expect(inspectionStatus(blocked, "b", criteria, NO_OWNER_CARDS).blocked).toEqual([]);
     expect(record(blocked, "b")).toMatch(/retestOf/);
     const retest = {
       retestOf: failed.records[0]!.token,
@@ -184,7 +190,7 @@ describe("builder inspection", () => {
       record(again, "c", { ...latest, fix: "Restore preferences before constructing the menu" }),
     );
     expect(fixed.records.map((r) => r.revision)).toEqual(["a", "b", "c"]);
-    expect(inspectionStatus(fixed, "c", criteria).ready).toBe(true);
+    expect(inspectionStatus(fixed, "c", criteria, NO_OWNER_CARDS).ready).toBe(true);
   });
   it("keeps an unchanged failure open until a different outcome is observed", () => {
     const observed = "The guard intersects the wrist during reload";
@@ -218,7 +224,7 @@ describe("builder inspection", () => {
       record(stillFailed, "b", { status: "blocked", observed: "The capture device is offline" }),
     );
     const resumed = decodeInspection(JSON.parse(JSON.stringify(blocked)));
-    expect(inspectionStatus(resumed, "c", criteria).ready).toBe(false);
+    expect(inspectionStatus(resumed, "c", criteria, NO_OWNER_CARDS).ready).toBe(false);
     const latest = {
       ...retest,
       retestOf: stillFailed.records.at(-1)!.token,
@@ -231,7 +237,7 @@ describe("builder inspection", () => {
         observed: "The guard now clears the wrist through the reload",
       }),
     );
-    expect(inspectionStatus(recovered, "c", criteria).ready).toBe(true);
+    expect(inspectionStatus(recovered, "c", criteria, NO_OWNER_CARDS).ready).toBe(true);
     expect(recovered.records.map((r) => r.status)).toEqual(["failed", "failed", "passed"]);
   });
   it("accepts a corrected count, but not a restated failure with a passing label", () => {
@@ -318,7 +324,12 @@ describe("builder inspection", () => {
       ),
     ).toMatch(/explicit owner/);
     expect(
-      inspectionStatus(accepted(record(empty, "a", waived, waived.waiver)), "a", criteria).ready,
+      inspectionStatus(
+        accepted(record(empty, "a", waived, waived.waiver)),
+        "a",
+        criteria,
+        NO_OWNER_CARDS,
+      ).ready,
     ).toBe(true);
   });
   it.each([
@@ -340,6 +351,7 @@ describe("builder inspection", () => {
         "a",
         [{ id: "C1", text: subject, required: "execution" }],
         quote,
+        NO_OWNER_CARDS,
       ),
     ).toMatch(/explicit owner/);
   });
@@ -349,7 +361,7 @@ describe("builder inspection", () => {
     "C1 verification is waived.",
   ])("honors an explicit exemption %s", (waiver) => {
     const state = accepted(record(empty, "a", { status: "waived", waiver }, waiver));
-    expect(inspectionStatus(state, "a", criteria).ready).toBe(true);
+    expect(inspectionStatus(state, "a", criteria, NO_OWNER_CARDS).ready).toBe(true);
   });
   it("requires a fresh displayed frame after a failed motion check", () => {
     const motion = {
@@ -379,6 +391,7 @@ describe("builder inspection", () => {
         revision,
         [{ id: "C1", required: "standard", text: "Fix pickup animation" }],
         "",
+        NO_OWNER_CARDS,
       );
     expect(run(empty, "a", {})).toMatch(/player footage/);
     const failed = accepted(run(empty, "a", { kind: "motion", motion, status: "failed" }));
@@ -403,6 +416,100 @@ describe("builder inspection", () => {
         }),
       ).records,
     ).toHaveLength(2);
+  });
+  describe("answered owner cards", () => {
+    const [A, B] = ["a".repeat(16), "b".repeat(16)] as const;
+    const card = (
+      state: OwnerCards["waivers"][number]["state"],
+      text = "Waives C1.",
+      id: string = A,
+    ) => ({ card: id, criterion: "C1", state, text });
+    const cards = (...waivers: OwnerCards["waivers"]): OwnerCards => ({ ids: [A, B], waivers });
+    const whole = cards(card("whole"));
+    const part = cards(card("part", "Waives the part of C1 about icons."));
+    const cite = "card:" + A;
+    const failedRow = {
+      status: "failed" as const,
+      observed: "English replaces French after reopening",
+    };
+
+    it("records a whole waiver from the cited card and drops it when it is taken back", () => {
+      const state = accepted(record(empty, "a", { status: "waived", waiver: cite }, "", whole));
+      expect(inspectionStatus(state, "a", criteria, whole).ready).toBe(true);
+      for (const later of [cards(card("withdrawn")), cards(card("changed")), NO_OWNER_CARDS]) {
+        expect(inspectionStatus(state, "a", criteria, later).missing).toEqual([
+          "C1 waiver no longer holds",
+        ]);
+      }
+      expect(
+        record(state, "a", { status: "waived", waiver: cite }, "", cards(card("withdrawn"))),
+      ).toMatch(/took that waiver back/);
+    });
+
+    it("needs evidence for the rest of a criterion waived in part", () => {
+      expect(record(empty, "a", { status: "waived", waiver: cite }, "", part)).toMatch(
+        /only part.*icons.*record it as passed/s,
+      );
+      expect(inspectionStatus(empty, "a", criteria, part).missing).toEqual(["C1 missing"]);
+      expect(record(empty, "a", { waiver: cite, observed: "All tests passed" }, "", part)).toMatch(
+        /distinct observed/,
+      );
+      const state = accepted(record(empty, "a", { waiver: cite }, "", part));
+      expect(inspectionStatus(state, "a", criteria, part).ready).toBe(true);
+      expect(inspectionStatus(state, "a", criteria, cards(card("withdrawn"))).ready).toBe(false);
+    });
+
+    it("lets a part waived after a failure pass without a fix, but not a newer failure", () => {
+      const failed = accepted(record(empty, "a", failedRow));
+      const token = failed.records[0]!.token;
+      const rest = { waiver: cite, steps: "Choose French with the keyboard then reopen" };
+      expect(record(failed, "a", rest, "", part)).toMatch(/Supply retestOf/);
+      const state = accepted(record(failed, "a", { ...rest, retestOf: token }, "", part));
+      expect(state.records.map((row) => row.status)).toEqual(["failed", "passed"]);
+      expect(inspectionStatus(state, "a", criteria, part).ready).toBe(true);
+      // Without the card, the original failure still needs its fix.
+      expect(record(failed, "a", { ...rest, waiver: cite, retestOf: token })).toMatch(/No card/);
+      const back = cards(card("withdrawn"));
+      expect(record(state, "a", { observed: "The menu shows French again" }, "", back)).toMatch(
+        /retestOf/,
+      );
+      // A failure found once the part was already waived concerns the rest.
+      const later = accepted(record(empty, "a", failedRow, "", part));
+      expect(record(later, "a", { ...rest, retestOf: later.records[0]!.token }, "", part)).toMatch(
+        /original risk and steps/,
+      );
+    });
+
+    it("checks a citation at every status and against the cited criterion", () => {
+      const other = cards({ ...card("whole"), criterion: "C3" });
+      for (const status of ["waived", "passed", "blocked"] as const) {
+        expect(record(empty, "a", { status, waiver: "card:made-up" }, "", whole)).toMatch(
+          /No card made-up/,
+        );
+        expect(record(empty, "a", { status, waiver: cite }, "", other)).toMatch(
+          /does not say it waives/,
+        );
+      }
+      expect(
+        record(empty, "a", { status: "waived", waiver: cite }, "", cards(card("changed"))),
+      ).toMatch(/earlier wording/);
+    });
+
+    it("never lets a card waive an owner criterion", () => {
+      const forged: OwnerCards = { ids: [A], waivers: [{ ...card("whole"), criterion: "C2" }] };
+      expect(
+        record(empty, "a", { criterion: "C2", status: "waived", waiver: cite }, "", forged),
+      ).toMatch(/owner attestations/);
+    });
+
+    it("says which card wording works, and points at a card that already does", () => {
+      const quoted = { status: "waived" as const, waiver: "The owner agreed" };
+      const refusal = record(empty, "a", quoted);
+      expect(refusal).toContain('"Waives C1."');
+      expect(refusal).toContain('"Waives the part of C1 about …"');
+      expect(refusal).toMatch(/ask once.*Never ask them to type a phrase or open another surface/s);
+      expect(record(empty, "a", quoted, "", whole)).toContain("cite waiver " + cite);
+    });
   });
   it("invalidates a folder edit but ignores disposable evidence", async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "inspection-"));

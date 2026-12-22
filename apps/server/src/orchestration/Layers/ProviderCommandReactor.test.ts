@@ -22,6 +22,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
 import { formatVibeChatInactiveDetail, parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
 import {
   buildSollaToolUpdatePrompt,
   SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
@@ -35,6 +36,7 @@ import {
   ProjectId,
   ThreadId,
   TurnId,
+  VibeItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -18492,6 +18494,157 @@ describe("ProviderCommandReactor", () => {
       (entry) => entry.id === ThreadId.make("thread-1"),
     );
     expect(settledThread?.session?.status).not.toBe("stopped");
+  });
+
+  describe("the owner's answers to a Vibe role's card", () => {
+    const threadId = ThreadId.make("vibe-item:acme:worker");
+    const itemId = VibeItemId.make("acme");
+    const now = "2026-01-01T00:00:00.000Z";
+    const waive = "Keep the taps";
+
+    const openVibeCard = async (requestId: string, session: "running" | "none" = "running") => {
+      const harness = await createHarness({ initialThreadId: threadId });
+      await Effect.runPromise(
+        harness.vibeSql`INSERT INTO vibe_boards
+          (project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at)
+          VALUES ('project-1','running',1,'A',4,${now},${now})`,
+      );
+      await Effect.runPromise(
+        harness.vibeSql`INSERT INTO vibe_items
+          (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
+          VALUES (${itemId},'project-1','Icons',${"## Acceptance\n- Icons show\n- Icon taps do nothing"},'working',1,${threadId},4,${now},${now})`,
+      );
+      if (session === "running") {
+        await harness.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-vibe-session"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+          createdAt: now,
+        });
+      }
+      await harness.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make("cmd-vibe-ask"),
+        threadId,
+        activity: {
+          id: EventId.make("activity-vibe-ask"),
+          tone: "info",
+          kind: "user-input.requested",
+          summary: "User input requested",
+          payload: {
+            requestId,
+            questions: [
+              {
+                id: "taps",
+                header: "Icon taps",
+                question: "Should icons still open the panel?",
+                options: [
+                  { label: waive, description: "Waives the part of C2 about icon taps." },
+                  { label: "Fix the taps", description: "Takes another hour." },
+                ],
+              },
+            ],
+          },
+          turnId: null,
+          createdAt: now,
+        },
+        createdAt: now,
+      });
+      const respond = async (commandId: string, answers: Record<string, string>) => {
+        await harness.dispatch({
+          type: "thread.user-input.respond",
+          commandId: CommandId.make(commandId),
+          threadId,
+          requestId: asApprovalRequestId(requestId),
+          answers,
+          createdAt: now,
+        });
+        await harness.drain();
+      };
+      const decisions = () => Effect.runPromise(harness.vibeStore.listOwnerDecisions(itemId));
+      return { harness, respond, decisions };
+    };
+
+    it.each([
+      ["the live session", "request-1", "running"],
+      ["a message, with no session left", "request-1", "none"],
+      ["a new turn for a question card", "user-question:request-1", "running"],
+    ] as const)("saves one decision when the answer goes to %s", async (_, requestId, session) => {
+      const { respond, decisions } = await openVibeCard(requestId, session);
+      await respond("thread.user-input.respond:first", {
+        taps: `${waive}\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
+      });
+      await respond("thread.user-input.respond:vibe-board:second", { taps: "Fix the taps" });
+      const saved = await decisions();
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({
+        threadId,
+        requestId,
+        role: "builder",
+        answers: { taps: waive },
+      });
+    });
+
+    it.each([
+      ["Agent mode", "server:agent-mode-answer:request-1", { taps: waive }],
+      ["another chat", "consult-user-input:request-1", { taps: waive }],
+      ["a dismissal", "thread.user-input.respond:cancel", {}],
+    ] as const)("does not count %s as the owner", async (_, commandId, answers) => {
+      const { harness, respond, decisions } = await openVibeCard("request-1");
+      await respond(commandId, answers);
+      expect(harness.respondToUserInput).toHaveBeenCalledTimes(1);
+      expect(await decisions()).toEqual([]);
+    });
+
+    it("drops an answer the provider refused, so it can be given again", async () => {
+      const { harness, respond, decisions } = await openVibeCard("request-1");
+      harness.respondToUserInput.mockImplementationOnce(() =>
+        Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: ProviderDriverKind.make("codex"),
+            method: "item/tool/respondToUserInput",
+            detail: "The connection dropped.",
+          }),
+        ),
+      );
+      await respond("thread.user-input.respond:first", { taps: waive });
+      expect(await decisions()).toEqual([]);
+      await respond("thread.user-input.respond:retry", { taps: "Fix the taps" });
+      expect((await decisions()).map((entry) => entry.answers)).toEqual([{ taps: "Fix the taps" }]);
+    });
+
+    it("saves a chat reply as the typed answer, and lets a later one take the waiver back", async () => {
+      const { harness, decisions } = await openVibeCard("request-1");
+      const say = async (id: string, text: string) => {
+        await harness.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${id}`),
+          threadId,
+          message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        });
+        await harness.drain();
+      };
+      await say("reply-1", "Waive C2");
+      await waitFor(async () => (await decisions()).length === 1);
+      expect(await decisions()).toMatchObject([
+        { answers: { taps: "Waive C2" }, messageId: "reply-1", reversed: {} },
+      ]);
+      await say("reply-2", "C2 has to hold after all");
+      await waitFor(async () => "C2" in ((await decisions())[0]?.reversed ?? {}));
+      expect(await decisions()).toHaveLength(1);
+    });
   });
 
   it("delivers an answer as a message when no session is bound to the thread", async () => {

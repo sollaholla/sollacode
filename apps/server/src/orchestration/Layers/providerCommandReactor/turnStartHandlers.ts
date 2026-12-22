@@ -14,6 +14,12 @@ import {
   isResponseApprovalResponseMessageId,
   isResponseRequestNudgeMessageId,
 } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  applyOwnerChatInstruction,
+  isOwnerInstructionMessageId,
+  isVibeSteerToBuilder,
+  recordOwnerAnswer,
+} from "../../../vibe/ownerDecisions.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -199,6 +205,36 @@ export function makeTurnStartHandlers(
       yield* vibeStore.processes
         .activateQueuedForUserResume(event.payload.threadId)
         .pipe(Effect.ignoreCause({ log: true }));
+    }
+
+    // Words the owner sends to a Vibe role's chat can answer its open card, and
+    // can take back a waiver an earlier card gave.
+    const ownerWords =
+      isDirectHumanChatReply &&
+      message.senderThreadId === undefined &&
+      isOwnerInstructionMessageId(String(message.id));
+    if (ownerWords) {
+      yield* applyOwnerChatInstruction(vibeStore, {
+        threadId: thread.id,
+        text: message.text,
+        sequence: event.sequence,
+      });
+      for (const request of openChatReplyQuestions) {
+        // The board already keeps a steer to the Builder as a steering note.
+        if (isVibeSteerToBuilder(thread.id, message.id)) break;
+        yield* recordOwnerAnswer(
+          vibeStore,
+          {
+            threadId: thread.id,
+            requestId: request.requestId,
+            answers: buildChatReplyUserInputAnswers(request, message.text),
+            sequence: event.sequence,
+            messageId: message.id,
+          },
+          // The message itself carries the answer, whatever becomes of the card.
+          Effect.succeed(true),
+        );
+      }
     }
 
     const resolveQuestionCardInChat = (request: (typeof openChatReplyQuestions)[number]) => {

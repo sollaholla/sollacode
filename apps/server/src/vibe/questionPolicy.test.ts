@@ -92,6 +92,8 @@ describe("vibeQuestionDecision", () => {
     ["Defer the mobile layout to a follow-up?", "owner-decision"],
     ["Override the owner's decision to keep the flag?", "owner-decision"],
     ["Accept the item as it is?", "owner-decision"],
+    ["Is the second check waived for this item?", "owner-decision"],
+    ["Are both waivers fine?", "owner-decision"],
     ["The brief does not say; is this a product decision for you?", "owner-decision"],
   ])("never answers %j (%s)", (text, reason) => {
     expect(reasonFor(card(text))).toBe(reason);
