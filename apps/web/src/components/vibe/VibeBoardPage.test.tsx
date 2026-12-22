@@ -10109,7 +10109,7 @@ describe("VibeBoardPage", () => {
       // Server persists status="cancelled" while provider session is still tearing down.
       fixture.boardResult = AsyncResult.success({
         ...makeSnapshot({ status: "running", items: [] }),
-        activeAutoIntakeRuns: [{ ...activeRun, status: "cancelled" as const }],
+        cancelledAutoIntakeRuns: [{ ...activeRun, status: "cancelled" as const }],
       } as never);
       await render();
 

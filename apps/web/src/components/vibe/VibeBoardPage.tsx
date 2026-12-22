@@ -5201,16 +5201,17 @@ export function VibeBoardPage({
       }
     }
     for (const run of snapshot?.activeAutoIntakeRuns ?? []) {
-      if (
-        (run.status === "succeeded" || run.status === "cancelled") &&
-        run.threadId !== null &&
-        !map.has(run.threadId)
-      ) {
+      if (run.status === "succeeded" && run.threadId !== null && !map.has(run.threadId)) {
+        map.set(run.threadId, run);
+      }
+    }
+    for (const run of snapshot?.cancelledAutoIntakeRuns ?? []) {
+      if (run.threadId !== null && !map.has(run.threadId)) {
         map.set(run.threadId, run);
       }
     }
     return map;
-  }, [snapshot?.activeAutoIntakeRuns]);
+  }, [snapshot?.activeAutoIntakeRuns, snapshot?.cancelledAutoIntakeRuns]);
   const queuedAutoIntakeRuns = useMemo(
     () => selectQueuedAutoIntakeRuns(snapshot?.activeAutoIntakeRuns),
     [snapshot?.activeAutoIntakeRuns],

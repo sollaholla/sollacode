@@ -1201,7 +1201,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
 
         // While the provider session is still tearing down:
         // - overview routing count drops from 2 to 1 (only queued run2 remains pending)
-        // - activeAutoIntakeRuns keeps run1 attached with status="cancelled" (no title/routing flicker)
+        // - cancelledAutoIntakeRuns keeps run1 attached, apart from the active runs (no title/routing flicker)
         // - autoIntakeRuns (failed cards) stays empty
         const duringTeardownOverview = yield* boards.overview;
         assert.equal(
@@ -1213,10 +1213,11 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
         assert.equal((teardownSnap.autoIntakeRuns ?? []).length, 0);
         assert.deepEqual(
           (teardownSnap.activeAutoIntakeRuns ?? []).map((entry) => [entry.prompt, entry.status]),
-          [
-            ["Cancel this auto-route", "cancelled"],
-            ["Queued behind cancelled route", "queued"],
-          ],
+          [["Queued behind cancelled route", "queued"]],
+        );
+        assert.deepEqual(
+          (teardownSnap.cancelledAutoIntakeRuns ?? []).map((entry) => [entry.prompt, entry.status]),
+          [["Cancel this auto-route", "cancelled"]],
         );
 
         // Late completion event lands without creating or matching a Vibe item, followed by reconcile and refresh.
@@ -1249,6 +1250,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           (afterRun1Snap.activeAutoIntakeRuns ?? []).map((entry) => [entry.prompt, entry.status]),
           [["Queued behind cancelled route", "running"]],
         );
+        assert.isUndefined(afterRun1Snap.cancelledAutoIntakeRuns);
 
         // 2. Event-log fallback: if reconcile runs after thread.turn-interrupt-requested (before the live cancel),
         // even a trailing "completed" turn still settles as "cancelled" instead of "no_routing_result".

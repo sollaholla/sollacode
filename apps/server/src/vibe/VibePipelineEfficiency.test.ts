@@ -548,7 +548,13 @@ describe("Vibe pipeline efficiency optimizations", () => {
 
           const snapshotStatus = boards
             .snapshot(projectId)
-            .pipe(Effect.map((snapshot) => snapshot.activeAutoIntakeRuns?.[0]?.status));
+            .pipe(
+              Effect.map(
+                (snapshot) =>
+                  (snapshot.activeAutoIntakeRuns?.[0] ?? snapshot.cancelledAutoIntakeRuns?.[0])
+                    ?.status,
+              ),
+            );
           assert.strictEqual(yield* snapshotStatus, "running");
 
           // The scheduler subscribes in the background, so repeat the event until it lands.

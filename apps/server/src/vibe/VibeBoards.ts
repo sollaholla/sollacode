@@ -5846,7 +5846,13 @@ export const make = Effect.gen(function* () {
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
-      const activeAutoIntakeRuns = yield* resolveActiveAutoIntakeRunsForSnapshot(projectId);
+      const attachedAutoIntakeRuns = yield* resolveActiveAutoIntakeRunsForSnapshot(projectId);
+      const activeAutoIntakeRuns = attachedAutoIntakeRuns.filter(
+        (run) => run.status !== "cancelled",
+      );
+      const cancelledAutoIntakeRuns = attachedAutoIntakeRuns.filter(
+        (run) => run.status === "cancelled",
+      );
       return {
         board: effectiveBoard,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -5928,6 +5934,7 @@ export const make = Effect.gen(function* () {
         ...(boardResources ? { hostResources: boardResources } : {}),
         ...(failedAutoIntakeRuns.length > 0 ? { autoIntakeRuns: failedAutoIntakeRuns } : {}),
         ...(activeAutoIntakeRuns.length > 0 ? { activeAutoIntakeRuns } : {}),
+        ...(cancelledAutoIntakeRuns.length > 0 ? { cancelledAutoIntakeRuns } : {}),
       } satisfies VibeBoardSnapshot;
     });
 

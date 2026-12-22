@@ -1505,6 +1505,12 @@ export const VibeBoardSnapshot = Schema.Struct({
   autoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
   /** Currently running and queued Auto-route intake runs for this project, oldest first. */
   activeAutoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
+  /**
+   * Cancelled Auto-route runs whose turn is still stopping. Kept apart from
+   * `activeAutoIntakeRuns` because clients built before the `cancelled` status
+   * cannot decode it and would lose the whole board stream; they ignore this key.
+   */
+  cancelledAutoIntakeRuns: Schema.optionalKey(Schema.Array(VibeAutoIntakeRun)),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
