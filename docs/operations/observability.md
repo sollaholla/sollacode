@@ -20,6 +20,10 @@ Logs are human-facing only:
 
 If you want a log message to show up in the trace file, emit it inside an active span with `Effect.log...`. `Logger.tracerLogger` will attach it as a span event.
 
+### Connections
+
+`connections.ndjson`, beside the trace file, gets one line per ended client connection: how long it lasted, bytes each way, the socket error if any, and the browser. It has no addresses. It is kept apart from the traces because those rotate within hours.
+
 ### Traces
 
 Completed spans are written as NDJSON records to `serverTracePath` (`~/.solla-code/userdata/logs/server.trace.ndjson` for packaged desktop, or `~/.t3/userdata/logs/server.trace.ndjson` for a standalone source server).

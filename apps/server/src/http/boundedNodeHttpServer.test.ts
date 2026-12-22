@@ -5,7 +5,6 @@ import { NodeWS } from "@effect/platform-node/NodeSocket";
 import { MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import {
   HttpRouter,
@@ -15,7 +14,7 @@ import {
 } from "effect/unstable/http";
 import { describe, expect, it } from "@effect/vitest";
 
-import { layerBoundedNodeHttpServer } from "./boundedNodeHttpServer.ts";
+import { layerBoundedNodeHttpServer, type SocketEndRecord } from "./boundedNodeHttpServer.ts";
 
 function sendFrameAndAwaitOutcome(
   url: string,
@@ -157,12 +156,7 @@ describe("layerBoundedNodeHttpServer WebSocket limits", () => {
 
   it.effect("records how an RPC connection ended, and nothing for media", () =>
     Effect.gen(function* () {
-      const records = yield* Queue.unbounded<unknown>();
-      const logger = Logger.make<unknown, void>(({ message }) => {
-        if (Array.isArray(message) && message[0] === "client.socket.closed") {
-          Queue.offerUnsafe(records, message);
-        }
-      });
+      const records = yield* Queue.unbounded<SocketEndRecord>();
       const drain = Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const socket = yield* request.upgrade;
@@ -177,9 +171,12 @@ describe("layerBoundedNodeHttpServer WebSocket limits", () => {
         { disableLogger: true },
       ).pipe(
         Layer.provideMerge(
-          layerBoundedNodeHttpServer(() => NodeHttp.createServer(), { host: "127.0.0.1", port: 0 }),
+          layerBoundedNodeHttpServer(() => NodeHttp.createServer(), {
+            host: "127.0.0.1",
+            port: 0,
+            onSocketEnd: (record) => Queue.offerUnsafe(records, record),
+          }),
         ),
-        Layer.provideMerge(Logger.layer([logger])),
       );
 
       yield* Effect.gen(function* () {
@@ -202,18 +199,16 @@ describe("layerBoundedNodeHttpServer WebSocket limits", () => {
         yield* openThenDrop("/ws?ticket=secret");
         const record = yield* Queue.take(records);
         // Exact, so the URL and its ticket can't slip in.
-        expect(record).toEqual([
-          "client.socket.closed",
-          {
-            heldSeconds: expect.any(Number),
-            sentBytes: expect.any(Number),
-            receivedBytes: expect.any(Number),
-            errorCode: null,
-            loopback: true,
-            relayed: false,
-            userAgent: "Test Phone",
-          },
-        ]);
+        expect(record).toEqual({
+          endedAt: expect.any(String),
+          heldSeconds: expect.any(Number),
+          sentBytes: expect.any(Number),
+          receivedBytes: expect.any(Number),
+          errorCode: null,
+          loopback: true,
+          relayed: false,
+          userAgent: "Test Phone",
+        });
         expect(yield* Queue.size(records)).toBe(0);
       }).pipe(Effect.provide(serverLayer));
     }).pipe(Effect.scoped),

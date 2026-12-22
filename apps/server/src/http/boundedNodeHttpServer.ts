@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Node socket callbacks run outside Effect.
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { NodeWS } from "@effect/platform-node/NodeSocket";
 import { MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
@@ -25,7 +25,24 @@ export type BoundedNodeHttpServerOptions = NodeNet.ListenOptions & {
   readonly gracefulShutdownTimeout?: Duration.Input | undefined;
   readonly maxPayloadBytes?: number | undefined;
   readonly mediaMaxPayloadBytes?: number | undefined;
+  /** Told how each RPC socket ended. Media sockets are not reported. */
+  readonly onSocketEnd?: ((record: SocketEndRecord) => void) | undefined;
 };
+
+/**
+ * Explains a dropped phone afterwards: a lot sent over a short life means the
+ * link was swamped, little sent means the signal went.
+ */
+export interface SocketEndRecord {
+  readonly endedAt: string;
+  readonly heldSeconds: number;
+  readonly sentBytes: number;
+  readonly receivedBytes: number;
+  readonly errorCode: string | null;
+  readonly loopback: boolean;
+  readonly relayed: boolean;
+  readonly userAgent: string | null;
+}
 
 export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl) return false;
@@ -37,15 +54,11 @@ export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   return relayed !== null && normalizeSecurityRoutePath(relayed.path) === MEDIA_CHANNEL_PATH;
 }
 
-/**
- * Logs one line when an RPC socket ends, so a dropped phone can be explained
- * afterwards: a lot sent over a short life means the link was swamped, little
- * sent means the signal went. The desktop app keeps these in `server-child.log`.
- */
-const logSocketEnd = (
+/** Leaves out the address and URL: the URL carries a sign-in ticket. */
+const reportSocketEnd = (
   request: NodeHttp.IncomingMessage,
   socket: NodeNet.Socket,
-  log: (record: Readonly<Record<string, unknown>>) => void,
+  report: (record: SocketEndRecord) => void,
 ) => {
   const openedAt = performance.now();
   // Node forgets the address once the socket closes.
@@ -57,7 +70,8 @@ const logSocketEnd = (
     errorCode = error.code ?? error.name;
   });
   socket.once("close", () => {
-    log({
+    report({
+      endedAt: new Date().toISOString(),
       heldSeconds: Math.round((performance.now() - openedAt) / 100) / 10,
       sentBytes: socket.bytesWritten,
       receivedBytes: socket.bytesRead,
@@ -178,7 +192,6 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
         middleware,
         scope: requestScope,
       });
-      const runFork = Effect.runForkWith(yield* Effect.context<never>());
       const upgradeDispatcher = (
         nodeRequest: NodeHttp.IncomingMessage,
         socket: NodeNet.Socket,
@@ -187,9 +200,7 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
         if (isMediaChannelUpgradeUrl(nodeRequest.url)) {
           mediaUpgradeHandler(nodeRequest, socket, head);
         } else {
-          logSocketEnd(nodeRequest, socket, (record) => {
-            runFork(Effect.logInfo("client.socket.closed", record));
-          });
+          if (options.onSocketEnd) reportSocketEnd(nodeRequest, socket, options.onSocketEnd);
           rpcUpgradeHandler(nodeRequest, socket, head);
         }
       };

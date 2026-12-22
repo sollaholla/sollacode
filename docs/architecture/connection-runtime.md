@@ -144,10 +144,9 @@ after 15–20 seconds without a complete inbound message. Three rules keep it up
   and the client side `packages/shared/src/vibeBoardPatches.ts`.
 - Watch one item with `itemId` rather than the whole board.
 
-The server logs `client.socket.closed` for every ended RPC socket, with how long
-it lasted and how many bytes it carried. Many bytes over a short life means the
-link was swamped; few means the signal went. The desktop app keeps these lines in
-`server-child.log`.
+The server adds a line to `connections.ndjson` in its logs folder for every ended
+RPC socket, with how long it lasted and how many bytes it carried. Many bytes over
+a short life means the link was swamped; few means the signal went.
 
 ## Credential Renewal
 
