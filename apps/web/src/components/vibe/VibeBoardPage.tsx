@@ -346,6 +346,7 @@ import {
   type VibeDragItemData,
   type VibeDragItemKind,
 } from "./vibeBoardDnd";
+import type { VibeBoardAction } from "./vibeBoardAction";
 import { buildVibeRolePresets } from "./vibePresets";
 import {
   VibeHostResourcesSettingsSection,
@@ -2330,9 +2331,15 @@ function ColumnEmptyState({
 export function VibeBoardPage({
   environmentId,
   projectId,
+  requestedAction,
+  onActionConsumed,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  /** Opens this panel once the board has loaded, then calls `onActionConsumed`. */
+  readonly requestedAction?: VibeBoardAction | undefined;
+  /** Must drop `requestedAction`, or the panel reopens. */
+  readonly onActionConsumed?: (() => void) | undefined;
 }) {
   const navigate = useNavigate();
   const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
@@ -3099,6 +3106,19 @@ export function VibeBoardPage({
     setPendingItemIds(new Set());
     setTerminalDrawerOpen(false);
   }, [environmentId, projectId]);
+
+  // Runs after the reset above, which closes the settings panel on mount.
+  const boardLoaded = snapshot !== null;
+  useEffect(() => {
+    if (requestedAction === undefined || !boardLoaded) return;
+    if (requestedAction === "new-request") {
+      setCreateMode("auto");
+      setCreateOpen(true);
+    } else {
+      setModelsSettingsOpen(true);
+    }
+    onActionConsumed?.();
+  }, [boardLoaded, onActionConsumed, requestedAction]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 

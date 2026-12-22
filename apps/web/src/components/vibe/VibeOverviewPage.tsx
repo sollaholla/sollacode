@@ -23,28 +23,41 @@ import type {
   VibeBoardSummary,
   VibeSchedulerStall,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
+  AlarmClockIcon,
   AlertCircleIcon,
   ArrowUpRightIcon,
   BotIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   CloudUploadIcon,
   ClockIcon,
+  EllipsisIcon,
   KanbanSquareIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SparklesIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { isElectron } from "../../env";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import { DEFAULT_TIMESTAMP_FORMAT } from "@t3tools/contracts/settings";
 import { vibeHeaderLayout } from "./vibeHeaderLayout";
+import { useNowMinuteValue } from "../../hooks/useNowMinute";
+import { useTouchLongPress } from "../../hooks/useTouchLongPress";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import {
@@ -59,6 +72,7 @@ import { useVibeNavigationStore } from "../../vibeStore";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
 import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { resolveSnoozePresets, snoozeWakeDescription, type SnoozePreset } from "../Sidebar.snooze";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -70,6 +84,17 @@ import {
   vibeConnectionCopy,
 } from "./VibeLiveConnection";
 import { useVibeLiveDataStatus, type VibeLiveDataStatus } from "./useVibeLiveDataStatus";
+import {
+  useOpenVibeBoard,
+  useVibeProjectQuickActions,
+  useVibeProjectUnavailable,
+  VibeProjectQuickActionsMenu,
+  type VibeProjectMenuRequest,
+} from "./VibeProjectQuickActions";
+import { useSnoozedVibeProjects, vibeProjectKey } from "./vibeProjectSnooze";
+
+const PROJECT_GRID_CLASS =
+  "grid grid-cols-1 gap-4 @xl/overview:grid-cols-2 @5xl/overview:grid-cols-3";
 
 type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
 const REFRESH_START_FALLBACK_MS = 500;
@@ -335,17 +360,59 @@ function ProjectProviders({
   );
 }
 
+/** A snoozed card's last row: when the project comes back, and the way to bring it back now. */
+function VibeSnoozedCardFooter({
+  entry,
+  pending,
+  onUnsnooze,
+}: {
+  readonly entry: OverviewCardEntry;
+  readonly pending: boolean;
+  readonly onUnsnooze: (entry: OverviewCardEntry) => void;
+}) {
+  const unavailable = useVibeProjectUnavailable(entry);
+  const snoozedUntil = entry.board?.snoozedUntil ?? "";
+  // "tomorrow 9:00" turns into "9:00" at midnight.
+  const wakes = useNowMinuteValue(() => snoozeWakeDescription(snoozedUntil, new Date()));
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <AlarmClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0">Wakes {wakes}</span>
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className="relative z-10"
+        aria-label={`Unsnooze ${entry.project.name}`}
+        disabled={unavailable !== null || pending}
+        onClick={() => onUnsnooze(entry)}
+      >
+        Unsnooze
+      </Button>
+    </div>
+  );
+}
+
 function VibeProjectCard({
   providers,
   entry,
   showEnvironmentLabel,
+  menuOpen,
+  onOpenMenu,
+  snoozedFooter,
 }: {
   readonly entry: OverviewCardEntry;
   readonly providers: readonly ServerProvider[];
   readonly showEnvironmentLabel: boolean;
+  readonly menuOpen: boolean;
+  readonly onOpenMenu: (request: VibeProjectMenuRequest) => void;
+  readonly snoozedFooter?: ReactNode;
 }) {
-  const navigate = useNavigate();
-  const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
+  const openBoard = useOpenVibeBoard();
+  const cardButtonRef = useRef<HTMLButtonElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const {
     environmentId,
     environmentLabel,
@@ -377,22 +444,27 @@ function VibeProjectCard({
   const needsYou = board?.counts.needsYou ?? 0;
   const queueLabel = `${ready} queued. ${needsYou} ${needsYou === 1 ? "item needs" : "items need"} your attention.`;
 
+  const openMenuAt = (point: { readonly x: number; readonly y: number }) => {
+    const opener = cardButtonRef.current;
+    if (opener === null) return;
+    // A keyboard's menu key can report no position at all.
+    const anchor = point.x === 0 && point.y === 0 ? (menuButtonRef.current ?? opener) : point;
+    onOpenMenu({ environmentId, projectId: project.id, anchor, opener });
+  };
+  const longPress = useTouchLongPress(openMenuAt);
+
   const deploy = board?.activeDeployCount ? board.activeDeploy : null;
   const projectButton = (
     <button
+      ref={cardButtonRef}
       type="button"
       onFocus={(event) => setWorkingOpen(event.currentTarget.matches(":focus-visible"))}
       onBlur={() => setWorkingOpen(false)}
-      onClick={() => {
-        setLastBoard({ environmentId, projectId: project.id });
-        void navigate({
-          to: "/vibe/$environmentId/$projectId" as never,
-          params: { environmentId, projectId: project.id } as never,
-        });
-      }}
+      onClick={() => openBoard(environmentId, project.id)}
       className="flex min-w-0 flex-1 flex-col gap-3.5 text-left text-foreground after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none"
     >
-      <div className="flex w-full flex-wrap items-start justify-between gap-2">
+      {/* The right padding keeps the status badge clear of the quick-actions button. */}
+      <div className="flex w-full flex-wrap items-start justify-between gap-2 pr-7">
         <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
             <ProjectFavicon
@@ -652,7 +724,19 @@ function VibeProjectCard({
   return (
     <div
       data-slot="vibe-project-card"
-      className="group relative flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring"
+      data-project-key={vibeProjectKey(environmentId, project.id)}
+      onPointerDown={longPress.onPointerDown}
+      onPointerMove={longPress.onPointerMove}
+      onPointerUp={longPress.onPointerUp}
+      onPointerCancel={longPress.onPointerCancel}
+      onKeyDownCapture={longPress.onKeyDownCapture}
+      onClickCapture={longPress.onClickCapture}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        if (longPress.claimContextMenu()) return;
+        openMenuAt({ x: event.clientX, y: event.clientY });
+      }}
+      className="group relative select-none [-webkit-touch-callout:none] flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring"
     >
       {projectButton}
       {deploy ? (
@@ -663,6 +747,29 @@ function VibeProjectCard({
           className="basis-auto text-sky-800 dark:text-sky-200"
         />
       ) : null}
+      {snoozedFooter}
+      <Button
+        ref={menuButtonRef}
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        aria-label={`Quick actions for ${project.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        data-slot="vibe-project-menu-button"
+        data-pressed={menuOpen ? "" : undefined}
+        className="absolute top-3.5 right-2.5 z-10 text-muted-foreground hover:text-foreground sm:top-4"
+        onClick={(event) =>
+          onOpenMenu({
+            environmentId,
+            projectId: project.id,
+            anchor: event.currentTarget,
+            opener: event.currentTarget,
+          })
+        }
+      >
+        <EllipsisIcon aria-hidden="true" />
+      </Button>
     </div>
   );
 }
@@ -877,6 +984,82 @@ export function VibeOverviewPage() {
     vibeEnvironments,
   ]);
 
+  const { active: activeEntries, snoozed: snoozedEntries } = useSnoozedVibeProjects(sortedEntries);
+  const shelfExpanded = useVibeNavigationStore((state) => state.snoozedShelfExpanded);
+  const setShelfExpanded = useVibeNavigationStore((state) => state.setSnoozedShelfExpanded);
+  const shelfToggleRef = useRef<HTMLButtonElement>(null);
+  const shelfId = useId();
+  const scrollportRef = useRef<HTMLDivElement>(null);
+
+  // A snooze or wake moves the card, which drops keyboard focus from inside it.
+  const moveRef = useRef<{ readonly key: string; readonly to: "snoozed" | "active" } | null>(null);
+  const focusAfterMove = useCallback(
+    (key: string): HTMLElement | null =>
+      [...(scrollportRef.current?.querySelectorAll<HTMLElement>("[data-project-key]") ?? [])]
+        .find((card) => card.dataset.projectKey === key)
+        ?.querySelector<HTMLElement>('[data-slot="vibe-project-menu-button"]') ??
+      shelfToggleRef.current,
+    [],
+  );
+  useLayoutEffect(() => {
+    const move = moveRef.current;
+    if (move === null) return;
+    const section = move.to === "snoozed" ? snoozedEntries : activeEntries;
+    const arrived = section.some(
+      (entry) => vibeProjectKey(entry.environmentId, entry.project.id) === move.key,
+    );
+    if (!arrived) return;
+    moveRef.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (move.to === "snoozed" ? shelfToggleRef.current : focusAfterMove(move.key))?.focus({
+      preventScroll: true,
+    });
+  }, [activeEntries, focusAfterMove, snoozedEntries]);
+  const quickActions = useVibeProjectQuickActions(
+    useCallback((move) => {
+      moveRef.current = move;
+    }, []),
+  );
+
+  const [menu, setMenu] = useState<{
+    readonly request: VibeProjectMenuRequest;
+    readonly presets: ReadonlyArray<SnoozePreset>;
+  } | null>(null);
+  // `menu` outlives `menuOpen` so the popup keeps its content while it closes.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const openMenu = useCallback((request: VibeProjectMenuRequest) => {
+    setMenu({ request, presets: resolveSnoozePresets(new Date()) });
+    setMenuOpen(true);
+  }, []);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const isMenuFor = (entry: OverviewCardEntry) =>
+    menu !== null &&
+    entry.environmentId === menu.request.environmentId &&
+    entry.project.id === menu.request.projectId;
+  const menuEntry = sortedEntries.find(isMenuFor) ?? null;
+  // The project was removed, or its computer went away, while the menu was open.
+  if (menuOpen && menuEntry === null) setMenuOpen(false);
+
+  const renderCard = (entry: OverviewCardEntry, snoozed: boolean) => (
+    <VibeProjectCard
+      key={vibeProjectKey(entry.environmentId, entry.project.id)}
+      entry={entry}
+      providers={configs.get(entry.environmentId)?.providers ?? []}
+      showEnvironmentLabel={vibeEnvironments.length > 1}
+      menuOpen={menuOpen && isMenuFor(entry)}
+      onOpenMenu={openMenu}
+      snoozedFooter={
+        snoozed ? (
+          <VibeSnoozedCardFooter
+            entry={entry}
+            pending={quickActions.isChangingSnooze(entry)}
+            onUnsnooze={quickActions.wake}
+          />
+        ) : null
+      }
+    />
+  );
+
   const hasProjects = totalProjects > 0;
   const isRefreshingStats = projectOverviews.isLoading;
   const refreshProjectOverviews = projectOverviews.refresh;
@@ -1073,6 +1256,7 @@ export function VibeOverviewPage() {
       })}
 
       <div
+        ref={scrollportRef}
         data-slot="vibe-overview-scrollport"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
@@ -1123,19 +1307,70 @@ export function VibeOverviewPage() {
               Add a project in the sidebar to start a Vibe board.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 @xl/overview:grid-cols-2 @5xl/overview:grid-cols-3">
-              {sortedEntries.map((entry) => (
-                <VibeProjectCard
-                  key={`${entry.environmentId}:${entry.project.id}`}
-                  entry={entry}
-                  providers={configs.get(entry.environmentId)?.providers ?? []}
-                  showEnvironmentLabel={vibeEnvironments.length > 1}
-                />
-              ))}
-            </div>
+            <>
+              {activeEntries.length > 0 ? (
+                <div data-slot="vibe-overview-grid" className={PROJECT_GRID_CLASS}>
+                  {activeEntries.map((entry) => renderCard(entry, false))}
+                </div>
+              ) : (
+                <p className="py-4 text-center text-sm text-muted-foreground">
+                  All your projects are snoozed.
+                </p>
+              )}
+              {snoozedEntries.length > 0 ? (
+                <section
+                  aria-label="Snoozed projects"
+                  data-slot="vibe-overview-snoozed-shelf"
+                  className="flex flex-col gap-3"
+                >
+                  <button
+                    ref={shelfToggleRef}
+                    type="button"
+                    aria-expanded={shelfExpanded}
+                    aria-controls={shelfExpanded ? shelfId : undefined}
+                    data-testid="vibe-overview-snoozed-toggle"
+                    onClick={() => setShelfExpanded(!shelfExpanded)}
+                    className="-ml-1.5 inline-flex items-center gap-1.5 self-start rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn("size-3.5 shrink-0", shelfExpanded && "rotate-90")}
+                    />
+                    <span>Snoozed</span>
+                    <span className="tabular-nums">{snoozedEntries.length}</span>
+                  </button>
+                  {shelfExpanded ? (
+                    <div id={shelfId} className={PROJECT_GRID_CLASS}>
+                      {snoozedEntries.map((entry) => renderCard(entry, true))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </>
           )}
         </div>
       </div>
+
+      <VibeProjectQuickActionsMenu
+        open={menuOpen && menuEntry !== null}
+        request={menu?.request ?? null}
+        entry={menuEntry}
+        snoozed={menuEntry !== null && snoozedEntries.includes(menuEntry)}
+        presets={
+          menu !== null && configs.get(menu.request.environmentId)?.vibeBoardSnooze === true
+            ? menu.presets
+            : null
+        }
+        actions={quickActions}
+        finalFocus={() => {
+          if (menu === null) return null;
+          const { environmentId, projectId, opener } = menu.request;
+          return opener.isConnected
+            ? opener
+            : focusAfterMove(vibeProjectKey(environmentId, projectId));
+        }}
+        onClose={closeMenu}
+      />
     </main>
   );
 }

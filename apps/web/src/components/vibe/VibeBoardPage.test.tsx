@@ -37,7 +37,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { act, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
@@ -628,6 +628,7 @@ import { astraModel, expectedAstra } from "../../../test/vibeCodex";
 import { SidebarProvider } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { TooltipProvider } from "../ui/tooltip";
+import type { VibeBoardAction } from "./vibeBoardAction";
 import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -1306,6 +1307,98 @@ describe("VibeBoardPage", () => {
     } finally {
       await board.unmount();
     }
+  });
+
+  describe("panels requested by a link", () => {
+    const composer = () =>
+      [...document.querySelectorAll('[role="dialog"]')].find((dialog) =>
+        dialog.querySelector('[role="tab"]'),
+      );
+    const settings = (container: HTMLElement) =>
+      container.querySelector("#vibe-board-model-settings");
+
+    /** Stands in for the route: drops the action once the board says it is consumed. */
+    function linkedBoard(container: HTMLElement, action: VibeBoardAction | undefined) {
+      const root = createRoot(container);
+      let requestedAction = action;
+      const onActionConsumed = vi.fn(() => {
+        requestedAction = undefined;
+      });
+      return {
+        onActionConsumed,
+        render: () =>
+          act(async () =>
+            root.render(
+              <StrictMode>
+                <TooltipProvider>
+                  <SidebarProvider className="h-full">
+                    <VibeBoardPage
+                      environmentId={ENV_ID}
+                      projectId={PROJECT_ID}
+                      requestedAction={requestedAction}
+                      onActionConsumed={onActionConsumed}
+                    />
+                  </SidebarProvider>
+                </TooltipProvider>
+              </StrictMode>,
+            ),
+          ),
+        unmount: () => act(async () => root.unmount()),
+      };
+    }
+
+    it.each([
+      { action: "new-request", loaded: false },
+      { action: "new-request", loaded: true },
+      { action: "settings", loaded: false },
+      { action: "settings", loaded: true },
+      { action: undefined, loaded: true },
+    ] as const)(
+      "opens only what $action asks for (board already loaded: $loaded)",
+      async ({ action, loaded }) => {
+        const container = document.body.appendChild(document.createElement("div"));
+        const board = linkedBoard(container, action);
+        const expectPanels = (open: VibeBoardAction | undefined) => {
+          expect(composer() !== undefined).toBe(open === "new-request");
+          expect(settings(container) !== null).toBe(open === "settings");
+        };
+        try {
+          if (!loaded) {
+            fixture.boardResult = AsyncResult.initial(true);
+            await board.render();
+            expectPanels(undefined);
+            expect(board.onActionConsumed).not.toHaveBeenCalled();
+          }
+          fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+          await board.render();
+          expectPanels(action);
+          if (action === undefined) expect(board.onActionConsumed).not.toHaveBeenCalled();
+          else expect(board.onActionConsumed).toHaveBeenCalled();
+
+          if (action === "new-request") {
+            const mode = composer()!.querySelector('[role="tab"][aria-selected="true"]');
+            expect(mode?.textContent).toContain("Auto");
+          }
+          if (action === "settings") {
+            // Closing it sticks when the board updates again.
+            const toggle = container.querySelector<HTMLButtonElement>(
+              '[data-testid="vibe-board-models-toggle"]',
+            )!;
+            const calls = board.onActionConsumed.mock.calls.length;
+            await act(async () => toggle.click());
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({ status: "paused", items: [] }),
+            );
+            await board.render();
+            expectPanels(undefined);
+            expect(board.onActionConsumed).toHaveBeenCalledTimes(calls);
+          }
+        } finally {
+          await board.unmount();
+          container.remove();
+        }
+      },
+    );
   });
 
   describe("connection to the board's environment", () => {

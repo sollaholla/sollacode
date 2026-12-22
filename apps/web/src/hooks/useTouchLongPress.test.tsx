@@ -20,6 +20,7 @@ function Tab() {
       onPointerMove={longPress.onPointerMove}
       onPointerUp={longPress.onPointerUp}
       onPointerCancel={longPress.onPointerCancel}
+      onKeyDownCapture={longPress.onKeyDownCapture}
       onClickCapture={longPress.onClickCapture}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -76,6 +77,16 @@ describe("useTouchLongPress", () => {
     pointer("pointerdown", "touch");
     pointer("pointerup", "touch");
     act(() => button().click());
+    expect(activated).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the keyboard activate when a menu's backdrop took the click that ended the hold", () => {
+    pointer("pointerdown", "touch");
+    act(() => vi.advanceTimersByTime(TOUCH_LONG_PRESS_MS));
+    act(() => {
+      button().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      button().click();
+    });
     expect(activated).toHaveBeenCalledTimes(1);
   });
 

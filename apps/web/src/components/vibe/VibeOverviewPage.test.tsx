@@ -10,6 +10,7 @@ import type {
   VibeReleaseId,
   VibeItemId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
@@ -36,6 +37,12 @@ const fixture = vi.hoisted(() => ({
   },
   retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
   navigate: vi.fn(),
+  updateBoard: vi.fn(async (_command: unknown): Promise<unknown> => AsyncResult.success({})),
+  toasts: [] as Array<{
+    readonly type?: string;
+    readonly title?: string;
+    readonly actionProps?: { readonly onClick?: () => void };
+  }>,
   refresh: vi.fn(),
   isLoading: false,
   error: null as string | null,
@@ -61,6 +68,7 @@ const fixture = vi.hoisted(() => ({
     {
       providers?: { instanceId: string; driver: string }[];
       readonly vibeBoards?: boolean;
+      readonly vibeBoardSnooze?: boolean;
       readonly environment: { readonly label: string };
     }
   >(),
@@ -181,6 +189,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "startStorageCleanup") return fixture.startStorageCleanup;
     if (cmd?._tag === "askChatsToCleanStorage") return fixture.askChatsToCleanStorage;
     if (cmd?._tag === "retryNow") return fixture.retryNow;
+    if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     return vi.fn(async () => AsyncResult.success(undefined));
   },
 }));
@@ -188,6 +197,14 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     overview: () => fixture.overviewAtom,
+    updateBoard: { _tag: "updateBoard" },
+  },
+}));
+
+vi.mock("../ui/toast", () => ({
+  stackedThreadToast: (options: unknown) => options,
+  toastManager: {
+    add: (toast: (typeof fixture.toasts)[number]) => fixture.toasts.push(toast),
   },
 }));
 
@@ -274,7 +291,14 @@ describe("VibeOverviewPage", () => {
     fixture.hostVitalsQueries = [];
     fixture.startStorageCleanup.mockClear();
     fixture.askChatsToCleanStorage.mockClear();
-    useVibeNavigationStore.setState({ lastBoard: null, returnPath: null });
+    useVibeNavigationStore.setState({
+      lastBoard: null,
+      returnPath: null,
+      snoozedShelfExpanded: false,
+    });
+    fixture.updateBoard.mockReset();
+    fixture.updateBoard.mockResolvedValue(AsyncResult.success({}));
+    fixture.toasts = [];
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
@@ -1525,6 +1549,448 @@ describe("VibeOverviewPage", () => {
       } finally {
         await page.unmount();
       }
+    });
+  });
+
+  describe("project quick actions", () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const acme = "proj-acme" as ProjectId;
+    const studio = "proj-studio" as ProjectId;
+    // Local time, like the presets: a Thursday morning.
+    const now = new Date(2026, 11, 10, 10, 0, 0);
+    const inHours = (hours: number) => new Date(now.getTime() + hours * 3_600_000).toISOString();
+    let container: HTMLDivElement;
+    let root: ReturnType<typeof createRoot>;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now });
+      fixture.configs = new Map([
+        [
+          "env-1",
+          { vibeBoards: true, vibeBoardSnooze: true, environment: { label: "Studio Mac" } },
+        ],
+      ]);
+      fixture.projects = [
+        { environmentId, id: acme, title: "Acme", workspaceRoot: "/Users/me/acme" },
+        { environmentId, id: studio, title: "Studio", workspaceRoot: "/Users/me/studio" },
+      ];
+      setBoards({});
+      container = document.body.appendChild(document.createElement("div"));
+      root = createRoot(container);
+    });
+
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    });
+
+    /** Overview summaries for both projects; Studio always stays plain. */
+    function setBoards(acmeOverrides: Partial<VibeBoardSummary>) {
+      fixture.overviewResult = AsyncResult.success({
+        boards: [makeBoardSummary(acme, acmeOverrides), makeBoardSummary(studio)],
+      });
+    }
+    const publishBoards = (overrides: Partial<VibeBoardSummary>) =>
+      act(async () => {
+        setBoards(overrides);
+        publishFixture();
+      });
+    const settle = (ms = 50) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const render = async () => {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      await settle();
+    };
+
+    const cardIn = (scope: ParentNode, name: string) =>
+      [...scope.querySelectorAll<HTMLElement>('[data-slot="vibe-project-card"]')].find(
+        (card) =>
+          card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent === name,
+      );
+    const card = (name = "Acme") => cardIn(container, name)!;
+    const cardButton = (name = "Acme") => card(name).querySelector("button")!;
+    const menuButton = (name = "Acme") =>
+      card(name).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    const grid = () => container.querySelector('[data-slot="vibe-overview-grid"]');
+    const shelf = () => container.querySelector('[data-slot="vibe-overview-snoozed-shelf"]');
+    const shelfToggle = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="vibe-overview-snoozed-toggle"]')!;
+    const menu = () => document.querySelector<HTMLElement>('[role="menu"][data-open]');
+    const items = () => [...(menu()?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const item = (label: string) =>
+      items().find((entry) => entry.textContent?.startsWith(label)) as HTMLElement;
+    const isDisabled = (element: HTMLElement) => element.getAttribute("aria-disabled") === "true";
+
+    const fire = (target: Element, event: Event) =>
+      act(async () => {
+        target.dispatchEvent(event);
+      });
+    const pointer = (type: string, pointerType: string, x = 120, y = 80) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        pointerType,
+        clientX: x,
+        clientY: y,
+      });
+    const mouse = (type: string, x = 120, y = 80) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, detail: 1 });
+    const key = (target: Element, name: string) =>
+      fire(target, new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    const click = async (target: HTMLElement) => {
+      await act(async () => target.click());
+      await settle();
+    };
+    const openMenu = async (name = "Acme") => {
+      await click(menuButton(name));
+      expect(menu()?.getAttribute("aria-label")).toBe(`Quick actions for ${name}`);
+    };
+    const choose = async (label: string, name = "Acme") => {
+      await openMenu(name);
+      await click(item(label));
+    };
+    const updates = () => fixture.updateBoard.mock.calls.map(([command]) => command);
+
+    it("opens on a held finger, survives the finger lifting, and closes on the next tap outside", async () => {
+      await render();
+      const target = cardButton();
+      await fire(target, pointer("pointerdown", "touch"));
+      await settle(499);
+      expect(menu()).toBeNull();
+      await settle(1);
+      expect(menu()?.getAttribute("aria-label")).toBe("Quick actions for Acme");
+
+      // The browser sends these when the finger lifts, however long it rested.
+      await settle(3_000);
+      await fire(target, pointer("pointerup", "touch"));
+      for (const type of ["mousedown", "mouseup", "click"]) await fire(target, mouse(type));
+      await settle(500);
+      expect(menu()).not.toBeNull();
+      expect(fixture.navigate).not.toHaveBeenCalled();
+
+      await fire(document.body, pointer("pointerdown", "touch", 5, 5));
+      await fire(document.body, pointer("pointerup", "touch", 5, 5));
+      await fire(document.body, mouse("mousedown", 5, 5));
+      await settle(500);
+      expect(menu()).toBeNull();
+
+      // The hold leaves nothing behind that would swallow a keyboard press.
+      await key(target, "Enter");
+      await act(async () => target.click());
+      expect(fixture.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("treats a finger that scrolls as a scroll, and a quick tap as opening the board", async () => {
+      await render();
+      const target = cardButton();
+      await fire(target, pointer("pointerdown", "touch"));
+      await fire(target, pointer("pointermove", "touch", 120, 95));
+      await settle(1_000);
+      expect(menu()).toBeNull();
+
+      await fire(target, pointer("pointerdown", "touch"));
+      await fire(target, pointer("pointerup", "touch"));
+      await fire(target, mouse("click"));
+      await settle(1_000);
+      expect(menu()).toBeNull();
+      expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith({
+        to: "/vibe/$environmentId/$projectId",
+        params: { environmentId, projectId: acme },
+      });
+    });
+
+    it("opens once on a right-click and on Android's own long-press event", async () => {
+      await render();
+      const target = cardButton("Studio");
+      await fire(target, pointer("pointerdown", "mouse"));
+      const rightClick = mouse("contextmenu");
+      await fire(target, rightClick);
+      await settle();
+      expect(rightClick.defaultPrevented).toBe(true);
+      expect(menu()?.getAttribute("aria-label")).toBe("Quick actions for Studio");
+      // Electron pops its own menu for any contextmenu the page leaves alone.
+      const nested = mouse("contextmenu");
+      await fire(item("Open board"), nested);
+      expect(nested.defaultPrevented).toBe(true);
+      await key(menu()!, "Escape");
+      await settle(500);
+      expect(menu()).toBeNull();
+
+      await fire(target, pointer("pointerdown", "touch"));
+      await settle(300);
+      await fire(target, mouse("contextmenu"));
+      await settle(1_000);
+      expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+      expect(fixture.navigate).not.toHaveBeenCalled();
+    });
+
+    it("works from the keyboard and gives focus back", async () => {
+      await render();
+      const button = menuButton();
+      expect(button.getAttribute("aria-label")).toBe("Quick actions for Acme");
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      button.focus();
+      await click(button);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(items().map((entry) => entry.textContent)).toEqual([
+        "Open board",
+        "New request",
+        "Project settings",
+        "Pause",
+        expect.stringMatching(/^In 1 hour/),
+        expect.stringMatching(/^This evening/),
+        expect.stringMatching(/^Tomorrow/),
+        expect.stringMatching(/^Next week/),
+      ]);
+      await key(document.activeElement!, "ArrowDown");
+      await settle();
+      expect(document.activeElement).toBe(item("Open board"));
+      await key(document.activeElement!, "ArrowDown");
+      await settle();
+      expect(document.activeElement).toBe(item("New request"));
+      await key(document.activeElement!, "Escape");
+      await settle(500);
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(button);
+
+      // A menu key without a position hangs the menu from the button.
+      await fire(cardButton(), mouse("contextmenu", 0, 0));
+      await settle();
+      expect(menu()).not.toBeNull();
+      await key(document.activeElement!, "Escape");
+      await settle(500);
+      expect(document.activeElement).toBe(cardButton());
+    });
+
+    it("opens the board, its New request composer and its settings", async () => {
+      await render();
+      for (const [label, search] of [
+        ["Open board", undefined],
+        ["New request", { action: "new-request" }],
+        ["Project settings", { action: "settings" }],
+      ] as const) {
+        fixture.navigate.mockClear();
+        await choose(label);
+        expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith({
+          to: "/vibe/$environmentId/$projectId",
+          params: { environmentId, projectId: acme },
+          ...(search ? { search } : {}),
+        });
+        await settle(500);
+      }
+      expect(useVibeNavigationStore.getState().lastBoard).toEqual({
+        environmentId,
+        projectId: acme,
+      });
+    });
+
+    it("pauses and resumes by explicit status, once per request, and follows the live board", async () => {
+      await render();
+      let finish = (_result: unknown) => {};
+      fixture.updateBoard.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      await choose("Pause");
+      expect(updates()).toEqual([{ environmentId, input: { projectId: acme, status: "paused" } }]);
+      // Reopened while the pause is still saving.
+      await openMenu();
+      expect(isDisabled(item("Pause"))).toBe(true);
+      await click(item("Pause"));
+      expect(updates()).toHaveLength(1);
+
+      await act(async () => finish(AsyncResult.success({})));
+      await publishBoards({ status: "paused" });
+      // The open menu relabels itself.
+      expect(item("Pause")).toBeUndefined();
+      expect(isDisabled(item("Resume"))).toBe(false);
+      await click(item("Resume"));
+      expect(updates().at(-1)).toEqual({
+        environmentId,
+        input: { projectId: acme, status: "running" },
+      });
+      expect(fixture.navigate).not.toHaveBeenCalled();
+    });
+
+    it("reports a change that failed, but not one the app interrupted", async () => {
+      await render();
+      fixture.updateBoard.mockResolvedValueOnce(AsyncResult.fail(new Error("Disk is full")));
+      await choose("Pause");
+      expect(fixture.toasts).toEqual([
+        expect.objectContaining({
+          type: "error",
+          title: "Could not pause Acme",
+          description: "Disk is full",
+        }),
+      ]);
+      await settle(500);
+      fixture.updateBoard.mockResolvedValueOnce(AsyncResult.failure(Cause.interrupt()));
+      await choose("Pause");
+      expect(fixture.toasts).toHaveLength(1);
+    });
+
+    it("keeps navigation but disables changes while the computer is unreachable or still loading", async () => {
+      fixture.connection = { phase: "reconnecting" };
+      await render();
+      await openMenu();
+      expect(menu()?.textContent).toContain("Studio Mac is not connected");
+      for (const label of ["Pause", "In 1 hour", "Tomorrow"]) {
+        expect(isDisabled(item(label)), label).toBe(true);
+        await click(item(label));
+      }
+      expect(updates()).toEqual([]);
+      expect(isDisabled(item("Open board"))).toBe(false);
+
+      fixture.connection = { phase: "connected" };
+      fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary(acme)] });
+      await act(async () => publishFixture());
+      expect(isDisabled(item("Pause"))).toBe(false);
+      expect(menu()?.textContent).not.toContain("not connected");
+    });
+
+    it("waits for the board's real status before offering a change", async () => {
+      fixture.overviewResult = AsyncResult.initial(true);
+      await render();
+      await openMenu();
+      expect(menu()?.textContent).toContain("Loading this board");
+      expect(isDisabled(item("Pause"))).toBe(true);
+      expect(isDisabled(item("New request"))).toBe(false);
+    });
+
+    it("offers no snooze on a computer that cannot store one", async () => {
+      fixture.configs = new Map([
+        ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+      ]);
+      await render();
+      await openMenu();
+      expect(items().map((entry) => entry.textContent)).toEqual([
+        "Open board",
+        "New request",
+        "Project settings",
+        "Pause",
+      ]);
+      expect(menu()?.textContent).not.toContain("Snooze");
+    });
+
+    it("closes when its project is removed", async () => {
+      await render();
+      await openMenu();
+      await act(async () => {
+        fixture.projects = fixture.projects.filter((project) => project.id !== acme);
+        publishFixture();
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        );
+      });
+      await settle(500);
+      expect(menu()).toBeNull();
+    });
+
+    it("snoozes into a collapsed shelf, keeps focus nearby, and undoes from the toast", async () => {
+      await render();
+      expect(shelf()).toBeNull();
+      menuButton().focus();
+      const snoozedUntil = new Date(Date.now() + 3_600_000).toISOString();
+      await choose("In 1 hour");
+      expect(updates()).toEqual([{ environmentId, input: { projectId: acme, snoozedUntil } }]);
+      expect(fixture.toasts[0]).toMatchObject({ type: "success", description: "Acme" });
+      expect(fixture.toasts[0]?.title).toMatch(/^Snoozed until /);
+      await settle(500);
+      expect(document.activeElement).toBe(menuButton());
+
+      await publishBoards({ snoozedUntil });
+      expect(cardIn(grid()!, "Acme")).toBeUndefined();
+      expect(cardIn(grid()!, "Studio")).toBeDefined();
+      expect(shelfToggle().textContent).toBe("Snoozed1");
+      expect(shelfToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(cardIn(shelf()!, "Acme")).toBeUndefined();
+      expect(document.activeElement).toBe(shelfToggle());
+
+      fixture.updateBoard.mockClear();
+      await act(async () => fixture.toasts[0]!.actionProps!.onClick!());
+      expect(updates()).toEqual([
+        { environmentId, input: { projectId: acme, snoozedUntil: null } },
+      ]);
+    });
+
+    it("unsnoozes from the shelf card and from its menu", async () => {
+      setBoards({ snoozedUntil: inHours(23), status: "paused" });
+      await render();
+      await click(shelfToggle());
+      expect(useVibeNavigationStore.getState().snoozedShelfExpanded).toBe(true);
+      const parked = cardIn(shelf()!, "Acme")!;
+      expect(parked.textContent).toMatch(/Wakes tomorrow 9:00/);
+      expect(parked.textContent).toContain("Paused");
+
+      await openMenu();
+      expect(item("Unsnooze")).toBeDefined();
+      expect(item("Resume")).toBeDefined();
+      expect(item("Tomorrow")).toBeUndefined();
+      await click(item("Unsnooze"));
+      await settle(500);
+      const wake = { environmentId, input: { projectId: acme, snoozedUntil: null } };
+      expect(updates()).toEqual([wake]);
+
+      const unsnooze = parked.querySelector<HTMLButtonElement>('[aria-label="Unsnooze Acme"]')!;
+      unsnooze.focus();
+      await click(unsnooze);
+      expect(updates()).toEqual([wake, wake]);
+      expect(fixture.navigate).not.toHaveBeenCalled();
+
+      await publishBoards({ snoozedUntil: null, status: "paused" });
+      expect(shelf()).toBeNull();
+      expect(cardIn(grid()!, "Acme")).toBeDefined();
+      expect(document.activeElement).toBe(menuButton());
+    });
+
+    it("wakes a project on time without a server push, and ignores unreadable times", async () => {
+      setBoards({ snoozedUntil: inHours(1.255) });
+      await render();
+      expect(shelfToggle().textContent).toBe("Snoozed1");
+      await settle(1.25 * 3_600_000);
+      expect(shelf()).not.toBeNull();
+      await settle(20_000);
+      expect(shelf()).toBeNull();
+      expect(cardIn(grid()!, "Acme")).toBeDefined();
+
+      await publishBoards({ snoozedUntil: "soon" });
+      expect(shelf()).toBeNull();
+    });
+
+    it("does not spin on a wake time beyond the browser's timer limit", async () => {
+      setBoards({ snoozedUntil: inHours(24 * 60) });
+      await render();
+      const timers = vi.spyOn(window, "setTimeout");
+      await settle(5_000);
+      expect(timers.mock.calls.length).toBeLessThan(5);
+      expect(shelfToggle().textContent).toBe("Snoozed1");
+      timers.mockRestore();
+    });
+
+    it("lists the soonest wake first and says so when every project is snoozed", async () => {
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          makeBoardSummary(acme, { snoozedUntil: inHours(48) }),
+          makeBoardSummary(studio, { snoozedUntil: inHours(2) }),
+        ],
+      });
+      useVibeNavigationStore.setState({ snoozedShelfExpanded: true });
+      await render();
+      expect(grid()).toBeNull();
+      expect(container.textContent).toContain("All your projects are snoozed.");
+      expect(
+        [...shelf()!.querySelectorAll('[data-testid="vibe-overview-project-title"]')].map(
+          (title) => title.textContent,
+        ),
+      ).toEqual(["Studio", "Acme"]);
     });
   });
 

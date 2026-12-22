@@ -12,6 +12,26 @@ On the dashboard, **Queue** shows ready items on the left and items that need yo
 
 The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5 • 1** on the dashboard or **5/1** on the board means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.
 
+### Quick actions on a project
+
+Touch and hold a project on the dashboard, right-click it, or select its three-dots (**Quick actions**) button to open a menu without opening the board. With a keyboard, move to the three-dots button and press Enter.
+
+- **Open board** opens the project's board.
+- **New request** opens the board with the new request form ready.
+- **Project settings** opens the board with **Models & settings** showing.
+- **Pause** or **Resume** switches the board on or off right away. Pausing also stops the work in progress, including reviews, merges and deployments. See [Pausing a board](#pausing-a-board).
+- **Snooze** hides the project until the time you pick.
+
+If the project's computer is not connected, Pause, Resume and Snooze are unavailable until it is back. You can still open the board. Snooze appears only when that computer runs a version of Solla that supports it.
+
+### Snoozing a project
+
+A snoozed project moves out of the main grid into **Snoozed** at the bottom of the dashboard, on every device you use. Select **Snoozed** to show or hide those projects. Each one shows when it wakes, soonest first, and returns to the grid by itself at that time. To bring it back sooner, select **Unsnooze** on its card or in its menu. Right after snoozing you can also select **Undo** in the message that appears.
+
+Snoozing only tidies the dashboard. The board keeps working, still notifies you, and still counts in the totals at the top. To stop the work, use **Pause**.
+
+### Reading a board
+
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
 For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.

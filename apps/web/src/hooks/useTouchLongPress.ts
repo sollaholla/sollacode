@@ -69,6 +69,13 @@ export function useTouchLongPress(onLongPress: (point: { x: number; y: number })
       }
       return alreadyOpened;
     },
+    /**
+     * Optional, for elements that a keyboard also activates. A menu's backdrop can
+     * take the click that ends a long press, which would leave the next Enter swallowed.
+     */
+    onKeyDownCapture: () => {
+      firedRef.current = false;
+    },
     onClickCapture: (event: MouseEvent) => {
       if (!firedRef.current) return;
       firedRef.current = false;
