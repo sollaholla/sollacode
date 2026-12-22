@@ -230,6 +230,7 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
         assert.equal(stillLowCalls, 1);
         assert.equal(blockedReceipt.status, "unsupported");
         assert.isTrue(isLowDiskErrorText(blockedReceipt.reason));
+        assert.include(blockedReceipt.reason ?? "", "it needs 2.00 GB free and 1.00 KB is free");
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });
       }

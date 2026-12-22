@@ -753,15 +753,21 @@ export function builderDiskPause(free: number | null, reserve: number, running: 
 
 const CHECKOUT_SIZE_TTL_MS = 60 * 60_000;
 const CHECKOUT_SIZE_MAX_FILES = 2_000_000;
-/** Last measured size of each repository's tracked files on disk; `bytes` is null when unknown. */
+/**
+ * Last measured size of each repository's tracked files on disk, by real path;
+ * `bytes` is null when unknown.
+ */
 const checkoutSizes = new Map<string, { readonly bytes: number | null; readonly at: number }>();
 
 /** Forgets every measurement (for tests). */
 export const clearCheckoutSizes = () => checkoutSizes.clear();
 
-/** The last measured checkout size of a repository, without measuring it now. */
-export const lastCheckoutBytes = (root: string) =>
-  checkoutSizes.get(NodePath.resolve(root))?.bytes ?? null;
+/** One name per repository, however a caller reaches it (links, short names, letter case). */
+const checkoutSizeKey = (root: string) =>
+  Effect.tryPromise(() => NodeFSP.realpath(root)).pipe(
+    Effect.timeout(Duration.seconds(5)),
+    Effect.orElseSucceed(() => NodePath.resolve(root)),
+  );
 
 export type CheckoutMeasurement =
   | { readonly ready: true; readonly bytes: number | null; readonly waited: boolean }
@@ -814,7 +820,7 @@ export function makeCheckoutMeasure(
   return Effect.fn("Vibe.checkoutSize")(function* (
     root: string,
   ): Effect.fn.Return<CheckoutMeasurement> {
-    const key = NodePath.resolve(root);
+    const key = yield* checkoutSizeKey(root);
     const now = yield* Clock.currentTimeMillis;
     const cached = checkoutSizes.get(key);
     if (cached && now - cached.at < CHECKOUT_SIZE_TTL_MS)

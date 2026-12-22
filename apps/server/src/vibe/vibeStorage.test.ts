@@ -662,4 +662,34 @@ describe("the size of a new checkout", () => {
       assert.strictEqual(listings, 1);
     }),
   );
+
+  it.effect("knows a repository's size however its path is written", () =>
+    Effect.gen(function* () {
+      const root = NodePath.join(scratch, "linked-target");
+      const link = NodePath.join(scratch, "linked");
+      NodeFS.mkdirSync(root);
+      NodeFS.writeFileSync(NodePath.join(root, "a.txt"), "a");
+      NodeFS.symlinkSync(root, link, "junction");
+      let listings = 0;
+      const git = {
+        run: () =>
+          Effect.sync(() => {
+            listings += 1;
+            return { exitCode: 0, stdout: "a.txt\0", stderr: "" };
+          }),
+      };
+      // Two callers of their own, like the scheduler and the verification runner.
+      assert.deepStrictEqual(yield* makeCheckoutMeasure(git)(link), {
+        ready: true,
+        bytes: 4096,
+        waited: true,
+      });
+      assert.deepStrictEqual(yield* makeCheckoutMeasure(git)(NodeFS.realpathSync.native(root)), {
+        ready: true,
+        bytes: 4096,
+        waited: false,
+      });
+      assert.strictEqual(listings, 1);
+    }),
+  );
 });

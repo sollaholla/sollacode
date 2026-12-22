@@ -509,6 +509,8 @@ const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
 /** One maintenance pass starts no further measurement after this long. */
 const WORKTREE_SIZE_PASS_MS = 60_000;
 const WORKTREE_SIZE_TIMEOUT = "60 seconds";
+/** A worktree too large for the first try gets this long on the next ones. */
+const WORKTREE_SIZE_RETRY_TIMEOUT = "3 minutes";
 /** How much the numbers on a waiting card must move before the board is sent again. */
 const SPACE_WAIT_UPDATE_STEP_BYTES = 128 * 1024 ** 2;
 /** Earlier worktree folders a board remembers although no item uses them. */
@@ -11889,13 +11891,20 @@ export const make = Effect.gen(function* () {
   /** Last measured size of each parked worktree; `bytes` is null when it could not be measured. */
   const worktreeSizes = new Map<
     string,
-    { readonly bytes: number | null; readonly atMs: number; readonly updatedAt: string | null }
+    {
+      readonly bytes: number | null;
+      readonly atMs: number;
+      readonly updatedAt: string | null;
+      /** Measurements in a row that found no size. */
+      readonly failures: number;
+    }
   >();
   const saveWorktreeSize = (worktreePath: string, bytes: number | null, updatedAt: string | null) =>
     Effect.map(Clock.currentTimeMillis, (atMs) => {
-      const before = worktreeSizes.get(worktreePath)?.bytes ?? null;
-      worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt });
-      return before !== bytes;
+      const before = worktreeSizes.get(worktreePath);
+      const failures = bytes === null ? (before?.failures ?? 0) + 1 : 0;
+      worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt, failures });
+      return (before?.bytes ?? null) !== bytes;
     });
   const refreshWorktreeSizes: VibeBoardsShape["refreshWorktreeSizes"] = Effect.gen(function* () {
     const parked = yield* store.listParkedWorktrees();
@@ -11908,7 +11917,8 @@ export const make = Effect.gen(function* () {
       const ageMs = startedMs - known.atMs;
       return (
         ageMs >= WORKTREE_SIZE_MAX_AGE_MS ||
-        (ageMs >= WORKTREE_SIZE_MIN_AGE_MS && known.updatedAt !== entry.updatedAt)
+        (ageMs >= WORKTREE_SIZE_MIN_AGE_MS &&
+          (known.failures === 1 || known.updatedAt !== entry.updatedAt))
       );
     };
     const due = parked
@@ -11923,7 +11933,9 @@ export const make = Effect.gen(function* () {
       const { usage } = yield* measureWorktrees(
         worktreePath,
         [{ worktreePath, title: null, state: "protected" }],
-        WORKTREE_SIZE_TIMEOUT,
+        (worktreeSizes.get(worktreePath)?.failures ?? 0) > 0
+          ? WORKTREE_SIZE_RETRY_TIMEOUT
+          : WORKTREE_SIZE_TIMEOUT,
       );
       if (yield* saveWorktreeSize(worktreePath, usage[0]?.bytes ?? null, updatedAt))
         updated.add(projectId);

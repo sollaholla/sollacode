@@ -19,9 +19,13 @@ import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
   allManagedWorktreesDirs,
   checkProjectWorktreesDir,
-  lastCheckoutBytes,
+  destinationFreeBytes,
+  makeCheckoutMeasure,
+  makeWorktreeBudget,
   sweepSafeHostCaches,
 } from "../vibeStorage.ts";
+import type { VibeGitRunner } from "../vibeGit.ts";
+import { storagePolicy, worktreeReserveBytes } from "../vibeStoragePolicy.ts";
 import {
   CommandCriteria,
   type VerificationCommand,
@@ -919,7 +923,14 @@ export interface VerificationOptions {
   readonly onSettled?: (receiptId: string) => void;
   /** Optional hook to reclaim host storage when a run hits low-disk preflight. */
   readonly onLowDisk?: () => Promise<void>;
+  /** Git access for sizing a checkout before a run. Without it the size counts as unknown (1 GiB). */
+  readonly git?: Pick<VibeGitRunner, "run">;
+  /** Tests only: free space on the drive holding a directory. */
+  readonly readFreeBytes?: typeof destinationFreeBytes;
 }
+
+/** Longer than a checkout measurement may take, so a queued run always waits for its size. */
+const CHECKOUT_MEASURE_WAIT = "6 minutes";
 
 export { resolveVerificationRunsDirectory };
 
@@ -953,20 +964,56 @@ export const makeWith = (options: VerificationOptions = {}) =>
       platform: hostPlatform,
       ...(worktreesDir ? { primaryWorktreesDir: worktreesDir } : {}),
     };
-    /** Where runs of a project go: its own worktree folder when it chose one. */
-    const runsDirectoryFor = (projectId: ProjectId, repositoryRoot: string) =>
+    const git: Pick<VibeGitRunner, "run"> = options.git ?? {
+      run: () => Effect.succeed({ exitCode: 1, stdout: "", stderr: "" }),
+    };
+    const budget = makeWorktreeBudget(
+      git,
+      options.readFreeBytes ?? destinationFreeBytes,
+      makeCheckoutMeasure(git, { inlineWait: CHECKOUT_MEASURE_WAIT }),
+    );
+    const services = yield* Effect.context<never>();
+    /** The space check every Vibe worktree gets, for a run's own checkout of `commit`. */
+    const checkRoomFor =
+      (
+        root: string,
+        commit: string,
+        strict: boolean,
+      ): NonNullable<Parameters<typeof runVerification>[0]["checkRoom"]> =>
+      ({ directory, reserveBytes, signal }) =>
+        Effect.runPromiseWith(services)(
+          budget({ root, directory, branch: commit, reserve: reserveBytes, strict }),
+          signal ? { signal } : undefined,
+        );
+    /** Where runs of a project go and the free space it keeps there: its own settings when it has them. */
+    const placeRunsFor = (projectId: ProjectId, repositoryRoot: string) =>
       Effect.gen(function* () {
         const board = yield* vibeStore
           .getBoard(projectId)
           .pipe(Effect.mapError(() => fail("This project's worktree settings could not be read.")));
-        const folder = Option.getOrNull(board)?.worktreesDir;
-        if (!folder) return preferredRunsDirectory(repositoryRoot, runsDirectory);
+        const policy = storagePolicy(projectId);
+        if (policy === "invalid")
+          return yield* fail("Invalid owner storage policy. Check T3CODE_VIBE_STORAGE.");
+        const settings = Option.getOrNull(board);
+        const reserveBytes = worktreeReserveBytes(policy, settings?.worktreeReserveBytes);
+        const strict = policy !== null;
+        const folder = settings?.worktreesDir;
+        if (!folder)
+          return {
+            runsDirectory: preferredRunsDirectory(repositoryRoot, runsDirectory),
+            reserveBytes,
+            strict,
+          };
         const checked = yield* checkProjectWorktreesDir(folder, {
           ...worktreesDirOptions,
           repositoryRoot,
         });
         return checked.ok
-          ? worktreesFolderRunsDirectory(checked.path, runsDirectory)
+          ? {
+              runsDirectory: worktreesFolderRunsDirectory(checked.path, runsDirectory),
+              reserveBytes,
+              strict,
+            }
           : yield* fail(
               `${checked.reason} Runs for this project use that folder and never another drive. Try again once it is back.`,
             );
@@ -1380,9 +1427,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
               receipt: yield* io(() => summary(setup.store, existing, project)),
               reused: true,
             };
+          const place = yield* placeRunsFor(item.projectId, project.repositoryRoot);
           const request = {
             store: setup.store,
-            runsDirectory: yield* runsDirectoryFor(item.projectId, project.repositoryRoot),
+            runsDirectory: place.runsDirectory,
+            reserveBytes: place.reserveBytes,
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,
@@ -1518,10 +1567,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
               waited: true as const,
             };
           }
+          const place = yield* placeRunsFor(item.projectId, host.repositoryRoot);
           const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
             store: host.store,
-            runsDirectory: yield* runsDirectoryFor(item.projectId, host.repositoryRoot),
-            checkoutBytes: lastCheckoutBytes(host.repositoryRoot),
+            runsDirectory: place.runsDirectory,
+            reserveBytes: place.reserveBytes,
+            checkRoom: checkRoomFor(host.repositoryRoot, commit, place.strict),
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,

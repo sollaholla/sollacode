@@ -4,6 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { formatBytes } from "@t3tools/shared/formatBytes";
+
+import type { WorktreePause } from "../vibeStorage.ts";
 import {
   type VerificationCommand,
   type VerificationProject,
@@ -156,8 +159,18 @@ export interface RunRequest {
   readonly builderWorktreePath?: string;
   /** Ad-hoc mode: link repository node_modules read-only into the snapshot while rewriting workspace links to snapshot files. */
   readonly linkNodeModules?: boolean;
-  /** Known size of a full checkout, so a host-worktree run that would not fit is not started. */
-  readonly checkoutBytes?: number | null;
+  /** Free space the project keeps on its worktree drive, when more than the runner's own reserve. */
+  readonly reserveBytes?: number;
+  /**
+   * Whether a full checkout fits in `directory` beside the reserve, asked right
+   * before a host-worktree run creates one: `null` when it does. Without it
+   * only the reserve itself is checked.
+   */
+  readonly checkRoom?: (input: {
+    readonly directory: string;
+    readonly reserveBytes: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<Pick<WorktreePause, "kind" | "message" | "neededBytes" | "freeBytes"> | null>;
   /** Optional validated repo-relative subdirectory inside the snapshot. */
   readonly cwdRelative?: string;
   /** Optional trusted host binary directories appended to sandbox PATH for ad-hoc commands. */
@@ -637,20 +650,35 @@ export async function runVerification(request: RunRequest): Promise<Verification
       const identity = await resolveCommit(project, request.commit, signal);
       if (stopped()) return interrupted();
       const readDiskStats = request.statfsForTests ?? NodeFS.statfsSync;
-      const neededBytes = limits.diskReserveBytes + (request.checkoutBytes ?? 0);
-      const lacksRoom = () => {
+      const reserveBytes = Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0);
+      /** Why a checkout must not start now, or `null` when it fits. */
+      const roomProblem = async () => {
         const { bavail, bsize } = readDiskStats(runsRoot);
-        return bavail * bsize < neededBytes;
+        const freeBytes = bavail * bsize;
+        const room = request.checkRoom
+          ? await request.checkRoom({
+              directory: runsRoot,
+              reserveBytes,
+              ...(signal ? { signal } : {}),
+            })
+          : freeBytes < reserveBytes
+            ? { kind: "space" as const, message: "", neededBytes: reserveBytes, freeBytes }
+            : null;
+        if (room === null) return null;
+        if (room.kind === "config") return room.message;
+        return room.neededBytes === null || room.freeBytes === null
+          ? "insufficient disk space information: the space this run needs, or what is free on its drive, could not be measured. Run it again shortly"
+          : `free disk space is below the reserve plus this run's checkout: it needs ${formatBytes(room.neededBytes)} free and ${formatBytes(room.freeBytes)} is free. Run it again when there is room`;
       };
-      if (lacksRoom()) {
-        if (request.onLowDisk) {
-          await request.onLowDisk().catch(() => undefined);
-          if (stopped()) return interrupted();
-        }
-        if (!request.onLowDisk || lacksRoom()) {
-          return finish("unsupported", "free disk space is below the reserve");
-        }
+      let problem = await roomProblem();
+      if (stopped()) return interrupted();
+      if (problem !== null && request.onLowDisk) {
+        await request.onLowDisk().catch(() => undefined);
+        if (stopped()) return interrupted();
+        problem = await roomProblem();
+        if (stopped()) return interrupted();
       }
+      if (problem !== null) return finish("unsupported", problem);
       const runRoot = createRunRootDirectory(
         runsRoot,
         receipt.receiptId,
@@ -976,13 +1004,14 @@ export async function runVerification(request: RunRequest): Promise<Verification
     // a later run's snapshot. Slot reuse is a host-worktree concern.
     runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
     activeRunPaths.add(runRoot);
+    const reserveBytes = Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0);
     try {
-      checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+      checkDiskBudget(runRoot, plan, reserveBytes);
     } catch (error) {
       if (error instanceof SnapshotRefused && request.onLowDisk) {
         await request.onLowDisk().catch(() => undefined);
         if (stopped()) return interrupted();
-        checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+        checkDiskBudget(runRoot, plan, reserveBytes);
       } else {
         throw error;
       }

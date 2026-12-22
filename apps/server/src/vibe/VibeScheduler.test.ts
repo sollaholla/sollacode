@@ -14465,6 +14465,13 @@ describe("VibeBoards", () => {
         assert.include(registered, NodePath.basename(lost.worktreePath));
         assert.isAbove((yield* sizeOf(parked.itemId)) ?? 0, 0);
         assert.isUndefined(yield* sizeOf(lost.itemId));
+
+        // One that could not be measured is tried again soon, not hours later.
+        NodeFS.mkdirSync(lost.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(lost.worktreePath, "app.txt"), "back");
+        yield* TestClock.adjust("16 minutes");
+        yield* scheduler.runStorageMaintenance;
+        assert.isAbove((yield* sizeOf(lost.itemId)) ?? 0, 0);
       }),
   );
 

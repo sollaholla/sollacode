@@ -489,6 +489,7 @@ const VibeVerificationWithReclaimLive = Layer.effect(
   Effect.gen(function* () {
     const boards = yield* VibeBoards;
     return yield* makeVibeVerification({
+      git: boards.git,
       onLowDisk: () =>
         Effect.runPromise(
           boards.reclaimStorageUnderPressure({ force: true }).pipe(Effect.asVoid, Effect.ignore),
