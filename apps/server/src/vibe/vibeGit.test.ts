@@ -4055,6 +4055,47 @@ describe("stale locked worktree registrations", () => {
     }),
   );
 
+  it.effect("clears only a missing review checkout, never another missing worktree", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const add = (name: string, reason?: string) => {
+        const path = NodePath.join(scratch, name);
+        git(repo, "worktree", "add", "--detach", path, "main");
+        if (reason) git(repo, "worktree", "lock", "--reason", reason, path);
+        return path;
+      };
+      const stale = add("vibe-review-aaaaaaaa", "initializing");
+      const present = add("vibe-review-bbbbbbbb", "initializing");
+      const userLocked = add("vibe-review-cccccccc", "my usb drive");
+      const builder = add("vibe-builder");
+      for (const path of [stale, userLocked, builder]) NodeFS.rmSync(path, { recursive: true });
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        ownedPath: () => Effect.succeed(true),
+        minAgeMs: 0,
+        onlyMissing: true,
+      });
+      expect(pruned.map((path) => NodePath.basename(path))).toEqual(["vibe-review-aaaaaaaa"]);
+      const listing = git(repo, "worktree", "list");
+      expect(listing).not.toContain("vibe-review-aaaaaaaa");
+      for (const path of [present, userLocked, builder])
+        expect(listing).toContain(NodePath.basename(path));
+      expect(NodeFS.existsSync(present)).toBe(true);
+    }),
+  );
+
+  it.effect("never removes a review worktree the owner locked", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const reviewPath = NodePath.join(scratch, "vibe-review-abc12345");
+      git(repo, "worktree", "add", "--detach", reviewPath, "main");
+      git(repo, "worktree", "lock", reviewPath);
+      yield* removeVibeReviewWorktree(runner, { repositoryRoot: repo, worktreePath: reviewPath });
+      expect(NodeFS.existsSync(reviewPath)).toBe(true);
+      expect(git(repo, "worktree", "list")).toContain("vibe-review-abc12345");
+    }),
+  );
+
   it.effect("removes a review worktree whose registration is still locked", () =>
     Effect.gen(function* () {
       initRepo();

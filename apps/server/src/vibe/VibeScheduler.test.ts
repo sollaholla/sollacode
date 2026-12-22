@@ -10855,7 +10855,7 @@ describe("VibeBoards", () => {
       });
       let cleanupCrashes = 0;
       world.onGitExecute = ({ args }) =>
-        args[0] === "worktree" && args[1] === "unlock"
+        args[0] === "worktree" && args[1] === "list"
           ? Effect.suspend(() => {
               cleanupCrashes++;
               return Effect.die(new Error("review worktree cleanup crashed"));
@@ -14362,6 +14362,109 @@ describe("VibeBoards", () => {
         yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(fresh.itemId)).status, "working");
+      }),
+  );
+
+  projectFolderTest(
+    "puts the Builder and the Reviewer in the project's folder and cleans up there after it changes",
+    ({ world, scratch, worktreesDir }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const [first, second] = ["first", "second"].map((name) => NodePath.join(scratch, name));
+        yield* boards.updateBoard({ projectId, worktreesDir: first! });
+        const item = yield* startItem(world, "Chosen folder");
+        assert.ok(item.worktreePath);
+        assert.strictEqual(NodePath.dirname(item.worktreePath), NodePath.join(first!, "acme"));
+        // An item that started before the setting changed keeps its worktree.
+        yield* boards.updateBoard({ projectId, worktreesDir: second! });
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "changed");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const reviewPath = world.shells.get(review.reviewerThreadId)?.worktreePath;
+        assert.ok(reviewPath);
+        assert.strictEqual(NodePath.dirname(reviewPath), NodePath.join(second!, "acme"));
+        assert.isTrue(NodeFS.existsSync(reviewPath));
+        yield* boards.updateBoard({ projectId, worktreesDir: null });
+        yield* gradeAndSettle(world, review, passingGrades);
+        assert.isFalse(NodeFS.existsSync(reviewPath));
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        assert.isFalse(NodeFS.existsSync(item.worktreePath));
+        assert.isFalse(NodeFS.existsSync(NodePath.join(worktreesDir, "acme")));
+      }),
+  );
+
+  projectFolderTest(
+    "keeps a review waiting until its checkout fits, without opening the reviewer",
+    ({ world }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Needs review");
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "changed");
+        yield* boards.updateBoard({
+          projectId,
+          worktreeReserveBytes: VIBE_MAX_WORKTREE_RESERVE_BYTES,
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const beside = vibeReviewWorktreePath(item.worktreePath, item.itemId)!;
+        assert.isFalse(world.shells.has(review.reviewerThreadId));
+        assert.isFalse(NodeFS.existsSync(beside));
+        assert.isNull(review.promptDispatchedAt);
+        const wait = yield* spaceWaitOf(item.itemId);
+        assert.isAbove(wait?.neededBytes ?? 0, VIBE_MAX_WORKTREE_RESERVE_BYTES);
+        assert.isBelow(wait?.freeBytes ?? Infinity, wait?.neededBytes ?? 0);
+
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
+        yield* scheduler.drain;
+        const reviewing = yield* getItem(item.itemId);
+        assert.strictEqual(reviewing.status, "reviewing");
+        assert.strictEqual(reviewing.reviewRound, 1);
+        assert.strictEqual(reviewing.activeReviewId, review.reviewId);
+        assert.strictEqual(world.shells.get(review.reviewerThreadId)?.worktreePath, beside);
+        assert.isUndefined(yield* spaceWaitOf(item.itemId));
+      }),
+  );
+
+  projectFolderTest(
+    "maintenance clears interrupted review registrations and measures parked worktrees",
+    ({ world, repo, worktreesDir }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const parked = yield* startItem(world, "Parked");
+        const lost = yield* startItem(world, "Lost");
+        assert.ok(parked.worktreePath && lost.worktreePath);
+        for (const { itemId } of [parked, lost]) yield* needsYou(itemId, { attention: null });
+        NodeFS.rmSync(lost.worktreePath, { recursive: true });
+        const git = (cwd: string, ...args: string[]) => {
+          const result = runGit(cwd, args);
+          assert.strictEqual(result.exitCode, 0, result.stderr);
+          return result.stdout;
+        };
+        const addReview = (name: string, reason: string) => {
+          const path = NodePath.join(worktreesDir, "acme", name);
+          git(repo, "worktree", "add", "--detach", path, "main");
+          git(repo, "worktree", "lock", "--reason", reason, path);
+          NodeFS.rmSync(path, { recursive: true });
+        };
+        addReview("vibe-review-aaaaaaaa", "initializing");
+        addReview("vibe-review-bbbbbbbb", "on my other drive");
+        const sizeOf = (itemId: VibeItemId) =>
+          Effect.map(
+            boards.snapshot(projectId),
+            ({ items }) => items.find((item) => item.itemId === itemId)?.worktreeBytes,
+          );
+        assert.isUndefined(yield* sizeOf(parked.itemId));
+
+        yield* scheduler.runStorageMaintenance;
+        const registered = git(repo, "worktree", "list");
+        assert.notInclude(registered, "vibe-review-aaaaaaaa");
+        assert.include(registered, "vibe-review-bbbbbbbb");
+        assert.include(registered, NodePath.basename(lost.worktreePath));
+        assert.isAbove((yield* sizeOf(parked.itemId)) ?? 0, 0);
+        assert.isUndefined(yield* sizeOf(lost.itemId));
       }),
   );
 

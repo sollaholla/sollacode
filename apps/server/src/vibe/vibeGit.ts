@@ -33,6 +33,7 @@ import {
 } from "./vibeWorktreeCaches.ts";
 import { VIBE_SCRATCH_DIR } from "./scratchPolicy.ts";
 import { isDocsScreenshotPath } from "./docsScreenshots.ts";
+import { isLowDiskErrorText } from "./vibeStorage.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 import {
@@ -323,6 +324,34 @@ export function vibeReviewWorktreePath(itemWorktreePath: string, itemId: string)
   return sameVibeWorkspacePath(candidate, itemWorktreePath) ? null : candidate;
 }
 
+/** The review worktree's path when it is created in `worktreesDir` instead of at `beside`. */
+export const vibeReviewWorktreePathIn = (worktreesDir: string, beside: string) =>
+  NodePath.resolve(
+    worktreesDir,
+    NodePath.basename(NodePath.dirname(beside)),
+    NodePath.basename(beside),
+  );
+
+/**
+ * Every place an item's disposable review worktree may be: next to its Builder's
+ * worktree first, then the same spot in each worktree folder. A project can
+ * change its folder, and a full drive can send a review to another one.
+ */
+export function vibeReviewWorktreeCandidates(
+  item: { readonly itemId: string; readonly worktreePath: string },
+  worktreesDirs: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const beside = vibeReviewWorktreePath(item.worktreePath, item.itemId);
+  if (beside === null) return [];
+  const candidates = [beside];
+  for (const worktreesDir of worktreesDirs) {
+    const candidate = vibeReviewWorktreePathIn(worktreesDir, beside);
+    if (!candidates.some((known) => sameVibeWorkspacePath(known, candidate)))
+      candidates.push(candidate);
+  }
+  return candidates;
+}
+
 // A full checkout of a large game or media repository (tens of GiB of tracked
 // assets) takes minutes; the old 60-120 s limits killed `git worktree add`
 // mid-write on every attempt, leaving an `initializing`-locked registration
@@ -367,15 +396,51 @@ export function parseWorktreeRegistrations(stdout: string): ReadonlyArray<Worktr
   return entries;
 }
 
+const listWorktreeRegistrations = (git: VibeGitRunner, repositoryRoot: string) =>
+  git
+    .run(repositoryRoot, ["worktree", "list", "--porcelain", "-z"], {
+      timeoutMs: 30_000,
+      maxOutputBytes: 4 * 1024 ** 2,
+    })
+    .pipe(
+      Effect.map((listing) =>
+        listing.exitCode === 0 && !listing.stdoutTruncated
+          ? parseWorktreeRegistrations(listing.stdout)
+          : null,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+
+/**
+ * Deregisters one worktree and removes its folder if it is still there. The
+ * doubled `--force` accepts a locked entry, so callers check the lock first.
+ * Unlike `git worktree prune`, this never touches another registration, such as
+ * one on a drive that is only unplugged.
+ */
+const removeWorktreeRegistration = (
+  git: VibeGitRunner,
+  repositoryRoot: string,
+  worktreePath: string,
+  timeoutMs: number,
+) =>
+  git
+    .run(repositoryRoot, ["worktree", "remove", "--force", "--force", "--", worktreePath], {
+      timeoutMs,
+    })
+    .pipe(
+      Effect.map((result) => result.exitCode === 0),
+      Effect.orElseSucceed(() => false),
+    );
+
 /**
  * Removes Git worktree registrations that an interrupted `git worktree add`
  * left behind. Git locks a registration with the reason `initializing` while
  * the checkout is written and unlocks it on success, so a kill or crash
- * mid-add leaves the lock forever — and `git worktree prune`, `worktree
+ * mid-add leaves the lock forever, and `git worktree prune`, `worktree
  * remove --force` (single), and automatic cleanup all skip locked entries.
  * Only registrations whose checkout path `ownedPath` accepts (disposable
  * review worktrees and verification sandboxes) and whose checkout is missing
- * or untouched for `minAgeMs` are unlocked and removed.
+ * or untouched for `minAgeMs` are removed.
  */
 export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWorktreeRegistrations")(
   function* (
@@ -385,56 +450,49 @@ export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWork
       readonly ownedPath: (worktreePath: string) => Effect.Effect<boolean>;
       /** Minimum stillness of an existing checkout before it counts as abandoned. */
       readonly minAgeMs?: number;
+      /** Leave every checkout that still has a folder alone, however old it is. */
+      readonly onlyMissing?: boolean;
     },
   ) {
     const minAgeMs = input.minAgeMs ?? 60 * 60_000;
     const pruned: Array<string> = [];
-    const listing = yield* git
-      .run(input.repositoryRoot, ["worktree", "list", "--porcelain", "-z"], {
-        timeoutMs: 30_000,
-        maxOutputBytes: 4 * 1024 ** 2,
-      })
-      .pipe(Effect.orElseSucceed(() => null));
-    if (!listing || listing.exitCode !== 0 || listing.stdoutTruncated) return pruned;
+    const registrations = yield* listWorktreeRegistrations(git, input.repositoryRoot);
+    if (registrations === null) return pruned;
     const now = yield* Clock.currentTimeMillis;
-    let unlocked = false;
-    for (const entry of parseWorktreeRegistrations(listing.stdout)) {
+    for (const entry of registrations) {
       // `initializing` is the reason Git itself writes during `worktree add`; a
       // registration the user locked on purpose carries their own reason (or an
       // empty one) and is never touched.
       if (entry.isMain || entry.lockReason !== "initializing") continue;
       if (!(yield* input.ownedPath(entry.path))) continue;
-      const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(entry.path)).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (minAgeMs > 0 && stat !== null && now - stat.mtimeMs < minAgeMs) continue;
-      const unlock = yield* git
-        .run(input.repositoryRoot, ["worktree", "unlock", entry.path], { timeoutMs: 15_000 })
-        .pipe(Effect.orElseSucceed(() => null));
-      if (!unlock || unlock.exitCode !== 0) continue;
-      unlocked = true;
-      if (stat !== null) {
-        const removed = yield* git
-          .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", entry.path], {
-            timeoutMs: 120_000,
-          })
-          .pipe(Effect.orElseSucceed(() => null));
-        if (removed && removed.exitCode === 0) pruned.push(entry.path);
+      // A folder that cannot be read is not known to be missing.
+      const modifiedMs = yield* Effect.tryPromise(() =>
+        NodeFSP.lstat(entry.path).then(
+          (stat) => stat.mtimeMs,
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          },
+        ),
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      if (modifiedMs === undefined) continue;
+      if (
+        modifiedMs !== null &&
+        (input.onlyMissing || (minAgeMs > 0 && now - modifiedMs < minAgeMs))
+      )
         continue;
-      }
-      pruned.push(entry.path);
-    }
-    // A registration whose checkout is gone needs only the unlock plus a prune.
-    if (unlocked) {
-      yield* git
-        .run(input.repositoryRoot, ["worktree", "prune"], { timeoutMs: 30_000 })
-        .pipe(Effect.ignore);
+      if (yield* removeWorktreeRegistration(git, input.repositoryRoot, entry.path, 120_000))
+        pruned.push(entry.path);
     }
     return pruned;
   },
 );
 
-/** Removes a disposable `vibe-review-*` worktree and prunes Git's worktree metadata. */
+/**
+ * Removes a disposable `vibe-review-*` worktree and its registration. One the
+ * owner locked with `git worktree lock` stays, and so does everything when Git
+ * cannot say whether it is locked.
+ */
 export const removeVibeReviewWorktree = (
   git: VibeGitRunner,
   input: {
@@ -443,87 +501,100 @@ export const removeVibeReviewWorktree = (
   },
 ) =>
   Effect.gen(function* () {
-    if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) return;
-    // An interrupted `git worktree add` leaves the registration locked with the
-    // reason `initializing`; both `worktree remove` (single --force) and
-    // `worktree prune` skip locked entries, so unlock this disposable checkout
-    // first and remove it with the doubled --force that removes locked trees.
-    yield* git
-      .run(input.repositoryRoot, ["worktree", "unlock", input.worktreePath], { timeoutMs: 15_000 })
-      .pipe(Effect.ignore);
-    yield* git
-      .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", input.worktreePath], {
-        timeoutMs: 60_000,
-      })
-      .pipe(Effect.ignore);
-    yield* Effect.tryPromise(() =>
-      NodeFSP.rm(input.worktreePath, { recursive: true, force: true }),
-    ).pipe(Effect.ignore);
-    yield* git
-      .run(input.repositoryRoot, ["worktree", "prune"], { timeoutMs: 15_000 })
-      .pipe(Effect.ignore);
+    const { repositoryRoot, worktreePath } = input;
+    if (!NodePath.basename(worktreePath).startsWith("vibe-review-")) return;
+    const registrations = yield* listWorktreeRegistrations(git, repositoryRoot);
+    if (registrations === null) return;
+    // Git prints canonical paths.
+    const target = yield* canonicalizeMaybeMissingPath(worktreePath);
+    let registration: WorktreeRegistration | null = null;
+    for (const entry of registrations) {
+      if (
+        NodePath.basename(entry.path) === NodePath.basename(worktreePath) &&
+        (yield* canonicalizeMaybeMissingPath(entry.path)) === target
+      )
+        registration = entry;
+    }
+    // An interrupted `git worktree add` leaves its own `initializing` lock behind.
+    if (registration?.lockReason != null && registration.lockReason !== "initializing") return;
+    const deregister = removeWorktreeRegistration(git, repositoryRoot, worktreePath, 60_000);
+    const deregistered = registration === null || (yield* deregister);
+    yield* Effect.tryPromise(() => NodeFSP.rm(worktreePath, { recursive: true, force: true })).pipe(
+      Effect.ignore,
+    );
+    // Git refuses a checkout with a damaged `.git` file, but not a missing one.
+    if (!deregistered) yield* deregister;
   });
 
 export const ensureWorktreeParent = (worktreePath: string) =>
   Effect.tryPromise(() => NodeFSP.mkdir(NodePath.dirname(worktreePath), { recursive: true }));
+
+interface ReviewWorktreeInput {
+  readonly repositoryRoot: string;
+  readonly worktreePath: string;
+  readonly commit: string;
+  readonly linkNodeModulesFrom?: string | null;
+}
+
+const linkReviewDependencies = (input: ReviewWorktreeInput) => {
+  const from = input.linkNodeModulesFrom;
+  return from
+    ? Effect.tryPromise(() => linkReadOnlyNodeModulesAsync(from, input.worktreePath)).pipe(
+        Effect.ignore,
+      )
+    : Effect.void;
+};
+
+/**
+ * Moves an existing review worktree to `commit` instead of checking everything
+ * out again. False when there is none at this path or it could not be moved.
+ */
+export const refreshVibeReviewWorktree = Effect.fn("refreshVibeReviewWorktree")(function* (
+  git: VibeGitRunner,
+  input: ReviewWorktreeInput,
+) {
+  if (
+    !NodePath.basename(input.worktreePath).startsWith("vibe-review-") ||
+    !(yield* pathExistsOnDisk(input.worktreePath)) ||
+    !(yield* isVibeWorktreeOfRepository(git, input.repositoryRoot, input.worktreePath).pipe(
+      Effect.orElseSucceed(() => false),
+    ))
+  )
+    return false;
+  const steps = [
+    ["checkout", "--detach", "--force", input.commit],
+    // Without `-x`: removes untracked reviewer scratch but keeps the ignored,
+    // linked `node_modules`.
+    ["clean", "-fd"],
+  ];
+  for (const args of steps) {
+    const done = yield* git
+      .run(input.worktreePath, args, { timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS })
+      .pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      );
+    if (!done) return false;
+  }
+  yield* linkReviewDependencies(input);
+  return true;
+});
 
 /**
  * Creates (or refreshes in-place) a detached disposable review worktree at
  * `commit` so the Reviewer can run unrestricted commands, builds, and tests
  * without touching the Builder's worktree.
  */
-export const prepareVibeReviewWorktree = (
-  git: VibeGitRunner,
-  input: {
-    readonly repositoryRoot: string;
-    readonly worktreePath: string;
-    readonly commit: string;
-    readonly linkNodeModulesFrom?: string | null;
-  },
-) =>
+export const prepareVibeReviewWorktree = (git: VibeGitRunner, input: ReviewWorktreeInput) =>
   Effect.gen(function* () {
     if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) {
       return { ok: false as const, detail: "Refused non-review worktree path." };
     }
-    const linkDeps = input.linkNodeModulesFrom
-      ? Effect.tryPromise(() =>
-          linkReadOnlyNodeModulesAsync(input.linkNodeModulesFrom!, input.worktreePath),
-        ).pipe(Effect.ignore)
-      : Effect.void;
-
     const alreadyExists = yield* pathExistsOnDisk(input.worktreePath);
     if (alreadyExists) {
-      // Fast-path: refresh an existing valid review worktree in-place instead
-      // of tearing down and re-checking out the full tree + node_modules links.
-      const belongsToRepo = yield* isVibeWorktreeOfRepository(
-        git,
-        input.repositoryRoot,
-        input.worktreePath,
-      ).pipe(Effect.orElseSucceed(() => false));
-      if (belongsToRepo) {
-        const checkedOut = yield* git
-          .run(input.worktreePath, ["checkout", "--detach", "--force", input.commit], {
-            timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
-          })
-          .pipe(Effect.result);
-        if (checkedOut._tag === "Success" && checkedOut.success.exitCode === 0) {
-          // `git clean -fd` (without `-x`) removes untracked reviewer scratch
-          // while preserving gitignored symlinked `node_modules`.
-          const cleaned = yield* git
-            .run(input.worktreePath, ["clean", "-fd"], {
-              timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
-            })
-            .pipe(Effect.result);
-          if (cleaned._tag === "Success" && cleaned.success.exitCode === 0) {
-            yield* linkDeps;
-            return { ok: true as const, worktreePath: input.worktreePath };
-          }
-        }
-      }
-      yield* removeVibeReviewWorktree(git, {
-        repositoryRoot: input.repositoryRoot,
-        worktreePath: input.worktreePath,
-      });
+      if (yield* refreshVibeReviewWorktree(git, input))
+        return { ok: true as const, worktreePath: input.worktreePath };
+      yield* removeVibeReviewWorktree(git, input);
     }
 
     const mkdir = yield* ensureWorktreeParent(input.worktreePath).pipe(Effect.result);
@@ -533,47 +604,30 @@ export const prepareVibeReviewWorktree = (
         detail: `Could not create review worktree parent directory: ${String(mkdir.failure)}`,
       };
     }
-    let added = yield* git
-      .run(
-        input.repositoryRoot,
-        ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-        { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
-      )
-      .pipe(Effect.result);
-    if (added._tag === "Failure" || added.success.exitCode !== 0) {
-      // When `!alreadyExists`, stale Git worktree admin metadata can still
-      // block `worktree add`. Prune once and retry before giving up.
-      yield* removeVibeReviewWorktree(git, {
-        repositoryRoot: input.repositoryRoot,
-        worktreePath: input.worktreePath,
-      });
-      if (!alreadyExists) {
-        added = yield* git
-          .run(
-            input.repositoryRoot,
-            ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-            { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
-          )
-          .pipe(Effect.result);
-        if (added._tag === "Failure" || added.success.exitCode !== 0) {
-          yield* removeVibeReviewWorktree(git, {
-            repositoryRoot: input.repositoryRoot,
-            worktreePath: input.worktreePath,
-          });
-        }
+    let detail = "";
+    // Stale registration data can still block a first `worktree add`: clear it
+    // and retry once.
+    for (let attempt = alreadyExists ? 1 : 0; attempt < 2; attempt += 1) {
+      const added = yield* git
+        .run(
+          input.repositoryRoot,
+          ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
+          { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
+        )
+        .pipe(Effect.result);
+      if (added._tag === "Success" && added.success.exitCode === 0) {
+        yield* linkReviewDependencies(input);
+        return { ok: true as const, worktreePath: input.worktreePath };
       }
+      detail = added._tag === "Failure" ? String(added.failure) : brief(added.success);
+      yield* removeVibeReviewWorktree(git, input);
+      // A second try cannot fit either.
+      if (isLowDiskErrorText(detail)) break;
     }
-    if (added._tag === "Failure" || added.success.exitCode !== 0) {
-      return {
-        ok: false as const,
-        detail:
-          added._tag === "Failure"
-            ? `Could not create disposable review worktree: ${String(added.failure)}`
-            : `Could not create disposable review worktree: ${brief(added.success)}`,
-      };
-    }
-    yield* linkDeps;
-    return { ok: true as const, worktreePath: input.worktreePath };
+    return {
+      ok: false as const,
+      detail: `Could not create disposable review worktree: ${detail}`,
+    };
   });
 
 /** Decides whether a project folder can give each item its own worktree. */
@@ -3385,7 +3439,7 @@ export function isTransientWorktreeRemovalError(
   return TRANSIENT_WORKTREE_REMOVAL_ERROR.test(combined);
 }
 
-const canonicalizeMaybeMissingPath = (target: string): Effect.Effect<string> =>
+export const canonicalizeMaybeMissingPath = (target: string): Effect.Effect<string> =>
   Effect.gen(function* () {
     const platform = yield* HostProcessPlatform;
     const real = yield* Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
@@ -3512,7 +3566,7 @@ async function removeWorktreeDirectoryPreservingDotGitLast(worktree: string): Pr
  * must never lose its checkouts' registrations. `except` names a checkout
  * whose own folder is known to be gone. Returns whether the prune ran.
  */
-const pruneWorktreeRegistrationsSafely = (
+export const pruneWorktreeRegistrationsSafely = (
   git: VibeGitRunner,
   root: string,
   except: string | null = null,
@@ -3914,9 +3968,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
             return { kind: "aborted" as const };
           }
           if (!(yield* pathExistsOnDisk(input.worktree))) {
-            yield* git
-              .run(input.root, ["worktree", "prune"])
-              .pipe(Effect.ignoreCause({ log: false }));
+            yield* pruneWorktreeRegistrationsSafely(git, input.root, input.worktree);
             return { kind: "shell-removed" as const };
           }
           const hasDotGit = yield* pathExistsOnDisk(NodePath.join(input.worktree, ".git"));
@@ -3964,9 +4016,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
             removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
           ).pipe(Effect.ignoreCause({ log: false }));
           if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
-            yield* git
-              .run(input.root, ["worktree", "prune"])
-              .pipe(Effect.ignoreCause({ log: false }));
+            yield* pruneWorktreeRegistrationsSafely(git, input.root, input.worktree);
             return { kind: "shell-removed" as const };
           }
           return { kind: "shell-retry" as const };
@@ -5881,7 +5931,7 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
       return true;
     }).pipe(Effect.orElseSucceed(() => false));
     if (removed) {
-      yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+      yield* pruneWorktreeRegistrationsSafely(git, input.root, input.worktree);
       return { worktreeRemoved: true, branchDeleted: false, notes: [] };
     }
     return {

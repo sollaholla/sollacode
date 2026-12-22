@@ -156,6 +156,8 @@ export interface RunRequest {
   readonly builderWorktreePath?: string;
   /** Ad-hoc mode: link repository node_modules read-only into the snapshot while rewriting workspace links to snapshot files. */
   readonly linkNodeModules?: boolean;
+  /** Known size of a full checkout, so a host-worktree run that would not fit is not started. */
+  readonly checkoutBytes?: number | null;
   /** Optional validated repo-relative subdirectory inside the snapshot. */
   readonly cwdRelative?: string;
   /** Optional trusted host binary directories appended to sandbox PATH for ad-hoc commands. */
@@ -635,14 +637,17 @@ export async function runVerification(request: RunRequest): Promise<Verification
       const identity = await resolveCommit(project, request.commit, signal);
       if (stopped()) return interrupted();
       const readDiskStats = request.statfsForTests ?? NodeFS.statfsSync;
-      let diskStats = readDiskStats(runsRoot);
-      if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
+      const neededBytes = limits.diskReserveBytes + (request.checkoutBytes ?? 0);
+      const lacksRoom = () => {
+        const { bavail, bsize } = readDiskStats(runsRoot);
+        return bavail * bsize < neededBytes;
+      };
+      if (lacksRoom()) {
         if (request.onLowDisk) {
           await request.onLowDisk().catch(() => undefined);
           if (stopped()) return interrupted();
-          diskStats = readDiskStats(runsRoot);
         }
-        if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
+        if (!request.onLowDisk || lacksRoom()) {
           return finish("unsupported", "free disk space is below the reserve");
         }
       }
@@ -906,17 +911,15 @@ export async function runVerification(request: RunRequest): Promise<Verification
             timeoutMs,
             maxOutputBytes: 64 * 1024,
           }).catch(() => undefined);
-        // An interrupted `worktree add` leaves the registration locked with
-        // the reason `initializing`; remove and prune both skip locked
-        // entries, so unlock first. Removing a multi-GiB checkout can take
-        // minutes, and a registration whose folder is already gone is only
-        // cleaned by prune.
-        await gitCleanup(["worktree", "unlock", layoutBase.work], 15_000);
+        // Doubled: an interrupted `worktree add` leaves the registration
+        // locked, and this also clears one whose folder is already gone.
+        // Never `worktree prune`, which would drop the registrations of
+        // checkouts on an unplugged drive. Removing a multi-GiB checkout can
+        // take minutes.
         await gitCleanup(
           ["worktree", "remove", "--force", "--force", "--", layoutBase.work],
           600_000,
         );
-        await gitCleanup(["worktree", "prune"], 30_000);
       }
       if (hostTmp) {
         await removeRunFolder(hostTmp);

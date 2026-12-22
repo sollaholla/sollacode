@@ -242,12 +242,14 @@ import {
   listVibeLandedChangedPaths,
   prepareVibeMergeInWorktree,
   prepareVibeReviewWorktree,
+  refreshVibeReviewWorktree,
   pathExistsOnDisk,
   removeVibeReviewWorktree,
   type VibeMergeResolutionCheckout,
   restoreMissingVibeWorktree,
   vibeBranchName,
-  vibeReviewWorktreePath,
+  vibeReviewWorktreeCandidates,
+  vibeReviewWorktreePathIn,
   workspaceFingerprint,
 } from "./vibeGit.ts";
 import {
@@ -394,6 +396,10 @@ const VIBE_STORAGE_RECLAIM_TIMEOUT_MS = 60_000;
 const VIBE_FULL_DRIVE_EXTRA_BYTES = 1024 ** 3;
 /** When to try such a checkout again even without that room: another drive may have been full. */
 const VIBE_SPACE_RETRY_MS = 10 * 60_000;
+interface SpaceRetry {
+  readonly minFreeBytes: number | null;
+  readonly retryAtMs: number;
+}
 const VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS = 15_000;
 const VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS = 10_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
@@ -927,14 +933,28 @@ export const make = Effect.gen(function* () {
     neededBytes,
     freeBytes,
   });
+  const makeSpaceRetry = (pause: WorktreePause) =>
+    Effect.map(
+      Clock.currentTimeMillis,
+      (nowMs): SpaceRetry => ({
+        minFreeBytes: pause.neededBytes,
+        retryAtMs: nowMs + VIBE_SPACE_RETRY_MS,
+      }),
+    );
+  /** Why a checkout that already filled its drive once is not tried again yet. */
+  const spaceRetryPause = (retry: SpaceRetry | null | undefined, free: number | null) =>
+    Effect.map(Clock.currentTimeMillis, (nowMs) =>
+      retry &&
+      retry.minFreeBytes !== null &&
+      nowMs < retry.retryAtMs &&
+      free !== null &&
+      free < retry.minFreeBytes
+        ? retrySpacePause(retry.minFreeBytes, free)
+        : null,
+    );
   const spaceRetries = new Map<
     VibeItemId,
-    {
-      readonly projectId: ProjectId;
-      readonly minFreeBytes: number | null;
-      readonly retryAtMs: number;
-      readonly manual: boolean;
-    }
+    SpaceRetry & { readonly projectId: ProjectId; readonly manual: boolean }
   >();
   const restoreSparse = Effect.fn("Vibe.restoreSparse")(function* (
     item: VibeItemRecord,
@@ -1734,63 +1754,169 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storeFailure("saving the review")));
 
-  const reviewWorktreeForItem = (
+  const reviewWorktreeCandidates = (
     item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath">,
   ) =>
     item.workspaceKind === "worktree" && item.worktreePath
-      ? vibeReviewWorktreePath(item.worktreePath, item.itemId)
-      : null;
+      ? Effect.map(loadManagedWorktreesDirs, (dirs) =>
+          vibeReviewWorktreeCandidates(
+            { itemId: item.itemId, worktreePath: item.worktreePath! },
+            dirs,
+          ),
+        )
+      : Effect.succeed<ReadonlyArray<string>>([]);
 
   const cleanupReviewWorktree = (
-    item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
+    item: Pick<
+      VibeItemRecord,
+      "itemId" | "projectId" | "workspaceKind" | "worktreePath" | "repositoryRoot"
+    >,
   ) =>
     Effect.gen(function* () {
-      const reviewPath = reviewWorktreeForItem(item);
-      if (!reviewPath || !item.repositoryRoot) return;
-      if (!(yield* pathExistsOnDisk(reviewPath))) return;
-      yield* removeVibeReviewWorktree(boards.git, {
-        repositoryRoot: item.repositoryRoot,
-        worktreePath: reviewPath,
-      });
+      yield* clearReviewSpaceWait(item);
+      if (!item.repositoryRoot) return;
+      for (const reviewPath of yield* reviewWorktreeCandidates(item)) {
+        if (!(yield* pathExistsOnDisk(reviewPath))) continue;
+        yield* removeVibeReviewWorktree(boards.git, {
+          repositoryRoot: item.repositoryRoot,
+          worktreePath: reviewPath,
+        });
+      }
     }).pipe(Effect.ignore);
 
+  /** Reviews waiting for room, and when to try each again after a drive filled up anyway. */
+  const reviewSpaceRetries = new Map<VibeItemId, SpaceRetry | null>();
+  const clearReviewSpaceWait = (item: Pick<VibeItemRecord, "itemId" | "projectId">) =>
+    Effect.suspend(() => {
+      reviewSpaceRetries.delete(item.itemId);
+      return boards.setSpaceWait(item, "reviewing", null);
+    });
+
+  /**
+   * Where a new review checkout goes: the project's own folder when it has one,
+   * otherwise next to the Builder's worktree, or wherever a new worktree would
+   * go when that drive has no room.
+   */
+  const chooseReviewWorktreePath = Effect.fn("VibeScheduler.chooseReviewWorktreePath")(function* (
+    item: VibeItemRecord,
+    beside: string,
+    root: string,
+    commit: string,
+  ) {
+    const board = yield* loadWorktreeBoard(item.projectId).pipe(Effect.orElseSucceed(() => null));
+    const policy = storagePolicy(item.projectId);
+    if (board !== null && board.folder === null && policy !== "invalid") {
+      let freeBytes: number | null = null;
+      const pause = yield* budget({
+        root,
+        directory: beside,
+        branch: commit,
+        reserve: worktreeReserveBytes(policy, board.reserveBytes),
+        strict: !!policy,
+        polling: true,
+        onMeasuredFree: (free) => {
+          freeBytes = free;
+        },
+      });
+      if (pause === null) return { ok: true as const, path: beside, freeBytes };
+    }
+    const destination = yield* chooseWorktreeDestination(root, commit, item.projectId, true);
+    return destination.ok
+      ? {
+          ok: true as const,
+          path: Option.isSome(serverConfig)
+            ? vibeReviewWorktreePathIn(destination.worktreesDir, beside)
+            : beside,
+          freeBytes: destination.freeBytes,
+        }
+      : destination;
+  });
+
+  /**
+   * Gives the Reviewer its own checkout at the reviewed commit. `none` means it
+   * works without one; `waiting` leaves the review as it is, with the reason on
+   * the card, and the next poll tries again.
+   */
   const ensureReviewWorktree = (
     item: VibeItemRecord,
     review: VibeReviewRecord,
     context: VibeProjectContext,
   ) =>
     Effect.gen(function* () {
-      const reviewPath = reviewWorktreeForItem(item);
-      if (!reviewPath || !review.reviewedCommit) return null;
+      const none = { kind: "none" as const };
+      const commit = review.reviewedCommit;
+      const candidates = yield* reviewWorktreeCandidates(item);
+      const beside = candidates[0];
+      if (beside === undefined || !commit) return none;
       const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
-      if (!repositoryRoot) return null;
-      const currentHead = (yield* pathExistsOnDisk(reviewPath))
-        ? yield* headCommit(boards.git, reviewPath).pipe(Effect.orElseSucceed(() => null))
-        : null;
-      if (currentHead === review.reviewedCommit) {
-        return reviewPath;
+      if (!repositoryRoot) return none;
+      const checkout = { repositoryRoot, commit, linkNodeModulesFrom: repositoryRoot };
+      for (const worktreePath of candidates) {
+        if (!(yield* pathExistsOnDisk(worktreePath))) continue;
+        const head = yield* headCommit(boards.git, worktreePath).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (
+          head === commit ||
+          (yield* refreshVibeReviewWorktree(boards.git, { ...checkout, worktreePath }))
+        ) {
+          yield* clearReviewSpaceWait(item);
+          return { kind: "ready" as const, path: worktreePath };
+        }
+        // A leftover that cannot be moved to this commit only takes up room.
+        yield* removeVibeReviewWorktree(boards.git, { repositoryRoot, worktreePath });
       }
-      const prepared = yield* prepareVibeReviewWorktree(boards.git, {
-        repositoryRoot,
-        worktreePath: reviewPath,
-        commit: review.reviewedCommit,
-        linkNodeModulesFrom: repositoryRoot,
-      });
-      if (!prepared.ok) {
+      const attempt = Effect.gen(function* () {
+        const target = yield* chooseReviewWorktreePath(item, beside, repositoryRoot, commit);
+        if (!target.ok) return { kind: "waiting" as const, pause: target.pause, retry: null };
+        const held = yield* spaceRetryPause(reviewSpaceRetries.get(item.itemId), target.freeBytes);
+        if (held)
+          return {
+            kind: "waiting" as const,
+            pause: held,
+            retry: reviewSpaceRetries.get(item.itemId) ?? null,
+          };
+        const prepared = yield* boards.withInFlightWorktree(
+          { worktreePath: target.path, branch: null },
+          prepareVibeReviewWorktree(boards.git, { ...checkout, worktreePath: target.path }),
+        );
+        if (prepared.ok) return { kind: "ready" as const, path: prepared.worktreePath };
         yield* Effect.logWarning("vibe.review.worktree-prepare-failed", {
           itemId: item.itemId,
           reviewId: review.reviewId,
           detail: prepared.detail,
         });
-        return null;
+        if (!isLowDiskErrorText(prepared.detail)) return none;
+        const pause = yield* describeFullDrive({
+          worktreesDir: target.path,
+          freeBytes: target.freeBytes,
+        });
+        return {
+          kind: "waiting" as const,
+          pause,
+          retry: yield* makeSpaceRetry(pause),
+        };
+      }).pipe(withWorktreeDisk);
+      let result = yield* attempt;
+      if (result.kind === "waiting" && result.pause.kind === "space") {
+        // The first wait clears old checkouts at once; later ones keep to the usual pace.
+        const force = !reviewSpaceRetries.has(item.itemId);
+        reviewSpaceRetries.set(item.itemId, result.retry);
+        if (yield* reclaimStorageUnderPressure({ force })) result = yield* attempt;
       }
-      return prepared.worktreePath;
+      if (result.kind !== "waiting") {
+        yield* clearReviewSpaceWait(item);
+        return result;
+      }
+      reviewSpaceRetries.set(item.itemId, result.retry);
+      yield* boards.setSpaceWait(item, "reviewing", result.pause);
+      return result;
     });
 
   const closeReview = (
     review: VibeReviewRecord,
     status: VibeReviewRecord["status"],
-    item?: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
+    item?: Parameters<typeof cleanupReviewWorktree>[0],
   ) =>
     patchReview(review, (current, now) => ({ ...current, status, completedAt: now })).pipe(
       Effect.tap(() =>
@@ -2850,9 +2976,8 @@ export const make = Effect.gen(function* () {
       return;
     }
     spaceRetries.set(item.itemId, {
+      ...(yield* makeSpaceRetry(pause)),
       projectId: item.projectId,
-      minFreeBytes: pause.neededBytes,
-      retryAtMs: (yield* Clock.currentTimeMillis) + VIBE_SPACE_RETRY_MS,
       manual: board.autoDequeue === false,
     });
     // A device this item reserved is free for others while it waits.
@@ -6082,11 +6207,14 @@ export const make = Effect.gen(function* () {
             )
           : null;
       if (review.promptDispatchedAt === null && !previous) {
-        const preparedReviewWorktree = yield* ensureReviewWorktree(item, review, context);
+        const reviewCheckout = yield* ensureReviewWorktree(item, review, context);
         if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
           yield* cleanupReviewWorktree(item);
           return;
         }
+        // Not a failed turn: nothing was opened or sent, and the next poll tries again.
+        if (reviewCheckout.kind === "waiting") return;
+        const preparedReviewWorktree = reviewCheckout.kind === "ready" ? reviewCheckout.path : null;
         if (Option.isNone(shell)) {
           const workerShell = item.workerThreadId
             ? yield* getShell(item.workerThreadId)
@@ -8347,17 +8475,6 @@ export const make = Effect.gen(function* () {
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
     const waitingForSpace = new Set<VibeItemId>();
     const tightDiskBoards = new Set<ProjectId>();
-    const probeTimeMs = yield* Clock.currentTimeMillis;
-    const retryPause = (itemId: VibeItemId, free: number | null) => {
-      const retry = spaceRetries.get(itemId);
-      return retry &&
-        retry.minFreeBytes !== null &&
-        probeTimeMs < retry.retryAtMs &&
-        free !== null &&
-        free < retry.minFreeBytes
-        ? retrySpacePause(retry.minFreeBytes, free)
-        : null;
-    };
     const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeStoredBoard>) =>
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
@@ -8453,7 +8570,10 @@ export const make = Effect.gen(function* () {
               if (destination.freeBytes !== null && destination.freeBytes < reserve * 2.5)
                 tightDiskBoards.add(projectId);
               for (const { itemId } of needingCheckout) {
-                const pause = retryPause(itemId, destination.freeBytes);
+                const pause = yield* spaceRetryPause(
+                  spaceRetries.get(itemId),
+                  destination.freeBytes,
+                );
                 if (pause) waits.set(itemId, pause);
               }
             } else {
@@ -11187,6 +11307,7 @@ export const make = Effect.gen(function* () {
       // or orphaned worktrees before worktree retirement runs.
       yield* boards.archiveOrphanedItemThreads().pipe(Effect.ignoreCause({ log: false }));
       yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
+      yield* boards.clearStaleReviewRegistrations;
 
       // Auto-archive settled legacy Auto-tag chats after 24h and finished item/deploy
       // chats after 7 days (summaries are already preserved on the Vibe item).
@@ -11213,6 +11334,7 @@ export const make = Effect.gen(function* () {
           })
           .pipe(Effect.ignoreCause({ log: false }));
       }
+      yield* boards.refreshWorktreeSizes;
     },
   ).pipe(
     Effect.catchCause((cause) =>

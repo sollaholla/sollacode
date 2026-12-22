@@ -3136,6 +3136,26 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         readProjectWorktreeFolders(sql).pipe(
           Effect.mapError(mapStoreError("VibeStore.listProjectWorktreeFolders")),
         ),
+      listParkedWorktrees: () =>
+        sql<{
+          readonly projectId: string;
+          readonly worktreePath: string;
+          readonly updatedAt: string;
+        }>`
+        SELECT
+          project_id AS "projectId",
+          worktree_path AS "worktreePath",
+          updated_at AS "updatedAt"
+        FROM vibe_items
+        WHERE worktree_path IS NOT NULL
+          AND status NOT IN ('working', 'reviewing', 'merging')
+        ORDER BY updated_at DESC, item_id
+      `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({ ...row, projectId: ProjectId.make(row.projectId) })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listParkedWorktrees")),
+        ),
       listAllTrackedWorktreePaths: () =>
         sql<{ readonly worktreePath: string }>`
         SELECT worktree_path AS "worktreePath"

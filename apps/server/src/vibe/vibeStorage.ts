@@ -759,6 +759,10 @@ const checkoutSizes = new Map<string, { readonly bytes: number | null; readonly 
 /** Forgets every measurement (for tests). */
 export const clearCheckoutSizes = () => checkoutSizes.clear();
 
+/** The last measured checkout size of a repository, without measuring it now. */
+export const lastCheckoutBytes = (root: string) =>
+  checkoutSizes.get(NodePath.resolve(root))?.bytes ?? null;
+
 export type CheckoutMeasurement =
   | { readonly ready: true; readonly bytes: number | null; readonly waited: boolean }
   | { readonly ready: false };

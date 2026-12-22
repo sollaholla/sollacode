@@ -654,12 +654,21 @@ export interface VibeStoreShape {
     ReadonlySet<string>,
     ProjectionRepositoryError
   >;
-  /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
   /** Every board's own worktree folder, plus the ones it used before. */
   readonly listProjectWorktreeFolders: () => Effect.Effect<
     ReadonlyArray<ProjectWorktreeFolders>,
     ProjectionRepositoryError
   >;
+  /** Worktrees of items no agent is working on, for measuring their size. */
+  readonly listParkedWorktrees: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly worktreePath: string;
+      readonly updatedAt: string;
+    }>,
+    ProjectionRepositoryError
+  >;
+  /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
   readonly listAllTrackedWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
     ProjectionRepositoryError

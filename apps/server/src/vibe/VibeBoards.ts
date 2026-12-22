@@ -414,7 +414,9 @@ import {
   stashCheckedOutTargetChanges,
   resetVibeWorktreeToCommit,
   vibeItemIdSuffix,
-  vibeReviewWorktreePath,
+  vibeReviewWorktreeCandidates,
+  canonicalizeMaybeMissingPath,
+  pruneWorktreeRegistrationsSafely,
   workspaceFingerprint,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
@@ -452,12 +454,14 @@ import {
   sweepSafeHostCaches,
   withWorktreeDisk,
   worktreeDiskDirectory,
+  worktreesDirPresent,
 } from "./vibeStorage.ts";
 import { DatabaseStorage } from "../persistence/DatabaseCompaction.ts";
 import { sweepRunsDirectoryEntries } from "./verification/orphanSweep.ts";
 import { activeVerificationRunPaths } from "./verification/runner.ts";
 import {
   repoVolumeRunsDirectory,
+  worktreesFolderRunsDirectory,
   resolveVerificationRunsDirectory,
 } from "./verification/runsDirectory.ts";
 import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
@@ -499,6 +503,12 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/** Sizes on cards: measured again when the item changed, or after this long anyway. */
+const WORKTREE_SIZE_MAX_AGE_MS = 6 * 60 * 60_000;
+const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
+/** One maintenance pass starts no further measurement after this long. */
+const WORKTREE_SIZE_PASS_MS = 60_000;
+const WORKTREE_SIZE_TIMEOUT = "60 seconds";
 /** How much the numbers on a waiting card must move before the board is sent again. */
 const SPACE_WAIT_UPDATE_STEP_BYTES = 128 * 1024 ** 2;
 /** Earlier worktree folders a board remembers although no item uses them. */
@@ -993,14 +1003,13 @@ export interface VibeBoardsShape {
   readonly cleanupStorage: (
     input: ProjectId | VibeCleanupStorageInput,
   ) => Effect.Effect<VibeStorageCleanupResult, VibeError>;
+  /** Drops Git's record of review checkouts that were interrupted and whose folder is gone. */
+  readonly clearStaleReviewRegistrations: Effect.Effect<void>;
+  /** Measures parked worktrees whose size is unknown or old, a few at a time. */
+  readonly refreshWorktreeSizes: Effect.Effect<void>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
   /** Archives idle orphaned per-item Vibe threads whose owning item was deleted. */
   readonly archiveOrphanedItemThreads: (projectId?: ProjectId) => Effect.Effect<void>;
-  /**
-   * Registers a worktree path/branch as actively being created so concurrent
-   * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
-   * checkout as orphaned before `worktreePath` is persisted on the item.
-   */
   /**
    * Shows on an item's card why its checkout has not started. A wait applies to
    * one stage only: it disappears once the item leaves it. Pass `null` to clear.
@@ -1019,6 +1028,11 @@ export interface VibeBoardsShape {
   readonly loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
   /** The ones that can be read now: a disconnected drive is left out. */
   readonly loadExistingManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
+  /**
+   * Registers a worktree path/branch as actively being created so concurrent
+   * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
+   * checkout as orphaned before `worktreePath` is persisted on the item.
+   */
   readonly withInFlightWorktree: <A, E, R>(
     input: { readonly worktreePath?: string | null; readonly branch?: string | null },
     effect: Effect.Effect<A, E, R>,
@@ -2325,6 +2339,7 @@ export const make = Effect.gen(function* () {
         }),
     );
   const loadWorktreeOwnershipState = Effect.gen(function* () {
+    const managedDirs = yield* loadManagedWorktreesDirs;
     const [protectedRefs, allTrackedItemPaths, activeThreadPaths, deployments, deletedWorktrees] =
       yield* Effect.all([
         store.listAllProtectedItemWorktreeRefs(),
@@ -2346,8 +2361,11 @@ export const make = Effect.gen(function* () {
     for (const ref of protectedRefs) {
       if (ref.worktreePath !== null) {
         activeItemPaths.add(ref.worktreePath);
-        const reviewPath = vibeReviewWorktreePath(ref.worktreePath, ref.itemId);
-        if (reviewPath !== null) activeItemPaths.add(reviewPath);
+        for (const reviewPath of vibeReviewWorktreeCandidates(
+          { itemId: ref.itemId, worktreePath: ref.worktreePath },
+          managedDirs,
+        ))
+          activeItemPaths.add(reviewPath);
       } else {
         const prefix = vibeItemIdSuffix(ref.itemId);
         if (prefix.length === 8) protectedItemIdPrefixes.add(prefix);
@@ -2380,6 +2398,19 @@ export const make = Effect.gen(function* () {
       protectedItemIdPrefixes,
     };
   });
+
+  /** The default verification runs directory plus the one in each other worktree folder. */
+  const managedRunsDirectories = (
+    defaultRunsDirectory: string,
+    managedDirs: ReadonlyArray<string>,
+  ) => [
+    defaultRunsDirectory,
+    ...managedDirs
+      .slice(1)
+      .map((dir) =>
+        worktreesFolderRunsDirectory(dir, defaultRunsDirectory, hostPlatform === "win32"),
+      ),
+  ];
 
   const configuredScratchRoot = (): string | null =>
     Option.isSome(serverConfig)
@@ -2531,7 +2562,7 @@ export const make = Effect.gen(function* () {
       }
 
       const runsDirectories = baseDir
-        ? [resolveVerificationRunsDirectory(stateDir, baseDir)]
+        ? managedRunsDirectories(resolveVerificationRunsDirectory(stateDir, baseDir), managedDirs)
         : undefined;
       const hostCacheResult = yield* Effect.tryPromise(() =>
         sweepSafeHostCaches({
@@ -3312,7 +3343,13 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => true),
       );
       if (!worktreeExists) {
-        yield* git.run(root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+        const folder = matchingWorktreesDir(worktree, managedDirs, hostPlatform === "win32");
+        if (folder !== managedDirs[0] && !(yield* worktreesDirPresent(folder, hostPlatform)))
+          return {
+            ...kept,
+            notes: [`Kept the worktree at ${worktree}: its folder ${folder} is not available.`],
+          };
+        yield* pruneWorktreeRegistrationsSafely(git, root, worktree);
         yield* retireWorktreeScratchBestEffort(worktree);
         if ("checkoutId" in item) {
           yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));
@@ -6605,10 +6642,18 @@ export const make = Effect.gen(function* () {
     });
   /** What the server knows about an item's checkout beyond its saved record. */
   const liveCheckoutFields = (
-    item: Pick<VibeItemRecord, "itemId" | "status">,
-  ): Pick<VibeItem, "spaceWait"> => {
+    item: Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">,
+  ): Pick<VibeItem, "spaceWait" | "worktreeBytes"> => {
     const entry = spaceWaits.get(item.itemId);
-    return entry?.stage === item.status ? { spaceWait: entry.wait } : {};
+    // An agent at work changes the size all the time, so only parked items show it.
+    const bytes =
+      item.worktreePath && !vibeItemHoldsAgentSlot(item.status)
+        ? (worktreeSizes.get(item.worktreePath)?.bytes ?? null)
+        : null;
+    return {
+      ...(entry?.stage === item.status ? { spaceWait: entry.wait } : {}),
+      ...(bytes === null ? {} : { worktreeBytes: NonNegativeInt.make(bytes) }),
+    };
   };
 
   const updateBoard: VibeBoardsShape["updateBoard"] = Effect.fn("VibeBoards.updateBoard")(
@@ -8272,14 +8317,15 @@ export const make = Effect.gen(function* () {
     item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
   ) =>
     Effect.gen(function* () {
-      if (item.workspaceKind !== "worktree" || !item.worktreePath || !item.repositoryRoot) return;
-      const reviewPath = vibeReviewWorktreePath(item.worktreePath, item.itemId);
-      if (!reviewPath || !(yield* pathExistsOnDisk(reviewPath))) return;
-      yield* removeVibeReviewWorktree(git, {
-        repositoryRoot: item.repositoryRoot,
-        worktreePath: reviewPath,
-      });
-      yield* retireWorktreeScratchBestEffort(reviewPath);
+      if (spaceWaits.get(item.itemId)?.stage === "reviewing") spaceWaits.delete(item.itemId);
+      const { itemId, worktreePath, repositoryRoot } = item;
+      if (item.workspaceKind !== "worktree" || !worktreePath || !repositoryRoot) return;
+      const dirs = yield* loadManagedWorktreesDirs;
+      for (const reviewPath of vibeReviewWorktreeCandidates({ itemId, worktreePath }, dirs)) {
+        if (!(yield* pathExistsOnDisk(reviewPath))) continue;
+        yield* removeVibeReviewWorktree(git, { repositoryRoot, worktreePath: reviewPath });
+        yield* retireWorktreeScratchBestEffort(reviewPath);
+      }
     }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
@@ -11792,6 +11838,99 @@ export const make = Effect.gen(function* () {
       yield* changed(input.projectId);
     }).pipe(withWorktreeDisk);
 
+  /**
+   * Recognizes this repository's `vibe-review-*` checkouts in the given worktree
+   * folders. Pass only folders that are present: a checkout on an unplugged
+   * drive looks deleted.
+   */
+  const reviewRegistrationMatcher = (workspaceRoot: string, worktreesDirs: ReadonlyArray<string>) =>
+    Effect.map(
+      Effect.forEach(worktreesDirs, (dir) =>
+        canonicalizeMaybeMissingPath(worktreeDiskDirectory(dir, workspaceRoot)),
+      ),
+      (buckets) => (worktreePath: string) =>
+        NodePath.basename(worktreePath).startsWith("vibe-review-")
+          ? Effect.map(canonicalizeMaybeMissingPath(worktreePath), (key) =>
+              buckets.some((bucket) => key.startsWith(`${bucket}/`)),
+            )
+          : Effect.succeed(false),
+    );
+
+  const clearStaleReviewRegistrations: VibeBoardsShape["clearStaleReviewRegistrations"] =
+    Effect.gen(function* () {
+      const present = yield* loadExistingManagedWorktreesDirs;
+      const roots = new Set<string>();
+      for (const board of yield* store.listBoards()) {
+        const context = yield* projectContext(board.projectId, {
+          gitRepoPath: board.gitRepoPath ?? null,
+          deployWorkspacePath: board.deployWorkspacePath ?? null,
+        }).pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(context) && context.value.detection.kind === "worktree")
+          roots.add(context.value.workspaceRoot);
+      }
+      for (const repositoryRoot of roots) {
+        const ownedPath = yield* reviewRegistrationMatcher(repositoryRoot, present);
+        // Checkouts are created under the same permit, so none is mid-way here.
+        const cleared = yield* withWorktreeDisk(
+          pruneStaleVibeWorktreeRegistrations(git, {
+            repositoryRoot,
+            ownedPath,
+            onlyMissing: true,
+          }),
+        );
+        if (cleared.length > 0)
+          yield* Effect.logInfo("vibe.worktree.stale_review_registrations_cleared", {
+            count: cleared.length,
+          });
+      }
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  /** Last measured size of each parked worktree; `bytes` is null when it could not be measured. */
+  const worktreeSizes = new Map<
+    string,
+    { readonly bytes: number | null; readonly atMs: number; readonly updatedAt: string | null }
+  >();
+  const saveWorktreeSize = (worktreePath: string, bytes: number | null, updatedAt: string | null) =>
+    Effect.map(Clock.currentTimeMillis, (atMs) => {
+      const before = worktreeSizes.get(worktreePath)?.bytes ?? null;
+      worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt });
+      return before !== bytes;
+    });
+  const refreshWorktreeSizes: VibeBoardsShape["refreshWorktreeSizes"] = Effect.gen(function* () {
+    const parked = yield* store.listParkedWorktrees();
+    const paths = new Set(parked.map((entry) => entry.worktreePath));
+    for (const path of worktreeSizes.keys()) if (!paths.has(path)) worktreeSizes.delete(path);
+    const startedMs = yield* Clock.currentTimeMillis;
+    const isDue = (entry: (typeof parked)[number]) => {
+      const known = worktreeSizes.get(entry.worktreePath);
+      if (!known) return true;
+      const ageMs = startedMs - known.atMs;
+      return (
+        ageMs >= WORKTREE_SIZE_MAX_AGE_MS ||
+        (ageMs >= WORKTREE_SIZE_MIN_AGE_MS && known.updatedAt !== entry.updatedAt)
+      );
+    };
+    const due = parked
+      .filter(isDue)
+      .sort(
+        (a, b) =>
+          (worktreeSizes.get(a.worktreePath)?.atMs ?? 0) -
+          (worktreeSizes.get(b.worktreePath)?.atMs ?? 0),
+      );
+    const updated = new Set<ProjectId>();
+    for (const { projectId, worktreePath, updatedAt } of due) {
+      const { usage } = yield* measureWorktrees(
+        worktreePath,
+        [{ worktreePath, title: null, state: "protected" }],
+        WORKTREE_SIZE_TIMEOUT,
+      );
+      if (yield* saveWorktreeSize(worktreePath, usage[0]?.bytes ?? null, updatedAt))
+        updated.add(projectId);
+      if ((yield* Clock.currentTimeMillis) - startedMs >= WORKTREE_SIZE_PASS_MS) break;
+    }
+    yield* Effect.forEach(updated, changed, { discard: true });
+  }).pipe(Effect.ignoreCause({ log: true }));
+
   const cleanupWorktrees: VibeBoardsShape["cleanupStorage"] = (input) =>
     Effect.gen(function* () {
       const normalized = typeof input === "string" ? { projectId: input } : input;
@@ -12184,7 +12323,7 @@ export const make = Effect.gen(function* () {
         const { stateDir, baseDir } = serverConfig.value;
         const defaultRunsDir = resolveVerificationRunsDirectory(stateDir, baseDir);
         const runsDirs = new Set<string>([
-          defaultRunsDir,
+          ...managedRunsDirectories(defaultRunsDir, managedDirsForCleanup),
           NodePath.join(stateDir, "vibe-verification", "runs"),
         ]);
         if (Option.isSome(contextOpt)) {
@@ -12219,32 +12358,23 @@ export const make = Effect.gen(function* () {
         }
         if (Option.isSome(contextOpt) && contextOpt.value.detection.kind === "worktree") {
           const workspaceRoot = contextOpt.value.workspaceRoot;
-          // Git prints canonical checkout paths; compare both sides through a
-          // best-effort realpath so a symlinked temp or home never mismatches.
-          const canonicalKey = (target: string) =>
-            Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
-              Effect.orElseSucceed(() => target),
-              Effect.map((resolved) => normalizeWorktreePathKey(resolved, hostPlatform)),
-            );
-          const ownedPrefixes = yield* Effect.forEach([...runsDirs], canonicalKey);
-          const reviewBuckets = yield* Effect.forEach(
-            managedDirsForCleanup.map((dir) => worktreeDiskDirectory(dir, workspaceRoot)),
-            canonicalKey,
+          // Git prints canonical checkout paths; compare both sides in that
+          // form so a symlinked temp or home never mismatches.
+          const runsPrefixes = yield* Effect.forEach([...runsDirs], canonicalizeMaybeMissingPath);
+          const isReview = yield* reviewRegistrationMatcher(
+            workspaceRoot,
+            yield* loadExistingManagedWorktreesDirs,
           );
-          const ownedPath = (worktreePath: string) =>
-            Effect.gen(function* () {
-              const key = yield* canonicalKey(worktreePath);
-              if (ownedPrefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}/`))) {
-                return true;
-              }
-              return (
-                NodePath.basename(worktreePath).startsWith("vibe-review-") &&
-                reviewBuckets.some((prefix) => key.startsWith(`${prefix}/`))
-              );
-            });
           const pruned = yield* pruneStaleVibeWorktreeRegistrations(git, {
             repositoryRoot: workspaceRoot,
-            ownedPath,
+            ownedPath: (worktreePath) =>
+              Effect.gen(function* () {
+                const key = yield* canonicalizeMaybeMissingPath(worktreePath);
+                return (
+                  runsPrefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}/`)) ||
+                  (yield* isReview(worktreePath))
+                );
+              }),
           }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
           if (pruned.length > 0) {
             notes.push(`Pruned ${pruned.length} stale locked Git worktree registration(s).`);
@@ -12315,10 +12445,22 @@ export const make = Effect.gen(function* () {
           state: "protected",
         });
       }
-      return {
-        ...result,
-        ...(yield* measureWorktrees(serverConfig.value.worktreesDir, [...rows.values()])),
-      };
+      const board = yield* store
+        .getBoard(projectId)
+        .pipe(Effect.mapError(storeFailure("reading the worktree folder")));
+      const measured = yield* measureWorktrees(
+        Option.getOrNull(board)?.worktreesDir ?? serverConfig.value.worktreesDir,
+        [...rows.values()],
+      );
+      let sizesChanged = false;
+      for (const { worktreePath, bytes } of measured.usage) {
+        // Out of time is not a new answer; keep what is known.
+        if (bytes === null) continue;
+        const known = worktreeSizes.get(worktreePath)?.updatedAt ?? null;
+        if (yield* saveWorktreeSize(worktreePath, bytes, known)) sizesChanged = true;
+      }
+      if (sizesChanged) yield* changed(projectId);
+      return { ...result, ...measured };
     });
 
   const resolveBoardSteering = (board: VibeStoredBoard) =>
@@ -17240,6 +17382,8 @@ export const make = Effect.gen(function* () {
     reclaimStorageUnderPressure,
     cleanupStorage,
     setWorktreeRetention,
+    clearStaleReviewRegistrations,
+    refreshWorktreeSizes,
     clearThreadWorktreePath,
     archiveOrphanedItemThreads,
     withInFlightWorktree,

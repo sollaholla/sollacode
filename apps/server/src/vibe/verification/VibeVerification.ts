@@ -10,12 +10,18 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
-import { sweepSafeHostCaches } from "../vibeStorage.ts";
+import {
+  allManagedWorktreesDirs,
+  checkProjectWorktreesDir,
+  lastCheckoutBytes,
+  sweepSafeHostCaches,
+} from "../vibeStorage.ts";
 import {
   CommandCriteria,
   type VerificationCommand,
@@ -54,6 +60,7 @@ import {
   preferredRunsDirectory,
   repoVolumeRunsDirectory,
   resolveVerificationRunsDirectory,
+  worktreesFolderRunsDirectory,
 } from "./runsDirectory.ts";
 import { sweepRunTempDirectories } from "./sandbox.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
@@ -921,7 +928,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const runner = options.runner ?? runVerification;
     const vibeStore = yield* VibeStore;
     const projections = yield* Effect.serviceOption(ProjectionSnapshotQuery);
-    const { stateDir, baseDir } = yield* ServerConfig;
+    const { stateDir, baseDir, worktreesDir } = yield* ServerConfig;
     const runsDirectory = resolveVerificationRunsDirectory(stateDir, baseDir);
     const legacyRunsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
     const startupSweepDirectories =
@@ -939,9 +946,38 @@ export const makeWith = (options: VerificationOptions = {}) =>
       });
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());
 
+    const hostPlatform = yield* HostProcessPlatform;
+    const worktreesDirOptions = {
+      stateDir,
+      baseDir,
+      platform: hostPlatform,
+      ...(worktreesDir ? { primaryWorktreesDir: worktreesDir } : {}),
+    };
+    /** Where runs of a project go: its own worktree folder when it chose one. */
+    const runsDirectoryFor = (projectId: ProjectId, repositoryRoot: string) =>
+      Effect.gen(function* () {
+        const board = yield* vibeStore
+          .getBoard(projectId)
+          .pipe(Effect.mapError(() => fail("This project's worktree settings could not be read.")));
+        const folder = Option.getOrNull(board)?.worktreesDir;
+        if (!folder) return preferredRunsDirectory(repositoryRoot, runsDirectory);
+        const checked = yield* checkProjectWorktreesDir(folder, {
+          ...worktreesDirOptions,
+          repositoryRoot,
+        });
+        return checked.ok
+          ? worktreesFolderRunsDirectory(checked.path, runsDirectory)
+          : yield* fail(
+              `${checked.reason} Runs for this project use that folder and never another drive. Try again once it is back.`,
+            );
+      });
+
     const store = openReceiptStore(stateDir);
     if (store) {
       const receipts = store;
+      const projectFolders = yield* Effect.suspend(() =>
+        vibeStore.listProjectWorktreeFolders(),
+      ).pipe(Effect.catchCause(() => Effect.succeed([])));
       // Best effort: a store problem shows up on use, never as a failed server start.
       yield* Effect.promise(async () => {
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
@@ -957,6 +993,14 @@ export const makeWith = (options: VerificationOptions = {}) =>
         } catch {
           // Unreadable receipts still leave the default directories swept.
         }
+        if (worktreesDir)
+          for (const folder of allManagedWorktreesDirs(
+            worktreesDir,
+            null,
+            projectFolders,
+            worktreesDirOptions,
+          ).slice(1))
+            directories.add(worktreesFolderRunsDirectory(folder, runsDirectory));
         for (const directory of directories) {
           // Leftover processes from an interrupted run hold the folders open;
           // end them first or the sweep silently keeps losing the space.
@@ -1338,7 +1382,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             };
           const request = {
             store: setup.store,
-            runsDirectory: preferredRunsDirectory(project.repositoryRoot, runsDirectory),
+            runsDirectory: yield* runsDirectoryFor(item.projectId, project.repositoryRoot),
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,
@@ -1476,7 +1520,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           }
           const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
             store: host.store,
-            runsDirectory: preferredRunsDirectory(host.repositoryRoot, runsDirectory),
+            runsDirectory: yield* runsDirectoryFor(item.projectId, host.repositoryRoot),
+            checkoutBytes: lastCheckoutBytes(host.repositoryRoot),
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,

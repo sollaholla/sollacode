@@ -15,6 +15,7 @@ import {
 import {
   preferredRunsDirectory,
   repoVolumeRunsDirectory,
+  worktreesFolderRunsDirectory,
   resolveVerificationRunsDirectory,
   sameVolume,
   type RunsPlacementProbe,
@@ -49,6 +50,10 @@ describe("repository-volume run placement", () => {
 
   it("refuses roots that have no usable sibling", () => {
     NodeAssert.equal(repoVolumeRunsDirectory("D:\\", defaultDir, true), null);
+    NodeAssert.match(
+      worktreesFolderRunsDirectory("E:\\Trees", defaultDir, true),
+      /^E:\\Trees\\vr-[0-9a-f]{6}$/u,
+    );
     NodeAssert.equal(repoVolumeRunsDirectory("\\\\server\\share\\repo", defaultDir, true), null);
     NodeAssert.equal(repoVolumeRunsDirectory("relative\\repo", defaultDir, true), null);
     NodeAssert.equal(repoVolumeRunsDirectory("/", "/home/me/.t3/runs", false), null);

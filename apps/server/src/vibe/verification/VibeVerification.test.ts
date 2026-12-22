@@ -404,6 +404,7 @@ describe("VibeVerification runs", () => {
             VibeStore.of({
               getReviewByThread: () => Effect.succeed(Option.some(review)),
               getItem: () => Effect.succeed(Option.some(item)),
+              getBoard: () => Effect.succeed(Option.none()),
             } as never),
           ),
         ),
@@ -427,6 +428,57 @@ describe("VibeVerification runs", () => {
         NodeAssert.equal(next.reused, false);
         NodeAssert.notEqual(next.receipt.receiptId, first.receipt.receiptId);
       }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("runs in the project's own worktree folder, and nowhere else while it is missing", () =>
+    Effect.gen(function* () {
+      writeConfig({ version: 1, projects: [project()] });
+      const folder = NodePath.join(stateDir, "..", `${NodePath.basename(stateDir)}-trees`);
+      const review = { reviewId: "r1", itemId: "i1", status: "running", reviewedCommit: commit };
+      const item = { itemId: "i1", projectId: "p1", activeReviewId: "r1", repositoryRoot: repo };
+      const directories: string[] = [];
+      let settled!: () => void;
+      const finished = new Promise<void>((resolve) => (settled = resolve));
+      const layer = Layer.effect(
+        VibeVerification,
+        makeWith({
+          runner: async (request) => {
+            directories.push(request.runsDirectory);
+            const failed = { ...startingReceipt(request), status: "failed" as const };
+            saveReceipt(request.store, failed);
+            return failed;
+          },
+          onSettled: () => settled(),
+        }),
+      ).pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () => Effect.succeed(Option.some(review)),
+              getItem: () => Effect.succeed(Option.some(item)),
+              getBoard: () => Effect.succeed(Option.some({ worktreesDir: folder })),
+            } as never),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        const refused = yield* verification.run("thread-1" as never, "smoke").pipe(Effect.flip);
+        NodeAssert.match(refused.detail, /is missing/u);
+        NodeAssert.equal(NodeFS.existsSync(folder), false);
+        NodeFS.mkdirSync(folder);
+        yield* verification.run("thread-1" as never, "smoke");
+        yield* Effect.promise(() => finished);
+        NodeAssert.equal(directories.length, 1);
+        NodeAssert.equal(NodePath.dirname(directories[0]!), NodePath.resolve(folder));
+        NodeAssert.match(NodePath.basename(directories[0]!), /^vr-[0-9a-f]{6}$/u);
+      }).pipe(
+        Effect.provide(layer),
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true }))),
+      );
     }),
   );
 
@@ -459,6 +511,7 @@ describe("VibeVerification runs", () => {
             VibeStore.of({
               getReviewByThread: () => Effect.succeed(Option.some(review)),
               getItem: () => Effect.succeed(Option.some(item)),
+              getBoard: () => Effect.succeed(Option.none()),
             } as never),
           ),
         ),
@@ -530,6 +583,7 @@ describe("VibeVerification runs", () => {
               VibeStore.of({
                 getReviewByThread: () => Effect.succeed(Option.some(review)),
                 getItem: () => Effect.succeed(Option.some(item)),
+                getBoard: () => Effect.succeed(Option.none()),
               } as never),
             ),
           ),

@@ -93,6 +93,7 @@ it.effect(
               VibeStore.of({
                 getReviewByThread: () => Effect.succeed(Option.some(review)),
                 getItem: () => Effect.succeed(Option.some(item)),
+                getBoard: () => Effect.succeed(Option.none()),
               } as never),
             ),
           ),
@@ -249,6 +250,7 @@ it.effect.skipIf(!codex)(
               VibeStore.of({
                 getReviewByThread: () => Effect.succeed(Option.some(review)),
                 getItem: () => Effect.succeed(Option.some(item)),
+                getBoard: () => Effect.succeed(Option.none()),
               } as never),
             ),
           ),

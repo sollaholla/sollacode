@@ -53,10 +53,23 @@ export function repoVolumeRunsDirectory(
   // that is the volume root (`D:\Repo` → `D:\.solla-worktrees`) is fine.
   const parent = pathApi.dirname(repositoryRoot);
   if (parent === repositoryRoot) return null;
+  return worktreesFolderRunsDirectory(
+    pathApi.join(parent, ".solla-worktrees"),
+    defaultRunsDirectory,
+    windows,
+  );
+}
+
+/** The runs directory inside a worktree folder, such as the one a project chose. */
+export function worktreesFolderRunsDirectory(
+  worktreesDir: string,
+  defaultRunsDirectory: string,
+  windows: boolean = isWindows,
+): string {
   const scope = sha256Hex(
     (windows ? defaultRunsDirectory.toLowerCase() : defaultRunsDirectory).replaceAll("\\", "/"),
   ).slice(0, 6);
-  return pathApi.join(parent, ".solla-worktrees", `vr-${scope}`);
+  return (windows ? NodePath.win32 : NodePath.posix).join(worktreesDir, `vr-${scope}`);
 }
 
 const nearestExisting = (target: string): string | null => {
