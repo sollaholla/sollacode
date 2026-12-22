@@ -968,9 +968,23 @@ export interface VibeStoreShape {
     ReadonlyArray<ThreadId>,
     ProjectionRepositoryError
   >;
-  /** All non-archived, non-settled Vibe Auto-intake and Auto-tag helper threads. */
+  /** All non-archived, non-settled legacy Auto-tag (`vibe-tag:`) helper threads. */
   readonly listUnsettledHelperThreads: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * Auto-route (`vibe-intake:`) chats that may be archived now: live, top-level, and in
+   * a project with no queued or running Auto-route request. A chat someone restored from
+   * the archive is left out until the next route has run on it. Callers still check that
+   * the chat itself is idle.
+   */
+  readonly listArchivableIntakeThreads: (input: {
+    readonly projectId?: ProjectId;
+    readonly threadId?: ThreadId;
+    readonly limit: number;
+  }) => Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly projectId: ProjectId }>,
     ProjectionRepositoryError
   >;
   /** Counts user prompt turns recorded on a thread (used to bound canonical Release thread length). */
@@ -979,8 +993,9 @@ export interface VibeStoreShape {
   ) => Effect.Effect<number, ProjectionRepositoryError>;
   /**
    * Settled top-level Vibe threads eligible for automatic archival once their
-   * grace window expires (`helperBeforeIso` for intake/tag helpers, `doneBeforeIso`
-   * for finished item/review/advisor/retired-release threads).
+   * grace window expires (`helperSettledBeforeIso` for Auto-tag helpers,
+   * `doneSettledBeforeIso` for finished item/review/advisor/retired-release threads).
+   * Auto-route chats are archived as soon as routing ends; see `listArchivableIntakeThreads`.
    */
   readonly listArchiveEligibleVibeThreads: (input: {
     readonly helperSettledBeforeIso: string;

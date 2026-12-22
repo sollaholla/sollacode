@@ -44,6 +44,28 @@ export function resolveThreadRouteRenderState(input: {
   return "missing";
 }
 
+/**
+ * Decides how a route looks for a chat that isn't in the live list. The archived list may
+ * have loaded before the server archived this chat, so a miss is only believed after one
+ * refresh; until then the lookup stays pending.
+ */
+export function resolveArchivedThreadLookup(input: {
+  /** The chat is in neither the live list nor a loaded detail. */
+  needed: boolean;
+  found: boolean;
+  isLoading: boolean;
+  failed: boolean;
+  loaded: boolean;
+  /** The list was already refreshed for this chat. */
+  refreshed: boolean;
+}): { readonly pending: boolean; readonly shouldRefresh: boolean } {
+  if (!input.needed || input.found) return { pending: false, shouldRefresh: false };
+  if (input.isLoading) return { pending: true, shouldRefresh: false };
+  if (input.failed) return { pending: false, shouldRefresh: false };
+  if (!input.loaded) return { pending: true, shouldRefresh: false };
+  return { pending: !input.refreshed, shouldRefresh: !input.refreshed };
+}
+
 export function buildThreadRouteParams(ref: ScopedThreadRef): {
   environmentId: EnvironmentId;
   threadId: ThreadId;

@@ -11562,6 +11562,44 @@ describe("VibeBoards", () => {
     },
   );
 
+  it.effect("auto-intake chat is archived, not settled, in the pass after its route ends", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const { threadId } = yield* boards.autoIntake({ projectId, prompt: "Route this" });
+      const lifecycle = () =>
+        world.commands.flatMap((command) =>
+          (command.type === "thread.archive" || command.type === "thread.settle") &&
+          command.threadId === threadId
+            ? [command.type]
+            : [],
+        );
+      yield* scheduler.drain;
+      assert.deepStrictEqual(lifecycle(), []);
+
+      yield* boards.recordAutoIntakeRouting({
+        intakeThreadId: threadId,
+        outcome: "notified_thread",
+      });
+      const now = DateTime.formatIso(yield* DateTime.now);
+      world.shells.set(threadId, {
+        ...world.shells.get(threadId)!,
+        latestTurn: {
+          turnId: TurnId.make("turn-routed"),
+          state: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          assistantMessageId: null,
+        },
+      });
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      assert.deepStrictEqual(lifecycle(), ["thread.archive"]);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect(
     "auto-intake prefers the Builder model over the heavier Advisor model when both are set",
     () => {

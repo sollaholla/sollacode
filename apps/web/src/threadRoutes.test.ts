@@ -9,6 +9,7 @@ import {
   canonicalizeOrchestratorThreadRef,
   resolveActiveThreadRouteRef,
   resolveAgentRouteParams,
+  resolveArchivedThreadLookup,
   resolveArtifactRouteNavigation,
   resolveThreadRouteRenderState,
   resolveThreadRouteRef,
@@ -193,6 +194,35 @@ describe("threadRoutes", () => {
         archivedLookupPending: false,
       }),
     ).toBe("missing");
+  });
+
+  it("rechecks a stale archived list once before giving up on a chat", () => {
+    const lookup = {
+      needed: true,
+      found: false,
+      isLoading: false,
+      failed: false,
+      loaded: true,
+      refreshed: false,
+    };
+    // The list loaded before the server archived this chat.
+    expect(resolveArchivedThreadLookup(lookup)).toEqual({ pending: true, shouldRefresh: true });
+    const refreshed = { ...lookup, refreshed: true };
+    expect(resolveArchivedThreadLookup({ ...refreshed, isLoading: true })).toEqual({
+      pending: true,
+      shouldRefresh: false,
+    });
+    const settled = { pending: false, shouldRefresh: false };
+    expect(resolveArchivedThreadLookup({ ...refreshed, found: true })).toEqual(settled);
+    // Still missing after the refresh: the chat really is gone.
+    expect(resolveArchivedThreadLookup(refreshed)).toEqual(settled);
+    expect(resolveArchivedThreadLookup({ ...lookup, failed: true })).toEqual(settled);
+    expect(resolveArchivedThreadLookup({ ...lookup, needed: false })).toEqual(settled);
+    // Nothing loaded yet: wait for the first load instead of asking for another.
+    expect(resolveArchivedThreadLookup({ ...lookup, loaded: false })).toEqual({
+      pending: true,
+      shouldRefresh: false,
+    });
   });
 
   it("redirects deleted shell-only threads", () => {

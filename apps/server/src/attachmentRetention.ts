@@ -234,6 +234,23 @@ export const personSentImageAttachmentIds = Effect.fn("personSentImageAttachment
     }
   }
 
+  // An Auto-route request still offering Retry needs its images even after its chat is
+  // deleted, which archived-chat cleanup can do long before anyone gets to the card.
+  if (hasVibeIntakeCandidate) {
+    const runRows = yield* sql<{ readonly attachments: string }>`
+      SELECT attachments_json AS "attachments"
+      FROM vibe_auto_intake_runs
+      WHERE status IN ('failed', 'queued', 'running')
+        AND attachments_json != '[]'
+    `;
+    for (const row of runRows) {
+      const attachments = Option.getOrElse(decodePersonSentAttachments(row.attachments), () => []);
+      for (const attachment of attachments) {
+        if (attachment.type === "image") kept.add(attachment.id);
+      }
+    }
+  }
+
   // Keep images attached to any live Vibe board item regardless of age; they
   // are removed when the item is edited or deleted.
   if (hasVibeCandidate) {

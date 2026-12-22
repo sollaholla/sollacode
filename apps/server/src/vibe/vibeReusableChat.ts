@@ -145,6 +145,8 @@ export type ReusableProjectVibeThreadResolution =
  *   reusing the active epoch under `maxTurns`, rotating (archiving) when an
  *   active epoch reaches `maxTurns`, skipping archived/deleted epochs, and
  *   creating the first absent epoch.
+ * - With `reviveArchived`, brings the newest archived epoch back while it is under
+ *   `maxTurns` instead of creating another, but only when no epoch is active.
  * - Reports `{ kind: "busy" }` if the active chat currently has a running turn
  *   so callers never spawn duplicate chats or inject overlapping turns.
  */
@@ -156,6 +158,11 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
     readonly maxTurns: number;
     readonly fallbackSuffix: string;
     readonly rotateCommandPrefix: string;
+    /**
+     * Reuse an archived chat rather than starting a fresh one. Only for chats the server
+     * archives itself; elsewhere an archive is the person's choice and stays.
+     */
+    readonly reviveArchived?: boolean;
     readonly projections: Pick<ProjectionSnapshotQueryShape, "getThreadShellById">;
     readonly store: Pick<VibeStoreShape, "getThreadState" | "countThreadUserTurns">;
     readonly engine: Pick<OrchestrationEngineShape, "dispatch">;
@@ -182,6 +189,28 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
           threadId,
         })
         .pipe(Effect.ignoreCause({ log: false }));
+
+    /** Unarchives `threadId` for reuse, or returns null when it cannot take another turn. */
+    const revive = Effect.fn("vibe.reviveReusableProjectVibeThread")(function* (
+      threadId: ThreadId,
+    ): Effect.fn.Return<ReusableProjectVibeThreadResolution | null> {
+      if ((yield* countTurns(threadId)) >= input.maxTurns) return null;
+      // Without the `server:` prefix the event log would record this as the person's restore.
+      yield* input.engine
+        .dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make(
+            `server:vibe-revive:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+          ),
+          threadId,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+      // Read the outcome rather than the dispatch result: the person may have restored the
+      // chat first, or sent a message into it while it was archived.
+      const shell = Option.getOrNull(yield* getShell(threadId));
+      if (shell === null || shell.archivedAt !== null) return null;
+      return { kind: isBusy(shell) ? "busy" : "reuse", threadId, shell };
+    });
 
     const skippedPreferred = new Set<string>();
     if (input.preferredThreadId != null && input.preferredThreadId.startsWith(input.prefix)) {
@@ -211,13 +240,17 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
       }
     }
 
+    let createId = ThreadId.make(`${input.prefix}${input.projectId}:${input.fallbackSuffix}`);
+    let newestArchived: ThreadId | null = null;
     for (let epoch = 0; epoch < VIBE_REUSABLE_THREAD_MAX_EPOCHS; epoch += 1) {
       const candidateId = canonicalProjectVibeThreadId(input.prefix, input.projectId, epoch);
       if (skippedPreferred.has(candidateId)) continue;
       const shellOpt = yield* getShell(candidateId);
       if (Option.isSome(shellOpt)) {
         const shell = shellOpt.value;
-        if (shell.archivedAt !== null || shell.projectId !== input.projectId) {
+        if (shell.projectId !== input.projectId) continue;
+        if (shell.archivedAt !== null) {
+          newestArchived = candidateId;
           continue;
         }
         if (isBusy(shell)) {
@@ -226,6 +259,7 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
         const turns = yield* countTurns(candidateId);
         if (turns >= input.maxTurns) {
           yield* archiveSaturated(candidateId);
+          newestArchived = null;
           continue;
         }
         return { kind: "reuse", threadId: candidateId, shell };
@@ -233,13 +267,17 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
 
       const state = yield* getThreadState(candidateId);
       if (state === "absent") {
-        return { kind: "create", threadId: candidateId };
+        createId = candidateId;
+        break;
       }
+      if (state === "archived") newestArchived = candidateId;
     }
 
-    return {
-      kind: "create",
-      threadId: ThreadId.make(`${input.prefix}${input.projectId}:${input.fallbackSuffix}`),
-    };
+    // Only now is it certain that no later epoch is active, so reviving cannot leave two live.
+    if (input.reviveArchived === true && newestArchived !== null) {
+      const revived = yield* revive(newestArchived);
+      if (revived !== null) return revived;
+    }
+    return { kind: "create", threadId: createId };
   },
 );

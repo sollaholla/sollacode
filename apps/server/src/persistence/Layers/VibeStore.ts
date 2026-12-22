@@ -2365,7 +2365,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       execute: () => sql`
       SELECT thread_id AS "threadId"
       FROM projection_threads
-      WHERE (thread_id LIKE 'vibe-intake:%' OR thread_id LIKE 'vibe-tag:%')
+      WHERE thread_id LIKE 'vibe-tag:%'
         AND archived_at IS NULL
         AND (settled_override IS NULL OR settled_override != 'settled')
     `,
@@ -4068,6 +4068,41 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map((row) => row.threadId)),
           Effect.mapError(mapStoreError("VibeStore.listUnsettledHelperThreads")),
         ),
+      // The scheduler asks this every couple of seconds, so every lookup is indexed and
+      // events are read only for the few Auto-route chats still unarchived.
+      listArchivableIntakeThreads: ({ projectId, threadId, limit }) =>
+        sql<{ readonly threadId: ThreadId; readonly projectId: ProjectId }>`
+        SELECT t.thread_id AS "threadId", t.project_id AS "projectId"
+        FROM projection_threads AS t
+        WHERE t.thread_id >= 'vibe-intake:'
+          AND t.thread_id < 'vibe-intake;'
+          AND t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND t.is_side_chat = 0
+          ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
+          ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_auto_intake_runs AS run
+            WHERE run.project_id = t.project_id
+              AND run.status IN ('queued', 'running')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_events AS restored
+            WHERE restored.aggregate_kind = 'thread'
+              AND restored.stream_id = t.thread_id
+              AND restored.event_type = 'thread.unarchived'
+              AND restored.actor_kind = 'client'
+              AND restored.sequence > COALESCE((
+                SELECT MAX(route.sequence) FROM orchestration_events AS route
+                WHERE route.aggregate_kind = 'thread'
+                  AND route.stream_id = t.thread_id
+                  AND route.event_type = 'thread.turn-start-requested'
+                  AND route.command_id LIKE 'vibe-intake-turn:%'
+              ), 0)
+          )
+        ORDER BY t.thread_id ASC
+        LIMIT ${limit}
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.listArchivableIntakeThreads"))),
       countThreadUserTurns: (threadId) =>
         sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count
@@ -4101,10 +4136,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND t.settled_at IS NOT NULL
           AND (
             (
-              (
-                (t.thread_id LIKE 'vibe-intake:%' AND ${sql.literal(notCanonicalEpoch("vibe-intake:"))})
-                OR t.thread_id LIKE 'vibe-tag:%'
-              )
+              t.thread_id LIKE 'vibe-tag:%'
               AND julianday(t.settled_at) <= julianday(${helperSettledBeforeIso})
             )
             OR (
@@ -4117,11 +4149,6 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               )
               AND julianday(t.settled_at) <= julianday(${doneSettledBeforeIso})
             )
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM vibe_auto_intake_runs AS air
-            WHERE air.thread_id = t.thread_id
-              AND air.status IN ('queued', 'running')
           )
           AND NOT EXISTS (
             SELECT 1 FROM vibe_items AS i

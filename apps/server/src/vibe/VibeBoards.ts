@@ -417,6 +417,7 @@ import {
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
+import { threadHasQueuedTurnStart } from "../orchestration/decider/shared.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -477,6 +478,10 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/** Finished Auto-route chats archived per pass; the scheduler comes back for the rest. */
+const VIBE_INTAKE_ARCHIVE_BATCH = 50;
+/** Wait after a refused archive (a side chat is still working, say) before trying that chat again. */
+const VIBE_INTAKE_ARCHIVE_RETRY_MS = 60_000;
 /**
  * Grace window after `steerBoard` dispatches `thread.create` + `thread.turn.start`
  * before the projection has observed the new session or turn. Any terminal session
@@ -989,6 +994,10 @@ export interface VibeBoardsShape {
    * any stop on an Auto-route chat: a late one never touches a newer route.
    */
   readonly cancelStoppedAutoIntake: (threadId: ThreadId) => Effect.Effect<void>;
+  /**
+   * Settles Auto-route requests whose turn ended, starts the next queued one, then
+   * archives every Auto-route chat with nothing left to do.
+   */
   readonly reconcileAutoIntakeRuns: (
     projectId?: ProjectId,
     options?: { readonly deletedThreadId?: ThreadId },
@@ -1419,6 +1428,27 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
     (shell.session?.activeTurnId ?? null) !== null ||
     shell.latestTurn?.state === "running" ||
     (shell.pendingWork ?? null) !== null);
+
+/**
+ * Whether an Auto-route chat has nothing running, queued or waiting on the person. A
+ * chat whose first turn never started counts as idle.
+ */
+export const vibeIntakeChatIsIdle = (shell: OrchestrationThreadShell, nowMs: number): boolean =>
+  !isThreadWorking(shell, nowMs) &&
+  !vibeThreadHasActiveTurn(shell) &&
+  !shell.hasPendingApprovals &&
+  !shell.hasPendingUserInput &&
+  !threadHasQueuedTurnStart(
+    {
+      messages:
+        shell.latestUserMessageAt === null
+          ? []
+          : [{ role: "user", createdAt: shell.latestUserMessageAt }],
+      latestTurn: shell.latestTurn,
+      session: shell.session,
+    },
+    DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+  );
 
 /** Called under the board lock and a transaction. A late binding wins over Retry. */
 export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(function* (
@@ -5123,8 +5153,10 @@ export const make = Effect.gen(function* () {
   ): Effect.fn.Return<VibeAutoIntakeRun> {
     let threadExists: boolean | undefined;
     if (run.threadId !== null) {
-      threadExists = yield* projections.getThreadShellById(run.threadId).pipe(
-        Effect.map(Option.isSome),
+      // Finished Auto-route chats are archived, which hides them from the live shells but
+      // not from Open chat.
+      threadExists = yield* store.getThreadState(run.threadId).pipe(
+        Effect.map((state) => state === "active" || state === "archived"),
         Effect.orElseSucceed(() => undefined),
       );
     }
@@ -12325,6 +12357,7 @@ export const make = Effect.gen(function* () {
         maxTurns: maxVibeIntakeThreadTurns(),
         fallbackSuffix: params.attemptSuffix,
         rotateCommandPrefix: "vibe-rotate-intake",
+        reviveArchived: true,
         projections,
         store,
         engine: engine.value,
@@ -12745,9 +12778,10 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
-  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (
-    projectId,
-    options,
+  /** Settles running Auto-route requests whose turn ended without reporting a result. */
+  const settleEndedAutoIntakeRuns = (
+    projectId: ProjectId | undefined,
+    options: { readonly deletedThreadId?: ThreadId } | undefined,
   ) =>
     Effect.gen(function* () {
       const runs = yield* store
@@ -12899,9 +12933,14 @@ export const make = Effect.gen(function* () {
       for (const touched of touchedProjects) {
         yield* changed(touched);
       }
+    });
 
-      // Pump queued Auto-route runs FIFO onto each project's shared Auto-route
-      // chat once no running run or live turn occupies it.
+  /**
+   * Pumps queued Auto-route runs FIFO onto each project's shared Auto-route
+   * chat once no running run or live turn occupies it.
+   */
+  const pumpQueuedAutoIntakeRuns = (projectId: ProjectId | undefined) =>
+    Effect.gen(function* () {
       const queuedRuns = yield* store
         .listAutoIntakeRuns({
           ...(projectId !== undefined ? { projectId } : {}),
@@ -13018,7 +13057,79 @@ export const make = Effect.gen(function* () {
           }),
         );
       }
-    }).pipe(Effect.ignoreCause({ log: true }));
+    });
+
+  /** Chats whose archive was refused, and when each may be tried again. */
+  const intakeArchiveRetryAtMs = new Map<ThreadId, number>();
+
+  /**
+   * Archives Auto-route chats that have nothing left to do, including ones left behind
+   * before a restart. `thread.archive` itself accepts a busy chat, so the checks here are
+   * what protect one. They share the board lock with every route start, so a route can
+   * never slip in between the check and the archive.
+   */
+  const archiveFinishedAutoIntakeThreads = (projectId: ProjectId | undefined) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) return;
+      const orchestration = engine.value;
+      const startedAtMs = yield* Clock.currentTimeMillis;
+      for (const [threadId, retryAtMs] of intakeArchiveRetryAtMs) {
+        if (retryAtMs <= startedAtMs) intakeArchiveRetryAtMs.delete(threadId);
+      }
+      const finished = yield* store.listArchivableIntakeThreads({
+        ...(projectId !== undefined ? { projectId } : {}),
+        limit: VIBE_INTAKE_ARCHIVE_BATCH,
+      });
+      for (const { threadId } of finished) {
+        if (intakeArchiveRetryAtMs.has(threadId)) continue;
+        yield* withLock(
+          Effect.gen(function* () {
+            const current = yield* store.listArchivableIntakeThreads({ threadId, limit: 1 });
+            if (current.length === 0) return;
+            const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+            const nowMs = yield* Clock.currentTimeMillis;
+            if (shell === null || !vibeIntakeChatIsIdle(shell, nowMs)) return;
+            const archived = yield* orchestration
+              .dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make(
+                  `server:vibe-archive-intake:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+                ),
+                threadId,
+              })
+              .pipe(
+                Effect.timeoutOption(Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS)),
+                Effect.map(Option.isSome),
+                Effect.catch((error) =>
+                  Effect.logWarning("vibe.auto-intake.archive-refused", {
+                    threadId,
+                    detail: error.message,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+            if (!archived) {
+              intakeArchiveRetryAtMs.set(threadId, nowMs + VIBE_INTAKE_ARCHIVE_RETRY_MS);
+            }
+          }),
+        );
+      }
+    });
+
+  // Each step runs even if the one before it failed. The order matters: queued routes
+  // claim the chat before the archive looks at it.
+  const reconcileAutoIntakeRuns: VibeBoardsShape["reconcileAutoIntakeRuns"] = (
+    projectId,
+    options,
+  ) =>
+    Effect.forEach(
+      [
+        settleEndedAutoIntakeRuns(projectId, options),
+        pumpQueuedAutoIntakeRuns(projectId),
+        archiveFinishedAutoIntakeThreads(projectId),
+      ],
+      Effect.ignoreCause({ log: true }),
+      { discard: true },
+    );
 
   // An ordinary turn.start can queue a fresh turn if the steer misses.
   // Pin this follow-up to the exact provider turn and never fall back to pickup.

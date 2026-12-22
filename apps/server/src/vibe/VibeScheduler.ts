@@ -18,7 +18,6 @@ import {
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_TITLE,
-  VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
@@ -335,7 +334,7 @@ export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1_000;
 /** Proactive worktree cleanup threshold (20 GiB) matching the pressure monitor. */
 const VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES = 20 * 1024 ** 3;
-/** Settled Vibe helper threads (`vibe-intake:`, `vibe-tag:`) auto-archive after 24 hours. */
+/** Settled legacy Auto-tag (`vibe-tag:`) threads auto-archive after 24 hours. */
 const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 /** Settled finished Vibe item/review/advisor/deploy/rotated-release threads auto-archive after 7 days. */
 const VIBE_DONE_THREAD_AUTO_ARCHIVE_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -1289,31 +1288,13 @@ export const make = Effect.gen(function* () {
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-deploy");
     }
 
-    // Also auto-settle finished auto-intake (`vibe-intake:`) and legacy auto-tag (`vibe-tag:`)
-    // helper chats once their turn completes (including ones left idle before a restart),
-    // skipping any chat that still has a running or queued Auto-route request.
-    const activeAutoIntakeRuns = yield* store
-      .listAutoIntakeRuns({ statuses: ["running", "queued"] })
-      .pipe(Effect.orElseSucceed(() => []));
-    const activeIntakeThreadIds = new Set<string>(
-      activeAutoIntakeRuns
-        .map((entry) => entry.threadId)
-        .filter((id): id is ThreadId => id !== null),
-    );
-    const activeIntakeProjectIds = new Set<string>(
-      activeAutoIntakeRuns.map((entry) => entry.projectId),
-    );
+    // Also auto-settle legacy auto-tag (`vibe-tag:`) helper chats once their turn completes.
+    // Auto-route chats are archived by `boards.reconcileAutoIntakeRuns` instead.
     const dbUnsettledHelpers = yield* store
       .listUnsettledHelperThreads()
       .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
     const helperCandidates = new Set<ThreadId>(dbUnsettledHelpers);
     for (const threadId of helperCandidates) {
-      if (activeIntakeThreadIds.has(threadId)) continue;
-      if (threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX)) {
-        const suffix = threadId.slice(VIBE_INTAKE_THREAD_ID_PREFIX.length);
-        const projectKey = suffix.split(":", 1)[0] ?? suffix;
-        if (activeIntakeProjectIds.has(suffix) || activeIntakeProjectIds.has(projectKey)) continue;
-      }
       const shell = yield* getShell(threadId);
       if (Option.isNone(shell)) continue;
       if (
@@ -10854,7 +10835,7 @@ export const make = Effect.gen(function* () {
       yield* boards.archiveOrphanedItemThreads().pipe(Effect.ignoreCause({ log: false }));
       yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
 
-      // Auto-archive settled Vibe helper chats after 24h and finished item/deploy
+      // Auto-archive settled legacy Auto-tag chats after 24h and finished item/deploy
       // chats after 7 days (summaries are already preserved on the Vibe item).
       const nowMs = yield* Clock.currentTimeMillis;
       const helperCutoff = DateTime.formatIso(

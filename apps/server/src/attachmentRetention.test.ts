@@ -246,6 +246,30 @@ describe("attachment retention", () => {
         }),
     );
 
+    it.effect("keeps a retryable Auto-route request's images after its chat is deleted", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const image = (id: string) => `vibe-intake-${id}-dddddddd-dddd-4ddd-8ddd-dddddddddddd`;
+        for (const status of ["failed", "dismissed", "succeeded"]) {
+          yield* sql`
+            INSERT INTO vibe_auto_intake_runs (
+              intake_id, project_id, prompt, attachments_json, status, created_at, updated_at
+            ) VALUES (
+              ${`intake-${status}`}, 'project-acme', 'Fix this',
+              ${`[{"type":"image","id":"${image(status)}","name":"shot.png","mimeType":"image/png","sizeBytes":12}]`},
+              ${status}, '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+            )
+          `;
+        }
+        const kept = yield* personSentImageAttachmentIds(
+          ["failed", "dismissed", "succeeded"].map(image),
+        );
+        expect(kept.has(image("failed"))).toBe(true);
+        expect(kept.has(image("dismissed"))).toBe(false);
+        expect(kept.has(image("succeeded"))).toBe(false);
+      }),
+    );
+
     it.effect(
       "retains live Vibe board-steer images and item-referenced steer images, while sweeping deleted unreferenced steer images",
       () =>

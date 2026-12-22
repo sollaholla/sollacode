@@ -62,6 +62,8 @@ interface TestWorld {
   defaultModel: ModelSelection | null;
   attachmentsDir?: string;
   failTurnStart?: boolean;
+  /** Refuses `thread.archive`, as the engine does while a side chat is still working. */
+  refuseArchive?: boolean;
 }
 
 const makeShell = (
@@ -109,8 +111,13 @@ const makeTestLayer = (world: TestWorld) => {
             } satisfies OrchestrationProjectShell)
           : Option.none(),
       ),
+    // Like the real query, an archived chat has no live shell.
     getThreadShellById: (threadId) =>
-      Effect.succeed(Option.fromNullishOr(world.shells.get(threadId))),
+      Effect.succeed(
+        Option.fromNullishOr(world.shells.get(threadId)).pipe(
+          Option.filter((shell) => shell.archivedAt === null),
+        ),
+      ),
     getShellSnapshot: () =>
       Effect.succeed({
         snapshotSequence: 1,
@@ -165,7 +172,19 @@ const makeTestLayer = (world: TestWorld) => {
                   UPDATE projection_threads SET title = ${command.title} WHERE thread_id = ${command.threadId}
                 `.pipe(Effect.ignoreCause({ log: false }));
               }
+            } else if (command.type === "thread.unarchive") {
+              const shell = world.shells.get(command.threadId);
+              if (!shell || shell.archivedAt === null) {
+                return yield* Effect.fail(new Error("The chat is not archived") as never);
+              }
+              world.shells.set(command.threadId, { ...shell, archivedAt: null });
+              yield* sql`
+                UPDATE projection_threads SET archived_at = NULL WHERE thread_id = ${command.threadId}
+              `.pipe(Effect.ignoreCause({ log: false }));
             } else if (command.type === "thread.archive") {
+              if (world.refuseArchive) {
+                return yield* Effect.fail(new Error("A side chat is still working") as never);
+              }
               const now = IsoDateTime.make("2026-01-01T00:10:00.000Z");
               const shell = world.shells.get(command.threadId);
               if (shell) {
@@ -183,6 +202,7 @@ const makeTestLayer = (world: TestWorld) => {
                 const turnId = TurnId.make(`turn-${world.commands.length}`);
                 world.shells.set(command.threadId, {
                   ...shell,
+                  latestUserMessageAt: command.createdAt,
                   latestTurn: {
                     turnId,
                     state: "running",
@@ -251,7 +271,8 @@ const makeTestLayer = (world: TestWorld) => {
 type IntakeThreadEventType =
   | "thread.turn-start-requested"
   | "thread.turn-interrupt-requested"
-  | "thread.session-stop-requested";
+  | "thread.session-stop-requested"
+  | "thread.unarchived";
 
 /** Appends persisted thread events; `actorKind` separates the person's Stop from the server's own. */
 const makeThreadEventInserter = (sql: SqlClient.SqlClient) => {
@@ -261,6 +282,7 @@ const makeThreadEventInserter = (sql: SqlClient.SqlClient) => {
     eventType: IntakeThreadEventType,
     occurredAt: string,
     actorKind: "client" | "server" = "client",
+    commandId?: string,
   ) => {
     seq += 1;
     return sql`
@@ -269,7 +291,7 @@ const makeThreadEventInserter = (sql: SqlClient.SqlClient) => {
         occurred_at, command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
       ) VALUES (
         ${`evt-intake-${seq}`}, 'thread', ${threadId}, ${seq}, ${eventType},
-        ${occurredAt}, ${`${actorKind === "server" ? "server:" : ""}cmd-${seq}`}, NULL, NULL,
+        ${occurredAt}, ${commandId ?? `${actorKind === "server" ? "server:" : ""}cmd-${seq}`}, NULL, NULL,
         ${actorKind}, '{}', '{}'
       )
     `;
@@ -280,8 +302,8 @@ const makeThreadEventInserter = (sql: SqlClient.SqlClient) => {
 const settleShell = (
   world: TestWorld,
   threadId: ThreadId,
-  state: "completed" | "incomplete" | "interrupted",
-  sessionStatus: "ready" | "stopped",
+  state: "completed" | "incomplete" | "interrupted" | "error",
+  sessionStatus: "ready" | "stopped" | "error",
 ) => {
   const shell = world.shells.get(threadId)!;
   world.shells.set(threadId, {
@@ -898,7 +920,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
   );
 
   it.effect(
-    "isolates keepWorktree across sequential runs on the reused Auto-route chat, supports legacy suffix fallback, updates modelSelection, and rotates on archive/cap",
+    "isolates keepWorktree across sequential runs on the reused Auto-route chat, supports legacy suffix fallback, updates modelSelection, reopens an archived chat, and rotates at the cap",
     () => {
       const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
       const alternateModel: ModelSelection = {
@@ -995,7 +1017,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
             ),
           );
 
-          // Archiving :e1 manually rotates cleanly to :e2
+          // An archived :e1 with a turn to spare is reopened rather than replaced by :e2
           const s3 = world.shells.get(canonical1)!;
           world.shells.set(canonical1, {
             ...s3,
@@ -1010,15 +1032,15 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           yield* sql`
             UPDATE projection_threads SET archived_at = '2026-01-01T00:03:00.000Z' WHERE thread_id = ${canonical1}
           `;
+          // Someone archived it mid-route, so the unfinished run first has to outlast its grace period.
+          yield* TestClock.adjust(Duration.seconds(16));
           yield* boards.reconcileAutoIntakeRuns();
           const run4 = yield* boards.autoIntake({
             projectId: projectA,
-            prompt: "Rotate after archive",
+            prompt: "Reopen after archive",
           });
-          assert.equal(
-            run4.threadId,
-            ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}:e2`),
-          );
+          assert.equal(run4.threadId, canonical1);
+          assert.isNull(world.shells.get(canonical1)?.archivedAt);
         }).pipe(Effect.provide(makeTestLayer(world))),
         Effect.sync(() => {
           if (prevMaxIntakeTurns === undefined)
@@ -1030,7 +1052,7 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
   );
 
   it.effect(
-    "never spin-wakes or rewrites queued runs while a mid-turn routed run finishes, guards dismissAutoIntake on running runs, and protects canonical :e1 epochs from auto-archival",
+    "never spin-wakes or rewrites queued runs while a mid-turn routed run finishes, guards dismissAutoIntake on running runs, and protects canonical Deploy and Release epochs from auto-archival",
     () => {
       const world: TestWorld = { commands: [], shells: new Map(), defaultModel: model };
       return Effect.gen(function* () {
@@ -1123,18 +1145,19 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
           "running",
         );
 
-        // 2. Archive eligibility protects canonical epoch 0 and :e1+ threads across intake/deploy/release
-        // while keeping legacy non-canonical helper/release/deploy threads archive-eligible.
+        // 2. Archive eligibility protects canonical epoch 0 and :e1+ threads across deploy/release
+        // while keeping legacy non-canonical release/deploy threads archive-eligible. Auto-route
+        // chats are never archived by age: that path takes no board lock.
         const oldSettled = "2020-01-01T00:00:00.000Z";
         const canonicalProtected = [
           ThreadId.make(`vibe-intake:${projectA}:e1`),
+          ThreadId.make(`vibe-intake:${projectA}:abc123:clean`),
           ThreadId.make(`vibe-deploy:${projectA}`),
           ThreadId.make(`vibe-deploy:${projectA}:e1`),
           ThreadId.make(`vibe-release:${projectA}`),
           ThreadId.make(`vibe-release:${projectA}:e1`),
         ];
         const legacyArchiveable = [
-          ThreadId.make(`vibe-intake:${projectA}:abc123:clean`),
           ThreadId.make(`vibe-deploy:rel-legacy:xyz`),
           ThreadId.make(`vibe-release:item-legacy:xyz`),
         ];
@@ -1465,4 +1488,391 @@ describe("VibeBoards failed Auto intake durability and recovery", () => {
       );
     }),
   );
+});
+
+describe("VibeBoards Auto-route chat archiving", () => {
+  const canonical = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}${projectA}`);
+  const epoch = (index: number) => ThreadId.make(`${canonical}:e${index}`);
+  const newWorld = (overrides: Partial<TestWorld> = {}): TestWorld => ({
+    commands: [],
+    shells: new Map(),
+    defaultModel: model,
+    ...overrides,
+  });
+  const targetsOf = (
+    world: TestWorld,
+    type: "thread.archive" | "thread.unarchive" | "thread.create" | "thread.turn.start",
+  ) =>
+    world.commands.flatMap((command) =>
+      command.type === type && "threadId" in command ? [command.threadId] : [],
+    );
+  const patchShell = (
+    world: TestWorld,
+    threadId: ThreadId,
+    patch: Partial<OrchestrationThreadShell>,
+  ) => world.shells.set(threadId, { ...world.shells.get(threadId)!, ...patch });
+  const route = (outcome: "created_item" | "notified_thread" = "notified_thread") =>
+    Effect.flatMap(VibeBoards, (boards) =>
+      boards.recordAutoIntakeRouting({
+        intakeThreadId: canonical,
+        outcome,
+        targetThreadId: ThreadId.make("vibe-item:existing:worker"),
+      }),
+    );
+  /** A chat left over from an earlier version: idle, settled, and never archived. */
+  const seedLeftover = (world: TestWorld, threadId: ThreadId, archivedAt: string | null = null) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const at = IsoDateTime.make("2026-01-01T00:00:00.000Z");
+      world.shells.set(threadId, {
+        ...makeShell({
+          type: "thread.create",
+          threadId,
+          projectId: projectA,
+          title: VIBE_INTAKE_THREAD_TITLE,
+          modelSelection: model,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          branch: null,
+          worktreePath: null,
+          createdAt: at,
+        } as Extract<OrchestrationCommand, { type: "thread.create" }>),
+        settledOverride: "settled",
+        settledAt: at,
+        archivedAt: archivedAt === null ? null : IsoDateTime.make(archivedAt),
+      });
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, created_at, updated_at, settled_override, settled_at, archived_at
+        ) VALUES (
+          ${threadId}, ${projectA}, ${VIBE_INTAKE_THREAD_TITLE}, ${at}, ${at}, 'settled', ${at}, ${archivedAt}
+        )
+      `;
+    });
+  const run = <A, E>(
+    world: TestWorld,
+    test: Effect.Effect<A, E, VibeBoards | SqlClient.SqlClient>,
+  ) => runMigrations().pipe(Effect.andThen(test), Effect.provide(makeTestLayer(world)));
+
+  for (const [label, turnState, sessionStatus, status] of [
+    ["succeeded", "completed", "ready", "succeeded"],
+    ["cancelled", "interrupted", "stopped", "cancelled"],
+    ["failed", "error", "error", "failed"],
+  ] as const) {
+    it.effect(`archives the chat once, as soon as a ${label} route's turn has ended`, () => {
+      const world = newWorld();
+      return run(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const insertEvent = makeThreadEventInserter(yield* SqlClient.SqlClient);
+          const started = yield* boards.autoIntake({ projectId: projectA, prompt: "Route me" });
+          if (label === "succeeded") yield* route();
+          if (label === "cancelled") {
+            yield* insertEvent(
+              canonical,
+              "thread.turn-start-requested",
+              "2026-01-01T00:00:01.000Z",
+            );
+            yield* insertEvent(
+              canonical,
+              "thread.turn-interrupt-requested",
+              "2026-01-01T00:00:02.000Z",
+            );
+            yield* boards.cancelStoppedAutoIntake(canonical);
+          }
+
+          // The turn is still finishing, even where the route already has its result.
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.deepEqual(targetsOf(world, "thread.archive"), []);
+
+          settleShell(world, canonical, turnState, sessionStatus);
+          yield* boards.reconcileAutoIntakeRuns();
+          yield* boards.reconcileAutoIntakeRuns();
+          const record = Option.getOrThrow(yield* boards.store.getAutoIntakeRun(started.intakeId!));
+          assert.equal(record.status, status);
+          assert.deepEqual(targetsOf(world, "thread.archive"), [canonical]);
+        }),
+      );
+    });
+  }
+
+  it.effect(
+    "archives a chat whose first turn never started, and keeps its failed card usable",
+    () => {
+      const world = newWorld({ failTurnStart: true });
+      return run(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards
+            .autoIntake({ projectId: projectA, prompt: "Never starts" })
+            .pipe(Effect.exit);
+          assert.isNull(world.shells.get(canonical)?.latestTurn);
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.deepEqual(targetsOf(world, "thread.archive"), [canonical]);
+
+          // Open chat reads `threadExists`; an archived chat still opens.
+          const failed = (yield* boards.snapshot(projectA)).autoIntakeRuns![0]!;
+          assert.equal(failed.threadId, canonical);
+          assert.equal(failed.threadExists, true);
+
+          // Edit & retry reopens the same chat.
+          world.failTurnStart = false;
+          const retried = yield* boards.retryAutoIntake({
+            projectId: projectA,
+            intakeId: failed.intakeId,
+            prompt: "Edited request",
+          });
+          assert.equal(retried.status, "started");
+          assert.equal(retried.threadId, canonical);
+          assert.isNull(world.shells.get(canonical)?.archivedAt);
+
+          // Fails again, is archived again, and a plain Retry works the same way.
+          settleShell(world, canonical, "error", "error");
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.isNotNull(world.shells.get(canonical)?.archivedAt);
+          yield* boards.retryAutoIntake({ projectId: projectA, intakeId: failed.intakeId });
+          assert.isNull(world.shells.get(canonical)?.archivedAt);
+
+          // Dismiss clears the card without bringing the chat back.
+          settleShell(world, canonical, "error", "error");
+          yield* boards.reconcileAutoIntakeRuns();
+          yield* boards.dismissAutoIntake({ projectId: projectA, intakeId: failed.intakeId });
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.isUndefined((yield* boards.snapshot(projectA)).autoIntakeRuns);
+          assert.isNotNull(world.shells.get(canonical)?.archivedAt);
+          assert.equal(targetsOf(world, "thread.create").length, 1);
+        }),
+      );
+    },
+  );
+
+  it.effect("reports a failed route's chat as gone once it is deleted", () => {
+    const world = newWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const sql = yield* SqlClient.SqlClient;
+        yield* boards.autoIntake({ projectId: projectA, prompt: "Route me" });
+        settleShell(world, canonical, "error", "error");
+        yield* boards.reconcileAutoIntakeRuns();
+        yield* sql`UPDATE projection_threads SET deleted_at = '2026-01-02T00:00:00.000Z' WHERE thread_id = ${canonical}`;
+        assert.equal((yield* boards.snapshot(projectA)).autoIntakeRuns?.[0]?.threadExists, false);
+      }),
+    );
+  });
+
+  it.effect(
+    "drains queued routes in order before archiving, then reopens the chat for the next",
+    () => {
+      const world = newWorld();
+      return run(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards.autoIntake({ projectId: projectA, prompt: "Route A" });
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* boards.autoIntake({ projectId: projectA, prompt: "Route B" });
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* boards.autoIntake({ projectId: projectA, prompt: "Route C" });
+
+          for (const next of ["Route B", "Route C"]) {
+            yield* route();
+            settleShell(world, canonical, "completed", "ready");
+            yield* boards.reconcileAutoIntakeRuns();
+            assert.deepEqual(targetsOf(world, "thread.archive"), [], `before ${next} has run`);
+            const active = (yield* boards.snapshot(projectA)).activeAutoIntakeRuns ?? [];
+            assert.equal(active.find((entry) => entry.status === "running")?.prompt, next);
+          }
+          yield* route();
+          settleShell(world, canonical, "completed", "ready");
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.deepEqual(targetsOf(world, "thread.archive"), [canonical]);
+
+          const later = yield* boards.autoIntake({ projectId: projectA, prompt: "Route D" });
+          assert.equal(later.threadId, canonical);
+          assert.deepEqual(targetsOf(world, "thread.unarchive"), [canonical]);
+          assert.deepEqual(targetsOf(world, "thread.create"), [canonical]);
+          // The event log must not read this as the person restoring the chat.
+          const unarchive = world.commands.find((command) => command.type === "thread.unarchive");
+          assert.isTrue(unarchive?.commandId.startsWith("server:"));
+          // A live turn on the reopened chat is never archived.
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.equal(targetsOf(world, "thread.archive").length, 1);
+        }),
+      );
+    },
+  );
+
+  it.effect("starts a fresh chat instead of reopening one that reached its turn cap", () => {
+    const world = newWorld();
+    const previous = process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS;
+    process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS = "1";
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        for (const expected of [canonical, epoch(1), epoch(2)]) {
+          const started = yield* boards.autoIntake({ projectId: projectA, prompt: "Route" });
+          assert.equal(started.threadId, expected);
+          settleShell(world, expected, "completed", "ready");
+          yield* boards.reconcileAutoIntakeRuns();
+        }
+        assert.deepEqual(targetsOf(world, "thread.unarchive"), []);
+        assert.deepEqual(targetsOf(world, "thread.archive"), [canonical, epoch(1), epoch(2)]);
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (previous === undefined) delete process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS;
+          else process.env.T3CODE_VIBE_MAX_INTAKE_THREAD_TURNS = previous;
+        }),
+      ),
+    );
+  });
+
+  it.effect("prefers an active later chat over reopening an archived earlier one", () => {
+    const world = newWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* seedLeftover(world, canonical, "2026-01-01T00:00:00.000Z");
+        yield* seedLeftover(world, epoch(1));
+        const started = yield* boards.autoIntake({ projectId: projectA, prompt: "Route" });
+        assert.equal(started.threadId, epoch(1));
+        assert.deepEqual(targetsOf(world, "thread.unarchive"), []);
+        assert.deepEqual(targetsOf(world, "thread.create"), []);
+      }),
+    );
+  });
+
+  it.effect("archives chats an earlier version left behind, whatever their id", () => {
+    const world = newWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const leftovers = [canonical, ThreadId.make(`${canonical}:abc123:clean`), epoch(1)];
+        for (const threadId of leftovers) yield* seedLeftover(world, threadId);
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.sameMembers(targetsOf(world, "thread.archive"), leftovers);
+      }),
+    );
+  });
+
+  it.effect(
+    "leaves a chat alone while anything in it is unfinished or waiting on the person",
+    () => {
+      const world = newWorld();
+      return run(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards.autoIntake({ projectId: projectA, prompt: "Route" });
+          yield* route();
+          settleShell(world, canonical, "completed", "ready");
+          const idle = world.shells.get(canonical)!;
+          const now = IsoDateTime.make("2026-01-01T00:06:00.000Z");
+          yield* TestClock.setTime(Date.parse(now));
+          const holds: ReadonlyArray<readonly [string, Partial<OrchestrationThreadShell>]> = [
+            ["approval", { hasPendingApprovals: true }],
+            ["question", { hasPendingUserInput: true }],
+            [
+              "pending work",
+              { pendingWork: { state: "pending" } as OrchestrationThreadShell["pendingWork"] },
+            ],
+            ["message no turn has picked up", { latestUserMessageAt: now }],
+            [
+              "background task",
+              { backgroundTasks: { count: 1, startedAt: now, lastActivityAt: now } },
+            ],
+          ];
+          for (const [label, patch] of holds) {
+            world.shells.set(canonical, { ...idle, ...patch });
+            yield* boards.reconcileAutoIntakeRuns();
+            assert.deepEqual(targetsOf(world, "thread.archive"), [], label);
+          }
+          world.shells.set(canonical, idle);
+          yield* boards.reconcileAutoIntakeRuns();
+          assert.deepEqual(targetsOf(world, "thread.archive"), [canonical]);
+        }),
+      );
+    },
+  );
+
+  it.effect("keeps a chat the person restored until its next route finishes", () => {
+    const world = newWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const sql = yield* SqlClient.SqlClient;
+        const insertEvent = makeThreadEventInserter(sql);
+        const at = "2026-01-01T00:00:00.000Z";
+        yield* boards.autoIntake({ projectId: projectA, prompt: "First" });
+        yield* insertEvent(
+          canonical,
+          "thread.turn-start-requested",
+          at,
+          "client",
+          "vibe-intake-turn:1",
+        );
+        yield* route();
+        settleShell(world, canonical, "completed", "ready");
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 1);
+
+        // Restored, then used: the person's own message is not a new route.
+        patchShell(world, canonical, { archivedAt: null });
+        yield* sql`UPDATE projection_threads SET archived_at = NULL WHERE thread_id = ${canonical}`;
+        yield* insertEvent(canonical, "thread.unarchived", at);
+        yield* insertEvent(canonical, "thread.turn-start-requested", at);
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 1);
+
+        const next = yield* boards.autoIntake({ projectId: projectA, prompt: "Second" });
+        assert.equal(next.threadId, canonical);
+        yield* insertEvent(
+          canonical,
+          "thread.turn-start-requested",
+          at,
+          "client",
+          "vibe-intake-turn:2",
+        );
+        yield* route();
+        settleShell(world, canonical, "completed", "ready");
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 2);
+
+        // The server reopening a chat is not a person's restore.
+        yield* insertEvent(canonical, "thread.unarchived", at, "server");
+        patchShell(world, canonical, { archivedAt: null });
+        yield* sql`UPDATE projection_threads SET archived_at = NULL WHERE thread_id = ${canonical}`;
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 3);
+      }),
+    );
+  });
+
+  it.effect("waits a minute before retrying an archive the engine refused", () => {
+    const world = newWorld({ refuseArchive: true });
+    return run(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* seedLeftover(world, canonical);
+        yield* boards.reconcileAutoIntakeRuns();
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 1);
+        world.refuseArchive = false;
+        yield* TestClock.adjust(Duration.seconds(61));
+        yield* boards.reconcileAutoIntakeRuns();
+        assert.equal(targetsOf(world, "thread.archive").length, 2);
+        assert.isNotNull(world.shells.get(canonical)?.archivedAt);
+      }),
+    );
+  });
 });
