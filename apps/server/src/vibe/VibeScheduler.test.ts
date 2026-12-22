@@ -14644,8 +14644,6 @@ describe("VibeBoards", () => {
             assert.notInclude(runGit(repo, ["worktree", "list"]).stdout, "vibe-review-");
           });
 
-        // A checkout cut off by the step's own limit would skip its cleanup.
-        assert.isBelow(REVIEW_WORKTREE_ADD_TIMEOUT_MS, VIBE_SCHEDULER_STEP_TIMEOUT_MS);
         // Handing in already drains several times.
         const review = yield* handInAndOpenReview(world, item.itemId);
         for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
@@ -14681,6 +14679,51 @@ describe("VibeBoards", () => {
           "changed",
         );
         assert.isUndefined(yield* spaceWaitOf(item.itemId));
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  it("stops a slow review checkout early enough to clean up within its step", () => {
+    assert.isBelow(REVIEW_WORKTREE_ADD_TIMEOUT_MS, VIBE_SCHEDULER_STEP_TIMEOUT_MS);
+  });
+
+  projectFolderTest(
+    "removes the partial copy of a review checkout before anything else is tried",
+    ({ world, repo }) => {
+      const { restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Stuck copy");
+        assert.ok(item.worktreePath);
+        const beside = vibeReviewWorktreePath(item.worktreePath, item.itemId)!;
+        let stuck = false;
+        const { added, spy } = watchReviewCheckouts(boards, (path) => {
+          leavePartialCheckout(repo, path, "main");
+          stuck = true;
+          return { exitCode: 128, stderr: "error: unable to write file assets/level.bin" };
+        });
+        const watched = spy.getMockImplementation()!;
+        // Without the list, nobody knows whether the owner locked the checkout.
+        spy.mockImplementation((cwd, args, options) =>
+          stuck && args[0] === "worktree" && args[1] === "list"
+            ? Effect.succeed({ exitCode: 128, stdout: "", stderr: "fatal: cannot read" })
+            : watched(cwd, args, options),
+        );
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.lengthOf(added, 1);
+        assert.isTrue(NodeFS.existsSync(beside));
+        assert.isFalse(world.shells.has(review.reviewerThreadId));
+        assert.include(
+          (yield* spaceWaitOf(item.itemId))?.message ?? "",
+          "partial copy is still at",
+        );
+
+        stuck = false;
+        yield* scheduler.drain;
+        assert.isFalse(NodeFS.existsSync(beside));
+        assert.lengthOf(added, 1);
+        assert.include((yield* spaceWaitOf(item.itemId))?.message ?? "", "Waiting for disk space");
       }).pipe(Effect.ensuring(restore));
     },
   );
