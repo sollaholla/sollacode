@@ -53,6 +53,7 @@ import {
 } from "react";
 
 import { isElectron } from "../../env";
+import { VibeProjectSettingsDialog } from "./VibeProjectSettingsDialog";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import { DEFAULT_TIMESTAMP_FORMAT } from "@t3tools/contracts/settings";
 import { vibeHeaderLayout } from "./vibeHeaderLayout";
@@ -1028,20 +1029,34 @@ export function VibeOverviewPage() {
     readonly request: VibeProjectMenuRequest;
     readonly presets: ReadonlyArray<SnoozePreset>;
   } | null>(null);
-  // `menu` outlives `menuOpen` so the popup keeps its content while it closes.
+  // `menu` outlives `menuOpen` so the popup keeps its content while it closes, and
+  // so the Project settings dialog it opened knows its project and opener.
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const openMenu = useCallback((request: VibeProjectMenuRequest) => {
     setMenu({ request, presets: resolveSnoozePresets(new Date()) });
     setMenuOpen(true);
   }, []);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const isMenuFor = (entry: OverviewCardEntry) =>
     menu !== null &&
     entry.environmentId === menu.request.environmentId &&
     entry.project.id === menu.request.projectId;
   const menuEntry = sortedEntries.find(isMenuFor) ?? null;
-  // The project was removed, or its computer went away, while the menu was open.
+  // The project was removed, or its computer went away, while one of these was open.
   if (menuOpen && menuEntry === null) setMenuOpen(false);
+  if (settingsOpen && menuEntry === null) setSettingsOpen(false);
+  /** Where focus goes when the menu, or the dialog it opened, closes. */
+  const focusMenuOpener = (closedBy: string) => {
+    if (menu === null) return false;
+    const { environmentId, projectId, anchor, opener } = menu.request;
+    // A hold or right-click never focused the card. Focusing it afterwards
+    // would flash its focus ring and tooltip at someone not using a keyboard.
+    if (closedBy !== "keyboard" && !(anchor instanceof HTMLElement)) return false;
+    return opener.isConnected ? opener : focusAfterMove(vibeProjectKey(environmentId, projectId));
+  };
 
   const renderCard = (entry: OverviewCardEntry, snoozed: boolean) => (
     <VibeProjectCard
@@ -1372,17 +1387,17 @@ export function VibeOverviewPage() {
             : null
         }
         actions={quickActions}
-        finalFocus={(closedBy) => {
-          if (menu === null) return false;
-          const { environmentId, projectId, anchor, opener } = menu.request;
-          // A hold or right-click never focused the card. Focusing it afterwards
-          // would flash its focus ring and tooltip at someone not using a keyboard.
-          if (closedBy !== "keyboard" && !(anchor instanceof HTMLElement)) return false;
-          return opener.isConnected
-            ? opener
-            : focusAfterMove(vibeProjectKey(environmentId, projectId));
-        }}
+        // The menu finishes closing after the dialog has taken focus.
+        finalFocus={(closedBy) => (settingsOpen ? false : focusMenuOpener(closedBy))}
+        onOpenSettings={openSettings}
         onClose={closeMenu}
+      />
+      {/* Always mounted: it still shows the removal confirmation after `open` turns false. */}
+      <VibeProjectSettingsDialog
+        open={settingsOpen}
+        projectRef={menu?.request ?? null}
+        finalFocus={focusMenuOpener}
+        onClose={closeSettings}
       />
     </main>
   );

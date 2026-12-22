@@ -603,8 +603,6 @@ export default function SidebarV2() {
       <SidebarV2ProjectSettingsDialog
         target={projectActionsTarget}
         onClose={closeProjectActionsDialog}
-        threads={threads}
-        routeTarget={routeTarget}
         projectGroupingSettings={projectGroupingSettings}
       />
       <SidebarChromeFooter />

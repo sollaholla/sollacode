@@ -18,11 +18,11 @@ Touch and hold a project on the dashboard, right-click it, or select its three-d
 
 - **Open board** opens the project's board.
 - **New request** opens the board with the new request form ready.
-- **Project settings** opens the board with **Models & settings** showing.
+- **Project settings** opens the project's settings over the dashboard: its name, grouping rule, usage and storage, and **Remove project**. For the board's models and limits, open the board and use its own settings button.
 - **Pause** or **Resume** switches the board on or off right away. Pausing also stops the work in progress, including reviews, merges and deployments. See [Pausing a board](#pausing-a-board).
 - **Snooze** hides the project until the time you pick.
 
-If the project's computer is not connected, Pause, Resume and Snooze are unavailable until it is back. You can still open the board. Snooze appears only when that computer runs a version of Solla that supports it.
+If the project's computer is not connected, Pause, Resume and Snooze are unavailable until it is back. You can still open the board and **Project settings**. Snooze appears only when that computer runs a version of Solla that supports it.
 
 ### Snoozing a project
 

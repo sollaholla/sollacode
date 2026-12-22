@@ -190,6 +190,7 @@ export function VibeProjectQuickActionsMenu({
   presets,
   actions,
   finalFocus,
+  onOpenSettings,
   onClose,
 }: {
   readonly open: boolean;
@@ -201,6 +202,7 @@ export function VibeProjectQuickActionsMenu({
   readonly presets: ReadonlyArray<SnoozePreset> | null;
   readonly actions: VibeProjectQuickActions;
   readonly finalFocus: ComponentProps<typeof MenuPopup>["finalFocus"];
+  readonly onOpenSettings: () => void;
   readonly onClose: () => void;
 }) {
   const openBoard = useOpenVibeBoard();
@@ -261,7 +263,7 @@ export function VibeProjectQuickActionsMenu({
             <PlusIcon aria-hidden="true" />
             New request
           </MenuItem>
-          <MenuItem onClick={() => go("settings")}>
+          <MenuItem onClick={onOpenSettings}>
             <SlidersHorizontalIcon aria-hidden="true" />
             Project settings
           </MenuItem>

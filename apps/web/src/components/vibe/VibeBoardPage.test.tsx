@@ -1350,8 +1350,6 @@ describe("VibeBoardPage", () => {
     it.each([
       { action: "new-request", loaded: false },
       { action: "new-request", loaded: true },
-      { action: "settings", loaded: false },
-      { action: "settings", loaded: true },
       { action: undefined, loaded: true },
     ] as const)(
       "opens only what $action asks for (board already loaded: $loaded)",
@@ -1360,7 +1358,7 @@ describe("VibeBoardPage", () => {
         const board = linkedBoard(container, action);
         const expectPanels = (open: VibeBoardAction | undefined) => {
           expect(composer() !== undefined).toBe(open === "new-request");
-          expect(settings(container) !== null).toBe(open === "settings");
+          expect(settings(container)).toBeNull();
         };
         try {
           if (!loaded) {
@@ -1378,19 +1376,17 @@ describe("VibeBoardPage", () => {
           if (action === "new-request") {
             const mode = composer()!.querySelector('[role="tab"][aria-selected="true"]');
             expect(mode?.textContent).toContain("Auto");
-          }
-          if (action === "settings") {
+
             // Closing it sticks when the board updates again.
-            const toggle = container.querySelector<HTMLButtonElement>(
-              '[data-testid="vibe-board-models-toggle"]',
-            )!;
             const calls = board.onActionConsumed.mock.calls.length;
-            await act(async () => toggle.click());
+            await act(async () =>
+              composer()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click(),
+            );
             fixture.boardResult = AsyncResult.success(
               makeSnapshot({ status: "paused", items: [] }),
             );
             await board.render();
-            expectPanels(undefined);
+            await vi.waitFor(() => expectPanels(undefined));
             expect(board.onActionConsumed).toHaveBeenCalledTimes(calls);
           }
         } finally {

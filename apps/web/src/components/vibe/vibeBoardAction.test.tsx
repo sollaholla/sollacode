@@ -42,8 +42,16 @@ describe("board links that open a panel", () => {
     expect(parseVibeBoardSearch({ action: "new-request", other: 1 })).toEqual({
       action: "new-request",
     });
-    expect(parseVibeBoardSearch({ action: "settings" })).toEqual({ action: "settings" });
-    for (const action of [undefined, null, "", "delete", "toString", ["settings"], { a: 1 }]) {
+    for (const action of [
+      undefined,
+      null,
+      "",
+      "delete",
+      "settings",
+      "toString",
+      ["new-request"],
+      { a: 1 },
+    ]) {
       expect(parseVibeBoardSearch({ action })).toEqual({});
     }
   });
@@ -62,10 +70,10 @@ describe("board links that open a panel", () => {
     try {
       await act(async () => app.render(<RouterProvider router={router as never} />));
       await act(async () => {
-        history.push("/vibe/env-1/proj-acme?action=settings");
+        history.push("/vibe/env-1/proj-acme?action=new-request");
         await router.load();
       });
-      expect(seen).toContain("settings");
+      expect(seen).toContain("new-request");
       expect(seen.at(-1)).toBeUndefined();
       expect(history.location.pathname).toBe("/vibe/env-1/proj-acme");
       expect(history.location.search).toBe("");
