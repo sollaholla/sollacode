@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import * as Schema from "effect/Schema";
 import { HardDriveIcon } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 
@@ -26,6 +27,7 @@ import {
   VIBE_FIELD_LABEL_CLASS,
 } from "./vibeFieldStyles";
 
+const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 const GB = 1024 ** 3;
 const MAX_RESERVE_GB = VIBE_MAX_WORKTREE_RESERVE_BYTES / GB;
 
@@ -142,7 +144,7 @@ export function VibeWorktreeSettings({
     }
     const failure = squashAtomCommandFailure(result);
     setError(
-      failure instanceof EnvironmentAuthorizationError
+      isAuthorizationError(failure)
         ? "This device isn't allowed to change worktree storage. It needs terminal access."
         : failure instanceof Error && failure.message
           ? failure.message
