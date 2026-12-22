@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as Effect from "effect/Effect";
+import { identityWithoutDevice } from "./fileIdentity.ts";
 import type { VibeGitRunner } from "./vibeGit.ts";
 import { isValidVibeBranchName } from "./vibeGit.ts";
 import { literalPath, type StoragePolicy } from "./vibeStoragePolicy.ts";
@@ -515,7 +516,11 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
       if (action === "probe") return result("full", "");
       const recovery = journal.phase !== "retained";
       const verified = yield* verify(git, t, true, recovery ? new Set(journal.files) : undefined);
-      if (verified.identity !== journal.identity || verified.head !== journal.head)
+      // The journal can outlive a restart, which can renumber the disk.
+      if (
+        identityWithoutDevice(verified.identity) !== identityWithoutDevice(journal.identity) ||
+        verified.head !== journal.head
+      )
         return result("blocked", "Checkout changed since retention.");
       const flags = yield* skipped(git, t.path);
       const allowed = new Set(journal.files);

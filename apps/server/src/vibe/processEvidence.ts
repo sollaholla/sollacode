@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { identityWithoutDevice } from "./fileIdentity.ts";
 
 export async function checkoutIdentity(root: string) {
   if (
@@ -21,9 +22,12 @@ export async function checkoutIdentity(root: string) {
 
 // Preserve only small opaque tails. Leave originals in place, including
 // unfamiliar paths and output formats. Never put file contents in a prompt.
-export async function partialEvidence(root: string, identity: string | null, since: number) {
+// The saved identity can predate a restart, which can renumber the disk.
+export async function partialEvidence(root: string, saved: string | null, since: number) {
   const files: { path: string; size: number; tail: string }[] = [];
-  if (!identity || (await checkoutIdentity(root)) !== identity) return files;
+  const identity = await checkoutIdentity(root);
+  if (!saved || !identity || identityWithoutDevice(identity) !== identityWithoutDevice(saved))
+    return files;
   for (const folder of ["logs", "reports", ""]) {
     const dir = NodePath.join(root, folder);
     try {

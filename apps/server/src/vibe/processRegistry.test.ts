@@ -1458,6 +1458,10 @@ it("retains bounded partial evidence without following links or changing origina
     ]);
     assert.equal(await NodeFSP.readFile(path, "utf8"), raw);
     assert.deepEqual(await partialEvidence(root, "different", 0), []);
+    // A restart can change the device number but not the folder's inode.
+    const { dev, ino } = await NodeFSP.lstat(root, { bigint: true });
+    assert.deepEqual(await partialEvidence(root, `${dev + 2n}:${ino}`, 0), evidence);
+    assert.deepEqual(await partialEvidence(root, `${dev}:${ino + 1n}`, 0), []);
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
   }

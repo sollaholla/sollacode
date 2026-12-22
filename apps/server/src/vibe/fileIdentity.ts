@@ -70,3 +70,14 @@ export function sameVibeDirectoryIdentity(saved: string, current: string): boole
     return entry.birth === "" || other.birth === "" || entry.birth === other.birth;
   });
 }
+
+/**
+ * Drop the leading device number from each `/`-separated `dev:ino...` part, for
+ * comparing other saved checkout ids across restarts. Never save or send the result.
+ */
+export function identityWithoutDevice(identity: string): string {
+  return identity
+    .split("/")
+    .map((part) => part.slice(part.indexOf(":") + 1))
+    .join("/");
+}

@@ -5,7 +5,11 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { formatVibeDirectoryIdentity, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
+import {
+  formatVibeDirectoryIdentity,
+  identityWithoutDevice,
+  sameVibeDirectoryIdentity,
+} from "./fileIdentity.ts";
 import { vibeDirectoryIdentity } from "./vibeRepository.ts";
 
 const same = sameVibeDirectoryIdentity;
@@ -71,6 +75,13 @@ describe("sameVibeDirectoryIdentity", () => {
     const tooMany = "1:10:1:11:1:12:1:13";
     assert.isFalse(same(tooMany, "v2/1:10:/1:11:/1:12:/1:13:"));
   });
+});
+
+it("drops only device numbers from other saved checkout ids", () => {
+  assert.strictEqual(identityWithoutDevice("1:10"), "10");
+  assert.strictEqual(identityWithoutDevice("1:10:11:900"), "10:11:900");
+  assert.strictEqual(identityWithoutDevice("1:10/1:11/1:12/1:13:900"), "10/11/12/13:900");
+  assert.strictEqual(identityWithoutDevice("missing"), "missing");
 });
 
 it("records creation time unless the filesystem has none", () => {

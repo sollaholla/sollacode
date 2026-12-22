@@ -229,6 +229,12 @@ it.effect(
         expect((yield* manage("restore", t, true, null, Number.MAX_SAFE_INTEGER)).kind).toBe(
           "low-disk",
         );
+        const saveIdentity = (identity: string) =>
+          NodeFS.writeFileSync(log, JSON.stringify({ ...journal, identity }));
+        // Another inode is another checkout; a new device number is only a restart.
+        saveIdentity(journal!.identity.replace(/^(\d+):\d+/u, "$1:1"));
+        expect((yield* manage("restore", t, true, null)).message).toContain("Checkout changed");
+        saveIdentity(journal!.identity.replace(/(?<=^|\/)\d+:/gu, "999999:"));
         const restored = yield* manage("restore", t, true, null);
         expect(restored.kind, restored.message).toBe("full");
         expect(NodeFS.readFileSync(asset, "utf8")).toBe("data");

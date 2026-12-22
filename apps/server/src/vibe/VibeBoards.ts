@@ -421,7 +421,7 @@ import {
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
-import { sameVibeDirectoryIdentity } from "./fileIdentity.ts";
+import { identityWithoutDevice, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import {
   checkVibeRepository,
   findNestedVibeRepositories,
@@ -2844,20 +2844,24 @@ export const make = Effect.gen(function* () {
       return file.isFile() ? `${dir.dev}:${dir.ino}:${file.ino}:${file.ctimeNs}` : null;
     }).pipe(Effect.catch((error) => Effect.succeed(isMissingPathError(error) ? null : undefined)));
 
+  // A restart can renumber the disk, so the saved device number is ignored.
+  const matchesDeletedCheckout = (record: DeletedWorktree, currentId: string | null) =>
+    currentId !== null &&
+    identityWithoutDevice(currentId) === identityWithoutDevice(record.checkoutId);
+
   // If a prior interrupted removal already deleted `<wt>/.git` while leaving
-  // the exact same directory inode (`dir.dev:dir.ino`) behind (either empty or
-  // still listed in Git's worktree registry for this branch), keep the
-  // deletion record alive so the next maintenance sweep finishes removal.
+  // the exact same directory inode behind (either empty or still listed in Git's
+  // worktree registry for this branch), keep the deletion record alive so the
+  // next maintenance sweep finishes removal.
   const matchesPartialDeletedCheckout = (record: DeletedWorktree): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const parts = record.checkoutId.split(":");
       if (parts.length !== 4) return false;
-      const expectedDirKey = `${parts[0]}:${parts[1]}`;
       const dirStat = yield* Effect.tryPromise(() =>
         NodeFSP.lstat(record.worktreePath, { bigint: true }),
       ).pipe(Effect.orElseSucceed(() => null));
       if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
-      if (`${dirStat.dev}:${dirStat.ino}` !== expectedDirKey) return false;
+      if (String(dirStat.ino) !== parts[1]) return false;
       const hasDotGit = yield* pathExistsOnDisk(NodePath.join(record.worktreePath, ".git"));
       if (hasDotGit) {
         return yield* isPrunedVibeWorktreeOfRepository(record.repositoryRoot, record.worktreePath);
@@ -2881,7 +2885,7 @@ export const make = Effect.gen(function* () {
   ) {
     const id = yield* checkoutIdAt(record.worktreePath);
     if (id === undefined) return "unavailable" as const;
-    if (id === record.checkoutId) return "current" as const;
+    if (matchesDeletedCheckout(record, id)) return "current" as const;
     if (yield* matchesPartialDeletedCheckout(record)) return "current" as const;
     if (!dryRun)
       yield* store.forgetDeletedWorktree(record).pipe(Effect.ignoreCause({ log: false }));
@@ -2997,7 +3001,7 @@ export const make = Effect.gen(function* () {
         const currentId = yield* checkoutIdAt(worktreePath);
         const matchesCheckout =
           currentId !== undefined &&
-          (currentId === item.checkoutId || (yield* matchesPartialDeletedCheckout(item)));
+          (matchesDeletedCheckout(item, currentId) || (yield* matchesPartialDeletedCheckout(item)));
         return matchesCheckout && (yield* store.isCurrentDeletion(item));
       }
       const latest = yield* store.getItem(item.itemId);
@@ -12090,7 +12094,8 @@ export const make = Effect.gen(function* () {
               const currentId = yield* checkoutIdAt(item.worktreePath);
               const matchesRemnant =
                 currentId !== undefined &&
-                (currentId === item.checkoutId || (yield* matchesPartialDeletedCheckout(item)));
+                (matchesDeletedCheckout(item, currentId) ||
+                  (yield* matchesPartialDeletedCheckout(item)));
               if (!matchesRemnant) return null;
             }
           }

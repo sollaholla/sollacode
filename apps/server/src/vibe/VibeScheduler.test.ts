@@ -16726,6 +16726,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         NodeFS.writeFileSync(NodePath.join(livePath, ".env"), "keep");
         yield* boards.deleteItem(live.itemId);
         NodeFS.rmSync(NodePath.join(livePath, ".env"));
+        // Both records predate a restart that renumbered the disk.
+        yield* sql`UPDATE vibe_deleted_worktrees
+          SET checkout_id = '999999' || substr(checkout_id, instr(checkout_id, ':'))
+          WHERE checkout_id != 'missing'`;
         yield* boards.cleanupStorage({ projectId, dryRun: true });
         assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 10);
         // Inaccessible metadata must not be mistaken for a removed checkout.
@@ -16744,6 +16748,23 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(livePath));
         assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+        // An interrupted removal can delete `.git` first; a restart must not strand the
+        // rest, but another folder at the same path is never removed.
+        for (const [name, inodeOffset, removed] of [
+          ["remnant", 0n, true],
+          ["other", 1n, false],
+        ] as const) {
+          const path = NodePath.join(bucketDir, `vibe-${name}`);
+          git(repo, "worktree", "add", "-b", `vibe/${name}`, path, "main");
+          NodeFS.unlinkSync(NodePath.join(path, ".git"));
+          const { ino } = NodeFS.lstatSync(path, { bigint: true });
+          yield* sql`INSERT INTO vibe_deleted_worktrees
+            (item_id,project_id,repository_root,worktree_path,branch,base_branch,checkout_id,helper_ids)
+            VALUES (${name},${projectId},${repo},${path},${`vibe/${name}`},'main',${`999999:${ino + inodeOffset}:1:1`},'[]')`;
+          yield* scheduler.runStorageMaintenance;
+          assert.strictEqual(NodeFS.existsSync(path), !removed, name);
+          assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+        }
         yield* scheduler.runStorageMaintenance;
         const stale = yield* boards.cleanupStorage({ projectId, forceRemovePaths: [replacement] });
         assert.strictEqual(stale.removedWorktrees, 0);
