@@ -1466,14 +1466,18 @@ export function describeVibeAcceptOutcome(input: {
   };
 }
 
-/** Paused work keeps its slot until it is resolved or returned to the queue.
+/** Paused work keeps its slot until it is resolved or returned to the queue, except a merged
+ * recovery that only waits for its deploy: no agent has anything left to do on it.
  * Keep this separate from live turns so a paused item stays editable and retryable. */
 export function vibeItemReservesAgentCapacity(
-  item: Pick<VibeItem, "status"> & Partial<Pick<VibeItem, "attention">>,
+  item: Pick<VibeItem, "status"> &
+    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
 ) {
   return (
     vibeItemHoldsAgentSlot(item.status) ||
-    (item.status === "needs-you" && item.attention?.kind !== "reviewer-edit-cancelled")
+    (item.status === "needs-you" &&
+      item.attention?.kind !== "reviewer-edit-cancelled" &&
+      !vibeRecoveryAwaitsRedeploy(item))
   );
 }
 
@@ -1503,7 +1507,7 @@ export function vibeMergeParkedBehindHold(
  */
 export function vibeItemTakesAgentSlot(
   item: Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
-    Partial<Pick<VibeItem, "attention">>,
+    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
   blockerId: VibeItemId | null,
 ): boolean {
   return vibeItemReservesAgentCapacity(item) && !vibeMergeParkedBehindHold(item, blockerId);
@@ -1709,10 +1713,10 @@ export function formatVibeQueuedBehindBlocker(
  * deployed again. No agent work is left on it: only the deploy has to be retried.
  */
 export function vibeRecoveryAwaitsRedeploy(
-  item: Pick<VibeItem, "status" | "mergedCommit" | "deployRecovery">,
+  item: Pick<VibeItem, "status"> & Partial<Pick<VibeItem, "mergedCommit" | "deployRecovery">>,
 ): boolean {
   return (
-    item.status === "needs-you" && item.mergedCommit !== null && item.deployRecovery !== undefined
+    item.status === "needs-you" && item.mergedCommit != null && item.deployRecovery !== undefined
   );
 }
 

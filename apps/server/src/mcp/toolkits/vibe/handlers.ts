@@ -991,10 +991,16 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           input.stashTargetChanges === true ? { stashTargetChanges: true } : undefined,
         )
         .pipe(Effect.mapError(mapErr));
+      // A landed recovery also deals with its failed release; the note Retry just wrote says how.
+      const recoveryNote =
+        item.status === "done" && item.deployRecovery
+          ? (yield* boards.store.listItemNotes(itemId, 1).pipe(Effect.orElseSucceed(() => [])))[0]
+          : undefined;
       return {
         action: input.action,
-        detail:
-          item.status === "done"
+        detail: recoveryNote
+          ? `"${item.title}" is done. ${recoveryNote.text}`
+          : item.status === "done"
             ? `"${item.title}" had already landed${item.mergedCommit ? ` at ${item.mergedCommit.slice(0, 10)}` : ""}; recorded it as merged without merging again.`
             : item.status === "needs-you"
               ? `"${item.title}" still needs you: ${item.attention?.message ?? "the retry could not start."}`

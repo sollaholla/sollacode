@@ -6370,6 +6370,9 @@ export const make = Effect.gen(function* () {
       const readyToRelease = count("ready-to-release");
       const waitingResource = count("waiting-resource");
       const waitingMerge = count("waiting-merge");
+      const awaitingRedeploy = itemCounts
+        .filter((row) => row.status === "needs-you" && row.mergedCommit !== null)
+        .reduce((total, row) => total + row.count, 0);
       const scheduled = scheduledByProject.get(board.projectId) ?? 0;
       const routing = routingByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
@@ -6419,6 +6422,7 @@ export const make = Effect.gen(function* () {
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
           done,
           needsYou: Math.max(0, count("needs-you") - (recoveredDelta?.needsYou ?? 0)),
+          ...(awaitingRedeploy > 0 ? { awaitingRedeploy } : {}),
         },
         reviewsPassed: reviews("passed"),
         reviewsFailed: reviews("failed"),

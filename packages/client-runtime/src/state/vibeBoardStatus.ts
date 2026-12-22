@@ -46,13 +46,17 @@ function sanitizeNonNegativeInt(value: number): number {
 /** Older environments include merging items in reviewing and omit the separate count. */
 export function countActiveVibeAgentsFromSummary(
   counts: Pick<VibeItemCounts, "working" | "reviewing" | "merging"> &
-    Partial<Pick<VibeItemCounts, "needsYou">>,
+    Partial<Pick<VibeItemCounts, "needsYou" | "awaitingRedeploy">>,
 ): number {
   return (
     sanitizeNonNegativeInt(counts.working) +
     sanitizeNonNegativeInt(counts.reviewing) +
     sanitizeNonNegativeInt(counts.merging ?? 0) +
-    sanitizeNonNegativeInt(counts.needsYou ?? 0)
+    Math.max(
+      0,
+      sanitizeNonNegativeInt(counts.needsYou ?? 0) -
+        sanitizeNonNegativeInt(counts.awaitingRedeploy ?? 0),
+    )
   );
 }
 
@@ -63,7 +67,8 @@ export function countActiveVibeAgentsFromSummary(
  */
 export function countActiveVibeAgentsFromItems(
   items: ReadonlyArray<
-    Pick<VibeItem, "itemId" | "status" | "workspaceKind"> & Partial<Pick<VibeItem, "attention">>
+    Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+      Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>
   >,
   blockerId: VibeItemId | null = null,
 ): number {

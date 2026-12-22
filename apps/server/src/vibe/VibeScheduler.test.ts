@@ -80,13 +80,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
-import { VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
+import { handleVibeBoard, VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
 import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
 import type { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerConfig } from "../config.ts";
 import { DatabaseStorage } from "../persistence/DatabaseCompaction.ts";
@@ -28603,6 +28604,62 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
     ),
   );
 
+  it.effect("gives its only agent slot back while a merged recovery waits for its deploy", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, deployPrompt: null });
+        const ordinary = yield* boards.createItem({
+          projectId,
+          title: "Add a settings page",
+          description: "",
+        });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertAwaitsRedeploy(
+          world,
+          repair,
+          "Configure a deploy workflow file or custom prompt",
+        );
+        assert.strictEqual((yield* getItem(ordinary.itemId)).status, "working");
+        assert.deepStrictEqual(
+          (yield* boards.slotHolders()).map((item) => item.itemId),
+          [ordinary.itemId],
+        );
+        const counts = (yield* boards.overview).boards.find(
+          (entry) => entry.projectId === projectId,
+        )?.counts;
+        assert.strictEqual(counts?.needsYou, 1);
+        assert.strictEqual(counts?.awaitingRedeploy, 1);
+
+        // Retry needs no slot either: it queues the deploy and says so.
+        yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
+        const retried = yield* handleVibeBoard({
+          action: "retry_item",
+          itemId: repair.itemId,
+        }).pipe(
+          Effect.provideService(McpInvocationContext, {
+            environmentId: EnvironmentId.make("test"),
+            threadId: ThreadId.make("regular-chat"),
+            providerInstanceId: ProviderInstanceId.make("mock"),
+            providerSessionId: "test",
+            capabilities: new Set(["collaboration"] as const),
+            issuedAt: 1,
+          }),
+          Effect.provide(Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) })),
+        );
+        assert.include(retried.detail, "Queued another deploy of v3.0.0 with this fix.");
+        assert.strictEqual((yield* getItem(ordinary.itemId)).status, "working");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
   it.effect("finishes a waiting recovery when Retry Deploy in Release History succeeds", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
@@ -28770,6 +28827,32 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
         yield* scheduler.drain;
         yield* assertOneRedeploy(world, repair);
         assert.strictEqual((yield* releaseOf(olderId)).deployStatus, "failed");
+      }),
+    ),
+  );
+
+  it.effect("leaves the failed release to a newer deploy that is already running", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        const newer = yield* launchTestDeploy("v3.1.0", [VibeItemId.make("later-work")]);
+        assert.strictEqual((yield* releaseOf(newer.releaseId)).deployStatus, "running");
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        const landed = yield* getItem(repair.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.ok(landed.mergedCommit);
+        assert.strictEqual((yield* releaseOf(repair.releaseId)).deployStatus, "failed");
+        assert.lengthOf(deployTurns(world), repair.turnsBefore + 1);
+        assert.isTrue(
+          (yield* noteTexts(repair.itemId)).some((text) =>
+            text.includes(
+              "v3.0.0 was not deployed again: the newer v3.1.0 is already deploying. This fix goes out with the next deploy after it.",
+            ),
+          ),
+        );
       }),
     ),
   );

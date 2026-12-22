@@ -2138,7 +2138,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       execute: () => sql`
       SELECT project_id AS "projectId", status,
         workspace_kind AS "workspaceKind",
-        CASE WHEN status = 'done' AND NULLIF(merged_commit, '') IS NOT NULL THEN 'landed' END AS "mergedCommit",
+        CASE WHEN (status = 'done' OR (status = 'needs-you' AND deploy_recovery_json IS NOT NULL))
+          AND NULLIF(merged_commit, '') IS NOT NULL THEN 'landed' END AS "mergedCommit",
         COUNT(*) AS count
       FROM vibe_items
       WHERE NOT (status = 'needs-you' AND COALESCE(attention_kind, '') = 'reviewer-edit-cancelled')

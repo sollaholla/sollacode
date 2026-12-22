@@ -159,6 +159,22 @@ describe("vibe columns", () => {
     expect(vibeItemHoldsAgentSlot("done")).toBe(false);
   });
 
+  it("frees the slot of a merged recovery that only waits for its deploy", () => {
+    const deployRecovery = {
+      releaseId: VibeReleaseId.make("release-v2"),
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-14T10:00:00.000Z",
+      reason: "The build broke.",
+      manual: true,
+    };
+    const waiting = { status: "needs-you" as const, mergedCommit: "abc1234", deployRecovery };
+    expect(vibeItemReservesAgentCapacity(waiting)).toBe(false);
+    // An unmerged recovery still has work left, and a new repair takes a slot again.
+    expect(vibeItemReservesAgentCapacity({ ...waiting, mergedCommit: null })).toBe(true);
+    expect(vibeItemReservesAgentCapacity({ ...waiting, status: "working" })).toBe(true);
+  });
+
   it("gives the slots of merges parked behind another item's hold back to the board", () => {
     const blockerId = VibeItemId.make("blocker");
     const merging = {

@@ -1563,6 +1563,8 @@ export const VibeItemCounts = Schema.Struct({
   /** Items in the Done column, including merging and ready-to-release items. */
   done: NonNegativeInt,
   needsYou: NonNegativeInt,
+  /** Subset of `needsYou` that holds no agent slot: merged recoveries waiting for their deploy. */
+  awaitingRedeploy: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeItemCounts = typeof VibeItemCounts.Type;
 

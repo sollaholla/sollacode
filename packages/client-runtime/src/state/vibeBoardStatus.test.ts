@@ -21,6 +21,13 @@ describe("countActiveVibeAgentsFromSummary", () => {
     expect(countActiveVibeAgentsFromSummary({ working: -1, reviewing: 2, merging: -3 })).toBe(2);
   });
 
+  it("leaves out merged recoveries that only wait for their deploy", () => {
+    const counts = { working: 1, reviewing: 0, needsYou: 2 };
+    expect(countActiveVibeAgentsFromSummary({ ...counts, awaitingRedeploy: 1 })).toBe(2);
+    // A stale subset never cancels out other work.
+    expect(countActiveVibeAgentsFromSummary({ ...counts, awaitingRedeploy: 5 })).toBe(1);
+  });
+
   it("sanitizes non-finite and fractional counts independently without wiping out the sibling count", () => {
     expect(countActiveVibeAgentsFromSummary({ working: Number.NaN, reviewing: 2 })).toBe(2);
     expect(
