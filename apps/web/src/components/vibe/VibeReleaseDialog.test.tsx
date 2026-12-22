@@ -3120,8 +3120,6 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         expect(drain()?.textContent).toContain("possibly orphaned process: MSBuild.exe (51207)");
         expect(drain()?.textContent).not.toContain("left running by this job: MSBuild.exe");
         expect(drain()?.textContent).not.toContain("detached process");
-        // The wait is set, so a held deploy offers no link to set one.
-        expect(document.body.textContent).not.toContain("Set a pre-install wait");
         const deploySettingsToggle = Array.from(
           document.querySelectorAll<HTMLButtonElement>(
             '[data-slot="deploy-settings"] > button[aria-expanded]',
@@ -3200,15 +3198,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       startedAt: "2026-12-14T02:10:00.000Z",
     };
     const cases = [
-      // Nothing that held a wait: the note would say nothing, so it is hidden.
-      { state: "off", notified: [], entries: [leftover], headline: null },
+      // The deploy never waited, by choice or because nothing held it: no note.
+      { state: "off", notified: [], entries: [running, leftover], headline: null },
       { state: "cleared", notified: [], entries: [leftover], headline: null },
-      {
-        state: "off",
-        notified: [],
-        entries: [running, leftover],
-        headline: "Started while 1 Vibe job was running. It may have been interrupted",
-      },
       {
         state: "cleared",
         notified: [running.threadId],
@@ -3272,6 +3264,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         if (headline === null) {
           expect(list, `case ${index}`).toBeNull();
           expect(document.body.textContent, `case ${index}`).not.toContain("possibly orphaned");
+          expect(document.body.textContent, `case ${index}`).not.toContain("Started while");
           continue;
         }
         const block = list?.parentElement;
@@ -3292,165 +3285,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   });
 
   defineTest(
-    "says an off-mode deploy may have interrupted running jobs and links to the wait",
-    async () => {
-      if (inBrowser) await import("../../index.css");
-      const startedWithTwo: VibeReleaseHistoryEntry = {
-        ...FAILED_RELEASE,
-        releaseId: "started-off-two" as VibeReleaseId,
-        releaseVersion: "v2.2.0",
-        deployStatus: "running",
-        deployError: null,
-        deploySummary: null,
-        deployDrain: {
-          state: "off",
-          minutes: 0,
-          startedAt: "2026-12-14T03:00:00.000Z",
-          until: null,
-          notifiedThreadIds: [],
-          entries: [
-            {
-              threadId: "vibe-review:rev-1" as ThreadId,
-              role: "Reviewer",
-              projectId: PROJECT_ID,
-              itemId: "item-1" as VibeItemId,
-              itemTitle: "Prepare release checklist",
-              kind: "background-task",
-              label: "Run browser smoke check",
-              startedAt: "2026-12-14T02:50:00.000Z",
-            },
-            {
-              threadId: "vibe-item:build-2" as ThreadId,
-              role: "Builder",
-              projectId: PROJECT_ID,
-              itemId: "item-2" as VibeItemId,
-              itemTitle: "Fix edge rendering artifacts",
-              kind: "background-task",
-              label: "Run regression suite",
-              startedAt: "2026-12-14T02:51:00.000Z",
-            },
-            {
-              threadId: "vibe-item:build-2" as ThreadId,
-              role: "Builder",
-              projectId: PROJECT_ID,
-              itemId: "item-2" as VibeItemId,
-              itemTitle: "Fix edge rendering artifacts",
-              kind: "process",
-              label: "texbake.exe (31337)",
-              pid: 31_337,
-              startedAt: "2026-12-14T02:52:00.000Z",
-            },
-          ],
-        },
-      };
-      fixture.previewResult = AsyncResult.success({
-        ...makePreview(""),
-        recentReleases: [startedWithTwo],
-      });
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      try {
-        await act(async () =>
-          root.render(
-            <TooltipProvider>
-              <VibeReleaseDialog
-                open
-                initialTab="deploy"
-                onOpenChange={() => {}}
-                environmentId={ENV_ID}
-                projectId={PROJECT_ID}
-                projectTitle="Acme"
-                workspaceRoot="/Users/me/acme"
-                releaseApproval="manual"
-                deployQueuePolicy="newest"
-                preInstallDrainMinutes={0}
-                deployPrompt="Run deploy verification."
-                recentReleases={[startedWithTwo]}
-                activeDeployTotal={1}
-              />
-            </TooltipProvider>,
-          ),
-        );
-        const note = document.querySelector<HTMLElement>(
-          "[aria-label='Running Vibe work']",
-        )!.parentElement!;
-        expect(note.querySelector("p")?.textContent).toBe(
-          "Started while 3 Vibe jobs were running. They may have been interrupted: check their chats. Set a pre-install wait",
-        );
-        expect(document.body.textContent).not.toContain("restarts Solla");
-        expect(document.body.textContent).not.toContain("running when this deploy started");
-        expect(note.textContent).toContain(
-          "Builder · Fix edge rendering artifacts · background process left running by this job: texbake.exe (31337)",
-        );
-        const link = () =>
-          Array.from(note.querySelectorAll<HTMLButtonElement>("p > button")).find(
-            (button) => button.textContent === "Set a pre-install wait",
-          );
-        expect(link()?.type).toBe("button");
-        // A wider hit area on touch screens without a taller visible control.
-        expect(link()?.className).toContain("pointer-coarse:after:min-h-9");
-        if (inBrowser) {
-          const { page } = await import("vite-plus/test/browser");
-          for (const dark of [false, true]) {
-            document.documentElement.classList.toggle("dark", dark);
-            for (const width of [320, 390, 768, 1280]) {
-              await act(async () => page.viewport(width, 900));
-              expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth);
-              const lineHeight = Number.parseFloat(getComputedStyle(note).lineHeight);
-              // An inline text link: one line tall, never padded into a 44px control.
-              expect(link()!.getBoundingClientRect().height).toBeLessThanOrEqual(lineHeight + 1);
-            }
-          }
-          document.documentElement.classList.remove("dark");
-        }
-        // From the Deploy tab itself the link moves focus to the wait field.
-        // On a phone it first opens the collapsed deploy settings.
-        const settingsToggle = () =>
-          document.querySelector<HTMLButtonElement>(
-            '[data-slot="deploy-settings"] > button[aria-expanded]',
-          );
-        if (inBrowser) {
-          const { page } = await import("vite-plus/test/browser");
-          await act(async () => page.viewport(390, 900));
-          // The phone layout follows the media query's change event.
-          await act(async () =>
-            vi.waitFor(() => expect(settingsToggle()?.getAttribute("aria-expanded")).toBe("false")),
-          );
-        }
-        await act(async () => link()!.click());
-        expect(document.activeElement?.id).toMatch(/-drain-minutes$/u);
-        if (inBrowser) {
-          expect(settingsToggle()?.getAttribute("aria-expanded")).toBe("true");
-          const rect = document.activeElement!.getBoundingClientRect();
-          expect(rect.top).toBeGreaterThanOrEqual(0);
-          expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
-        }
-        const deploySettingsToggle = Array.from(
-          document.querySelectorAll<HTMLButtonElement>(
-            '[data-slot="deploy-settings"] > button[aria-expanded]',
-          ),
-        )[0];
-        if (deploySettingsToggle?.getAttribute("aria-expanded") === "false") {
-          await act(async () => deploySettingsToggle.click());
-        }
-        const wait = document.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
-        const waitHelp = document.getElementById(
-          wait.getAttribute("aria-describedby")!,
-        )?.textContent;
-        expect(waitHelp).toContain("Off: deploys start at once.");
-        expect(waitHelp).not.toContain("restarts Solla");
-      } finally {
-        await act(async () => {
-          root.unmount();
-        });
-        container.remove();
-      }
-    },
-  );
-
-  defineTest(
-    "shows no drain note when nothing was running and names bare-PID processes",
+    "shows no note for a deploy that never waited and names bare-PID processes",
     async () => {
       const processEntry = {
         threadId: "vibe-item:render:a" as ThreadId,
@@ -3476,13 +3311,13 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         deployDrain,
       });
       const releases = [
-        release("off-empty", {
+        release("off-with-running-job", {
           state: "off",
           minutes: 0,
           startedAt: "2026-12-14T04:10:00.000Z",
           until: null,
           notifiedThreadIds: [],
-          entries: [],
+          entries: [processEntry],
         }),
         release("cleared-empty", {
           state: "cleared",
@@ -3536,8 +3371,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           ),
         );
         const text = document.body.textContent ?? "";
-        expect(text).not.toContain("No Vibe work was running");
-        expect(text).not.toContain("running when this deploy started");
+        // Choosing not to wait is not reported, even when work was running.
+        expect(text).not.toContain("Started while");
         // Only the deploy that really waited says it started after the work finished.
         expect(text.split("Started after running Vibe work finished.").length - 1).toBe(1);
         expect(text).toContain(
@@ -3548,7 +3383,6 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         expect(rows[0]?.textContent).toContain(
           "background process left running by this job: PID 7001",
         );
-        expect(text).not.toContain("Set a pre-install wait");
       } finally {
         await act(async () => {
           root.unmount();
@@ -3557,102 +3391,6 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       }
     },
   );
-
-  defineTest("opens the pre-install wait from an off-mode note in History", async () => {
-    const offRelease = (
-      releaseId: string,
-      workspaceRoot: string | null,
-    ): VibeReleaseHistoryEntry => ({
-      ...FAILED_RELEASE,
-      releaseId: releaseId as VibeReleaseId,
-      releaseVersion: releaseId,
-      deployStatus: "succeeded",
-      deployError: null,
-      deploySummary: null,
-      workspaceRoot,
-      deployDrain: {
-        state: "off",
-        minutes: 0,
-        startedAt: "2026-12-14T05:00:00.000Z",
-        until: null,
-        notifiedThreadIds: [],
-        entries: [
-          {
-            threadId: "vibe-item:docs:a" as ThreadId,
-            role: "Builder",
-            projectId: PROJECT_ID,
-            itemId: "docs" as VibeItemId,
-            itemTitle: "Refresh the onboarding guide",
-            kind: "background-task",
-            label: "Build the docs site",
-            startedAt: "2026-12-14T04:55:00.000Z",
-          },
-        ],
-      },
-    });
-    const here = offRelease("v3.0.0", "/Users/me/acme");
-    const elsewhere = offRelease("v3.0.1", "/Users/me/acme-site");
-    fixture.previewResult = AsyncResult.success({
-      ...makePreview(""),
-      recentReleases: [here, elsewhere],
-    });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const render = (minutes: number) =>
-      act(async () =>
-        root.render(
-          <TooltipProvider>
-            <VibeReleaseDialog
-              open
-              initialTab="history"
-              onOpenChange={() => {}}
-              environmentId={ENV_ID}
-              projectId={PROJECT_ID}
-              projectTitle="Acme"
-              workspaceRoot="/Users/me/acme"
-              releaseApproval="manual"
-              preInstallDrainMinutes={minutes}
-              recentReleases={[here, elsewhere]}
-            />
-          </TooltipProvider>,
-        ),
-      );
-    const links = () =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(
-        (button) => button.textContent === "Set a pre-install wait",
-      );
-    try {
-      await render(0);
-      expect(document.body.textContent).toContain(
-        "Started while 1 Vibe job was running. It may have been interrupted: check its chat.",
-      );
-      // The wait is per deploy directory: another directory's deploy offers no link.
-      expect(links()).toHaveLength(1);
-
-      await act(async () => links()[0]!.click());
-      const deployTab = Array.from(document.querySelectorAll<HTMLElement>("[role='tab']")).find(
-        (tab) => tab.textContent?.includes("Deploy"),
-      );
-      expect(deployTab?.getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement?.id).toMatch(/-drain-minutes$/u);
-      expect((document.activeElement as HTMLInputElement).value).toBe("0");
-
-      // Once a wait is set, old notes keep their record but stop offering the link.
-      await render(15);
-      const historyTab = Array.from(document.querySelectorAll<HTMLElement>("[role='tab']")).find(
-        (tab) => tab.textContent?.includes("History"),
-      );
-      await act(async () => historyTab!.click());
-      expect(document.body.textContent).toContain("Started while 1 Vibe job was running.");
-      expect(links()).toHaveLength(0);
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
-    }
-  });
 
   defineTest(
     "pins older retries once above failures and five completed rows as live status changes",

@@ -192,7 +192,6 @@ export function ReleaseHistoryRow({
   onCancelAutoDeploy,
   onAcknowledgeDeployFailure,
   onOpenThread,
-  onOpenDrainSetting,
   onViewDetails,
 }: {
   readonly entry: VibeReleaseHistoryEntry;
@@ -220,8 +219,6 @@ export function ReleaseHistoryRow({
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onCancelAutoDeploy?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
-  /** Opens the pre-install wait setting; offered on deploys that started without one. */
-  readonly onOpenDrainSetting?: (() => void) | undefined;
   readonly onViewDetails?: (() => void) | undefined;
 }) {
   const timestamp = entry.shippedAt ?? entry.createdAt;
@@ -589,7 +586,6 @@ export function ReleaseHistoryRow({
         entry={entry}
         showAlert={unacknowledgedFailure}
         onOpenThread={onOpenThread}
-        onOpenDrainSetting={onOpenDrainSetting}
         hideApprovalDetails={
           entry.deployApprovalRequired === true &&
           entry.deployStatus == null &&
@@ -707,13 +703,11 @@ function DeployDetails({
   showAlert = false,
   hideApprovalDetails = false,
   onOpenThread,
-  onOpenDrainSetting,
 }: {
   readonly entry: DeployDetailsEntry;
   readonly showAlert?: boolean;
   readonly hideApprovalDetails?: boolean;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
-  readonly onOpenDrainSetting?: (() => void) | undefined;
 }) {
   if (hideApprovalDetails) return null;
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
@@ -777,11 +771,7 @@ function DeployDetails({
         </div>
       ) : null}
       {entry.deployDrain ? (
-        <DeployDrainDetails
-          drain={entry.deployDrain}
-          onOpenThread={onOpenThread}
-          onOpenDrainSetting={onOpenDrainSetting}
-        />
+        <DeployDrainDetails drain={entry.deployDrain} onOpenThread={onOpenThread} />
       ) : null}
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
@@ -806,7 +796,7 @@ function DeployDetails({
 
 const DRAIN_ENTRIES_SHOWN = 8;
 
-/** Entries that held or would hold the wait; possibly orphaned processes never do. */
+/** Entries that held the wait; possibly orphaned processes never do. */
 const holdingCount = (drain: VibeDeployDrain) =>
   drain.entries.filter((entry) => entry.leftover !== true).length;
 
@@ -833,13 +823,8 @@ const drainHeadline = (drain: VibeDeployDrain) => {
         ? `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running.`
         : `Started after the ${drain.minutes}-min wait ran out.`;
     case "off":
-      // The deploy starts without pausing the listed work. Whether a job
-      // survives depends on what this project's deploy does.
-      return count === 0
-        ? null
-        : count === 1
-          ? "Started while 1 Vibe job was running. It may have been interrupted: check its chat."
-          : `Started while ${count} Vibe jobs were running. They may have been interrupted: check their chats.`;
+      // The owner chose not to wait, so there is nothing to report.
+      return null;
     case "unavailable":
       return "Started without waiting: running Vibe work could not be read.";
   }
@@ -860,21 +845,19 @@ function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number
   });
 }
 
-/** What the pre-install drain waited on, or what was running when the deploy started. */
+/** What the pre-install wait was held on, or what was still running when it ended. */
 function DeployDrainDetails({
   drain,
   onOpenThread,
-  onOpenDrainSetting,
 }: {
   readonly drain: VibeDeployDrain;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
-  readonly onOpenDrainSetting?: (() => void) | undefined;
 }) {
   const headline = drainHeadline(drain);
   if (headline === null) return null;
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
   const hidden = drain.entries.length - shown.length;
-  // Only a wait that ran out is a warning; the owner chose not to wait otherwise.
+  // Only a wait that ran out on running work is a warning.
   const warn = drain.state === "bound" && holdingCount(drain) > 0;
   return (
     <div
@@ -896,18 +879,6 @@ function DeployDrainDetails({
               </>
             ) : null}
             .
-          </>
-        ) : null}
-        {drain.state === "off" && onOpenDrainSetting ? (
-          <>
-            {" "}
-            <button
-              type="button"
-              onClick={onOpenDrainSetting}
-              className="relative font-medium text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
-            >
-              Set a pre-install wait
-            </button>
           </>
         ) : null}
       </p>
