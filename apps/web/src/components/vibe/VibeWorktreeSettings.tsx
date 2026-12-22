@@ -1,4 +1,5 @@
 import {
+  EnvironmentAuthorizationError,
   VIBE_MAX_WORKTREE_RESERVE_BYTES,
   type EnvironmentId,
   type ProjectId,
@@ -141,9 +142,11 @@ export function VibeWorktreeSettings({
     }
     const failure = squashAtomCommandFailure(result);
     setError(
-      failure instanceof Error && failure.message
-        ? failure.message
-        : "Could not save the worktree settings.",
+      failure instanceof EnvironmentAuthorizationError
+        ? "This device isn't allowed to change worktree storage. It needs terminal access."
+        : failure instanceof Error && failure.message
+          ? failure.message
+          : "Could not save the worktree settings.",
     );
   }
 

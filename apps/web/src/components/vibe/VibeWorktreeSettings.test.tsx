@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import {
+  EnvironmentAuthorizationError,
   EnvironmentId,
   NonNegativeInt,
   ProjectId,
@@ -143,6 +144,21 @@ describe("VibeWorktreeSettings", () => {
         "The drive is not mounted.",
       );
       expect(view.folder().value).toBe("/Volumes/Studio/worktrees");
+
+      updateBoard.mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(
+            new EnvironmentAuthorizationError({
+              message: "missing required scope",
+              requiredScope: "terminal:operate",
+            }),
+          ),
+        ),
+      );
+      await view.submit();
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "This device isn't allowed to change worktree storage. It needs terminal access.",
+      );
 
       await act(async () => view.button("Cancel").click());
       expect(view.folder().value).toBe("");
