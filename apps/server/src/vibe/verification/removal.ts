@@ -4,10 +4,14 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { systemRoot } from "./files.ts";
+import { isWindows, systemRoot } from "./files.ts";
 
 const REMOVE_TIMEOUT_MS = 10 * 60_000;
-const REMOVE_SCRIPT = `require("node:fs").rmSync(process.argv[1], { recursive: true, force: true })`;
+// `rmSync` is a separate native implementation. Only the asynchronous `rm` is
+// known to unlink a Windows junction instead of emptying the folder behind it.
+const REMOVE_SCRIPT = isWindows
+  ? `require("node:fs").promises.rm(process.argv[1], { recursive: true, force: true })`
+  : `require("node:fs").rmSync(process.argv[1], { recursive: true, force: true })`;
 
 /**
  * Removes a folder whose contents Solla does not control (a run folder, or

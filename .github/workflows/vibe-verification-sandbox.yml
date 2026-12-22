@@ -56,6 +56,19 @@ jobs:
           cache: true
           run-install: true
 
+      # Git for Windows empties folders behind junctions when it removes a
+      # worktree. Only this runner has real junctions, so this step is the proof
+      # that Solla keeps them safe. It needs no sandbox and reports on its own.
+      - name: Remove worktrees that hold real junctions
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          vp test run --reporter=verbose \
+            apps/server/src/vibe/worktreeLinks.integration.test.ts \
+            2>&1 | tee worktree-links.log
+          grep -E 'WORKTREE_LINK_(CONTROL|SKIPPED):' worktree-links.log >> "${GITHUB_STEP_SUMMARY}" || true
+
       - name: Install pinned Codex release and verify SHA-256
         shell: bash
         run: |
@@ -149,5 +162,6 @@ jobs:
           path: |
             sandbox.log
             sandbox-host.log
+            worktree-links.log
           if-no-files-found: ignore
           retention-days: 14

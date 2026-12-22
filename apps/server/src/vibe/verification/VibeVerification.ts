@@ -1100,11 +1100,17 @@ export const makeWith = (options: VerificationOptions = {}) =>
     // processes and cleanup, never just for an interrupted fiber.
     const controllers = new Set<AbortController>();
     let chain: Promise<void> = Promise.resolve();
+    const warnRunFolderKept = (runFolder: string) =>
+      Effect.runForkWith(services)(
+        Effect.logWarning("vibe.verification.run_folder_kept", { runFolder }),
+      );
     const enqueue = (request: Parameters<typeof runVerification>[0] & { receiptId: string }) => {
       const controller = new AbortController();
       controllers.add(controller);
       chain = chain
-        .then(() => runner({ ...request, signal: controller.signal }))
+        .then(() =>
+          runner({ ...request, signal: controller.signal, onRunFolderKept: warnRunFolderKept }),
+        )
         .then(
           () => undefined,
           () => undefined,

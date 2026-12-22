@@ -4,6 +4,8 @@
  * may write to, including case-insensitive and Windows ones.
  */
 
+import { abortsWindowsPath } from "../../pathSecurity.ts";
+
 /** Runner-owned directory at the snapshot root holding output, temp and home. */
 export const RUNNER_DIRECTORY = ".solla-verify";
 
@@ -100,19 +102,3 @@ export class PathCollisions {
 /** True when `path` is `root` or lies beneath it, both as repository paths. */
 export const isUnderRoot = (path: string, root: string) =>
   path === root || path.startsWith(root + "/");
-
-/**
- * Whether a name could abort the Node process on Windows. libuv before 1.52
- * (the runtime Solla ships today) asserts while converting some code points
- * in a path, which kills the process past every error handler. Noncharacters
- * and the supplementary private-use planes are refused wherever a hostile
- * name could reach a filesystem call.
- */
-export function abortsWindowsPath(name: string): boolean {
-  for (const char of name) {
-    const point = char.codePointAt(0)!;
-    if (point >= 0xf0000 || (point >= 0xfdd0 && point <= 0xfdef) || (point & 0xfffe) === 0xfffe)
-      return true;
-  }
-  return false;
-}

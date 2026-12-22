@@ -12,13 +12,8 @@ import {
   readBoundedFile,
   systemRoot,
 } from "./files.ts";
-import {
-  PathCollisions,
-  abortsWindowsPath,
-  foldedPath,
-  isUnderRoot,
-  repoPathProblem,
-} from "./repoPaths.ts";
+import { abortsWindowsPath } from "../../pathSecurity.ts";
+import { PathCollisions, foldedPath, isUnderRoot, repoPathProblem } from "./repoPaths.ts";
 
 /**
  * Materializes one commit's tracked files from git objects. Nothing comes from

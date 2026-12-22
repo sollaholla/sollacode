@@ -98,3 +98,19 @@ export function canonicalizePathStrict<E>(
     }
   });
 }
+
+/**
+ * Whether a name could abort the Node process on Windows. libuv before 1.52
+ * (the runtime Solla ships today) asserts while converting some code points
+ * in a path, which kills the process past every error handler. Noncharacters
+ * and the supplementary private-use planes are refused wherever a hostile
+ * name could reach a filesystem call.
+ */
+export function abortsWindowsPath(name: string): boolean {
+  for (const char of name) {
+    const point = char.codePointAt(0)!;
+    if (point >= 0xf0000 || (point >= 0xfdd0 && point <= 0xfdef) || (point & 0xfffe) === 0xfffe)
+      return true;
+  }
+  return false;
+}

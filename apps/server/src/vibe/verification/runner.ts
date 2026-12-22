@@ -180,6 +180,8 @@ export interface RunRequest {
    * the host can reclaim obsolete worktrees/caches before failing the run.
    */
   readonly onLowDisk?: () => Promise<void>;
+  /** Told when a host-worktree run's folder could not be deleted; the storage sweep tries again later. */
+  readonly onRunFolderKept?: (runFolder: string) => void;
   /**
    * Tests only: override host containment detection.
    */
@@ -932,17 +934,24 @@ export async function runVerification(request: RunRequest): Promise<Verification
         // Never `worktree prune`, which would drop the registrations of
         // checkouts on an unplugged drive. Removing a multi-GiB checkout can
         // take minutes.
-        await gitCleanup(
-          ["worktree", "remove", "--force", "--force", "--", layoutBase.work],
-          600_000,
-        );
+        //
+        // Git for Windows enters junctions and would empty the main checkout's
+        // packages linked above, so there the folder goes first and Git only
+        // deregisters it. That deletion runs in its own process because the
+        // command chose the names in it.
+        if (isWindows) await removeRunFolder(layoutBase.work);
+        if (!isWindows || !NodeFS.lstatSync(layoutBase.work, { throwIfNoEntry: false }))
+          await gitCleanup(
+            ["worktree", "remove", "--force", "--force", "--", layoutBase.work],
+            600_000,
+          );
       }
       if (hostTmp) {
         await removeRunFolder(hostTmp);
         activeRunPaths.delete(hostTmp);
       }
       if (layoutBase) {
-        await removeRunFolder(layoutBase.root);
+        if (!(await removeRunFolder(layoutBase.root))) request.onRunFolderKept?.(layoutBase.root);
         activeRunPaths.delete(layoutBase.root);
       }
     }

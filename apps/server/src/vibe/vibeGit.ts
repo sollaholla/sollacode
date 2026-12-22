@@ -41,6 +41,7 @@ import {
   redactHomePath,
   sanitizeGitOutput,
 } from "../vcs/gitDriver/failureDetail.ts";
+import { isWorktreeLinksError, withWorktreeLinksDetached } from "../vcs/worktreeLinks.ts";
 
 /**
  * Git work for Vibe items: one worktree and branch per item, and landing a
@@ -411,6 +412,26 @@ const listWorktreeRegistrations = (git: VibeGitRunner, repositoryRoot: string) =
       Effect.orElseSucceed(() => null),
     );
 
+type WorktreeRemoveResult = GitRunResult & {
+  /** Git never ran: a folder link leading out of the worktree could not be detached. */
+  readonly keptForLink?: true;
+};
+
+/**
+ * Every `git worktree remove` goes through here, so that on Windows Git never
+ * enters a junction and empties the folder behind it. A link that cannot be
+ * detached reads as a failed removal with the reason in `stderr`.
+ */
+const removeWithoutLinks = <E, R>(
+  worktreePath: string,
+  remove: Effect.Effect<GitRunResult, E, R>,
+): Effect.Effect<WorktreeRemoveResult, E, R> =>
+  withWorktreeLinksDetached(worktreePath, remove).pipe(
+    Effect.catchIf(isWorktreeLinksError, ({ detail }) =>
+      Effect.succeed({ exitCode: 1, stdout: "", stderr: detail, keptForLink: true as const }),
+    ),
+  );
+
 /**
  * Deregisters one worktree and removes its folder if it is still there. The
  * doubled `--force` accepts a locked entry, so callers check the lock first.
@@ -422,15 +443,23 @@ const removeWorktreeRegistration = (
   repositoryRoot: string,
   worktreePath: string,
   timeoutMs: number,
-) =>
-  git
-    .run(repositoryRoot, ["worktree", "remove", "--force", "--force", "--", worktreePath], {
+): Effect.Effect<WorktreeRemoveResult> =>
+  removeWithoutLinks(
+    worktreePath,
+    git.run(repositoryRoot, ["worktree", "remove", "--force", "--force", "--", worktreePath], {
       timeoutMs,
-    })
-    .pipe(
-      Effect.map((result) => result.exitCode === 0),
-      Effect.orElseSucceed(() => false),
-    );
+    }),
+  ).pipe(
+    Effect.tap((result) =>
+      result.keptForLink
+        ? Effect.logWarning("vibe.worktree.kept_for_folder_link", {
+            worktreePath,
+            detail: result.stderr,
+          })
+        : Effect.void,
+    ),
+    Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })),
+  );
 
 /**
  * Removes Git worktree registrations that an interrupted `git worktree add`
@@ -481,8 +510,13 @@ export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWork
         (input.onlyMissing || (minAgeMs > 0 && now - modifiedMs < minAgeMs))
       )
         continue;
-      if (yield* removeWorktreeRegistration(git, input.repositoryRoot, entry.path, 120_000))
-        pruned.push(entry.path);
+      const removed = yield* removeWorktreeRegistration(
+        git,
+        input.repositoryRoot,
+        entry.path,
+        120_000,
+      );
+      if (removed.exitCode === 0) pruned.push(entry.path);
     }
     return pruned;
   },
@@ -491,7 +525,8 @@ export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWork
 /**
  * Removes a disposable `vibe-review-*` worktree and its registration. One the
  * owner locked with `git worktree lock` stays, and so does everything when Git
- * cannot say whether it is locked.
+ * cannot say whether it is locked. Returns why a folder link kept the worktree,
+ * or `null`.
  */
 export const removeVibeReviewWorktree = (
   git: VibeGitRunner,
@@ -502,9 +537,9 @@ export const removeVibeReviewWorktree = (
 ) =>
   Effect.gen(function* () {
     const { repositoryRoot, worktreePath } = input;
-    if (!NodePath.basename(worktreePath).startsWith("vibe-review-")) return;
+    if (!NodePath.basename(worktreePath).startsWith("vibe-review-")) return null;
     const registrations = yield* listWorktreeRegistrations(git, repositoryRoot);
-    if (registrations === null) return;
+    if (registrations === null) return null;
     // Git prints canonical paths.
     const target = yield* canonicalizeMaybeMissingPath(worktreePath);
     let registration: WorktreeRegistration | null = null;
@@ -516,14 +551,16 @@ export const removeVibeReviewWorktree = (
         registration = entry;
     }
     // An interrupted `git worktree add` leaves its own `initializing` lock behind.
-    if (registration?.lockReason != null && registration.lockReason !== "initializing") return;
+    if (registration?.lockReason != null && registration.lockReason !== "initializing") return null;
     const deregister = removeWorktreeRegistration(git, repositoryRoot, worktreePath, 60_000);
-    const deregistered = registration === null || (yield* deregister);
+    const removed = registration === null ? null : yield* deregister;
+    if (removed?.keptForLink) return removed.stderr;
     yield* Effect.tryPromise(() => NodeFSP.rm(worktreePath, { recursive: true, force: true })).pipe(
       Effect.ignore,
     );
     // Git refuses a checkout with a damaged `.git` file, but not a missing one.
-    if (!deregistered) yield* deregister;
+    if (removed !== null && removed.exitCode !== 0) yield* deregister;
+    return null;
   });
 
 export const ensureWorktreeParent = (worktreePath: string) =>
@@ -561,11 +598,13 @@ export const refreshVibeReviewWorktree = Effect.fn("refreshVibeReviewWorktree")(
     ))
   )
     return false;
+  const windows = (yield* HostProcessPlatform) === "win32";
   const steps = [
     ["checkout", "--detach", "--force", input.commit],
     // Without `-x`: removes untracked reviewer scratch but keeps the ignored,
-    // linked `node_modules`.
-    ["clean", "-fd"],
+    // linked `node_modules`. On Windows those links are junctions, which Git
+    // must not enter even in a repository that does not ignore the folder.
+    ["clean", "-fd", ...(windows ? ["-e", "node_modules"] : [])],
   ];
   for (const args of steps) {
     const done = yield* git
@@ -594,7 +633,8 @@ export const prepareVibeReviewWorktree = (git: VibeGitRunner, input: ReviewWorkt
     if (alreadyExists) {
       if (yield* refreshVibeReviewWorktree(git, input))
         return { ok: true as const, worktreePath: input.worktreePath };
-      yield* removeVibeReviewWorktree(git, input);
+      const kept = yield* removeVibeReviewWorktree(git, input);
+      if (kept !== null) return { ok: false as const, detail: kept };
     }
 
     const mkdir = yield* ensureWorktreeParent(input.worktreePath).pipe(Effect.result);
@@ -3935,13 +3975,16 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
   let remove = yield* guardedRemove(
     input,
     () =>
-      git.run(input.root, [
-        "worktree",
-        "remove",
-        ...(inspection.requiresForce ? ["--force"] : []),
-        "--",
-        input.worktree,
-      ]),
+      removeWithoutLinks(
+        resolvedWorktree,
+        git.run(input.root, [
+          "worktree",
+          "remove",
+          ...(inspection.requiresForce ? ["--force"] : []),
+          "--",
+          input.worktree,
+        ]),
+      ),
     inspection.confirm,
   );
   if (!remove)
@@ -3992,13 +4035,16 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
                 return { kind: "aborted" as const };
               }
             }
-            const next = yield* git.run(input.root, [
-              "worktree",
-              "remove",
-              ...(allowForceRetry ? ["--force"] : []),
-              "--",
-              input.worktree,
-            ]);
+            const next = yield* removeWithoutLinks(
+              resolvedWorktree,
+              git.run(input.root, [
+                "worktree",
+                "remove",
+                ...(allowForceRetry ? ["--force"] : []),
+                "--",
+                input.worktree,
+              ]),
+            );
             return { kind: "git" as const, result: next };
           }
 
@@ -5682,7 +5728,11 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
     // A single --force still respects Git worktree locks.
     const forced = yield* guardedRemove(
       input,
-      () => git.run(resolvedRoot, ["worktree", "remove", "--force", "--", resolvedWorktree]),
+      () =>
+        removeWithoutLinks(
+          resolvedWorktree,
+          git.run(resolvedRoot, ["worktree", "remove", "--force", "--", resolvedWorktree]),
+        ),
       inspection.confirm,
     );
     if (!forced)
@@ -5947,7 +5997,13 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
         removeVibeReviewWorktree(git, {
           repositoryRoot: input.root,
           worktreePath: input.worktree,
-        }).pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "" })),
+        }).pipe(
+          Effect.map((kept) => ({
+            exitCode: kept === null ? 0 : 1,
+            stdout: "",
+            stderr: kept ?? "",
+          })),
+        ),
       Effect.gen(function* () {
         const belongs = yield* isVibeWorktreeOfRepository(git, input.root, input.worktree).pipe(
           Effect.orElseSucceed(() => false),
@@ -5966,6 +6022,13 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
         notes: [
           `Kept orphaned review worktree at ${input.worktree}: Activity or detached review state could not be verified.`,
         ],
+      };
+    }
+    if (confirmed.exitCode !== 0) {
+      return {
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: [`Kept orphaned review worktree at ${input.worktree}: ${brief(confirmed)}`],
       };
     }
     const stillExists = yield* pathExistsOnDisk(input.worktree);
@@ -6079,6 +6142,8 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
   const branchHoldsNothing = ahead.exitCode === 0 && ahead.stdout.trim() === "0";
   let blocked: string | null = null;
+  const keptForLink = (reason: string, shown: string) =>
+    `The item's earlier worktree is still at ${shown}. ${reason} Close any program using files in it, then Retry.`;
   const own = registrations?.find((entry) => entry.ref === targetRef) ?? null;
   const registered = own?.path ?? null;
   if (own !== null) {
@@ -6087,20 +6152,28 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     // nothing in it is anyone's work.
     const interrupted =
       own.lockReason === "initializing" || own.prunable || !(yield* pathExistsOnDisk(own.path));
+    const shown = redactHomePath(own.path, homeDir);
     if (interrupted) {
-      yield* git
-        .run(input.root, ["worktree", "unlock", "--", own.path])
-        .pipe(Effect.ignoreCause({ log: false }));
-      yield* git
-        .run(input.root, ["worktree", "remove", "--force", "--force", "--", own.path])
-        .pipe(Effect.ignoreCause({ log: false }));
-      yield* removeFolder(own.path);
+      // Unlocked only once the links are out: a checkout that has to stay keeps
+      // the lock that marks it as interrupted for the next attempt.
+      const removed = yield* removeWithoutLinks(
+        own.path,
+        git
+          .run(input.root, ["worktree", "unlock", "--", own.path])
+          .pipe(
+            Effect.ignoreCause({ log: false }),
+            Effect.andThen(
+              git.run(input.root, ["worktree", "remove", "--force", "--force", "--", own.path]),
+            ),
+          ),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (removed?.keptForLink) blocked = keptForLink(removed.stderr, shown);
+      else yield* removeFolder(own.path);
     } else {
       // A finished checkout of this branch may be a kept one from an earlier
       // run of the same item. Remove it only when it is exactly what a fresh
       // `worktree add` made: no commits ahead, and no changed, untracked or
       // ignored files (an ignored `.env` or build cache is still someone's).
-      const shown = redactHomePath(own.path, homeDir);
       if (!branchHoldsNothing) {
         blocked = `The item's branch ${input.branch} already has commits, checked out at ${shown} by an earlier run, so Vibe left both. See what's on it with \`git log ${input.baseBranch}..${input.branch}\`. If you don't need it, remove that worktree and delete the branch (\`git branch -D ${input.branch}\`), then Retry.`;
       } else {
@@ -6112,14 +6185,16 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
             "--ignored=matching",
           ])
           .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-        const pristine =
-          local.exitCode === 0 &&
-          local.stdout.trim() === "" &&
-          (yield* git.run(input.root, ["worktree", "remove", "--", own.path]).pipe(
-            Effect.map((removed) => removed.exitCode === 0),
-            Effect.orElseSucceed(() => false),
-          ));
-        if (!pristine) {
+        const removed =
+          local.exitCode === 0 && local.stdout.trim() === ""
+            ? yield* removeWithoutLinks(
+                own.path,
+                git.run(input.root, ["worktree", "remove", "--", own.path]),
+              ).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        if (removed?.keptForLink) {
+          blocked = keptForLink(removed.stderr, shown);
+        } else if (removed?.exitCode !== 0) {
           blocked = `The item's branch ${input.branch} is still checked out at ${shown} with local files (changed, untracked or ignored, such as .env) or a lock, so Vibe left it. Move anything you need, remove that worktree, then Retry.`;
         }
       }

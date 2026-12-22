@@ -27,6 +27,7 @@ import {
   splitNullSeparatedGitStdoutPaths,
 } from "./parsers.ts";
 import type { GitStatusAndRemotes } from "./statusAndRemotes.ts";
+import { withWorktreeLinksDetached } from "../worktreeLinks.ts";
 
 export interface RefsAndWorktreesDeps {
   readonly fileSystem: FileSystem.FileSystem;
@@ -359,10 +360,24 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
       args.push("--force");
     }
     args.push("--", input.path);
-    yield* executeGit("GitVcsDriver.removeWorktree", input.cwd, args, {
-      timeoutMs: 15_000,
-      fallbackErrorDetail: "git worktree remove failed",
-    });
+    const operation = "GitVcsDriver.removeWorktree";
+    yield* withWorktreeLinksDetached(
+      path.resolve(input.cwd, input.path),
+      executeGit(operation, input.cwd, args, {
+        timeoutMs: 15_000,
+        fallbackErrorDetail: "git worktree remove failed",
+      }),
+    ).pipe(
+      Effect.catchTag("WorktreeLinksError", ({ detail, cause }) =>
+        Effect.fail(
+          new GitCommandError({
+            ...gitCommandContext({ operation, cwd: input.cwd, args }),
+            detail,
+            cause,
+          }),
+        ),
+      ),
+    );
   });
 
   const renameBranch: GitVcsDriver.GitVcsDriver["Service"]["renameBranch"] = Effect.fn(
