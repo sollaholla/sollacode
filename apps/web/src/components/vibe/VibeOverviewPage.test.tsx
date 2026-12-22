@@ -1392,7 +1392,12 @@ describe("VibeOverviewPage", () => {
       fixture.configs = new Map([
         [
           "env-1",
-          { vibeBoards: true, vibeBoardSnooze: true, environment: { label: "Studio Mac" } },
+          {
+            vibeBoards: true,
+            vibeBoardSnooze: true,
+            environment: { label: "Studio Mac" },
+            providers: [{ instanceId: "codex", driver: "codex" }],
+          },
         ],
       ]);
       const names = ["Acme", "LongProjectLabel".repeat(4), "Parked"];
@@ -1415,6 +1420,11 @@ describe("VibeOverviewPage", () => {
           makeBoardSummary("proj-1", {
             counts: busy,
             steering,
+            providerUsage: {
+              source: "selected",
+              instanceIds: ["codex" as ProviderInstanceId],
+              useProjectDefault: false,
+            },
             activeDeployCount: 1,
             activeDeploy: {
               releaseId: "release-1" as VibeReleaseId,
@@ -1560,7 +1570,9 @@ describe("VibeOverviewPage", () => {
               const middle = centerOf(card);
               const bar = card.querySelector('[role="progressbar"]');
               const project = card.dataset.projectKey!;
+              const icons = card.querySelector('[data-slot="vibe-project-providers"]');
               expect(bar !== null, project).toBe(project.includes("proj-1"));
+              expect(icons !== null, project).toBe(project.includes("proj-1"));
               const spots: ReadonlyArray<readonly [string, Point]> = [
                 ["top", { x: middle.x, y: box.top + 5 }],
                 ["right", { x: box.right - 5, y: middle.y }],
@@ -1571,6 +1583,7 @@ describe("VibeOverviewPage", () => {
                   centerOf(card.querySelector('[data-slot="vibe-overview-working-tile"]')!),
                 ],
                 ...(bar ? [["progress bar", centerOf(bar)] as const] : []),
+                ...(icons ? [["provider icons", centerOf(icons)] as const] : []),
               ];
               for (const [spot, point] of spots) {
                 await tap(point);
