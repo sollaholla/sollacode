@@ -18502,20 +18502,19 @@ describe("ProviderCommandReactor", () => {
     const now = "2026-01-01T00:00:00.000Z";
     const waive = "Keep the taps";
 
-    const openVibeCard = async (requestId: string, session: "running" | "none" = "running") => {
-      const harness = await createHarness({ initialThreadId: threadId });
-      await Effect.runPromise(
-        harness.vibeSql`INSERT INTO vibe_boards
+    const openVibeCard = Effect.fn("test.openVibeCard")(function* (
+      requestId: string,
+      session: "running" | "none" = "running",
+    ) {
+      const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
+      yield* harness.vibeSql`INSERT INTO vibe_boards
           (project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at)
-          VALUES ('project-1','running',1,'A',4,${now},${now})`,
-      );
-      await Effect.runPromise(
-        harness.vibeSql`INSERT INTO vibe_items
+          VALUES ('project-1','running',1,'A',4,${now},${now})`;
+      yield* harness.vibeSql`INSERT INTO vibe_items
           (item_id, project_id, title, description, status, position, worker_thread_id, review_round_limit, created_at, updated_at)
-          VALUES (${itemId},'project-1','Icons',${"## Acceptance\n- Icons show\n- Icon taps do nothing"},'working',1,${threadId},4,${now},${now})`,
-      );
+          VALUES (${itemId},'project-1','Icons',${"## Acceptance\n- Icons show\n- Icon taps do nothing"},'working',1,${threadId},4,${now},${now})`;
       if (session === "running") {
-        await harness.dispatch({
+        yield* harness.engine.dispatch({
           type: "thread.session.set",
           commandId: CommandId.make("cmd-vibe-session"),
           threadId,
@@ -18531,7 +18530,7 @@ describe("ProviderCommandReactor", () => {
           createdAt: now,
         });
       }
-      await harness.dispatch({
+      yield* harness.engine.dispatch({
         type: "thread.activity.append",
         commandId: CommandId.make("cmd-vibe-ask"),
         threadId,
@@ -18559,8 +18558,11 @@ describe("ProviderCommandReactor", () => {
         },
         createdAt: now,
       });
-      const respond = async (commandId: string, answers: Record<string, string>) => {
-        await harness.dispatch({
+      const respond = Effect.fn("test.respond")(function* (
+        commandId: string,
+        answers: Record<string, string>,
+      ) {
+        yield* harness.engine.dispatch({
           type: "thread.user-input.respond",
           commandId: CommandId.make(commandId),
           threadId,
@@ -18568,83 +18570,95 @@ describe("ProviderCommandReactor", () => {
           answers,
           createdAt: now,
         });
-        await harness.drain();
-      };
-      const decisions = () => Effect.runPromise(harness.vibeStore.listOwnerDecisions(itemId));
+        yield* harness.drainEffect;
+      });
+      const decisions = harness.vibeStore.listOwnerDecisions(itemId);
       return { harness, respond, decisions };
-    };
+    });
 
-    it.each([
+    effectIt.effect.each([
       ["the live session", "request-1", "running"],
       ["a message, with no session left", "request-1", "none"],
       ["a new turn for a question card", "user-question:request-1", "running"],
-    ] as const)("saves one decision when the answer goes to %s", async (_, requestId, session) => {
-      const { respond, decisions } = await openVibeCard(requestId, session);
-      await respond("thread.user-input.respond:first", {
-        taps: `${waive}\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
-      });
-      await respond("thread.user-input.respond:vibe-board:second", { taps: "Fix the taps" });
-      const saved = await decisions();
-      expect(saved).toHaveLength(1);
-      expect(saved[0]).toMatchObject({
-        threadId,
-        requestId,
-        role: "builder",
-        answers: { taps: waive },
-      });
-    });
+    ] as const)("saves one decision when the answer goes to %s", ([, requestId, session]) =>
+      Effect.gen(function* () {
+        const { respond, decisions } = yield* openVibeCard(requestId, session);
+        yield* respond("thread.user-input.respond:first", {
+          taps: `${waive}\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
+        });
+        yield* respond("thread.user-input.respond:vibe-board:second", { taps: "Fix the taps" });
+        const saved = yield* decisions;
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toMatchObject({
+          threadId,
+          requestId,
+          role: "builder",
+          answers: { taps: waive },
+        });
+      }),
+    );
 
-    it.each([
+    effectIt.effect.each([
       ["Agent mode", "server:agent-mode-answer:request-1", { taps: waive }],
       ["another chat", "consult-user-input:request-1", { taps: waive }],
       ["a dismissal", "thread.user-input.respond:cancel", {}],
-    ] as const)("does not count %s as the owner", async (_, commandId, answers) => {
-      const { harness, respond, decisions } = await openVibeCard("request-1");
-      await respond(commandId, answers);
-      expect(harness.respondToUserInput).toHaveBeenCalledTimes(1);
-      expect(await decisions()).toEqual([]);
-    });
+    ] as const)("does not count %s as the owner", ([, commandId, answers]) =>
+      Effect.gen(function* () {
+        const { harness, respond, decisions } = yield* openVibeCard("request-1");
+        yield* respond(commandId, answers);
+        expect(harness.respondToUserInput).toHaveBeenCalledTimes(1);
+        expect(yield* decisions).toEqual([]);
+      }),
+    );
 
-    it("drops an answer the provider refused, so it can be given again", async () => {
-      const { harness, respond, decisions } = await openVibeCard("request-1");
-      harness.respondToUserInput.mockImplementationOnce(() =>
-        Effect.fail(
-          new ProviderAdapterRequestError({
-            provider: ProviderDriverKind.make("codex"),
-            method: "item/tool/respondToUserInput",
-            detail: "The connection dropped.",
-          }),
-        ),
-      );
-      await respond("thread.user-input.respond:first", { taps: waive });
-      expect(await decisions()).toEqual([]);
-      await respond("thread.user-input.respond:retry", { taps: "Fix the taps" });
-      expect((await decisions()).map((entry) => entry.answers)).toEqual([{ taps: "Fix the taps" }]);
-    });
+    effectIt.effect("drops an answer the provider refused, so it can be given again", () =>
+      Effect.gen(function* () {
+        const { harness, respond, decisions } = yield* openVibeCard("request-1");
+        harness.respondToUserInput.mockImplementationOnce(() =>
+          Effect.fail(
+            new ProviderAdapterRequestError({
+              provider: ProviderDriverKind.make("codex"),
+              method: "item/tool/respondToUserInput",
+              detail: "The connection dropped.",
+            }),
+          ),
+        );
+        yield* respond("thread.user-input.respond:first", { taps: waive });
+        expect(yield* decisions).toEqual([]);
+        yield* respond("thread.user-input.respond:retry", { taps: "Fix the taps" });
+        expect((yield* decisions).map((entry) => entry.answers)).toEqual([
+          { taps: "Fix the taps" },
+        ]);
+      }),
+    );
 
-    it("saves a chat reply as the typed answer, and lets a later one take the waiver back", async () => {
-      const { harness, decisions } = await openVibeCard("request-1");
-      const say = async (id: string, text: string) => {
-        await harness.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make(`cmd-${id}`),
-          threadId,
-          message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "approval-required",
-          createdAt: now,
-        });
-        await harness.drain();
-      };
-      await say("reply-1", "Waive C2");
-      await waitFor(async () => (await decisions()).length === 1);
-      expect(await decisions()).toMatchObject([
-        { answers: { taps: "Waive C2" }, messageId: "reply-1", reversed: {} },
-      ]);
-      await say("reply-2", "C2 has to hold after all");
-      await waitFor(async () => "C2" in ((await decisions())[0]?.reversed ?? {}));
-      expect(await decisions()).toHaveLength(1);
-    });
+    effectIt.effect(
+      "saves a chat reply as the typed answer, and lets a later one take the waiver back",
+      () =>
+        Effect.gen(function* () {
+          const { harness, decisions } = yield* openVibeCard("request-1");
+          const say = Effect.fn("test.say")(function* (id: string, text: string) {
+            yield* harness.engine.dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make(`cmd-${id}`),
+              threadId,
+              message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              runtimeMode: "approval-required",
+              createdAt: now,
+            });
+            yield* harness.drainEffect;
+          });
+          yield* say("reply-1", "Waive C2");
+          expect(yield* decisions).toMatchObject([
+            { answers: { taps: "Waive C2" }, messageId: "reply-1", reversed: {} },
+          ]);
+          yield* say("reply-2", "C2 has to hold after all");
+          expect(yield* decisions).toMatchObject([
+            { answers: { taps: "Waive C2" }, reversed: { C2: expect.any(String) } },
+          ]);
+        }),
+    );
   });
 
   it("delivers an answer as a message when no session is bound to the thread", async () => {
