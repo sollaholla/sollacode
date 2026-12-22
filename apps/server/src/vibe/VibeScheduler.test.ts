@@ -4505,6 +4505,131 @@ describe("Vibe repository selection", () => {
   );
 
   it.effect(
+    "keeps deploying after a restart renumbers the disk, and still refuses a replaced directory",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-restart-")),
+      );
+      const deployRoot = NodePath.join(scratch, "deploy");
+      const dotGit = NodePath.join(deployRoot, ".git");
+      NodeFS.mkdirSync(dotGit, { recursive: true });
+      world.workspaceRoot = scratch;
+      // The format saved before creation times, with the device number from before a restart.
+      const beforeRestart = [deployRoot, dotGit]
+        .map((path) => NodeFS.lstatSync(path, { bigint: true }))
+        .map((stat) => `${stat.dev + 2n}:${stat.ino}`)
+        .join(":");
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const saveSetting = (identity: string | null) =>
+          sql`UPDATE vibe_workspace_settings
+            SET settings_json = json_set(settings_json, '$.deployIdentity', ${identity})
+            WHERE root = ${deployRoot}`;
+        const saveApproval = (releaseId: VibeReleaseId) =>
+          sql`UPDATE vibe_releases SET workspace_identity = ${beforeRestart},
+            deploy_execution_json = json_set(deploy_execution_json, '$.identity', ${beforeRestart})
+            WHERE release_id = ${releaseId}`;
+        const release = (releaseId: VibeReleaseId) =>
+          store.getRelease(releaseId).pipe(Effect.map(Option.getOrThrow));
+        yield* boards.updateBoard({
+          projectId,
+          deployWorkspacePath: deployRoot,
+          deployPrompt: "Approved instructions",
+          status: "paused",
+        });
+
+        // A saved setting still approves the deploy.
+        yield* saveSetting(beforeRestart);
+        const { releaseId } = yield* boards.deployRelease({ projectId, workspaceRoot: deployRoot });
+        assert.strictEqual((yield* release(releaseId)).deployStatus, "queued");
+
+        // An approval that was already waiting still launches.
+        yield* saveApproval(releaseId);
+        yield* boards.updateBoard({ projectId, status: "running" });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* release(releaseId)).deployStatus, "running");
+        assert.lengthOf(turnStarts(world), 1);
+        yield* boards.updateBoard({ projectId, status: "paused" });
+
+        // A release that failed with the original error can be retried.
+        const failRelease = sql`UPDATE vibe_releases SET deploy_status = 'failed',
+          deploy_error = 'The deploy directory is unavailable or has changed.',
+          deploy_execution_json = NULL, deploy_thread_id = NULL,
+          workspace_identity = ${beforeRestart}
+          WHERE release_id = ${releaseId}`;
+        yield* failRelease;
+        yield* boards.deployRelease({ releaseId });
+        const retried = yield* release(releaseId);
+        assert.strictEqual(retried.deployStatus, "queued");
+        assert.isNull(retried.deployError);
+        assert.notStrictEqual(retried.workspaceIdentity, beforeRestart);
+
+        // Rename the originals aside: a deleted inode could be reused for the replacement.
+        const aside = NodePath.join(scratch, "aside");
+        const replacements = [
+          {
+            name: "folder",
+            swap: () => {
+              NodeFS.renameSync(deployRoot, aside);
+              NodeFS.mkdirSync(deployRoot);
+              NodeFS.renameSync(NodePath.join(aside, ".git"), dotGit);
+            },
+            restore: () => {
+              NodeFS.renameSync(dotGit, NodePath.join(aside, ".git"));
+              NodeFS.rmdirSync(deployRoot);
+              NodeFS.renameSync(aside, deployRoot);
+            },
+          },
+          {
+            name: ".git",
+            swap: () => {
+              NodeFS.renameSync(dotGit, aside);
+              NodeFS.mkdirSync(dotGit);
+            },
+            restore: () => {
+              NodeFS.rmdirSync(dotGit);
+              NodeFS.renameSync(aside, dotGit);
+            },
+          },
+        ];
+        for (const { name, swap, restore } of replacements) {
+          yield* failRelease;
+          yield* saveSetting(beforeRestart);
+          const pending = yield* boards.deployRelease({ projectId, workspaceRoot: deployRoot });
+          yield* saveApproval(pending.releaseId);
+          swap();
+          const started = turnStarts(world).length;
+          yield* boards.updateBoard({ projectId, status: "running" });
+          yield* scheduler.drain;
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          const refused = yield* release(pending.releaseId);
+          assert.strictEqual(refused.deployStatus, "failed", name);
+          assert.include(refused.deployError ?? "", "changed identity", name);
+          assert.lengthOf(turnStarts(world), started, name);
+
+          const setting = yield* Effect.flip(
+            boards.deployRelease({ projectId, workspaceRoot: deployRoot }),
+          );
+          assert.include(setting.message, "unavailable or has changed", name);
+          yield* saveSetting(null);
+          const retry = yield* Effect.flip(boards.deployRelease({ releaseId }));
+          assert.include(retry.message, "moved or been replaced", name);
+          restore();
+        }
+      }).pipe(
+        Effect.provide(makeLayer(world)),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "discovers, releases, and deploys a nested repo while preserving existing checkouts across switches",
     () => {
       const world = newWorld();

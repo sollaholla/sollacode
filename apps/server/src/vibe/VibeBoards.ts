@@ -421,6 +421,7 @@ import {
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
+import { sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import {
   checkVibeRepository,
   findNestedVibeRepositories,
@@ -3916,7 +3917,11 @@ export const make = Effect.gen(function* () {
       return null;
     const invalid = yield* validateVibeWorkflowContainment(root, settings.deployWorkflowFiles);
     const identity = yield* deployDirectoryIdentity(root);
-    if (invalid || !identity || (settings.deployIdentity && settings.deployIdentity !== identity))
+    if (
+      invalid ||
+      !identity ||
+      (settings.deployIdentity && !sameVibeDirectoryIdentity(settings.deployIdentity, identity))
+    )
       return yield* new VibeInvalidRequestError({
         detail:
           invalid ??
@@ -15682,7 +15687,10 @@ export const make = Effect.gen(function* () {
             detail:
               "Configure a deploy workflow file or custom prompt for this release’s working directory before deploying.",
           });
-        if (release.workspaceIdentity && release.workspaceIdentity !== deployExecution.identity) {
+        if (
+          release.workspaceIdentity &&
+          !sameVibeDirectoryIdentity(release.workspaceIdentity, deployExecution.identity)
+        ) {
           return yield* new VibeInvalidRequestError({
             detail: "The checkout for this release has moved or been replaced.",
           });

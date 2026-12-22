@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { sameVibeWorkspacePath } from "@t3tools/shared/vibe";
 
+import { formatVibeDirectoryIdentity, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
 
 const VIBE_REPOSITORY_FS_TIMEOUT_MS = 15_000;
@@ -163,7 +164,10 @@ export const resolveVibeDirectory = Effect.fn("resolveVibeDirectory")(function* 
   );
 });
 
-/** Pin the approved directory and its Git metadata entry across scheduling and retries. */
+/**
+ * Pin the approved directory and its Git metadata entry across scheduling and retries.
+ * Compare a saved value with `sameVibeDirectoryIdentity`, since a restart can change it.
+ */
 export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function* (
   path: string,
   isForbidden: (path: string) => boolean,
@@ -198,12 +202,12 @@ export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function
         const target = await NodeFSP.realpath(NodePath.resolve(canonical, gitdir));
         const stat = await NodeFSP.stat(target, { bigint: true });
         if (!stat.isDirectory()) return null;
-        return `${root.dev}:${root.ino}:${metadata.dev}:${metadata.ino}:${stat.dev}:${stat.ino}`;
+        return formatVibeDirectoryIdentity([root, metadata, stat]);
       } finally {
         await file.close();
       }
     }
-    return `${root.dev}:${root.ino}:${metadata ? `${metadata.dev}:${metadata.ino}` : ""}`;
+    return formatVibeDirectoryIdentity(metadata ? [root, metadata] : [root]);
   }).pipe(
     Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
     Effect.orElseSucceed(() => null),
@@ -218,8 +222,9 @@ export const validateVibeDeployExecution = Effect.fn("validateVibeDeployExecutio
 ) {
   const identityError =
     "The approved deploy directory has moved, changed identity, or is no longer allowed.";
-  if ((yield* identityFor(root)) !== execution.identity) return identityError;
+  const identity = yield* identityFor(root);
+  if (!identity || !sameVibeDirectoryIdentity(execution.identity, identity)) return identityError;
   const invalid = yield* validateVibeWorkflowContainment(root, execution.workflowFiles);
   if (invalid) return invalid;
-  return (yield* identityFor(root)) === execution.identity ? null : identityError;
+  return (yield* identityFor(root)) === identity ? null : identityError;
 });

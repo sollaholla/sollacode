@@ -1900,10 +1900,18 @@ vibeDeployRouting.layer((it) => {
       assert.isTrue(Exit.isFailure(yield* Effect.exit(start(first.deployThreadId))));
       assert.lengthOf(adapter.startSession.mock.calls, 0);
 
+      // Approved in the older saved format, before a restart gave the disk a new device number.
       const second = approved("second-approval");
-      yield* store.insertRelease(second);
+      const { dev, ino } = NodeFS.lstatSync(workspace, { bigint: true });
+      const beforeRestart = `${dev + 2n}:${ino}:`;
+      yield* store.insertRelease({
+        ...second,
+        deployExecution: { ...second.deployExecution, identity: beforeRestart },
+      });
       yield* start(second.deployThreadId);
       assert.strictEqual(adapter.startSession.mock.calls[0]?.[0].cwd, workspace);
+      const kept = Option.getOrThrow(yield* store.getRelease(second.releaseId));
+      assert.strictEqual(kept.deployExecution?.identity, beforeRestart);
       NodeFS.unlinkSync(workflow);
       const external = NodePath.join(other, "deploy.sh");
       NodeFS.writeFileSync(external, "# outside approval");
