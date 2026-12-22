@@ -384,7 +384,7 @@ function VibeSnoozedCardFooter({
         type="button"
         size="xs"
         variant="outline"
-        className="relative z-10"
+        className="relative z-10 text-xs sm:text-xs"
         aria-label={`Unsnooze ${entry.project.name}`}
         disabled={unavailable !== null || pending}
         onClick={() => onUnsnooze(entry)}
@@ -991,7 +991,9 @@ export function VibeOverviewPage() {
   const shelfId = useId();
   const scrollportRef = useRef<HTMLDivElement>(null);
 
-  // A snooze or wake moves the card, which drops keyboard focus from inside it.
+  // A snooze or wake moves the card, which drops any focus inside it. The card
+  // that had focus is remembered, because removing it sends no blur.
+  const focusedProjectRef = useRef<string | null>(null);
   const moveRef = useRef<{ readonly key: string; readonly to: "snoozed" | "active" } | null>(null);
   const focusAfterMove = useCallback(
     (key: string): HTMLElement | null =>
@@ -1010,6 +1012,7 @@ export function VibeOverviewPage() {
     );
     if (!arrived) return;
     moveRef.current = null;
+    if (focusedProjectRef.current !== move.key) return;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     (move.to === "snoozed" ? shelfToggleRef.current : focusAfterMove(move.key))?.focus({
       preventScroll: true,
@@ -1257,6 +1260,13 @@ export function VibeOverviewPage() {
 
       <div
         ref={scrollportRef}
+        onFocus={(event) => {
+          const card = event.target.closest<HTMLElement>("[data-project-key]");
+          focusedProjectRef.current = card?.dataset.projectKey ?? null;
+        }}
+        onBlur={() => {
+          focusedProjectRef.current = null;
+        }}
         data-slot="vibe-overview-scrollport"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
@@ -1362,9 +1372,12 @@ export function VibeOverviewPage() {
             : null
         }
         actions={quickActions}
-        finalFocus={() => {
-          if (menu === null) return null;
-          const { environmentId, projectId, opener } = menu.request;
+        finalFocus={(closedBy) => {
+          if (menu === null) return false;
+          const { environmentId, projectId, anchor, opener } = menu.request;
+          // A hold or right-click never focused the card. Focusing it afterwards
+          // would flash its focus ring and tooltip at someone not using a keyboard.
+          if (closedBy !== "keyboard" && !(anchor instanceof HTMLElement)) return false;
           return opener.isConnected
             ? opener
             : focusAfterMove(vibeProjectKey(environmentId, projectId));

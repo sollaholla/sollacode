@@ -13,7 +13,7 @@ import {
   PlusIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type ComponentProps } from "react";
 
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -200,7 +200,7 @@ export function VibeProjectQuickActionsMenu({
   /** Snooze choices, or `null` when the project's computer cannot store a snooze. */
   readonly presets: ReadonlyArray<SnoozePreset> | null;
   readonly actions: VibeProjectQuickActions;
-  readonly finalFocus: () => HTMLElement | null;
+  readonly finalFocus: ComponentProps<typeof MenuPopup>["finalFocus"];
   readonly onClose: () => void;
 }) {
   const openBoard = useOpenVibeBoard();

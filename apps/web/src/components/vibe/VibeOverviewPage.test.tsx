@@ -1385,6 +1385,150 @@ describe("VibeOverviewPage", () => {
     },
   );
 
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps quick actions compact and clear of the status badge, and a real held finger opens them",
+    async () => {
+      const environmentId = "env-1" as EnvironmentId;
+      fixture.configs = new Map([
+        [
+          "env-1",
+          { vibeBoards: true, vibeBoardSnooze: true, environment: { label: "Studio Mac" } },
+        ],
+      ]);
+      const names = ["Acme", "LongProjectLabel".repeat(4), "Parked"];
+      fixture.projects = names.map((title, index) => ({
+        environmentId,
+        id: `proj-${index}` as ProjectId,
+        title,
+        workspaceRoot: `/Users/me/example-${index}`,
+      }));
+      const busy = { queued: 2, working: 1, reviewing: 1, done: 3, needsYou: 1 };
+      const steering = {
+        threadId: "steer" as ThreadId,
+        active: true,
+        startedAt: "2026-12-10T12:00:00.000Z",
+        promptSummary: null,
+      };
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          makeBoardSummary("proj-0", { counts: busy, activeTitles: ["Tidy the settings page"] }),
+          makeBoardSummary("proj-1", { counts: busy, steering }),
+          makeBoardSummary("proj-2", {
+            status: "paused",
+            snoozedUntil: new Date(Date.now() + 26 * 3_600_000).toISOString(),
+          }),
+        ],
+      });
+      useVibeNavigationStore.setState({ snoozedShelfExpanded: true });
+      await import("../../index.css");
+      const { cdp, page } = await import("vite-plus/test/browser");
+      const session = cdp() as unknown as {
+        send: (method: string, params: unknown) => Promise<unknown>;
+      };
+      // DevTools takes top-level coordinates, and the runner scales this frame to fit.
+      const touch = (type: string, points: ReadonlyArray<{ x: number; y: number }>) => {
+        const frame = window.frameElement!.getBoundingClientRect();
+        const scale = frame.width / innerWidth;
+        return session.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: points.map(({ x, y }) => ({
+            x: frame.left + x * scale,
+            y: frame.top + y * scale,
+          })),
+        });
+      };
+      const wait = (ms: number) =>
+        act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        });
+      const menu = () => document.querySelector<HTMLElement>('[role="menu"][data-open]');
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            await act(async () =>
+              root.render(
+                <SidebarProvider className="h-full">
+                  <VibeOverviewPage />
+                </SidebarProvider>,
+              ),
+            );
+            const cards = [
+              ...container.querySelectorAll<HTMLElement>('[data-slot="vibe-project-card"]'),
+            ];
+            expect(cards).toHaveLength(3);
+            for (const card of cards) {
+              card.scrollIntoView({ block: "center" });
+              const more = card.querySelector<HTMLElement>(
+                '[data-slot="vibe-project-menu-button"]',
+              )!;
+              const box = more.getBoundingClientRect();
+              expect(box.width).toBeLessThanOrEqual(28);
+              expect(box.height).toBeLessThanOrEqual(28);
+              const badge = card.querySelector('[data-testid^="vibe-board-status-"]')!;
+              const badgeBox = badge.getBoundingClientRect();
+              const title = card.querySelector('[data-testid="vibe-overview-project-title"]')!;
+              for (const other of [badgeBox, title.getBoundingClientRect()]) {
+                const apart =
+                  other.right <= box.left || other.top >= box.bottom || other.bottom <= box.top;
+                expect(apart).toBe(true);
+              }
+              expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+              const hit = document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2,
+              );
+              expect(more.contains(hit)).toBe(true);
+            }
+            const unsnooze = container.querySelector('[aria-label="Unsnooze Parked"]')!;
+            expect(unsnooze.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+            expect(getComputedStyle(unsnooze).fontSize).toBe("12px");
+
+            // The whole menu fits wherever the card is held, even beside the screen edge.
+            const target = cards[0]!;
+            target.scrollIntoView({ block: "end" });
+            const held = target.getBoundingClientRect();
+            const point = { x: held.right - 20, y: held.bottom - 12 };
+            await act(async () => touch("touchStart", [point]));
+            await wait(1_200);
+            const opened = menu();
+            expect(opened).not.toBeNull();
+            await act(async () => touch("touchEnd", []));
+            await wait(300);
+            expect(menu()).toBe(opened);
+            expect(fixture.navigate).not.toHaveBeenCalled();
+            const bounds = opened!.getBoundingClientRect();
+            expect(bounds.left).toBeGreaterThanOrEqual(0);
+            expect(bounds.top).toBeGreaterThanOrEqual(0);
+            expect(bounds.right).toBeLessThanOrEqual(width);
+            expect(bounds.bottom).toBeLessThanOrEqual(height);
+
+            const outside = { x: bounds.left > 60 ? 8 : width - 8, y: 8 };
+            await act(async () => touch("touchStart", [outside]));
+            await act(async () => touch("touchEnd", []));
+            await wait(400);
+            expect(menu()).toBeNull();
+            expect(container.querySelector(":focus-visible")).toBeNull();
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
   it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
     fixture.projects = [
       {
@@ -1919,6 +2063,22 @@ describe("VibeOverviewPage", () => {
       expect(updates()).toEqual([
         { environmentId, input: { projectId: acme, snoozedUntil: null } },
       ]);
+    });
+
+    it("leaves focus alone when a held finger snoozes a project", async () => {
+      await render();
+      await fire(cardButton(), pointer("pointerdown", "touch"));
+      await settle(500);
+      await fire(cardButton(), pointer("pointerup", "touch"));
+      await fire(item("In 1 hour"), pointer("pointerdown", "touch"));
+      await fire(item("In 1 hour"), pointer("pointerup", "touch"));
+      await fire(item("In 1 hour"), mouse("click"));
+      await settle(500);
+      expect(updates()).toHaveLength(1);
+      expect(menu()).toBeNull();
+      await publishBoards({ snoozedUntil: inHours(1) });
+      expect(shelfToggle()).not.toBeNull();
+      expect(document.activeElement).toBe(document.body);
     });
 
     it("unsnoozes from the shelf card and from its menu", async () => {
