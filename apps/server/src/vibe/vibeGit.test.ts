@@ -7,8 +7,10 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import { ServerConfig } from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -24,6 +26,7 @@ import {
   ensureVibeScratchExcluded,
   fastForwardTargetToWorktree,
   findAddedVibeDocsScreenshots,
+  findContainedCommits,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
@@ -4819,6 +4822,188 @@ describe("unregistered shipped checkouts", () => {
       expect(released).toEqual({ deleted: true, note: null, retry: false });
       expect(git(repo, "branch", "--list", branch)).toBe("");
       expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree);
+    }),
+  );
+});
+
+describe("findContainedCommits", () => {
+  const commitFile = (file: string, text = `${file}\n`) => {
+    write(repo, file, text);
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", `change ${file}`);
+    return git(repo, "rev-parse", "HEAD");
+  };
+  /** Copies `commit`'s tree onto `parents` under a new message, as a history rewrite does. */
+  const rewrite = (commit: string, ...parents: Array<string>) =>
+    git(
+      repo,
+      "commit-tree",
+      `${commit}^{tree}`,
+      ...parents.flatMap((parent) => ["-p", parent]),
+      "-m",
+      "rewritten",
+    );
+  const contained = (tip: string, commits: ReadonlyArray<string>, using = runner) =>
+    findContainedCommits(using, { root: repo, tip, commits }).pipe(
+      Effect.map((found) => [...found].toSorted()),
+    );
+  /** `main` with one commit and a merge on top of the first commit, and a rewritten copy. */
+  const rewrittenHistory = () => {
+    initRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const change = commitFile("change.txt");
+    git(repo, "checkout", "-q", "-b", "side", base);
+    const side = commitFile("side.txt");
+    git(repo, "checkout", "-q", "main");
+    git(repo, "merge", "-q", "--no-edit", "side");
+    const merge = git(repo, "rev-parse", "HEAD");
+    const newChange = rewrite(change, base);
+    const newMerge = rewrite(merge, newChange, rewrite(side, base));
+    return { base, change, side, merge, newChange, newMerge };
+  };
+  const failing = (
+    matches: (args: ReadonlyArray<string>) => boolean,
+    outcome: ReturnType<VibeGitRunner["run"]>,
+  ): VibeGitRunner => ({
+    ...runner,
+    run: (cwd, args, options) => (matches(args) ? outcome : runner.run(cwd, args, options)),
+  });
+
+  it.effect("proves ancestors and rewritten commits, including a merge", () =>
+    Effect.gen(function* () {
+      const { base, change, side, merge, newMerge } = rewrittenHistory();
+      expect(git(repo, "merge-base", newMerge, merge)).toBe(base);
+      const commits = [base, change, side, merge];
+      expect(yield* contained(newMerge, commits)).toEqual(commits.toSorted());
+      // Recorded commit ids may be uppercase.
+      expect(yield* contained(newMerge.toUpperCase(), [change.toUpperCase()])).toEqual([change]);
+    }),
+  );
+
+  it.effect("proves a rewrite that reaches back to the first commit", () =>
+    Effect.gen(function* () {
+      const { base, change } = rewrittenHistory();
+      const newBase = rewrite(base);
+      const tip = rewrite(change, newBase);
+      expect(runGit(repo, ["merge-base", tip, change]).exitCode).toBe(1);
+      expect(yield* contained(tip, [base, change])).toEqual([base, change].toSorted());
+    }),
+  );
+
+  it.effect("does not take an undeployed revert for the older commit whose tree it has", () =>
+    Effect.gen(function* () {
+      const { change, newMerge } = rewrittenHistory();
+      git(repo, "checkout", "-q", "-b", "revert", change);
+      commitFile("change.txt", "changed again\n");
+      const revert = commitFile("change.txt");
+      expect(git(repo, "rev-parse", `${revert}^{tree}`)).toBe(
+        git(repo, "rev-parse", `${change}^{tree}`),
+      );
+      expect(yield* contained(newMerge, [revert, change])).toEqual([change]);
+    }),
+  );
+
+  it.effect("refuses commits on top of the tip, squashed ones and swapped merge parents", () =>
+    Effect.gen(function* () {
+      const { base, change, side, merge, newChange, newMerge } = rewrittenHistory();
+      expect(yield* contained(newChange, [rewrite(newMerge, newChange)])).toEqual([]);
+      const squashed = rewrite(merge, base);
+      expect(yield* contained(squashed, [change, side, merge])).toEqual([]);
+      const swapped = rewrite(merge, side, change);
+      expect(yield* contained(swapped, [merge])).toEqual([]);
+    }),
+  );
+
+  it.effect("ignores missing and malformed commits without losing a valid one", () =>
+    Effect.gen(function* () {
+      const { change, newMerge } = rewrittenHistory();
+      const commits = ["f".repeat(40), "--all", "main", "", change];
+      expect(yield* contained(newMerge, commits)).toEqual([change]);
+      expect(yield* contained("main", [change])).toEqual([]);
+      expect(yield* contained("e".repeat(40), [change])).toEqual([]);
+    }),
+  );
+
+  it.effect("proves only ancestors when Git cannot list the history", () =>
+    Effect.gen(function* () {
+      const { base, change, newMerge } = rewrittenHistory();
+      const isRevList = (args: ReadonlyArray<string>) => args[0] === "rev-list";
+      const listed = yield* runner.run(repo, [
+        "rev-list",
+        "--reverse",
+        "--topo-order",
+        "--no-commit-header",
+        "--format=%H %T %P",
+        newMerge,
+        change,
+      ]);
+      // The full listing is what proves `change`, so each case below fails for its own reason.
+      expect(
+        yield* contained(newMerge, [change], failing(isRevList, Effect.succeed(listed))),
+      ).toEqual([change]);
+      const row = listed.stdout.split("\n")[0]!;
+      for (const outcome of [
+        Effect.succeed({ ...listed, exitCode: 128 }),
+        Effect.succeed({ ...listed, stdoutTruncated: true }),
+        Effect.succeed({ ...listed, stdout: `${listed.stdout}not a row\n` }),
+        Effect.succeed({ ...listed, stdout: `${`${row}\n`.repeat(20_000)}${listed.stdout}` }),
+        Effect.fail(new VibeGitError({ operation: "git rev-list", detail: "timed out" })),
+      ])
+        expect(yield* contained(newMerge, [base, change], failing(isRevList, outcome))).toEqual([
+          base,
+        ]);
+      const noAnswer = failing(
+        (args) => args[0] === "merge-base",
+        Effect.fail(new VibeGitError({ operation: "git merge-base", detail: "timed out" })),
+      );
+      expect(yield* contained(newMerge, [base, change], noAnswer)).toEqual([]);
+    }),
+  );
+
+  it.effect("proves only ancestors in a shallow repository, which hides parents", () =>
+    Effect.gen(function* () {
+      const { change, merge, newMerge } = rewrittenHistory();
+      write(repo, NodePath.join(".git", "shallow"), `${merge}\n${newMerge}\n`);
+      expect(git(repo, "rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(yield* contained(newMerge, [newMerge, merge, change])).toEqual([newMerge]);
+    }),
+  );
+
+  it.effect("bounds the commits, histories, output and time of one check", () =>
+    Effect.gen(function* () {
+      const { change, newMerge } = rewrittenHistory();
+      const calls: Array<{ args: ReadonlyArray<string>; timeoutMs: number | undefined }> = [];
+      const oid = (index: number) => index.toString(16).padStart(40, "0");
+      // Every commit has its own base, so each one would need its own history listing.
+      const counting: VibeGitRunner = {
+        ...runner,
+        run: (_cwd, args, options) => {
+          calls.push({ args, timeoutMs: options?.timeoutMs });
+          expect(options?.maxOutputBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+          return Effect.succeed({
+            exitCode: 0,
+            stdout:
+              args[0] === "merge-base"
+                ? `${oid(1000 + calls.length)}\n`
+                : args[0] === "rev-parse"
+                  ? "false\n"
+                  : "",
+            stderr: "",
+          });
+        },
+      };
+      const commits = Array.from({ length: 100 }, (_, index) => oid(index + 1));
+      expect(yield* contained(newMerge, commits, counting)).toEqual([]);
+      const count = (command: string) => calls.filter((call) => call.args[0] === command).length;
+      expect([count("merge-base"), count("rev-parse"), count("rev-list")]).toEqual([64, 1, 4]);
+      expect(calls.every((call) => call.timeoutMs === 10_000)).toBe(true);
+      expect(calls.at(-1)?.args).toContain("--max-count=20001");
+
+      const stuck = failing((args) => args[0] === "rev-list", Effect.never);
+      const fiber = yield* contained(newMerge, [newMerge, change], stuck).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(20_000);
+      expect(yield* Fiber.join(fiber)).toEqual([newMerge]);
     }),
   );
 });
