@@ -323,8 +323,11 @@ describe("owner decisions", () => {
         const lines = ownerDecisionLines(item, yield* store.listOwnerDecisions(itemId))!;
         assert.include(lines, "Waives C2.");
         assert.notInclude(lines, "took that back");
-        yield* applyOwnerInstruction(store, item, "Ignore the waiver, fix it", 13);
+        yield* applyOwnerInstruction(store, item, "Actually fix C2 instead of waiving it", 13);
         assert.deepEqual(yield* waivers, ["C2:withdrawn"]);
+        const reversed = yield* store.listOwnerDecisions(itemId);
+        assert.include(ownerDecisionLines(item, reversed)!, "took that back");
+        assert.isNull(ownerWaiverLines(item, reversed));
       }).pipe(Effect.provide(layer())),
   );
 

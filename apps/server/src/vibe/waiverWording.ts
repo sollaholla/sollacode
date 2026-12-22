@@ -185,7 +185,7 @@ export function optionWaivers(option: {
 
 const LIST_ANY = String.raw`C\d+(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+|\s*&\s*)C\d+)*`;
 /** The criterion itself, not "the C2 card" or "C2's answer". */
-const SUBJECT = String.raw`(?:the\s+)?(?:criterion\s+|check\s+)?${LIST_ANY}(?!\d|'|\s+(?:cards?|answers?|questions?|decisions?|choices?|options?|waivers?)\b)`;
+const SUBJECT = String.raw`(?:the\s+)?(?:criterion\s+|check\s+)?${LIST_ANY}(?!\d|'|\s+(?:cards?|answers?|questions?|decisions?|choices?|options?|waivers?)\b)(?:\s+(?:check|criterion|requirement)\b)?`;
 const WAIVER_NOUN = String.raw`waivers?\b(?!\s+(?:questions?|cards?|requests?|prompts?|notes?)\b)`;
 const NOT = String.raw`(?:\b(?:not|never|cannot|no longer)\b|n't\b)`;
 const words = (list: string) => String.raw`(?:\s+(?:${list}))*`;
@@ -202,13 +202,15 @@ const NOT_WAIVED = new RegExp(
     String.raw`\bwaived${words(String.raw`C\d+|it|that|this`)}\s+(?:by (?:mistake|accident)|in error)\b`,
     String.raw`\b(?:accidentally|mistakenly|wrongly)\s+waived\b`,
     String.raw`\bwrong to (?:have )?waived?\b`,
+    String.raw`(?:(?<!\bnot\s|n't\s)\bagainst|\b(?:instead of|rather than))\s+waiving\b`,
+    String.raw`\bthan\s+(?:to\s+)?waiv(?:e|ing)\b`,
     String.raw`\bwaiving${words(String.raw`C\d+|it|that|this`)}\s+was\s+(?:wrong|(?:a|my) mistake)\b`,
   ].join("|"),
   "iu",
 );
 /** "Forget the waiver", or with an ID "ignore my C2 answer". */
 const WITHDRAW = new RegExp(
-  String.raw`(?:^|\b(?:please|just|now|then|actually|also|and|can|should|must|i|let's|(?:want|like|need|decided|going|have) to)\s+)(?:i(?:'ve|'m|\s+have|\s+am)?\s+)?(?:forget|ignor(?:e|ing)|disregard(?:ing)?|scrap|drop(?:ping)?|cancel(?:l?ing|l?ed)?|withdr[ae]w(?:n|ing)?|revok(?:e|ed|ing)|rescind(?:ed|ing)?|revers(?:e|ed|ing)|undo(?:ing)?|remov(?:e|ed|ing)|retract(?:ed|ing)?|void|delete|lift|end|overrul(?:e|ed|ing)|overrid(?:e|ing)|scratch|kill|never\s*mind|t(?:ake|ook|aken|aking)(?:\s+back)?)${words(String.raw`about|on|back|the|that|this|those|all|any|every|my|our|earlier|previous|old|last|C\d+(?:'s)?|for`)}\s+(?:${WAIVER_NOUN}|(answers?|decisions?|choices?|exemptions?|exceptions?|what i (?:said|decided|chose|picked|answered))\b)`,
+  String.raw`(?:^|\b(?:please|just|now|then|actually|also|and|can|should|must|i|let's|(?:want|like|need|decided|going|have) to)\s+)(?:i(?:'ve|'m|\s+have|\s+am)?\s+)?(?:forget|ignor(?:e|ing)|disregard(?:ing)?|scrap|drop(?:ping)?|cancel(?:l?ing|l?ed)?|withdr[ae]w(?:n|ing)?|revok(?:e|ed|ing)|rescind(?:ed|ing)?|rever(?:s(?:e|ed|ing)|t(?:ed|ing)?)|undo(?:ing)?|remov(?:e|ed|ing)|retract(?:ed|ing)?|void|delete|lift|end|overrul(?:e|ed|ing)|overrid(?:e|ing)|scratch|kill|never\s*mind|t(?:ake|ook|aken|aking)(?:\s+back)?)${words(String.raw`about|on|back|the|that|this|those|all|any|every|my|our|earlier|previous|old|last|C\d+(?:'s)?|for`)}\s+(?:${WAIVER_NOUN}|(answers?|decisions?|choices?|exemptions?|exceptions?|what i (?:said|decided|chose|picked|answered))\b)`,
   "iu",
 );
 const WAIVER_ENDED = new RegExp(
@@ -225,18 +227,52 @@ const JUST_DO_IT = /^(?:please\s+)?(?:fix|do|test|check|finish)\s+(?:it|that|the
 
 const ADVERBS = words("really|now|still|also|just|actually|definitely|absolutely|again|do|does");
 const ENDING = String.raw`(?=\s*$|\s+(?:properly|again|too|as well|after all|anyway|now|first|before|for|on|to|with|in|like|please|then|instead|as written)\b)`;
-const LEAD_IN = String.raw`^(?:(?:please|now|actually|also|then|ok|okay|yes|just|go|back|and|you|we|let's|must|should|(?:need|have) to|go back to)\s+)*`;
-/** Ways to say the criterion counts, each needing `RELEASED` to be absent. */
-const WANTED = [
+/** "Please also fix C2": what may come before an order that opens a clause. */
+const ORDER = String.raw`^(?:(?:please|now|actually|also|then|ok|okay|yes|just|go|back|and|you|we|let's|must|should|(?:need|have) to|go back to)\s+)*`;
+/** "I want you to", "I'd rather you", "I told you to". */
+const WISH = String.raw`(?:(?:want|(?<!\bno\s)need|like|love|prefer|expect|rather|asking|telling)|\bi(?:\s+(?:just|already))?\s+(?:asked|told))(?:\s+(?:that\s+)?(?:you|us|them|the builder))?(?:\s+to)?`;
+/** "It's time to", "the builder needs to", "go ahead and". */
+const DUE = String.raw`time\s+(?:for you\s+)?to|(?:needs|has|have|got|decided|better|back|sure|ahead|remember|start|try)\s+(?:to|and)`;
+/** How a request for the criterion starts. */
+const ASKING = String.raw`(?:${ORDER}|\b(?:please|let's|should|must|${WISH}|${DUE})\s+(?:(?:please|now|also|just|actually|really|first)\s+)*)`;
+const RESULT = String.raw`(?:done|tested|verified|checked|fixed|met|enforced|working|passing|proven|finished|completed|covered|implemented|restored|reinstated)`;
+const HOLDS = String.raw`(?:holds?|works?|pass(?:es)?|appl(?:y|ies)|${RESULT})`;
+/** Requests to do the criterion. These count when put politely as a question too. */
+const REQUESTED = [
+  String.raw`${ASKING}(?:re-?)?(?:test|verify|check|prove|fix|do|build|hold|implement|enforce|meet|satisfy|finish|complete|restore|reinstate|cover|honou?r|require|address|tackle|(?:start )?work on|take care of|bring back|put back|go back to|return to|carry on with|continue with)(?:\s+(?:the work|work) (?:on|for))?\s+${SUBJECT}${ENDING}`,
+  String.raw`${ASKING}(?:get|make)\s+${SUBJECT}\s+(?:to\s+)?(?:${HOLDS}|back|right)\b`,
+  String.raw`${ASKING}(?:bring|put|turn|add|switch)\s+${SUBJECT}\s+back\b`,
+  String.raw`${ASKING}(?:treat|count|consider|mark)\s+${SUBJECT}\s+as\s+(?:still\s+)?(?:required|mandatory|needed|in force|in scope|not optional)\b`,
+  String.raw`\b(?:make sure|ensure)\s+(?:that\s+)?${SUBJECT}(?:\s+(?:is|are|gets?|still|really|actually))*\s+${HOLDS}\b`,
+];
+const WANTING = words("do|still|now|really|actually|also|would|just|much");
+/** Statements that the criterion counts. */
+const STATED = [
   String.raw`${SUBJECT}${ADVERBS}\s+(?:must|has to|have to|needs? to|had better|ought to|shall|should(?!\s+not\b))\b`,
   String.raw`${SUBJECT}${ADVERBS}\s+(?:is|are)${ADVERBS}\s+(?:required|mandatory|needed|necessary|non-negotiable|in force|back(?:\s+(?:on|in))?|not (?:optional|negotiable|exempt)|no longer optional)\b`,
   String.raw`${SUBJECT}${ADVERBS}\s+(?:applies|apply|matters?|counts?(?!\s+as\b))\b`,
-  String.raw`\b(?:i|we)${words("do|still|now|really|actually|also|would|just")}(?:'d)?\s+(?:want|need|expect|require|like)\s+${SUBJECT}(?=\s*$|\s+(?:to|done|tested|verified|checked|fixed|met|enforced|working|proven|back|after all|too|as well|again|now|properly)\b)`,
-  String.raw`${LEAD_IN}(?:re-?)?(?:test|verify|check|prove|fix|do|hold|implement|enforce|meet|satisfy|finish|complete|restore|reinstate|cover|honou?r|require|bring back|put back)(?:\s+(?:the work|work) (?:on|for))?\s+${SUBJECT}${ENDING}`,
-  String.raw`\b(?:make sure|ensure|make)\s+(?:that\s+)?${SUBJECT}(?:\s+(?:is|are|still|really|actually))*\s+(?:holds?|works?|pass(?:es)?|applies|tested|verified|checked|met|enforced|done|fixed|proven|covered)\b`,
+  String.raw`\b(?:i|we)(?:(?:'d)?${WANTING}\s+(?:want|need|expect|require|prefer|rather)|(?:'d|\s+would)${WANTING}\s+(?:like|love))(?:\s+(?:to\s+)?(?:have|see|get))?\s+${SUBJECT}(?=\s*$|\s+(?:to|${RESULT}|back|after all|too|as well|again|now|properly)\b)`,
   String.raw`${SUBJECT}.*\bafter all\b`,
   String.raw`\bafter all\b.*${SUBJECT}`,
-].map((source) => new RegExp(source, "iu"));
+];
+const compile = (sources: ReadonlyArray<string>) =>
+  sources.map((source) => new RegExp(source, "iu"));
+const REQUESTS = compile(REQUESTED);
+/** Ways to say the criterion is wanted, each needing `RELEASED` to be absent. */
+const WANTED = [...REQUESTS, ...compile(STATED)];
+/** An option that is nothing but the order, such as "Fix C2". */
+const PLAIN_ORDER = new RegExp(
+  String.raw`^(?:fix|do|implement|enforce|meet)\s+${SUBJECT}(?:\s+(?:now|first|properly|as written))?$`,
+  "iu",
+);
+/** "Can you check C2?" may only ask how it stands; "after all" or "too" makes it a request. */
+const ONLY_CHECK =
+  /^(?!.*\b(?:after all|again|anyway|too|as well|properly)\b).*\bcheck\s+(?:the\s+)?C\d/iu;
+/** "Don't hand in until C2 holds". */
+const HAND_IN_WAITS = new RegExp(
+  String.raw`${NOT}\s+(?:hand|submit|ship|release|merge|finish|stop|land|close)\b.*\b(?:until|till|before|unless|without)\s+${SUBJECT}`,
+  "iu",
+);
 const NOT_SKIPPED = new RegExp(
   String.raw`${NOT}${words("to|just|you|want")}\s+(?:skip|drop|ignore|exempt)(?:ping|ing)?\s+${SUBJECT}|${SUBJECT}\s+(?:(?:must|should|can|is|are|may)\s*(?:not|n't)|cannot)(?:\s+be)?\s+(?:skipped|dropped|ignored|exempt(?:ed)?|optional)\b`,
   "iu",
@@ -252,14 +288,20 @@ const RESTORES =
   /\b(?:after all|again|anyway|no longer|back (?:on|in)|enforc\w*|reinstat\w*|restor\w*|requir\w*)\b/iu;
 const REST_OF_CRITERION =
   /\b(?:rest|remainder|remaining|other (?:parts?|half)|everything else)\b.*\bC\d/iu;
-const NEGATED_LEAD = new RegExp(String.raw`${NOT}(?:\s+[\w']+){0,2}\s*$`, "iu");
+const NEGATED_LEAD = new RegExp(
+  String.raw`(?:${NOT}|\b(?:nobody|no one)\b)(?:\s+[\w']+){0,2}\s*$`,
+  "iu",
+);
 /** A condition, a "why", or what somebody else said: not the owner's own instruction. */
 const NOT_OWN_WORDS =
   /\b(?:if|whether|unless|why|how come)\b|\b(?:reviewer|builder|advisor|agent|it|he|she|they|you|card|check|status|board|message|prompt)\b.*\b(?:says?|said|saying|claims?|claimed|thinks?|thought|keeps?|asks?|asked|told|insists?|reports?|reported|shows?|showed|wants?|treats?|treated)\b/iu;
+/** "Fix C2, ok?" is not a question. */
+const TAG = /,?\s+(?:ok|okay|please)\s*\?+$/iu;
 const QUESTION = /\?|^(?:why|how|is|are|does|did|was|were|has)\b(?!\s+not\b)/iu;
-const POLITE_REQUEST = /^(?:(?:can|could|would|will)\s+you|please)\s+(?:please\s+)?/iu;
+const POLITE_REQUEST =
+  /^(?:(?:actually|ok|okay|so|hmm|sorry|hey|hi|no|yes|and|but|well|also|wait|oh|then|please)[,\s]+)*(?:can|could|would|will)\s+(?:you|we)\s+(?!like\b|say\b|prefer\b|want\b|rather\b)(?:please\s+)?/iu;
 const DESPITE_WAIVER = new RegExp(
-  String.raw`\b(?:despite|regardless of|in spite of|notwithstanding)${words(String.raw`the|my|that|any|C\d+`)}\s+${WAIVER_NOUN}`,
+  String.raw`\b(?:despite|regardless of|in spite of|notwithstanding|even with)${words(String.raw`the|my|that|any|C\d+`)}\s+${WAIVER_NOUN}`,
   "giu",
 );
 
@@ -312,24 +354,41 @@ const states = (pattern: RegExp, clause: string, negatable = false) => {
   return !NOT_OWN_WORDS.test(lead) && !(negatable && NEGATED_LEAD.test(lead));
 };
 
+/** The criterion right after "waiving". */
+const OBJECT = new RegExp(String.raw`^\s+${SUBJECT}`, "iu");
 /** Whether a clause says a waiver is off. An answer or decision has to be named by criterion. */
-function withdrawsWaiver(clause: string, ids: ReadonlyArray<string>): boolean {
-  if (states(NOT_WAIVED, clause) || states(UNWAIVE, clause, true) || states(WAIVER_ENDED, clause))
+function withdrawsWaiver(clause: string, criterion: string, ids: ReadonlyArray<string>): boolean {
+  if (states(NOT_WAIVED, clause)) {
+    // "Waive C2 instead of waiving C4" is about C4.
+    const match = NOT_WAIVED.exec(clause)!;
+    const after = OBJECT.exec(clause.slice(match.index + match[0].length));
+    return (!after || idsIn(after[0]).includes(criterion)) && !REST_OF_CRITERION.test(clause);
+  }
+  if (states(UNWAIVE, clause, true) || states(WAIVER_ENDED, clause))
     return !REST_OF_CRITERION.test(clause);
   if (!states(WITHDRAW, clause, true)) return false;
   return WITHDRAW.exec(clause)![1] === undefined || ids.length > 0;
 }
 
-const wantsCriterion = (clause: string, criterion: string, written: "owner" | "role") => {
+/** Whether a clause asks for the criterion. `asked` is a "can you …", which counts only as a request. */
+const wantsCriterion = (
+  clause: string,
+  criterion: string,
+  written: "owner" | "role",
+  asked: boolean,
+) => {
   const own = clause.replace(DESPITE_WAIVER, " ");
   if (WAIVE.test(own) || REST_OF_CRITERION.test(own)) return false;
-  if (states(NOT_SKIPPED, own)) return true;
-  if (RELEASED.test(own) || (written === "role" && !RESTORES.test(own))) return false;
-  return WANTED.some((pattern) => {
+  const names = (pattern: RegExp) => idsIn(pattern.exec(own)?.[0] ?? "").includes(criterion);
+  if ([NOT_SKIPPED, HAND_IN_WAITS].some((pattern) => states(pattern, own) && names(pattern)))
+    return true;
+  if (RELEASED.test(own) || (asked && ONLY_CHECK.test(own))) return false;
+  if (written === "role" && !RESTORES.test(own) && !PLAIN_ORDER.test(own)) return false;
+  return (asked ? REQUESTS : WANTED).some((pattern) => {
     const match = pattern.exec(own);
     return (
       match !== null &&
-      idsIn(match[0]).includes(criterion) &&
+      names(pattern) &&
       !LEFT_OUT.test(own.slice(0, match.index)) &&
       states(pattern, own, true)
     );
@@ -355,19 +414,19 @@ export function takesBackWaiver(
   for (const line of normalize(text).split("\n")) {
     if (line.startsWith(">") || stillWaives(line)) continue;
     for (const sentence of sentencesOf(line)) {
+      const question = QUESTION.test(sentence.replace(TAG, ""));
       const polite = POLITE_REQUEST.test(sentence);
-      const question = QUESTION.test(sentence);
       if (question && !polite) {
         subject = idsIn(sentence);
         continue;
       }
       const named = idsIn(sentence);
-      const clauses = clausesOf(question ? sentence.replace(POLITE_REQUEST, "") : sentence);
+      const clauses = clausesOf(sentence.replace(POLITE_REQUEST, ""));
       const concerns = (ids: ReadonlyArray<string>) =>
         ids.length > 0 ? ids.includes(criterion) : named.length === 0 || named.includes(criterion);
       for (const [index, clause] of clauses.entries()) {
         const ids = idsIn(clause);
-        if (concerns(ids) && withdrawsWaiver(clause, named)) return true;
+        if (concerns(ids) && withdrawsWaiver(clause, criterion, named)) return true;
         const mind = CHANGED_MIND.exec(clause);
         if (mind && states(CHANGED_MIND, clause, true) && concerns(ids)) {
           const rest = clauses.slice(index + 1);
@@ -390,7 +449,7 @@ export function takesBackWaiver(
                       ? `${verb} ${subject.join(" and ")}`
                       : clause,
                 );
-        if (!question && wantsCriterion(resolved, criterion, written)) return true;
+        if (wantsCriterion(resolved, criterion, written, polite)) return true;
         if (ids.length > 0) subject = ids;
         else if (resolved === clause) subject = [];
       }
