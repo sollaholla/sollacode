@@ -4,7 +4,15 @@ import {
   MESSAGE_CREATED_AT,
 } from "./MessagesTimeline.fixtures";
 import { deriveWorkLogEntries } from "../../session-logic";
-import { CheckpointRef, EventId, MessageId, ThreadId, TurnId } from "@t3tools/contracts";
+import {
+  CheckpointRef,
+  EventId,
+  MessageId,
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts";
+import { sharedTimelineStatus } from "@t3tools/client-runtime/state/queued-turn-promotion";
 import { type ReactNode, type Ref } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
@@ -582,6 +590,53 @@ describe("MessagesTimeline", () => {
       expect(delivered).not.toContain("Queued for Antigravity");
     },
   );
+
+  it("puts the slot wait under a held scheduled task, not under a message sent after it", () => {
+    const task = buildUserTimelineEntry("[Scheduled task: Nightly report]");
+    const taskId = MessageId.make("vm-task:nightly");
+    const typed = buildUserTimelineEntry("Are you there?");
+    const typedId = MessageId.make("typed-1");
+    const since = "2026-12-22T21:21:08.000Z";
+    const entries = [
+      { ...task, id: taskId, message: { ...task.message, id: taskId, createdAt: since } },
+      {
+        ...typed,
+        id: typedId,
+        message: { ...typed.message, id: typedId, createdAt: "2026-12-22T21:22:26.000Z" },
+      },
+    ];
+    const render = (timelineEntries: typeof entries) => {
+      const newest = timelineEntries.at(-1)!.message;
+      const status = sharedTimelineStatus({
+        activities: [],
+        authenticationPaused: false,
+        isWorking: false,
+        session: null,
+        startupPending: false,
+        pendingWork: {
+          kind: "active-turn-recovery",
+          state: "pending",
+          since,
+          waitingFor: PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+        },
+        newestUserMessageId: newest.id,
+        newestUserMessageCreatedAt: newest.createdAt,
+      });
+      return renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          timelineEntries={timelineEntries}
+          newestUserMessageId={newest.id}
+          deliveryReceiptsExpected
+          deliveryProviderName="Claude"
+          deliveryWaitingForCapacity={status.newestMessageWaitingForSlot}
+          deliveryCapacityWait={status.capacityWait}
+        />,
+      );
+    };
+    expect(render(entries.slice(0, 1))).toContain("Waiting for a free Claude slot");
+    expect(render(entries)).not.toContain("Waiting for a free Claude slot");
+  });
 
   it("keeps the capacity queue status row and Move to front button visible on queued Vibe builder pickups", () => {
     const entry = buildUserTimelineEntry("build item");

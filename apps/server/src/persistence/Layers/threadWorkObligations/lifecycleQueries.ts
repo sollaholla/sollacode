@@ -14,8 +14,10 @@ import {
   MarkExecutingThreadWorkReasonInput,
   MarkProviderCapacityWaitInput,
   PruneTerminalThreadWorkInput,
+  RECOVERED_AFTER_RESTART_REASON,
   ReconcileProviderSwitchInput,
   RecoverOrphanedThreadWorkInput,
+  RUNTIME_LEASE_BUSY_REASON,
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
   ThreadWorkObligation,
@@ -368,7 +370,17 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
       WHERE obligation_id = ${input.obligationId}
         AND state = 'pending'
         AND attempt = ${input.expectedAttempt}
-        AND blocked_reason IS ${input.waiting ? null : WAITING_FOR_PROVIDER_CAPACITY_REASON}
+        AND ${
+          input.waiting
+            ? sql`(
+                blocked_reason IS NULL
+                OR blocked_reason IN (
+                  ${RECOVERED_AFTER_RESTART_REASON},
+                  ${RUNTIME_LEASE_BUSY_REASON}
+                )
+              )`
+            : sql`blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}`
+        }
       RETURNING obligation_id AS "obligationId", thread_id AS "threadId"
     `,
   });
@@ -416,6 +428,9 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         lease_expires_at = NULL,
         blocked_reason = CASE
           WHEN ${input.mode} = 'user-stop' THEN ${STOPPED_BEFORE_SEND_REASON}
+          -- Replacing a turn does not free a provider slot.
+          WHEN state = 'pending' AND blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+            THEN blocked_reason
           ELSE NULL
         END,
         updated_at = ${iso(input.updatedAt)}
@@ -549,7 +564,7 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         next_attempt_at = NULL,
         claimed_at = NULL,
         lease_expires_at = NULL,
-        blocked_reason = 'recovered after scheduler restart',
+        blocked_reason = ${RECOVERED_AFTER_RESTART_REASON},
         updated_at = ${iso(updatedAt)}
       WHERE obligation_id IN (
         SELECT obligation_id
@@ -720,7 +735,21 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         next_attempt_at = NULL,
         claimed_at = NULL,
         lease_expires_at = NULL,
-        blocked_reason = NULL,
+        -- Whether the new provider has a slot is for the scheduler to find out,
+        -- except while a message that passed this row is on its way: it is often
+        -- what moved the chat, and its turn must not bind to the held work.
+        blocked_reason = CASE
+          WHEN state = 'pending'
+            AND blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+            AND EXISTS (
+              SELECT 1
+              FROM thread_work_obligations AS running
+              WHERE running.thread_id = ${input.threadId}
+                AND running.state IN ('claimed', 'executing')
+            )
+          THEN blocked_reason
+          ELSE NULL
+        END,
         updated_at = ${iso(input.updatedAt)}
       WHERE thread_id = ${input.threadId}
         AND provider_instance_id <> ${input.nextProviderInstanceId}

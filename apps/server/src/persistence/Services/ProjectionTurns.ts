@@ -138,7 +138,10 @@ export interface ProjectionTurnRepositoryShape {
     row: ProjectionPendingTurnStart,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 
-  /** Returns the oldest queued start, honoring an explicit provider selection when supplied. */
+  /**
+   * Returns the queued start the thread's next turn belongs to: the oldest one
+   * not held for a provider slot, honoring an explicit provider selection when supplied.
+   */
   readonly getOldestPendingTurnStartByThreadId: (
     input: GetOldestProjectionPendingTurnStartInput,
   ) => Effect.Effect<Option.Option<ProjectionPendingTurnStart>, ProjectionRepositoryError>;

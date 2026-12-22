@@ -361,7 +361,10 @@ under the server's background concurrency limits. Sends within the same thread r
 serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
 limits; when one of them is held because the provider is already running as many turns
 as Solla starts at once, the chat says **Waiting for a free Codex slot** instead of
-**Queued for Codex**. Provider-side rate limits and connection failures can still delay a
+**Queued for Codex**. A message you send while a scheduled task in the same chat is held
+this way goes ahead of the task and is answered right away, and so does an incoming text or
+a message from another chat. The task keeps its place and runs once when a slot is free.
+Provider-side rate limits and connection failures can still delay a
 response.
 
 Claude API timeout diagnostics are failures, not completed assistant replies. Temporary upstream

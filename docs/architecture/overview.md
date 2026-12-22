@@ -64,3 +64,11 @@ not receive this exemption. When the cap holds one of those deliveries, the sche
 marks its pending obligation (`WAITING_FOR_PROVIDER_CAPACITY_REASON`), the thread shell
 reports `pendingWork.waitingFor: "provider-capacity"`, and the claim that admits it
 clears the mark.
+
+Work in one thread runs in queue order, one piece at a time. The mark is the only
+exception: a pending delivery that carries it steps aside for the next explicit
+delivery in its thread, which is then admitted past the caps as usual. The held
+delivery stays queued, keeps its original position, and runs once when a slot frees.
+Only the caps set the mark, and explicit deliveries never receive it, so work waiting
+for anything else (a running turn, sign-in, an approval, an answer, or a retry) still
+holds back everything behind it.

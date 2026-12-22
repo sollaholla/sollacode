@@ -368,8 +368,9 @@ export function ChatViewTimelinePane({
           deliveryProviderName={effectiveDeliveryProvider.name}
           deliveryReceiptsExpected={effectiveDeliveryProvider.receiptsExpected}
           // While a turn runs here the message waits for that turn first, and
-          // "Queued" says so.
-          deliveryWaitingForCapacity={waitingForSlot}
+          // "Queued" says so. A scheduled task held in this chat does not hold
+          // the messages sent after it.
+          deliveryWaitingForCapacity={shared.newestMessageWaitingForSlot}
           deliveryCapacityWait={waitingForSlot ? capacityWait : null}
           unsentMessage={unsentMessage}
           sendingAgainMessageIds={sendingNowIdSet}

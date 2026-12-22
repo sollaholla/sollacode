@@ -21,6 +21,7 @@ import {
   ProjectionTurnRepository,
   type ProjectionTurnRepositoryShape,
 } from "../Services/ProjectionTurns.ts";
+import { WAITING_FOR_PROVIDER_CAPACITY_REASON } from "../Services/ThreadWorkObligations.ts";
 
 const ProjectionTurnDbRowSchema = ProjectionTurn.mapFields(
   Struct.assign({
@@ -178,6 +179,17 @@ const makeProjectionTurnRepository = Effect.gen(function* () {
           AND state = 'pending'
           AND pending_message_id IS NOT NULL
           AND checkpoint_turn_count IS NULL
+          -- Work held for a provider slot is not about to start, so the next
+          -- turn belongs to a message that passed it. The claim clears the mark.
+          AND NOT EXISTS (
+            SELECT 1
+            FROM thread_work_obligations AS held
+            WHERE held.thread_id = projection_turns.thread_id
+              AND held.source_turn_id = 'turn-start:' || projection_turns.pending_message_id
+              AND held.kind = 'active-turn-recovery'
+              AND held.state = 'pending'
+              AND held.blocked_reason = ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+          )
           ${
             providerInstanceId === undefined
               ? sql``

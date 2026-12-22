@@ -1,6 +1,7 @@
 import {
   CommandId,
   TurnId,
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
   PROVIDER_SHARED_TURN_KIND,
   EnvironmentId,
@@ -230,6 +231,54 @@ it("keeps thread-level capacity wait active when a queued follow-up is sent behi
   expect(activeThreadCapacityWait([waitingFirst], "turn-1")).toBeNull();
 });
 
+it("says a message waits for a slot only when the held work is that message", () => {
+  const since = "2026-12-22T21:21:08.000Z";
+  const held = {
+    activities: [],
+    authenticationPaused: false,
+    isWorking: false,
+    session: null,
+    startupPending: false,
+    pendingWork: {
+      kind: "active-turn-recovery" as const,
+      state: "pending" as const,
+      since,
+      waitingFor: PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+    },
+  };
+  // The held scheduled task is itself the newest message.
+  expect(
+    sharedTimelineStatus({
+      ...held,
+      newestUserMessageId: "vm-task:nightly",
+      newestUserMessageCreatedAt: since,
+    }),
+  ).toMatchObject({ waitingForSlot: true, newestMessageWaitingForSlot: true });
+  // A message typed after it was answered already; the chat still says what waits.
+  const typedLater = {
+    ...held,
+    newestUserMessageId: "typed-1",
+    newestUserMessageCreatedAt: "2026-12-22T21:22:26.000Z",
+  };
+  expect(sharedTimelineStatus(typedLater)).toMatchObject({
+    waitingForSlot: true,
+    newestMessageWaitingForSlot: false,
+  });
+  // Shared mode's own queue position is about the chat, and keeps its label.
+  const numbered = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    messageId: "typed-1",
+    limit: 6,
+    queuePosition: 2,
+    queueTotal: 3,
+    activeCount: 6,
+    providerInstanceId: "codex",
+  });
+  expect(sharedTimelineStatus({ ...typedLater, activities: [numbered] })).toMatchObject({
+    capacityWait: { queuePosition: 2 },
+    newestMessageWaitingForSlot: true,
+  });
+});
+
 describe("resolveQueuedTurnPromotionOutcome", () => {
   it("resolves only the exact correlated success", () => {
     expect(
@@ -343,6 +392,15 @@ describe("queued turn eligibility, ordering, and state reducers", () => {
     expect(expandDeliveredMessageIds(["m1", "m2", "m3"], empty)).toBe(empty);
     expect(expandDeliveredMessageIds(["m1", "m2", "m3"], new Set(["m2"]))).toEqual(
       new Set(["m1", "m2"]),
+    );
+  });
+
+  it("does not call a scheduled task delivered because a message that passed it was", () => {
+    const order = ["m1", "vm-task:nightly", "m2"];
+    expect(expandDeliveredMessageIds(order, new Set(["m2"]))).toEqual(new Set(["m1", "m2"]));
+    // Its own receipt still counts.
+    expect(expandDeliveredMessageIds(order, new Set(["vm-task:nightly", "m2"]))).toEqual(
+      new Set(order),
     );
   });
 

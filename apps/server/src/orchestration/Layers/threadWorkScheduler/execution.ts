@@ -11,9 +11,10 @@ import {
   metricAttributes,
   threadWorkAuthenticationTransitionsTotal,
 } from "../../../observability/Metrics.ts";
-import type {
-  ThreadWorkObligation,
-  ThreadWorkObligationRepositoryShape,
+import {
+  RUNTIME_LEASE_BUSY_REASON,
+  type ThreadWorkObligation,
+  type ThreadWorkObligationRepositoryShape,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import type {
   RuntimeLeaseRegistryShape,
@@ -107,7 +108,7 @@ export function makeObligationRunner(deps: {
             nextAttemptAt: null,
             claimedAt: null,
             leaseExpiresAt: null,
-            blockedReason: "runtime lease busy",
+            blockedReason: RUNTIME_LEASE_BUSY_REASON,
             updatedAt: executingAtIso,
           });
           return;

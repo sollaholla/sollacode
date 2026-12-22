@@ -14,6 +14,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "../../persistence/Layers/ThreadWorkObligations.ts";
 import {
+  type ThreadWorkObligation,
   ThreadWorkObligationRepository,
   WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../persistence/Services/ThreadWorkObligations.ts";
@@ -1258,5 +1259,288 @@ userDeliveryLayer("ThreadWorkScheduler user delivery", (it) => {
           assert.isNull((yield* readRow("capped-scheduled-task")).blockedReason);
         }),
       ),
+  );
+});
+
+const heldTaskLayer = it.layer(
+  makeThreadWorkSchedulerLive({ maxGlobal: 1, maxPerProvider: 1, pollIntervalMs: 60_000 }).pipe(
+    Layer.provideMerge(persistenceLayer),
+    Layer.provideMerge(RuntimeLeaseRegistryLive),
+    Layer.provideMerge(ThreadSubscriptionRegistryLive),
+  ),
+);
+
+heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) => {
+  /**
+   * One chat behind a full provider: a long background turn owns the only slot
+   * and every delivery the scheduler starts is recorded, then held open until
+   * the test finishes it.
+   */
+  const makeFullProvider = (name: string) =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const scheduler = yield* ThreadWorkScheduler;
+      const provider = ProviderInstanceId.make("codex");
+      const threadId = ThreadId.make(`${name}-chat`);
+      const holderStarted = yield* Deferred.make<void>();
+      const releaseHolder = yield* Deferred.make<void>();
+      const started = yield* Ref.make<ReadonlyArray<string>>([]);
+      const running = yield* Ref.make({ now: 0, most: 0 });
+      const releases = new Map<string, Deferred.Deferred<void>>();
+      const base = DateTime.toEpochMillis(yield* DateTime.now);
+      let queued = 0;
+      const threads = new Set<ThreadId>();
+      // The tests share one database: leave nothing for the next one to run.
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          const updatedAt = DateTime.formatIso(yield* DateTime.now);
+          for (const leftover of threads) {
+            yield* repository.cancelByThread({
+              threadId: leftover,
+              updatedAt,
+              blockedReason: "test finished",
+              mode: "thread-terminal",
+            });
+          }
+        }).pipe(Effect.orDie),
+      );
+
+      const insert = (
+        id: string,
+        work: Partial<ThreadWorkObligation> & Pick<ThreadWorkObligation, "sourceTurnId">,
+      ) => {
+        queued += 1;
+        threads.add(work.threadId ?? threadId);
+        const at = DateTime.formatIso(DateTime.makeUnsafe(base + queued * 1_000));
+        return repository.insert({
+          obligationId: `${name}:${id}`,
+          threadId,
+          kind: "active-turn-recovery",
+          state: "pending",
+          providerInstanceId: provider,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: at,
+          updatedAt: at,
+          ...work,
+        });
+      };
+      /** Queues a message in the chat; its turn runs until `finish(id)`. */
+      const queue = (id: string, messageId: string) =>
+        Effect.gen(function* () {
+          releases.set(`${name}:${id}`, yield* Deferred.make<void>());
+          yield* insert(id, { sourceTurnId: activeTurnWorkSourceId(MessageId.make(messageId)) });
+        });
+      const read = (id: string) =>
+        repository.getById(`${name}:${id}`).pipe(Effect.map(Option.getOrThrow));
+      const startedIds = Ref.get(started).pipe(
+        Effect.map((ids) => ids.map((id) => id.slice(name.length + 1))),
+      );
+      const awaitStarted = (id: string) =>
+        waitUntil(startedIds.pipe(Effect.map((ids) => ids.includes(id))), `${id} to start`);
+      const finish = (id: string) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(releases.get(`${name}:${id}`)!, undefined);
+          yield* waitUntil(
+            read(id).pipe(Effect.map((row) => row.state === "completed")),
+            `${id} to complete`,
+          );
+        });
+      let probes = 0;
+      /**
+       * Returns once a whole scheduler pass has considered everything queued so
+       * far: an exempt message queued last, in a chat of its own, has started.
+       */
+      const settlePass = Effect.gen(function* () {
+        probes += 1;
+        const id = `probe-${probes}`;
+        releases.set(`${name}:${id}`, yield* Deferred.make<void>());
+        yield* insert(id, {
+          threadId: ThreadId.make(`${name}-${id}`),
+          sourceTurnId: activeTurnWorkSourceId(MessageId.make(`${name}-${id}`)),
+        });
+        yield* scheduler.wake();
+        yield* awaitStarted(id);
+        yield* finish(id);
+      });
+
+      yield* scheduler.registerHandler("agent-continuation", () =>
+        Deferred.succeed(holderStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseHolder)),
+          Effect.as({ state: "completed" as const }),
+        ),
+      );
+      yield* scheduler.registerHandler("active-turn-recovery", (work) =>
+        Effect.gen(function* () {
+          yield* Ref.update(started, (ids) => [...ids, work.obligationId]);
+          if (work.threadId !== threadId) {
+            yield* Deferred.await(releases.get(work.obligationId)!);
+            return { state: "completed" as const };
+          }
+          yield* Ref.update(running, ({ now, most }) => ({
+            now: now + 1,
+            most: Math.max(most, now + 1),
+          }));
+          yield* Deferred.await(releases.get(work.obligationId)!);
+          yield* Ref.update(running, (count) => ({ ...count, now: count.now - 1 }));
+          return { state: "completed" as const };
+        }),
+      );
+      yield* insert("holder", {
+        threadId: ThreadId.make(`${name}-holder-chat`),
+        kind: "agent-continuation",
+        sourceTurnId: TurnId.make(`${name}-holder-turn`),
+      });
+      yield* scheduler.start();
+      yield* Deferred.await(holderStarted);
+
+      return {
+        scheduler,
+        insert,
+        queue,
+        read,
+        awaitStarted,
+        finish,
+        settlePass,
+        /** Deliveries started in the order the scheduler started them, without probes. */
+        started: startedIds.pipe(Effect.map((ids) => ids.filter((id) => !id.startsWith("probe-")))),
+        mostAtOnce: Ref.get(running).pipe(Effect.map(({ most }) => most)),
+        freeSlot: Deferred.succeed(releaseHolder, undefined).pipe(
+          Effect.andThen(
+            waitUntil(
+              read("holder").pipe(Effect.map((row) => row.state === "completed")),
+              "the background turn to give its slot back",
+            ),
+          ),
+        ),
+      };
+    });
+
+  it.effect.each([
+    ["typed messages", "typed-1", "typed-2"],
+    ["incoming texts", "agent-messages:text-1", "agent-messages:text-2"],
+    ["messages from another chat", "consult-ask-1", "consult-ask-2"],
+  ] as const)(
+    "lets %s pass a scheduled task held for a provider slot, in order, and runs the task once after",
+    ([name, firstMessageId, secondMessageId]) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const chat = yield* makeFullProvider(name.replaceAll(" ", "-"));
+          yield* chat.queue("task", "vm-task:nightly");
+          yield* chat.queue("first", firstMessageId);
+          yield* chat.queue("second", secondMessageId);
+          yield* chat.scheduler.wake();
+
+          // No slot is free, yet the first message starts, and only it.
+          yield* chat.awaitStarted("first");
+          yield* chat.settlePass;
+          assert.deepEqual(yield* chat.started, ["first"]);
+          assert.strictEqual((yield* chat.read("second")).state, "pending");
+          const held = yield* chat.read("task");
+          assert.strictEqual(held.state, "pending");
+          assert.strictEqual(held.blockedReason, WAITING_FOR_PROVIDER_CAPACITY_REASON);
+
+          yield* chat.finish("first");
+          yield* chat.awaitStarted("second");
+          yield* chat.finish("second");
+
+          // The provider is still full, so the task is still waiting.
+          yield* chat.settlePass;
+          assert.deepEqual(yield* chat.started, ["first", "second"]);
+          assert.strictEqual(
+            (yield* chat.read("task")).blockedReason,
+            WAITING_FOR_PROVIDER_CAPACITY_REASON,
+          );
+
+          yield* chat.freeSlot;
+          yield* chat.awaitStarted("task");
+          yield* chat.finish("task");
+          yield* chat.settlePass;
+          assert.deepEqual(yield* chat.started, ["first", "second", "task"]);
+          assert.strictEqual((yield* chat.read("task")).attempt, 1);
+          assert.strictEqual(yield* chat.mostAtOnce, 1);
+        }),
+      ),
+  );
+
+  it.effect("passes every scheduled task held in the chat and keeps those tasks in order", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chat = yield* makeFullProvider("two-tasks");
+        yield* chat.queue("task-1", "vm-task:morning");
+        yield* chat.queue("task-2", "vm-task:evening");
+        yield* chat.queue("typed", "typed-after-two-tasks");
+        yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("typed");
+        for (const id of ["task-1", "task-2"]) {
+          assert.strictEqual((yield* chat.read(id)).state, "pending");
+        }
+        yield* chat.freeSlot;
+        yield* chat.finish("typed");
+        yield* chat.awaitStarted("task-1");
+        yield* chat.settlePass;
+        assert.deepEqual(yield* chat.started, ["typed", "task-1"]);
+        yield* chat.finish("task-1");
+        yield* chat.awaitStarted("task-2");
+        yield* chat.finish("task-2");
+        assert.deepEqual(yield* chat.started, ["typed", "task-1", "task-2"]);
+        assert.strictEqual(yield* chat.mostAtOnce, 1);
+      }),
+    ),
+  );
+
+  it.effect("passes a held task that was recovered after a restart", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chat = yield* makeFullProvider("restarted-task");
+        yield* chat.insert("task", {
+          sourceTurnId: activeTurnWorkSourceId(MessageId.make("vm-task:restarted")),
+          blockedReason: "recovered after scheduler restart",
+        });
+        yield* chat.queue("typed", "typed-after-restart");
+        yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("typed");
+        assert.strictEqual(
+          (yield* chat.read("task")).blockedReason,
+          WAITING_FOR_PROVIDER_CAPACITY_REASON,
+        );
+        yield* chat.finish("typed");
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["retry backoff", { state: "sleeping", nextAttemptAt: "2099-01-01T00:00:00.000Z" }],
+    ["sign-in", { state: "blocked-authentication" }],
+    ["an approval", { state: "waiting-approval" }],
+    ["a question", { state: "waiting-user-input" }],
+    [
+      "a running turn",
+      {
+        state: "executing",
+        attempt: 1,
+        claimedAt: "2026-01-01T00:00:00.000Z",
+        leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    ],
+  ] as const)("keeps a typed message behind work that waits for %s", ([name, blocker]) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chat = yield* makeFullProvider(`blocked-by-${name.replaceAll(" ", "-")}`);
+        yield* chat.insert("blocker", {
+          sourceTurnId: activeTurnWorkSourceId(MessageId.make("vm-task:blocked")),
+          ...blocker,
+        });
+        yield* chat.queue("typed", "typed-behind-blocker");
+        yield* chat.settlePass;
+        yield* chat.settlePass;
+        assert.deepEqual(yield* chat.started, []);
+        assert.strictEqual((yield* chat.read("typed")).state, "pending");
+        assert.strictEqual((yield* chat.read("blocker")).state, blocker.state);
+      }),
+    ),
   );
 });

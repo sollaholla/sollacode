@@ -30,6 +30,7 @@ import { resolveThreadWorkspaceCwd } from "../../../checkpointing/Utils.ts";
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import type { ProviderServiceNativeDispatchRoute } from "../../../provider/Services/ProviderService.ts";
 import {
@@ -664,6 +665,10 @@ export function makeTurnStartHandlers(
           const parked = yield* threadWorkObligations.getByKey(steerObligationKey);
           if (
             Option.isNone(parked) ||
+            // Work held for a provider slot gets a turn of its own later; it
+            // must not ride along in the turn of a message that passed it.
+            (parked.value.state === "pending" &&
+              parked.value.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON) ||
             // A retry joins someone else's turn, so the row must still be
             // waiting; claimed or executing means it is starting its own.
             (retry

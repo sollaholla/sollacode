@@ -37,6 +37,7 @@ import {
   TERMINAL_RETENTION_DAYS,
   emptyAdmissionState,
   exceedsCapacity,
+  isUserDelivery,
   makeAdmissionController,
   type ActiveRuntimeObservation,
   type AdmissionState,
@@ -163,32 +164,39 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
       yield* Ref.set(lastPrunedAt, nowMs);
     });
 
-    // A queued message refused for capacity is otherwise indistinguishable
-    // from one about to start, so the chat read a bare "Queued" for as long
-    // as the provider stayed full. Record why it waits (and drop the note once
-    // it waits for something else); the claim clears it on admission.
-    // Best-effort: it only explains the wait, so a failure must not end the
-    // drain that admits everything else.
+    // Records that a delivery waits for the provider or global limit, and drops
+    // the mark once it waits for something else; the claim clears it on
+    // admission. The chat says why the work has not started, and deliveries
+    // exempt from the limits may pass it: a new mark wakes the scheduler to
+    // offer them. Succeeds with whether the row now carries the mark. A failed
+    // write must not end the drain that admits everything else.
     const noteCapacityWait = (candidate: ThreadWorkObligation) =>
       Effect.gen(function* () {
-        if (candidate.kind !== "active-turn-recovery" || candidate.state !== "pending") return;
+        if (candidate.kind !== "active-turn-recovery" || candidate.state !== "pending") {
+          return false;
+        }
         const waiting = exceedsCapacity(yield* Ref.get(admissions), candidate, {
           maxGlobal,
           maxPerProvider,
         });
-        if (waiting === (candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON)) return;
-        yield* obligations.markProviderCapacityWait({
+        if (waiting === (candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON)) {
+          return waiting;
+        }
+        const changed = yield* obligations.markProviderCapacityWait({
           obligationId: candidate.obligationId,
           expectedAttempt: candidate.attempt,
           waiting,
         });
+        if (!waiting || !changed) return false;
+        yield* wake(candidate.providerInstanceId);
+        return true;
       }).pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           return Effect.logWarning("thread-work.scheduler.capacity-note-failed", {
             obligationId: candidate.obligationId,
             cause: Cause.pretty(cause),
-          });
+          }).pipe(Effect.as(false));
         }),
       );
 
@@ -247,12 +255,24 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
         0,
       );
       let reconciledAdmissions = false;
+      // A thread's second row in a page may only pass a first one this pass
+      // left held for capacity, and only if the caps do not apply to it. Without
+      // that a second scheduled task could take a slot freed mid-pass ahead of
+      // the first, or a message could start beside work that is starting.
+      const offeredThreads = new Map<ThreadId, "held" | "blocking">();
       for (let candidateIndex = 0; candidateIndex < maxProviderPageLength; candidateIndex += 1) {
         for (const page of providerPages) {
           const candidate = page[candidateIndex];
           if (candidate === undefined) continue;
+          const offeredBefore = offeredThreads.get(candidate.threadId);
+          if (offeredBefore === undefined) offeredThreads.set(candidate.threadId, "blocking");
           const handler = (yield* Ref.get(handlers)).get(candidate.kind);
           if (handler === undefined) continue;
+          if (offeredBefore === "blocking") continue;
+          if (offeredBefore === "held" && !isUserDelivery(candidate)) {
+            yield* noteCapacityWait(candidate);
+            continue;
+          }
 
           const liveRuntimeHandle = yield* runtimeLeases.getLive(candidate.threadId);
           const retainedRetryLease = Option.filter(
@@ -278,9 +298,14 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
             admission = yield* tryReserve(candidate);
           }
           if (Option.isNone(admission)) {
-            yield* noteCapacityWait(candidate);
+            const held = yield* noteCapacityWait(candidate);
+            if (held && offeredBefore === undefined) {
+              offeredThreads.set(candidate.threadId, "held");
+            }
             continue;
           }
+          // From here the thread is starting this work, or lost it to a race.
+          offeredThreads.set(candidate.threadId, "blocking");
 
           const claimExpiresAt = DateTime.formatIso(
             DateTime.add(now, { milliseconds: claimLeaseMs }),

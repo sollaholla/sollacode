@@ -17,6 +17,8 @@ import { WAITING_FOR_PROVIDER_CAPACITY_REASON } from "./Services/ThreadWorkOblig
  *
  * A `pending` pick held back for provider capacity also projects
  * `pending_work_waiting_for`, so clients can say why the work has not started.
+ * Deliveries exempt from that limit go ahead of held work, so it is only picked
+ * when no other delivery is queued and nothing in the thread is running.
  *
  * Called from every obligation mutation in ThreadWorkObligationRepository and
  * from the projection pipeline's thread shell summary refresh; both keep the
@@ -24,12 +26,25 @@ import { WAITING_FOR_PROVIDER_CAPACITY_REASON } from "./Services/ThreadWorkOblig
  */
 export const refreshProjectionThreadPendingWork = (sql: SqlClient.SqlClient, threadId: string) =>
   sql`
-    WITH pick AS (
-      SELECT kind, state, created_at, blocked_reason
+    WITH live AS (
+      SELECT
+        kind, state, created_at, obligation_id,
+        state = 'pending'
+          AND blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON} AS held_for_capacity
       FROM thread_work_obligations
       WHERE thread_id = ${threadId}
         AND state NOT IN ('completed', 'cancelled')
+    ),
+    pick AS (
+      SELECT kind, state, created_at, held_for_capacity
+      FROM live
       ORDER BY
+        held_for_capacity AND EXISTS (
+          SELECT 1
+          FROM live AS ahead
+          WHERE ahead.state IN ('claimed', 'executing')
+            OR (ahead.kind = 'active-turn-recovery' AND NOT ahead.held_for_capacity)
+        ) ASC,
         CASE WHEN state IN ('claimed', 'executing') THEN 1 ELSE 0 END ASC,
         CASE kind
           WHEN 'active-turn-recovery' THEN 1
@@ -51,7 +66,7 @@ export const refreshProjectionThreadPendingWork = (sql: SqlClient.SqlClient, thr
       pending_work_waiting_for = (
         SELECT ${PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY}
         FROM pick
-        WHERE state = 'pending' AND blocked_reason = ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+        WHERE held_for_capacity
       )
     WHERE thread_id = ${threadId}
   `.pipe(Effect.asVoid);

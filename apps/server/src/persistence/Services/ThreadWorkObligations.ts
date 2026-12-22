@@ -80,10 +80,20 @@ export const ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON = "queued behind the
  * Marker on a `pending` obligation the scheduler cannot admit because its
  * provider (or the whole scheduler) already runs as many turns as it admits at
  * once. Written by the drain when admission refuses the row for capacity and
- * cleared by the claim, so the thread can say what it is waiting for instead of
- * a bare "Queued". Projected as `pendingWork.waitingFor`.
+ * cleared by the claim. Projected as `pendingWork.waitingFor`, so the thread
+ * can say what it is waiting for instead of a bare "Queued".
+ *
+ * It also decides order. Only work the caps apply to ever carries it, so
+ * deliveries exempt from the caps may pass a marked row in the same thread:
+ * `listSchedulable` offers them, the next turn to start is never bound to the
+ * marked row's message, and a steer does not wait for it. Losing the mark while
+ * such a delivery is on its way would hand that delivery's turn to the held work.
  */
 export const WAITING_FOR_PROVIDER_CAPACITY_REASON = "waiting for provider capacity";
+
+/** Notes how a row became `pending` again; the capacity marker replaces them. */
+export const RECOVERED_AFTER_RESTART_REASON = "recovered after scheduler restart";
+export const RUNTIME_LEASE_BUSY_REASON = "runtime lease busy";
 
 export const ActiveThreadWorkState = Schema.Literals([
   "claimed",
@@ -338,6 +348,11 @@ export interface ThreadWorkObligationRepositoryShape {
   /**
    * Return one bounded provider-scoped scheduling page. Sleeping work is only
    * included when due; expired claims are eligible for restart recovery.
+   *
+   * A thread offers its first piece of work. When its first deliveries carry
+   * WAITING_FOR_PROVIDER_CAPACITY_REASON it also offers, later in the page, the
+   * first delivery that does not. That second row may only be admitted if the
+   * caps do not apply to it.
    */
   readonly listSchedulable: (
     input: ListSchedulableThreadWorkInput,
@@ -423,10 +438,10 @@ export interface ThreadWorkObligationRepositoryShape {
 
   /**
    * Set (`waiting: true`) or clear the WAITING_FOR_PROVIDER_CAPACITY_REASON
-   * marker on this attempt's `pending` row. Only swaps between no reason and
-   * the marker, so it never overwrites another reason, and it leaves
-   * `updated_at` alone: the row's state did not change. False when there was
-   * nothing to change.
+   * marker on this attempt's `pending` row. Setting it replaces no reason or a
+   * note about how the row became pending again (RECOVERED_AFTER_RESTART_REASON,
+   * RUNTIME_LEASE_BUSY_REASON), never another reason. `updated_at` stays as it
+   * is: the row's state did not change. False when there was nothing to change.
    */
   readonly markProviderCapacityWait: (
     input: MarkProviderCapacityWaitInput,

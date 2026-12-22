@@ -81,6 +81,7 @@ import {
   QUEUED_MESSAGE_REMOVED_REASON,
   STOPPED_BEFORE_SEND_REASON,
   ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../persistence/Services/ThreadWorkObligations.ts";
 import {
   ProviderSessionDirectory,
@@ -689,6 +690,8 @@ describe("ProviderCommandReactor", () => {
     readonly providerSilenceRestartMs?: number;
     readonly providerMidTurnSilenceRestartMs?: number;
     readonly staleSteerReconcileGraceMs?: number;
+    /** Turns the scheduler admits per provider before automatic work waits. */
+    readonly maxPerProvider?: number;
     readonly wrapProjectionSnapshotQuery?: (
       query: ProjectionSnapshotQueryShape,
     ) => ProjectionSnapshotQueryShape;
@@ -1082,6 +1085,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(SqlitePersistenceMemory),
     );
     const threadWorkSchedulerLayer = makeThreadWorkSchedulerLive({
+      ...(input?.maxPerProvider === undefined ? {} : { maxPerProvider: input.maxPerProvider }),
       pollIntervalMs: 60_000,
       claimLeaseMs: 60_000,
       heartbeatIntervalMs: 30_000,
@@ -12288,6 +12292,147 @@ describe("ProviderCommandReactor", () => {
     ]);
   });
 
+  it("answers typed messages in their own turn while a scheduled task waits for a slot", async () => {
+    const codex = ProviderInstanceId.make("codex");
+    const chat = ThreadId.make("thread-1");
+    const busyChat = ThreadId.make("thread-busy");
+    const task = asMessageId("vm-task:nightly");
+    const typed = [asMessageId("typed-1"), asMessageId("typed-2")] as const;
+    const turnOf = (messageId: string) => asTurnId(`turn-for-${messageId}`);
+    const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const harness = await createHarness({
+      maxPerProvider: 1,
+      // Like a provider: a send joins the live turn, or starts one of its own.
+      sendTurnEffect: (rawInput, sessions) =>
+        Effect.sync(() => {
+          const { threadId, messageId } = rawInput as ProviderSendTurnInput;
+          const index = sessions.findIndex((session) => session.threadId === threadId);
+          const live = sessions[index]!;
+          const turnId = live.activeTurnId ?? turnOf(String(messageId));
+          sessions[index] = { ...live, status: "running", activeTurnId: turnId };
+          return { threadId, turnId };
+        }),
+    });
+    const send = (threadId: ThreadId, messageId: MessageId, second: number) =>
+      harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make(`cmd-send-${messageId}`),
+        threadId,
+        message: {
+          messageId,
+          role: "user",
+          text: `Text of ${messageId}`,
+          attachments: [],
+          ...(messageId.startsWith("vm-task:") ? { inputOrigin: "agent-loop" as const } : {}),
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(second),
+      });
+    const setSession = (threadId: ThreadId, activeTurnId: TurnId | null, second: number) =>
+      harness.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make(`cmd-session-${threadId}-${second}`),
+        threadId,
+        session: {
+          threadId,
+          status: activeTurnId === null ? "ready" : "running",
+          providerName: "codex",
+          providerInstanceId: codex,
+          runtimeMode: "approval-required",
+          activeTurnId,
+          lastError: null,
+          updatedAt: at(second),
+        },
+        createdAt: at(second),
+      });
+    const endTurn = async (threadId: ThreadId, second: number) => {
+      const index = harness.runtimeSessions.findIndex((session) => session.threadId === threadId);
+      harness.runtimeSessions[index] = {
+        ...harness.runtimeSessions[index]!,
+        status: "ready",
+        activeTurnId: undefined,
+      };
+      await setSession(threadId, null, second);
+    };
+    const work = (threadId: ThreadId, messageId: MessageId) =>
+      harness.obligationByKey({
+        threadId,
+        sourceTurnId: activeTurnWorkSourceId(messageId),
+        kind: "active-turn-recovery",
+      });
+    const sends = () =>
+      harness.sendTurn.mock.calls.map((call) => call[0] as unknown as ProviderSendTurnInput);
+    const sent = () => sends().map((input) => String(input.messageId));
+    const messageOfTurn = async (turnId: TurnId) =>
+      Option.getOrUndefined(
+        await Effect.runPromise(harness.projectionTurns.getByTurnId({ threadId: chat, turnId })),
+      )?.pendingMessageId;
+    const chatShell = async () =>
+      (await harness.readModel()).threads.find((thread) => thread.id === chat)!;
+
+    // Another chat's scheduled turn holds the provider's only slot.
+    const busyTask = asMessageId("vm-task:busy");
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("cmd-busy-chat"),
+      threadId: busyChat,
+      projectId: asProjectId("project-1"),
+      title: "Busy",
+      modelSelection: { instanceId: codex, model: "gpt-5-codex" },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required",
+      branch: null,
+      worktreePath: null,
+      createdAt: at(0),
+    });
+    await send(busyChat, busyTask, 1);
+    await waitFor(() => sent().includes(busyTask));
+    await setSession(busyChat, turnOf(busyTask), 2);
+
+    await send(chat, task, 3);
+    await waitFor(
+      async () => (await work(chat, task))?.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON,
+    );
+    expect((await chatShell()).pendingWork?.waitingFor).toBe("provider-capacity");
+
+    // The first typed message starts at once and owns the turn it started.
+    await send(chat, typed[0], 4);
+    await waitFor(() => sent().includes(typed[0]));
+    await setSession(chat, turnOf(typed[0]), 5);
+    await harness.drain();
+    expect(await messageOfTurn(turnOf(typed[0]))).toBe(typed[0]);
+    expect((await chatShell()).pendingWork?.waitingFor ?? null).toBeNull();
+
+    // The second joins that turn without dragging the held task in with it.
+    await send(chat, typed[1], 6);
+    await waitFor(() => sent().includes(typed[1]));
+    await waitFor(async () => (await work(chat, typed[1]))?.state === "completed");
+    expect(sent()).toEqual([busyTask, ...typed]);
+    expect(sends().some((input) => input.input?.includes(`Text of ${task}`))).toBe(false);
+
+    await endTurn(chat, 7);
+    await waitFor(async () => (await work(chat, typed[0]))?.state === "completed");
+    await harness.drain();
+    expect(await work(chat, task)).toMatchObject({
+      state: "pending",
+      attempt: 0,
+      blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON,
+    });
+    expect((await chatShell()).pendingWork?.waitingFor).toBe("provider-capacity");
+
+    // The slot frees: the task runs once, in a turn of its own.
+    await endTurn(busyChat, 8);
+    await waitFor(() => sent().includes(task));
+    await setSession(chat, turnOf(task), 9);
+    await harness.drain();
+    expect(await messageOfTurn(turnOf(task))).toBe(task);
+    expect((await chatShell()).latestTurn?.turnId).toBe(turnOf(task));
+    await endTurn(chat, 10);
+    await waitFor(async () => (await work(chat, task))?.state === "completed");
+    expect(sent()).toEqual([busyTask, ...typed, task]);
+  });
+
   it("injects steers into a running turn and parks them when the provider refuses", async () => {
     const harness = await createHarness();
     const threadId = ThreadId.make("thread-1");
@@ -17614,16 +17759,14 @@ describe("ProviderCommandReactor", () => {
       }),
     );
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-solla-action-approval-respond"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_action_approval: "Approve" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-solla-action-approval-respond"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_action_approval: "Approve" },
+      createdAt: now,
+    });
 
     expect(await Effect.runPromise(registration.answers.pipe(Effect.timeout("2 seconds")))).toEqual(
       {

@@ -5,6 +5,7 @@ import {
   PROVIDER_SHARED_TURN_KIND,
   ProviderSharedTurnState,
 } from "@t3tools/contracts";
+import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import * as Schema from "effect/Schema";
 import type {
   CommandId,
@@ -174,6 +175,8 @@ export function sharedTimelineStatus(input: {
   readonly startupPending: boolean;
   readonly pendingWork?: OrchestrationThreadPendingWork | null | undefined;
   readonly newestUserMessageId?: string | null | undefined;
+  /** When the newest message was sent, to tell its own wait from older held work's. */
+  readonly newestUserMessageCreatedAt?: string | null | undefined;
 }) {
   const { session, authenticationPaused } = input;
   const live = session?.liveSharedTurn;
@@ -200,11 +203,20 @@ export function sharedTimelineStatus(input: {
       ? (providerMessageCapacityWait(activities, newestUserMessageId, turnId) ??
         activeThreadCapacityWait(activities, turnId))
       : null;
-  const waitingForSlot =
-    !authenticationPaused &&
-    (progress === "waiting" ||
-      capacityWait !== null ||
-      (!working && pendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY));
+  const providerSlotWait = progress === "waiting" || capacityWait !== null;
+  const heldWork =
+    !working && pendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
+      ? pendingWork
+      : null;
+  const waitingForSlot = !authenticationPaused && (providerSlotWait || heldWork !== null);
+  // Work held by the server's own limit may be a scheduled task that messages
+  // sent after it have already passed. Only the message it began with waits.
+  const newestMessageWaitingForSlot =
+    waitingForSlot &&
+    (providerSlotWait ||
+      heldWork === null ||
+      input.newestUserMessageCreatedAt == null ||
+      Date.parse(input.newestUserMessageCreatedAt) <= Date.parse(heldWork.since));
   const compactLabel = handoff
     ? (compactSharedLabels[handoff] ?? null)
     : waitingForSlot
@@ -215,6 +227,7 @@ export function sharedTimelineStatus(input: {
     progress,
     capacityWait,
     waitingForSlot,
+    newestMessageWaitingForSlot,
     handoff,
     working,
     startedAt: current?.startedAt,
@@ -433,6 +446,9 @@ export function collectPromotedQueuedMessageIds(
  * Expands the delivered receipt set using send order: because providers consume
  * coalesced queued prompts in order, any user message preceding the newest
  * delivered receipt was necessarily consumed as part of that prompt too.
+ *
+ * Scheduled task prompts are the exception: one can wait for a provider slot
+ * while later messages go ahead of it, so only its own receipt counts.
  */
 export function expandDeliveredMessageIds(
   orderedUserMessageIds: ReadonlyArray<string>,
@@ -447,7 +463,9 @@ export function expandDeliveredMessageIds(
   const expanded = new Set(delivered);
   for (let index = 0; index < newestDeliveredIndex; index += 1) {
     const messageId = orderedUserMessageIds[index];
-    if (messageId !== undefined) expanded.add(messageId);
+    if (messageId !== undefined && !messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX)) {
+      expanded.add(messageId);
+    }
   }
   return expanded;
 }

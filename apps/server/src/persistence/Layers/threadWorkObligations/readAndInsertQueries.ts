@@ -15,6 +15,7 @@ import {
   ThreadWorkObligationKey,
   ThreadWorkObligationSummary,
   ThreadWorkQueueSummary,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../Services/ThreadWorkObligations.ts";
 import {
   GetByIdInput,
@@ -24,6 +25,127 @@ import {
   iso,
   isoOrNull,
 } from "./shared.ts";
+
+/**
+ * One provider's scheduling page; see `listSchedulable`. The scheduler runs it
+ * at least once a second, so it must keep searching by provider and state: the
+ * flat state list is implied by the conditions below it and is there for the
+ * index.
+ */
+export const schedulableWorkQuery = (
+  sql: SqlClient.SqlClient,
+  {
+    providerInstanceId,
+    now,
+    limit,
+  }: { readonly providerInstanceId: string; readonly now: string; readonly limit: number },
+) => sql`
+      SELECT
+        obligation_id AS "obligationId",
+        thread_id AS "threadId",
+        source_turn_id AS "sourceTurnId",
+        kind,
+        state,
+        provider_instance_id AS "providerInstanceId",
+        attempt,
+        next_attempt_at AS "nextAttemptAt",
+        claimed_at AS "claimedAt",
+        lease_expires_at AS "leaseExpiresAt",
+        blocked_reason AS "blockedReason",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM (
+        SELECT
+          scheduled.*,
+          ROW_NUMBER() OVER (
+            PARTITION BY scheduled.scheduler_priority
+            ORDER BY scheduled.created_at ASC, scheduled.obligation_id ASC
+          ) AS priority_rank
+        FROM (
+        SELECT
+          ranked.*,
+          ROW_NUMBER() OVER (
+            PARTITION BY ranked.thread_id, ranked.held_for_capacity
+            ORDER BY ranked.thread_rank ASC
+          ) AS lane_rank
+        FROM (
+        SELECT
+          candidate.*,
+          CASE
+            WHEN candidate.state = 'pending'
+              AND candidate.blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+            THEN 1
+            ELSE 0
+          END AS held_for_capacity,
+          CASE candidate.kind
+            WHEN 'active-turn-recovery' THEN 1
+            WHEN 'authentication-resume' THEN 2
+            WHEN 'provider-retry' THEN 2
+            WHEN 'agent-continuation' THEN 3
+            WHEN 'startup-resume' THEN 4
+            ELSE 5
+          END AS scheduler_priority,
+          ROW_NUMBER() OVER (
+            PARTITION BY candidate.thread_id
+            ORDER BY
+              CASE candidate.kind
+                WHEN 'active-turn-recovery' THEN 1
+                WHEN 'authentication-resume' THEN 2
+                WHEN 'provider-retry' THEN 2
+                WHEN 'agent-continuation' THEN 3
+                WHEN 'startup-resume' THEN 4
+                ELSE 5
+              END ASC,
+              candidate.created_at ASC,
+              candidate.obligation_id ASC
+          ) AS thread_rank
+        FROM thread_work_obligations AS candidate
+        WHERE candidate.provider_instance_id = ${providerInstanceId}
+          AND candidate.state IN ('pending', 'sleeping', 'claimed', 'executing')
+          AND (
+            candidate.state = 'pending'
+            OR (
+              candidate.state = 'sleeping'
+              AND candidate.next_attempt_at IS NOT NULL
+              AND candidate.next_attempt_at <= ${now}
+            )
+            OR (
+              candidate.state IN ('claimed', 'executing')
+              AND candidate.lease_expires_at IS NOT NULL
+              AND candidate.lease_expires_at <= ${now}
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM thread_work_obligations AS active
+            WHERE active.thread_id = candidate.thread_id
+              AND active.obligation_id <> candidate.obligation_id
+              AND active.state IN (
+                'claimed',
+                'executing',
+                'sleeping',
+                'blocked-authentication',
+                'waiting-approval',
+                'waiting-user-input'
+              )
+          )
+        ) AS ranked
+        ) AS scheduled
+        WHERE scheduled.thread_rank = 1
+          OR (
+            scheduled.held_for_capacity = 0
+            AND scheduled.lane_rank = 1
+            AND scheduled.kind = 'active-turn-recovery'
+          )
+      ) AS fair
+      ORDER BY
+        CAST((priority_rank - 1) / 3 AS INTEGER) ASC,
+        scheduler_priority ASC,
+        priority_rank ASC,
+        created_at ASC,
+        obligation_id ASC
+      LIMIT ${Math.max(0, Math.min(256, limit))}
+    `;
 
 export function makeThreadWorkReadAndInsertQueries(sql: SqlClient.SqlClient) {
   const insertRow = SqlSchema.findOneOption({
@@ -204,93 +326,7 @@ export function makeThreadWorkReadAndInsertQueries(sql: SqlClient.SqlClient) {
   const listSchedulableRows = SqlSchema.findAll({
     Request: ListSchedulableThreadWorkInput,
     Result: ThreadWorkObligation,
-    execute: ({ providerInstanceId, now, limit }) => sql`
-      SELECT
-        obligation_id AS "obligationId",
-        thread_id AS "threadId",
-        source_turn_id AS "sourceTurnId",
-        kind,
-        state,
-        provider_instance_id AS "providerInstanceId",
-        attempt,
-        next_attempt_at AS "nextAttemptAt",
-        claimed_at AS "claimedAt",
-        lease_expires_at AS "leaseExpiresAt",
-        blocked_reason AS "blockedReason",
-        created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      FROM (
-        SELECT
-          scheduled.*,
-          ROW_NUMBER() OVER (
-            PARTITION BY scheduled.scheduler_priority
-            ORDER BY scheduled.created_at ASC, scheduled.obligation_id ASC
-          ) AS priority_rank
-        FROM (
-        SELECT
-          candidate.*,
-          CASE candidate.kind
-            WHEN 'active-turn-recovery' THEN 1
-            WHEN 'authentication-resume' THEN 2
-            WHEN 'provider-retry' THEN 2
-            WHEN 'agent-continuation' THEN 3
-            WHEN 'startup-resume' THEN 4
-            ELSE 5
-          END AS scheduler_priority,
-          ROW_NUMBER() OVER (
-            PARTITION BY candidate.thread_id
-            ORDER BY
-              CASE candidate.kind
-                WHEN 'active-turn-recovery' THEN 1
-                WHEN 'authentication-resume' THEN 2
-                WHEN 'provider-retry' THEN 2
-                WHEN 'agent-continuation' THEN 3
-                WHEN 'startup-resume' THEN 4
-                ELSE 5
-              END ASC,
-              candidate.created_at ASC,
-              candidate.obligation_id ASC
-          ) AS thread_rank
-        FROM thread_work_obligations AS candidate
-        WHERE candidate.provider_instance_id = ${providerInstanceId}
-          AND (
-            candidate.state = 'pending'
-            OR (
-              candidate.state = 'sleeping'
-              AND candidate.next_attempt_at IS NOT NULL
-              AND candidate.next_attempt_at <= ${now}
-            )
-            OR (
-              candidate.state IN ('claimed', 'executing')
-              AND candidate.lease_expires_at IS NOT NULL
-              AND candidate.lease_expires_at <= ${now}
-            )
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM thread_work_obligations AS active
-            WHERE active.thread_id = candidate.thread_id
-              AND active.obligation_id <> candidate.obligation_id
-              AND active.state IN (
-                'claimed',
-                'executing',
-                'sleeping',
-                'blocked-authentication',
-                'waiting-approval',
-                'waiting-user-input'
-              )
-          )
-        ) AS scheduled
-        WHERE thread_rank = 1
-      ) AS fair
-      ORDER BY
-        CAST((priority_rank - 1) / 3 AS INTEGER) ASC,
-        scheduler_priority ASC,
-        priority_rank ASC,
-        created_at ASC,
-        obligation_id ASC
-      LIMIT ${Math.max(0, Math.min(256, limit))}
-    `,
+    execute: (input) => schedulableWorkQuery(sql, input),
   });
 
   const listRowsByState = SqlSchema.findAll({
@@ -431,6 +467,11 @@ export function makeThreadWorkReadAndInsertQueries(sql: SqlClient.SqlClient) {
         AND kind = 'active-turn-recovery'
         AND state IN ('pending', 'sleeping')
         AND source_turn_id <> ${input.excludeSourceTurnId}
+        -- Work held for a provider slot waits for that slot, not for this turn.
+        AND NOT (
+          state = 'pending'
+          AND blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+        )
         AND created_at <= ${iso(input.beforeCreatedAt)}
         AND source_turn_id NOT LIKE 'turn-start:response-request-nudge:%'
         AND source_turn_id NOT LIKE 'turn-start:browser-tab-cleanup:%'

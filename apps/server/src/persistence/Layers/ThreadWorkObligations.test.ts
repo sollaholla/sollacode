@@ -18,6 +18,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "./Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "./ThreadWorkObligations.ts";
+import { schedulableWorkQuery } from "./threadWorkObligations/readAndInsertQueries.ts";
 import { ThreadPendingWorkSignal } from "../Services/ThreadPendingWorkSignal.ts";
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
@@ -25,6 +26,7 @@ import {
   QUEUED_MESSAGE_REMOVED_REASON,
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
+  type ThreadWorkObligation,
   ThreadWorkObligationRepository,
   WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../Services/ThreadWorkObligations.ts";
@@ -2986,7 +2988,7 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
   );
 
   it.effect(
-    "notes a capacity wait on a pending delivery, projects it, and never overwrites another reason",
+    "notes a capacity wait on a pending delivery, projects it, and overwrites only recovery notes",
     () =>
       Effect.gen(function* () {
         const repository = yield* ThreadWorkObligationRepository;
@@ -3072,27 +3074,351 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         assert.isNull(Option.getOrThrow(claimed).blockedReason);
         assert.isNull(yield* readWaitingFor);
 
-        // A pending row carrying another reason keeps it.
-        const otherThreadId = ThreadId.make("thread-work-capacity-other-reason");
+        // Nothing reads these two notes about how a row became pending again, so
+        // they give way: an unmarked held task blocks the messages behind it.
+        for (const [index, blockedReason] of [
+          "recovered after scheduler restart",
+          "runtime lease busy",
+        ].entries()) {
+          yield* repository.insert({
+            ...base,
+            threadId: ThreadId.make(`thread-work-capacity-note-${index}`),
+            obligationId: `capacity-note-${index}`,
+            sourceTurnId: TurnId.make("turn-start:vm-task:hourly"),
+            blockedReason,
+          });
+          assert.isTrue(
+            yield* repository.markProviderCapacityWait({
+              obligationId: `capacity-note-${index}`,
+              expectedAttempt: 0,
+              waiting: true,
+            }),
+          );
+          assert.strictEqual(
+            yield* readReason(`capacity-note-${index}`),
+            WAITING_FOR_PROVIDER_CAPACITY_REASON,
+          );
+        }
+
+        // Any other reason stays.
         yield* repository.insert({
           ...base,
-          threadId: otherThreadId,
+          threadId: ThreadId.make("thread-work-capacity-other-reason"),
           obligationId: "capacity-other-reason",
           sourceTurnId: TurnId.make("turn-start:vm-task:hourly"),
-          blockedReason: "recovered after scheduler restart",
+          blockedReason: "held for another reason",
         });
-        assert.isFalse(
-          yield* repository.markProviderCapacityWait({
-            obligationId: "capacity-other-reason",
-            expectedAttempt: 0,
-            waiting: true,
-          }),
-        );
-        assert.strictEqual(
-          yield* readReason("capacity-other-reason"),
-          "recovered after scheduler restart",
-        );
+        for (const waiting of [true, false]) {
+          assert.isFalse(
+            yield* repository.markProviderCapacityWait({
+              obligationId: "capacity-other-reason",
+              expectedAttempt: 0,
+              waiting,
+            }),
+          );
+        }
+        assert.strictEqual(yield* readReason("capacity-other-reason"), "held for another reason");
       }),
+  );
+
+  /** Pending `active-turn-recovery` work, one second apart in the order given. */
+  const insertQueue = (
+    threadId: ThreadId,
+    provider: ProviderInstanceId,
+    rows: ReadonlyArray<Partial<ThreadWorkObligation> & { readonly obligationId: string }>,
+  ) =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      yield* Effect.forEach(
+        rows,
+        (row, index) => {
+          const at = `2026-08-04T12:00:${String(index + 1).padStart(2, "0")}.000Z`;
+          return repository.insert({
+            threadId,
+            sourceTurnId: TurnId.make(`turn-start:${row.obligationId}`),
+            kind: "active-turn-recovery",
+            state: "pending",
+            providerInstanceId: provider,
+            attempt: 0,
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            createdAt: at,
+            updatedAt: at,
+            ...row,
+          });
+        },
+        { discard: true },
+      );
+    });
+  const heldForSlot = { blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON } as const;
+
+  it.effect("offers the oldest delivery behind work held for a provider slot, and only that", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const cases = [
+        {
+          name: "unmarked work blocks everything behind it",
+          rows: [{ obligationId: "task" }, { obligationId: "typed-1" }],
+          offered: ["task"],
+        },
+        {
+          name: "the held task first, then the next message, never the one after",
+          rows: [
+            { obligationId: "task", ...heldForSlot },
+            { obligationId: "typed-1" },
+            { obligationId: "typed-2" },
+          ],
+          offered: ["task", "typed-1"],
+        },
+        {
+          name: "every held task steps aside",
+          rows: [
+            { obligationId: "task-1", ...heldForSlot },
+            { obligationId: "task-2", ...heldForSlot },
+            { obligationId: "typed-1" },
+          ],
+          offered: ["task-1", "typed-1"],
+        },
+        {
+          name: "a message queued before the task keeps its place",
+          rows: [
+            { obligationId: "typed-1" },
+            { obligationId: "task", ...heldForSlot },
+            { obligationId: "typed-2" },
+          ],
+          offered: ["typed-1"],
+        },
+        {
+          name: "automatic continuations stay behind the held task",
+          rows: [
+            { obligationId: "task", ...heldForSlot },
+            { obligationId: "continuation", kind: "agent-continuation" },
+          ],
+          offered: ["task"],
+        },
+        {
+          name: "another reason still blocks",
+          rows: [
+            { obligationId: "task", blockedReason: "held for another reason" },
+            { obligationId: "typed-1" },
+          ],
+          offered: ["task"],
+        },
+        ...(
+          [
+            { state: "sleeping", nextAttemptAt: later },
+            { state: "blocked-authentication" },
+            { state: "waiting-approval" },
+            { state: "waiting-user-input" },
+            { state: "executing", attempt: 1, claimedAt: now, leaseExpiresAt: later },
+          ] as const
+        ).map((active) => ({
+          name: `${active.state} work blocks the whole chat`,
+          rows: [
+            { obligationId: "active", ...active },
+            { obligationId: "task", ...heldForSlot },
+            { obligationId: "typed-1" },
+          ],
+          offered: [],
+        })),
+      ] satisfies ReadonlyArray<{
+        readonly name: string;
+        readonly rows: Parameters<typeof insertQueue>[2];
+        readonly offered: ReadonlyArray<string>;
+      }>;
+      for (const [index, { name, rows, offered }] of cases.entries()) {
+        const provider = ProviderInstanceId.make(`ranking-${index}`);
+        const prefix = `ranking-${index}:`;
+        yield* insertQueue(
+          ThreadId.make(`thread-ranking-${index}`),
+          provider,
+          rows.map((row) => ({ ...row, obligationId: `${prefix}${row.obligationId}` })),
+        );
+        const page = yield* repository.listSchedulable({
+          providerInstanceId: provider,
+          now,
+          limit: 256,
+        });
+        assert.deepEqual(
+          page.map((row) => row.obligationId.slice(prefix.length)),
+          [...offered],
+          name,
+        );
+      }
+    }),
+  );
+
+  it.effect("searches indexes for schedulable work instead of scanning finished rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const repository = yield* ThreadWorkObligationRepository;
+      const provider = ProviderInstanceId.make("busy-host");
+      // A host with history: thousands of finished rows and a few chats queued.
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+        INSERT INTO thread_work_obligations (
+          obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+          attempt, created_at, updated_at
+        )
+        SELECT 'history-' || i, 'history-thread-' || (i % 200), 'turn-start:history-' || i,
+          'active-turn-recovery', 'completed', ${provider}, 1, ${now}, ${now}
+        FROM n
+      `;
+      for (let chat = 0; chat < 20; chat += 1) {
+        yield* insertQueue(ThreadId.make(`history-thread-${chat}`), provider, [
+          { obligationId: `busy-${chat}-task`, ...heldForSlot },
+          { obligationId: `busy-${chat}-typed-1` },
+          { obligationId: `busy-${chat}-typed-2` },
+        ]);
+      }
+      const input = { providerInstanceId: provider, now, limit: 256 };
+      const page = yield* repository.listSchedulable(input);
+      assert.lengthOf(page, 40);
+      assert.isFalse(page.some((row) => row.obligationId.endsWith("typed-2")));
+
+      const plan = (yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN ${schedulableWorkQuery(sql, input)}
+      `).map((row) => row.detail);
+      const reads = plan.filter((detail) => /\b(candidate|active)\b/.test(detail));
+      assert.isTrue(
+        reads.some((detail) =>
+          /SEARCH candidate USING INDEX \S+ \(provider_instance_id=\? AND state=\?/.test(detail),
+        ),
+        plan.join("\n"),
+      );
+      assert.isTrue(
+        reads.some((detail) => /SEARCH active USING .*INDEX/.test(detail)),
+        plan.join("\n"),
+      );
+      assert.isFalse(
+        plan.some((detail) => /SCAN (candidate|active)/.test(detail)),
+        plan.join("\n"),
+      );
+    }),
+  );
+
+  it.effect("does not count a held task as an earlier message a steer has to wait for", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const threadId = ThreadId.make("thread-steer-past-held-task");
+      yield* insertQueue(threadId, providerInstanceId, [
+        { obligationId: "steer-held-task", ...heldForSlot },
+        { obligationId: "steer-unmarked" },
+        { obligationId: "steer-other-reason", blockedReason: "held for another reason" },
+      ]);
+      const earlier = yield* repository.listPendingUserDeliveriesBefore!({
+        threadId,
+        beforeCreatedAt: later,
+        excludeSourceTurnId: TurnId.make("turn-start:steering"),
+      });
+      assert.deepEqual(
+        earlier.map((row) => row.obligationId),
+        ["steer-unmarked", "steer-other-reason"],
+      );
+    }),
+  );
+
+  it.effect("reports a held task only while nothing else in the chat is on its way", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-held-task-projection");
+      yield* insertThread(threadId);
+      const reported = sql<{
+        readonly state: string | null;
+        readonly since: string | null;
+        readonly waitingFor: string | null;
+      }>`
+        SELECT pending_work_state AS "state", pending_work_since AS "since",
+          pending_work_waiting_for AS "waitingFor"
+        FROM projection_threads WHERE thread_id = ${threadId}
+      `.pipe(Effect.map((rows) => rows[0]!));
+      const waitingTask = {
+        state: "pending",
+        since: "2026-08-04T12:00:01.000Z",
+        waitingFor: PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+      };
+      yield* insertQueue(threadId, providerInstanceId, [
+        { obligationId: "projected-task", ...heldForSlot },
+      ]);
+      assert.deepEqual(yield* reported, waitingTask);
+
+      // Queued, then running: the typed message is what happens next.
+      const typedSince = "2026-08-04T12:00:09.000Z";
+      yield* insertQueue(threadId, providerInstanceId, [
+        { obligationId: "projected-typed", createdAt: typedSince, updatedAt: typedSince },
+      ]);
+      assert.deepEqual(yield* reported, { state: "pending", since: typedSince, waitingFor: null });
+      yield* repository.claim({
+        obligationId: "projected-typed",
+        now: later,
+        leaseExpiresAt: "2026-08-04T12:02:00.000Z",
+      });
+      assert.deepEqual(yield* reported, { state: "claimed", since: typedSince, waitingFor: null });
+
+      // Its turn is over and the task still waits.
+      yield* repository.transition({
+        obligationId: "projected-typed",
+        expectedState: "claimed",
+        expectedAttempt: 1,
+        state: "completed",
+        nextAttemptAt: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        blockedReason: null,
+        updatedAt: later,
+      });
+      assert.deepEqual(yield* reported, waitingTask);
+    }),
+  );
+
+  it.effect("keeps a held task marked while a message that passed it is being delivered", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const reasonOf = (obligationId: string) =>
+        repository
+          .getById(obligationId)
+          .pipe(Effect.map((row) => Option.getOrThrow(row).blockedReason));
+      const executing = {
+        state: "executing",
+        attempt: 1,
+        claimedAt: now,
+        leaseExpiresAt: later,
+      } as const;
+
+      // The typed message moves the chat to another account as it is accepted.
+      const switched = ThreadId.make("thread-held-task-switch");
+      yield* insertQueue(switched, providerInstanceId, [
+        { obligationId: "switch-task", ...heldForSlot },
+        { obligationId: "switch-typed", ...executing },
+      ]);
+      const nextProviderInstanceId = ProviderInstanceId.make("codex-work");
+      yield* repository.reconcileProviderSwitch!({
+        threadId: switched,
+        nextProviderInstanceId,
+        updatedAt: later,
+      });
+      const task = Option.getOrThrow(yield* repository.getById("switch-task"));
+      assert.strictEqual(task.providerInstanceId, nextProviderInstanceId);
+      assert.strictEqual(task.blockedReason, WAITING_FOR_PROVIDER_CAPACITY_REASON);
+
+      // The server replaces the turn's session.
+      const replaced = ThreadId.make("thread-held-task-replaced");
+      yield* insertQueue(replaced, providerInstanceId, [
+        { obligationId: "replaced-task", ...heldForSlot },
+        { obligationId: "replaced-typed", ...executing },
+      ]);
+      yield* repository.cancelByThread({
+        threadId: replaced,
+        updatedAt: later,
+        blockedReason: "thread.session-stop-requested",
+        mode: "turn-interrupt",
+      });
+      assert.strictEqual(yield* reasonOf("replaced-task"), WAITING_FOR_PROVIDER_CAPACITY_REASON);
+      assert.isNull(yield* reasonOf("replaced-typed"));
+    }),
   );
 
   it.effect(

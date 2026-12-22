@@ -486,6 +486,9 @@ export function useChatViewTimelineState(
   // duration — claiming "Auto-resuming thread" over it describes work that is
   // waiting, not the work on screen, and backdates the elapsed clock to when
   // the resume was queued rather than when this turn began.
+  const newestUserMessageCreatedAt = timelineMessages.findLast(
+    (message) => message.id === newestUserMessageId,
+  )?.createdAt;
   const shared = useMemo(
     () =>
       sharedTimelineStatus({
@@ -496,6 +499,7 @@ export function useChatViewTimelineState(
         startupPending: startupAutoResumePending,
         pendingWork: serverPendingWork,
         newestUserMessageId,
+        newestUserMessageCreatedAt,
       }),
     [
       activeThread?.session,
@@ -505,6 +509,7 @@ export function useChatViewTimelineState(
       startupAutoResumePending,
       serverPendingWork,
       newestUserMessageId,
+      newestUserMessageCreatedAt,
     ],
   );
   const { visibleStartupAutoResumePending } = shared;
