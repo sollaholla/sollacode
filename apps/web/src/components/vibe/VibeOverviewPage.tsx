@@ -454,14 +454,17 @@ function VibeProjectCard({
   const longPress = useTouchLongPress(openMenuAt);
 
   const deploy = board?.activeDeployCount ? board.activeDeploy : null;
+  // The `after:` overlay stretches this button over the whole card. A press transform would make
+  // the button its containing block and shrink it mid-tap, so the padding would lose the click.
   const projectButton = (
     <button
       ref={cardButtonRef}
       type="button"
+      data-no-press-scale=""
       onFocus={(event) => setWorkingOpen(event.currentTarget.matches(":focus-visible"))}
       onBlur={() => setWorkingOpen(false)}
       onClick={() => openBoard(environmentId, project.id)}
-      className="flex min-w-0 flex-1 flex-col gap-3.5 text-left text-foreground after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none"
+      className="flex min-w-0 flex-1 flex-col gap-3.5 text-left text-foreground after:absolute after:inset-0 after:z-1 after:rounded-2xl focus-visible:outline-none"
     >
       {/* The right padding keeps the status badge clear of the quick-actions button. */}
       <div className="flex w-full flex-wrap items-start justify-between gap-2 pr-7">

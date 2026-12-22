@@ -1412,7 +1412,17 @@ describe("VibeOverviewPage", () => {
       fixture.overviewResult = AsyncResult.success({
         boards: [
           makeBoardSummary("proj-0", { counts: busy, activeTitles: ["Tidy the settings page"] }),
-          makeBoardSummary("proj-1", { counts: busy, steering }),
+          makeBoardSummary("proj-1", {
+            counts: busy,
+            steering,
+            activeDeployCount: 1,
+            activeDeploy: {
+              releaseId: "release-1" as VibeReleaseId,
+              deployStatus: "running",
+              deployStartedAt: new Date(Date.now() - 600_000).toISOString(),
+              deployEstimatedCompletionAt: new Date(Date.now() + 1_800_000).toISOString(),
+            },
+          }),
           makeBoardSummary("proj-2", {
             status: "paused",
             snoozedUntil: new Date(Date.now() + 26 * 3_600_000).toISOString(),
@@ -1425,17 +1435,29 @@ describe("VibeOverviewPage", () => {
       const session = cdp() as unknown as {
         send: (method: string, params: unknown) => Promise<unknown>;
       };
+      type Point = { readonly x: number; readonly y: number };
       // DevTools takes top-level coordinates, and the runner scales this frame to fit.
-      const touch = (type: string, points: ReadonlyArray<{ x: number; y: number }>) => {
+      const toTopLevel = ({ x, y }: Point): Point => {
         const frame = window.frameElement!.getBoundingClientRect();
         const scale = frame.width / innerWidth;
-        return session.send("Input.dispatchTouchEvent", {
+        return { x: frame.left + x * scale, y: frame.top + y * scale };
+      };
+      const touch = (type: string, points: ReadonlyArray<Point>) =>
+        session.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(toTopLevel) });
+      const tap = async (point: Point) => {
+        await act(async () => touch("touchStart", [point]));
+        await act(async () => touch("touchEnd", []));
+      };
+      const mouse = (type: string, point: Point, buttons = 0) =>
+        session.send("Input.dispatchMouseEvent", {
           type,
-          touchPoints: points.map(({ x, y }) => ({
-            x: frame.left + x * scale,
-            y: frame.top + y * scale,
-          })),
+          ...toTopLevel(point),
+          buttons,
+          ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
         });
+      const centerOf = (element: Element): Point => {
+        const box = element.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
       };
       const wait = (ms: number) =>
         act(async () => {
@@ -1512,9 +1534,7 @@ describe("VibeOverviewPage", () => {
             expect(bounds.right).toBeLessThanOrEqual(width);
             expect(bounds.bottom).toBeLessThanOrEqual(height);
 
-            const outside = { x: bounds.left > 60 ? 8 : width - 8, y: 8 };
-            await act(async () => touch("touchStart", [outside]));
-            await act(async () => touch("touchEnd", []));
+            await tap({ x: bounds.left > 60 ? 8 : width - 8, y: 8 });
             await wait(400);
             expect(menu()).toBeNull();
             expect(container.querySelector(":focus-visible")).toBeNull();
@@ -1524,12 +1544,64 @@ describe("VibeOverviewPage", () => {
             const title = target
               .querySelector('[data-testid="vibe-overview-project-title"]')!
               .getBoundingClientRect();
-            await act(async () => touch("touchStart", [{ x: title.left + 10, y: title.top + 8 }]));
-            await act(async () => touch("touchEnd", []));
+            await tap({ x: title.left + 10, y: title.top + 8 });
             await wait(400);
             expect(menu()).toBeNull();
             expect(fixture.navigate).toHaveBeenCalledTimes(1);
             fixture.navigate.mockClear();
+
+            // Colors do not change what a tap hits, so one theme is enough for the rest.
+            if (dark) continue;
+
+            // The padding and the deploy estimate sit outside the card's button but still open it.
+            for (const card of cards) {
+              card.scrollIntoView({ block: "center" });
+              const box = card.getBoundingClientRect();
+              const middle = centerOf(card);
+              const bar = card.querySelector('[role="progressbar"]');
+              const project = card.dataset.projectKey!;
+              expect(bar !== null, project).toBe(project.includes("proj-1"));
+              const spots: ReadonlyArray<readonly [string, Point]> = [
+                ["top", { x: middle.x, y: box.top + 5 }],
+                ["right", { x: box.right - 5, y: middle.y }],
+                ["bottom", { x: middle.x, y: box.bottom - 5 }],
+                ["left", { x: box.left + 5, y: middle.y }],
+                ...(bar ? [["progress bar", centerOf(bar)] as const] : []),
+              ];
+              for (const [spot, point] of spots) {
+                await tap(point);
+                await wait(100);
+                expect(
+                  fixture.navigate,
+                  `${width}px: tap on the ${spot} of ${project}`,
+                ).toHaveBeenCalledTimes(1);
+                fixture.navigate.mockClear();
+              }
+            }
+
+            target.scrollIntoView({ block: "center" });
+            const targetBox = target.getBoundingClientRect();
+            const padding = { x: centerOf(target).x, y: targetBox.bottom - 5 };
+            await act(async () => mouse("mouseMoved", padding));
+            await act(async () => mouse("mousePressed", padding, 1));
+            await act(async () => mouse("mouseReleased", padding));
+            await act(async () => mouse("mouseMoved", { x: 1, y: 1 }));
+            expect(fixture.navigate, `${width}px: mouse click`).toHaveBeenCalledTimes(1);
+            fixture.navigate.mockClear();
+
+            // Controls on the card keep their taps to themselves.
+            await tap(centerOf(target.querySelector('[data-slot="vibe-project-menu-button"]')!));
+            await wait(400);
+            expect(menu()).not.toBeNull();
+            await tap({ x: 8, y: 8 });
+            await wait(400);
+            expect(menu()).toBeNull();
+            unsnooze.scrollIntoView({ block: "center" });
+            await tap(centerOf(unsnooze));
+            await wait(100);
+            expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+            fixture.updateBoard.mockClear();
+            expect(fixture.navigate).not.toHaveBeenCalled();
           }
         }
       } finally {
