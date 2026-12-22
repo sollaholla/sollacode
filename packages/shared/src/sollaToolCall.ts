@@ -634,6 +634,10 @@ function describeOrchestration(
       return described("usage", "Checked provider usage");
     case "set_thread_model":
       return described("model", `Changed ${chat}'s model`, text(args, "model"));
+    case "settle_threads":
+      return described("chats", "Settled chats");
+    case "unsettle_threads":
+      return described("chats", "Un-settled chats");
     default:
       return described("chats", "Checked the workspace");
   }

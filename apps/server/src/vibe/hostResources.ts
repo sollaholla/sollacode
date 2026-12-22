@@ -2,6 +2,8 @@ import * as NodeCrypto from "node:crypto";
 import {
   NonNegativeInt,
   ThreadId,
+  VIBE_MAX_HOST_RESOURCE_CAPACITY,
+  VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP,
   VibeInvalidRequestError,
   VibeNotFoundError,
   VibeResourceLeaseId,
@@ -30,6 +32,7 @@ import {
   inferVibeHostResourcePresetId,
   isVibeUsageLimitedAttention,
   resolveVibeRequiredResources,
+  VIBE_DEVICE_RESOURCE_PRESETS,
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
   vibeHostResourceKey,
@@ -197,6 +200,145 @@ export const loadEffectiveDeviceResources = (
     }));
   });
 
+/**
+ * Stand-in settings for a resource the owner turned off. It has no scheduling
+ * limit while off, so the capacity here only bounds what an estimate may say.
+ */
+const offResourceConfig = (
+  name: VibeHostResourceName,
+  unit: VibeResourceUnit,
+): VibeHostResourceConfig =>
+  unit === "percent"
+    ? {
+        name,
+        mode: "percentage",
+        capacity: NonNegativeInt.make(VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP),
+      }
+    : { name, mode: "count", capacity: NonNegativeInt.make(VIBE_MAX_HOST_RESOURCE_CAPACITY) };
+
+/**
+ * Settings for a resource name that is not in the device pool but is still real:
+ * the item leases it, saved an estimate for it, or it is a built-in preset.
+ * Returns null for unknown names, and for presets the pool lists under another name.
+ */
+const findOffResource = (input: {
+  readonly name: string;
+  readonly unit?: VibeResourceUnit | undefined;
+  readonly item: VibeItemRecord;
+  readonly itemLeases: ReadonlyArray<VibeResourceLeaseRow>;
+  readonly deviceResources: ReadonlyArray<VibeHostResourceConfig>;
+}): VibeHostResourceConfig | null => {
+  const key = vibeHostResourceKey(input.name);
+  const lease = input.itemLeases.find((entry) => entry.resourceKey === key);
+  if (lease) return offResourceConfig(lease.resourceName, lease.unit);
+  const saved = (input.item.requiredResources ?? []).find(
+    (entry) => vibeHostResourceKey(entry.resource) === key,
+  );
+  if (saved) return offResourceConfig(saved.resource, saved.unit);
+  const presetId = inferVibeHostResourcePresetId(input.name);
+  const preset = VIBE_DEVICE_RESOURCE_PRESETS.find((entry) => entry.presetId === presetId);
+  const listedUnderAnotherName = input.deviceResources.some(
+    (entry) => (entry.presetId ?? inferVibeHostResourcePresetId(entry.name)) === presetId,
+  );
+  return preset && !listedUnderAnotherName
+    ? offResourceConfig(preset.name, input.unit ?? "percent")
+    : null;
+};
+
+const unknownResourceError = (
+  name: string,
+  deviceResources: ReadonlyArray<VibeHostResourceConfig>,
+) =>
+  new VibeInvalidRequestError({
+    detail: `Device resource "${name.trim()}" is not in this device's configured resources (${deviceResources.map((entry) => entry.name).join(", ") || "none"}). If the owner turned it off, continue without a lease.`,
+  });
+
+const offResourceNotice = (name: string) =>
+  `"${name}" is turned off in device settings, so it has no limit right now. Continue without waiting for it.`;
+
+/**
+ * Splits an item's saved estimates by whether the device pool currently schedules
+ * them. Enabled estimates adapt to the pool's unit and cap, because the owner can
+ * change either after the estimate was saved.
+ */
+function splitSavedEstimates(
+  estimates: ReadonlyArray<VibeResourceEstimate>,
+  deviceResources: ReadonlyArray<VibeHostResourceConfig>,
+): {
+  readonly enabled: ReadonlyArray<VibeResourceEstimate>;
+  readonly disabled: ReadonlyArray<VibeResourceEstimate>;
+} {
+  const enabled = new Map<string, VibeResourceEstimate>();
+  const disabled = new Map<string, VibeResourceEstimate>();
+  for (const estimate of estimates) {
+    const key = vibeHostResourceKey(estimate.resource);
+    const configured = findConfiguredDeviceResource(deviceResources, estimate.resource);
+    if (!configured) {
+      disabled.set(key, estimate);
+      continue;
+    }
+    const unit = vibeHostResourceUnit(vibeHostResourceEffectiveMode(configured));
+    enabled.set(key, {
+      ...estimate,
+      resource: configured.name,
+      unit,
+      amount: NonNegativeInt.make(
+        estimate.unit === unit
+          ? Math.min(vibeHostResourceBudgetCap(configured), estimate.amount)
+          : defaultResourceAmount(unit),
+      ),
+    });
+  }
+  return { enabled: [...enabled.values()], disabled: [...disabled.values()] };
+}
+
+/** Amount assumed when nothing says how much of a resource the work needs. */
+const defaultResourceAmount = (unit: VibeResourceUnit) =>
+  unit === "percent" ? VIBE_PERCENTAGE_RESOURCE_BUDGET_CAP : 1;
+
+/**
+ * Validates replacement estimates for an existing item. Unlike new items, it may
+ * keep estimates it already saved for resources that are turned off right now.
+ */
+export const resolveRevisedResourceEstimates = (
+  requested: ReadonlyArray<VibeRequiredResourceInput>,
+  item: VibeItemRecord,
+  deviceResources: ReadonlyArray<VibeHostResourceConfig>,
+) =>
+  resolveVibeRequiredResources(requested, [
+    ...deviceResources,
+    ...splitSavedEstimates(item.requiredResources ?? [], deviceResources).disabled.map((entry) =>
+      offResourceConfig(entry.resource, entry.unit),
+    ),
+  ]);
+
+/** Says which leases were granted and which waits ended because their resource is off. */
+export function describeGrantedLeases(
+  leases: ReadonlyArray<Pick<VibeResourceLeaseRow, "resourceName" | "amount" | "unit">>,
+  deviceResources: ReadonlyArray<VibeHostResourceConfig>,
+): { readonly summary: string; readonly granted: string; readonly off: string } {
+  const label = (on: boolean) =>
+    leases
+      .filter(
+        (entry) =>
+          (findConfiguredDeviceResource(deviceResources, entry.resourceName) !== undefined) === on,
+      )
+      .map(
+        (entry) => `${entry.resourceName} (${formatVibeResourceAmount(entry.amount, entry.unit)})`,
+      )
+      .join(", ");
+  const granted = label(true);
+  const off = label(false);
+  return {
+    granted,
+    off,
+    summary: [
+      ...(granted ? [`Device resource lease granted: ${granted}.`] : []),
+      ...(off ? [`No longer waiting for ${off} because it is turned off in device settings.`] : []),
+    ].join(" "),
+  };
+}
+
 // A waiting deployment protects all of its keys, even when only one is
 // saturated. This keeps a stream of small requests from starving it.
 function deployPools(reservations: readonly VibeDeployReservation[]) {
@@ -257,7 +399,11 @@ export const checkDeployAdmission = (
     if (!mine) return "waiting" as const;
     if (mine.state === "held") return "ready" as const;
     const resources = yield* loadEffectiveDeviceResources(store);
-    const resolved = resolveVibeRequiredResources(mine.resources, resources);
+    // A resource the owner turned off has no limit, so it cannot hold up or fail a deploy.
+    const resolved = resolveVibeRequiredResources(
+      mine.resources.filter((entry) => findConfiguredDeviceResource(resources, entry.resource)),
+      resources,
+    );
     if (!resolved.ok) return "invalid" as const;
     const pools = deployPools(reservations);
     const caps = computeDeviceResourceCapacities(resources, []);
@@ -289,7 +435,8 @@ export const checkTicketResourceIncrease = (
     return estimates.some(({ resource, amount }) => {
       const key = vibeHostResourceKey(resource);
       const pool = pools.get(key);
-      if (!pool) return false;
+      const cap = caps.get(key)?.budgetCap;
+      if (!pool || cap === undefined) return false;
       let otherUsed = pool.used;
       let own = 0;
       for (const row of tickets) {
@@ -297,10 +444,7 @@ export const checkTicketResourceIncrease = (
         if (row.itemId === item.itemId) own += row.amount;
         else otherUsed += row.amount;
       }
-      return (
-        amount > own &&
-        (pool.queue.length > 0 || otherUsed + amount > (caps.get(key)?.budgetCap ?? 0))
-      );
+      return amount > own && (pool.queue.length > 0 || otherUsed + amount > cap);
     });
   });
 
@@ -440,8 +584,10 @@ export function buildHostResourceView(input: {
 
   const itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
   for (const [key, rows] of leasesByKey) {
+    // A turned-off resource blocks nobody, so its waiters only need the next free slot.
+    const off = input.deviceResources !== undefined && !configuredKeys.has(key);
     const waitingRows = rows
-      .filter((row) => row.state === "waiting")
+      .filter((row) => row.state === "waiting" && !off)
       .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemPriorities, minSeqByItem));
     let waitPosition = deployments.get(key)?.queue.length ?? 0;
     for (const row of waitingRows) {
@@ -462,7 +608,10 @@ export function buildHostResourceView(input: {
       }
     }
     for (const row of rows) {
-      if (row.state === "granted" && !itemWaits.has(row.itemId)) {
+      if (
+        (row.state === "granted" || (off && row.state === "waiting")) &&
+        !itemWaits.has(row.itemId)
+      ) {
         itemWaits.set(row.itemId, {
           resource: row.resourceName,
           position: NonNegativeInt.make(0),
@@ -640,7 +789,9 @@ export interface HostResourceReconcileOutcome {
 /**
  * Reconciles device-wide resource leases across all projects against item states
  * and the process registry, releasing dead/orphaned/left-active-work holders and
- * atomically promoting multi-resource waiters in strict FIFO order.
+ * atomically promoting multi-resource waiters in strict FIFO order. Leases on a
+ * resource the owner turned off stay on record without a limit, so running work is
+ * still counted if the resource comes back.
  */
 export const reconcileHostResourceLeasesTx = (input: {
   readonly store: VibeStoreShape;
@@ -712,35 +863,9 @@ export const reconcileHostResourceLeasesTx = (input: {
         return blockerId === null || blockerId === itemId;
       });
 
-    const pausedItemIds = new Set<VibeItemId>();
-    const pauseItemForRemovedResource = (item: VibeItemRecord, resourceName: string) =>
-      Effect.gen(function* () {
-        yield* store.deleteItemResourceLeases(item.itemId);
-        if (pausedItemIds.has(item.itemId)) return;
-        pausedItemIds.add(item.itemId);
-        const paused: VibeItemRecord = {
-          ...item,
-          status: "needs-you",
-          attention: {
-            kind: "stopped",
-            message: `Device resource "${resourceName}" was removed from device settings.`,
-            at: now,
-          },
-          updatedAt: now,
-        };
-        yield* store.saveItem(paused);
-        itemCache.set(item.itemId, paused);
-        yield* addSystemNote(
-          paused,
-          `Released wait for "${resourceName}" because it was removed from device settings.`,
-        );
-        markDeviceAffected(item.projectId);
-      });
-
     const surviving: Array<VibeResourceLeaseRow> = [];
     const itemsWithDroppedReservedWaits = new Set<VibeItemId>();
     for (const lease of initialLeases) {
-      if (pausedItemIds.has(lease.itemId)) continue;
       const item = yield* loadItem(lease.itemId);
       const builderStillActive = () =>
         item &&
@@ -815,28 +940,11 @@ export const reconcileHostResourceLeasesTx = (input: {
       }
 
       if (lease.state === "waiting") {
-        if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
-          yield* pauseItemForRemovedResource(item, lease.resourceName);
-          continue;
-        }
         surviving.push(lease);
         continue;
       }
 
       if (lease.state === "granted") {
-        if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
-          if (item.status === "waiting-resource") {
-            yield* pauseItemForRemovedResource(item, lease.resourceName);
-          } else {
-            yield* store.deleteResourceLease(lease.leaseId);
-            yield* addSystemNote(
-              item,
-              `Released device resource lease "${lease.resourceName}" because it was removed from device settings.`,
-            );
-            markDeviceAffected(lease.projectId);
-          }
-          continue;
-        }
         if (item.status === "waiting-resource") {
           if (!(yield* isWaiterClaimable(lease.projectId, lease.itemId))) {
             yield* store.updateResourceLease({
@@ -860,18 +968,6 @@ export const reconcileHostResourceLeasesTx = (input: {
           }
         }
         surviving.push(lease);
-        continue;
-      }
-
-      // `lease.state === "held"`: if the owner disabled/removed this resource from device
-      // settings, release the obsolete lease immediately without interrupting the running task.
-      if (!findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
-        yield* store.deleteResourceLease(lease.leaseId);
-        yield* addSystemNote(
-          item,
-          `Released device resource lease "${lease.resourceName}" because it was removed from device settings.`,
-        );
-        markDeviceAffected(lease.projectId);
         continue;
       }
 
@@ -995,16 +1091,12 @@ export const reconcileHostResourceLeasesTx = (input: {
       surviving.push({ ...lease, processToken, processObserved, holderEpoch });
     }
 
-    // Filter out any rows whose item was paused midway through the loop.
-    const activeSurviving = surviving.filter((row) => !pausedItemIds.has(row.itemId));
-
     // If a waiting-resource item lost all of its reserved leases, return it to the front of the queue.
     let promotedAny = false;
     for (const itemId of itemsWithDroppedReservedWaits) {
-      if (pausedItemIds.has(itemId)) continue;
       const item = yield* loadItem(itemId);
       if (!item || item.status !== "waiting-resource") continue;
-      const remaining = activeSurviving.some((row) => row.itemId === itemId);
+      const remaining = surviving.some((row) => row.itemId === itemId);
       if (remaining) continue;
       const bounds = yield* store.queuePositionBounds(item.projectId);
       const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
@@ -1029,7 +1121,7 @@ export const reconcileHostResourceLeasesTx = (input: {
     const deployments = deployPools(yield* store.listDeployReservations());
     const activeUsedByKey = new Map<string, number>();
     const waitingByItem = new Map<VibeItemId, Array<VibeResourceLeaseRow>>();
-    for (const row of activeSurviving) {
+    for (const row of surviving) {
       if (row.state === "held" || row.state === "granted") {
         activeUsedByKey.set(
           row.resourceKey,
@@ -1090,8 +1182,10 @@ export const reconcileHostResourceLeasesTx = (input: {
       }
 
       // Atomic all-or-nothing budget check across every resource this item needs.
+      // A resource the owner turned off has no limit, so nothing waits for it.
       const allAvailable = waiterRows.every((row) => {
-        const cap = capacities.get(row.resourceKey)?.budgetCap ?? 1;
+        const cap = capacities.get(row.resourceKey)?.budgetCap;
+        if (cap === undefined) return true;
         const currentUsed = activeUsedByKey.get(row.resourceKey) ?? 0;
         const pool = deployments.get(row.resourceKey);
         return !pool?.queue.length && currentUsed + (pool?.used ?? 0) + row.amount <= cap;
@@ -1113,17 +1207,113 @@ export const reconcileHostResourceLeasesTx = (input: {
         );
       }
       promotedAny = true;
-      const names = waiterRows
-        .map((row) => `${row.resourceName} (${formatVibeResourceAmount(row.amount, row.unit)})`)
-        .join(", ");
       yield* addSystemNote(
         item,
-        `Device resource lease granted: ${names}. Taking the next free slot.`,
+        `${describeGrantedLeases(waiterRows, deviceResources).summary} Taking the next free slot.`,
       );
       markDeviceAffected(firstRow.projectId);
     }
 
     return { changedProjects, promotedAny };
+  });
+
+/**
+ * Brings the books up to date after the owner turns device resources on or changes
+ * their scheduling mode: running work is counted, and waiting work goes back to
+ * being admitted within the budget in its original order. Turning a resource off, or
+ * saving unchanged settings, needs nothing here. Run `reconcileHostResourceLeasesTx`
+ * afterwards to admit the waiters that fit.
+ */
+export const applyDeviceResourceChangeTx = (input: {
+  readonly store: VibeStoreShape;
+  readonly previous: ReadonlyArray<VibeHostResourceConfig>;
+  readonly next: ReadonlyArray<VibeHostResourceConfig>;
+  readonly now: IsoDateTime;
+}): Effect.Effect<void, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, previous, next, now } = input;
+    const previousModes = new Map(
+      previous.map((entry) => [
+        vibeHostResourceKey(entry.name),
+        vibeHostResourceEffectiveMode(entry),
+      ]),
+    );
+    const recounted = next.filter(
+      (entry) =>
+        previousModes.get(vibeHostResourceKey(entry.name)) !== vibeHostResourceEffectiveMode(entry),
+    );
+    if (recounted.length === 0) return;
+
+    const leasesByItem = new Map<VibeItemId, Array<VibeResourceLeaseRow>>();
+    for (const lease of yield* store.listResourceLeases()) {
+      let current = lease;
+      const configured = findConfiguredDeviceResource(recounted, lease.resourceName);
+      const unit = configured && vibeHostResourceUnit(vibeHostResourceEffectiveMode(configured));
+      if (unit && unit !== lease.unit) {
+        current = { ...lease, unit, amount: defaultResourceAmount(unit) };
+        yield* store.updateResourceLease(current);
+      }
+      const rows = leasesByItem.get(lease.itemId);
+      if (rows) rows.push(current);
+      else leasesByItem.set(lease.itemId, [current]);
+    }
+
+    for (const board of yield* store.listBoards()) {
+      const items = yield* store.listProjectItemsByStatus(board.projectId, [
+        "working",
+        "reviewing",
+        "waiting-resource",
+      ]);
+      for (const item of items) {
+        const waiting = item.status === "waiting-resource";
+        const rows = leasesByItem.get(item.itemId) ?? [];
+        const missing = splitSavedEstimates(item.requiredResources ?? [], recounted).enabled.filter(
+          (entry) => !rows.some((row) => row.resourceKey === vibeHostResourceKey(entry.resource)),
+        );
+        if (
+          waiting &&
+          (missing.length > 0 ||
+            rows.some((row) => findConfiguredDeviceResource(recounted, row.resourceName)))
+        ) {
+          // Everything an item waits for is admitted together, so its other grants go back too.
+          for (const row of rows) {
+            if (row.state === "held") continue;
+            const configured = findConfiguredDeviceResource(recounted, row.resourceName);
+            yield* store.updateResourceLease({
+              leaseId: row.leaseId,
+              state: "waiting",
+              // A wait above the new cap could never be granted.
+              amount: configured
+                ? Math.min(row.amount, vibeHostResourceBudgetCap(configured))
+                : row.amount,
+              processToken: null,
+              holderEpoch: null,
+              processObserved: false,
+              grantedAt: null,
+            });
+          }
+        }
+        for (const estimate of missing) {
+          yield* store.insertResourceLease({
+            leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
+            resourceKey: vibeHostResourceKey(estimate.resource),
+            resourceName: estimate.resource,
+            projectId: item.projectId,
+            itemId: item.itemId,
+            threadId: item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId),
+            state: waiting ? "waiting" : "held",
+            origin: "reserved",
+            amount: estimate.amount,
+            unit: estimate.unit,
+            processToken: null,
+            holderEpoch: waiting ? null : store.runtimeEpoch,
+            processObserved: false,
+            requestedAt: now,
+            grantedAt: waiting ? null : now,
+          });
+        }
+      }
+    }
   });
 
 export type AcquireItemResourcesOutcome =
@@ -1168,8 +1358,7 @@ export const acquireItemRequiredResourcesTx = (input: {
 
     const boards = yield* store.listBoards();
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
-    const checked = resolveVibeRequiredResources(requested, deviceResources);
-    const resolved = checked.ok ? checked.resources : [];
+    const resolved = splitSavedEstimates(requested, deviceResources).enabled;
     if (resolved.length === 0) {
       return { status: "not-needed", changedProjects: new Set() };
     }
@@ -1222,9 +1411,8 @@ export const acquireItemRequiredResourcesTx = (input: {
     });
 
     if (canAcquireAll) {
-      const resolvedKeys = new Set(resolved.map((entry) => vibeHostResourceKey(entry.resource)));
       for (const stale of itemLeases) {
-        if (stale.origin === "reserved" && !resolvedKeys.has(stale.resourceKey)) {
+        if (stale.origin === "reserved" && !itemRequiresResource(item, stale.resourceKey)) {
           yield* store.deleteResourceLease(stale.leaseId);
         }
       }
@@ -1270,8 +1458,10 @@ export const acquireItemRequiredResourcesTx = (input: {
     }
 
     // At least one required resource cannot fit: hold none, enqueue all in priority order, free worker slot.
-    if (itemLeases.length > 0) {
-      yield* store.deleteItemResourceLeases(item.itemId);
+    for (const lease of itemLeases) {
+      if (findConfiguredDeviceResource(deviceResources, lease.resourceName)) {
+        yield* store.deleteResourceLease(lease.leaseId);
+      }
     }
     for (const estimate of resolved) {
       const key = vibeHostResourceKey(estimate.resource);
@@ -1330,7 +1520,7 @@ export interface ReconcileRequiredResourcesChangeOutcome {
 export const reconcileItemRequiredResourcesChangeTx = (input: {
   readonly store: VibeStoreShape;
   readonly item: VibeItemRecord;
-  readonly nextRequiredResources: ReadonlyArray<VibeRequiredResourceInput>;
+  readonly nextRequiredResources: ReadonlyArray<VibeResourceEstimate>;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -1352,10 +1542,11 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
 
     const boards = yield* store.listBoards();
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
-    const checked = resolveVibeRequiredResources(nextRequiredResources, deviceResources);
-    const resolved = checked.ok ? checked.resources : [];
+    const { enabled, disabled } = splitSavedEstimates(nextRequiredResources, deviceResources);
+    // Leases on turned-off resources follow their estimate too, but new ones are only
+    // added for resources the device schedules right now.
     const nextByKey = new Map(
-      resolved.map((entry) => [vibeHostResourceKey(entry.resource), entry]),
+      [...enabled, ...disabled].map((entry) => [vibeHostResourceKey(entry.resource), entry]),
     );
     const changedProjects = new Set<ProjectId>();
     const markAll = () => {
@@ -1416,7 +1607,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
       // Add newly estimated resources to already-running work so live increases show over-budget
       // excess immediately and block conflicting starts until capacity returns.
       const activeThreadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
-      for (const estimate of resolved) {
+      for (const estimate of enabled) {
         const key = vibeHostResourceKey(estimate.resource);
         if (existingByKey.has(key)) continue;
         yield* store.insertResourceLease({
@@ -1490,7 +1681,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
         }
       }
 
-      const addedEstimates = resolved.filter(
+      const addedEstimates = enabled.filter(
         (entry) => !existingByKey.has(vibeHostResourceKey(entry.resource)),
       );
       if (addedEstimates.length > 0) {
@@ -1647,19 +1838,21 @@ export const requestHostResourceLeaseTx = (input: {
     }
     const boards = yield* store.listBoards();
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
-    if (deviceResources.length === 0) {
-      return yield* new VibeInvalidRequestError({
-        detail:
-          "No device resources are configured on this device. Ask the owner to enable device resources in board settings.",
+    const enabledResource = findConfiguredDeviceResource(deviceResources, input.resource);
+    const configured =
+      enabledResource ??
+      findOffResource({
+        name: input.resource,
+        unit: input.unit,
+        item,
+        itemLeases: yield* store.listItemResourceLeases(item.itemId),
+        deviceResources,
       });
-    }
-    const configured = findConfiguredDeviceResource(deviceResources, input.resource);
-    if (!configured) {
-      const allowed = deviceResources.map((r) => r.name).join(", ");
-      return yield* new VibeInvalidRequestError({
-        detail: `Device resource "${input.resource.trim()}" is not in this device's configured resources (${allowed}).`,
-      });
-    }
+    if (!configured) return yield* unknownResourceError(input.resource, deviceResources);
+    // The lease is still recorded while the resource is off, so this work is counted
+    // if the owner turns it back on before the work ends.
+    const off = enabledResource === undefined;
+    const offSuffix = off ? ` ${offResourceNotice(configured.name)}` : "";
 
     const resourceKey = vibeHostResourceKey(configured.name);
     const capacities = computeDeviceResourceCapacities(
@@ -1734,6 +1927,7 @@ export const requestHostResourceLeaseTx = (input: {
     if (
       existing &&
       pool &&
+      !off &&
       input.amount !== undefined &&
       requestedAmount > existing.amount &&
       (pool.queue.length ||
@@ -1782,7 +1976,7 @@ export const requestHostResourceLeaseTx = (input: {
             leaseId: existing.leaseId,
             amount: input.amount !== undefined ? requestedAmount : existing.amount,
             unit: expectedUnit,
-            detail: `You already hold the device resource lease for "${configured.name}" (${formatVibeResourceAmount(input.amount !== undefined ? requestedAmount : existing.amount, expectedUnit)}).`,
+            detail: `You already hold the device resource lease for "${configured.name}" (${formatVibeResourceAmount(input.amount !== undefined ? requestedAmount : existing.amount, expectedUnit)}).${offSuffix}`,
           },
           changedProjects,
           wake,
@@ -1815,7 +2009,7 @@ export const requestHostResourceLeaseTx = (input: {
             leaseId: existing.leaseId,
             amount: effectiveAmt,
             unit: expectedUnit,
-            detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(effectiveAmt, expectedUnit)}). Release it with vibe_resource_lease action='release' when finished.`,
+            detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(effectiveAmt, expectedUnit)}). Release it with vibe_resource_lease action='release' when finished.${offSuffix}`,
           },
           changedProjects,
           wake,
@@ -1853,8 +2047,8 @@ export const requestHostResourceLeaseTx = (input: {
 
     if (
       item.status === "working" &&
-      !pool?.queue.length &&
-      activeUsed + (pool?.used ?? 0) + requestedAmount <= effectiveCap
+      (off ||
+        (!pool?.queue.length && activeUsed + (pool?.used ?? 0) + requestedAmount <= effectiveCap))
     ) {
       const session = Option.getOrNull(
         yield* store.findActiveProcessSession(threadId, item.itemId),
@@ -1891,19 +2085,32 @@ export const requestHostResourceLeaseTx = (input: {
           leaseId,
           amount: requestedAmount,
           unit: expectedUnit,
-          detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(requestedAmount, expectedUnit)}). Release it with vibe_resource_lease action='release' as soon as you finish using the resource.`,
+          detail: `Lease granted for "${configured.name}" (${formatVibeResourceAmount(requestedAmount, expectedUnit)}). Release it with vibe_resource_lease action='release' as soon as you finish using the resource.${offSuffix}`,
         },
         changedProjects,
         wake,
       };
     }
 
-    const heldOther = itemLeases.find(
-      (entry) => entry.state === "held" || entry.state === "granted",
+    const held = itemLeases.filter((entry) => entry.state === "held" || entry.state === "granted");
+    const heldOther = held.find((entry) =>
+      findConfiguredDeviceResource(deviceResources, entry.resourceName),
     );
     if (heldOther) {
       return yield* new VibeInvalidRequestError({
         detail: `Release your current lease ("${heldOther.resourceName}") before waiting on "${configured.name}".`,
+      });
+    }
+    // Leases on turned-off resources block nobody. They wait alongside this one, so the
+    // item gets them back together when it resumes.
+    for (const entry of held) {
+      yield* store.updateResourceLease({
+        leaseId: entry.leaseId,
+        state: "waiting",
+        processToken: null,
+        holderEpoch: null,
+        processObserved: false,
+        grantedAt: null,
       });
     }
 
@@ -1990,19 +2197,16 @@ export const releaseHostResourceLeaseTx = (input: {
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
     let targetKey: string | undefined;
     if (input.resource !== undefined) {
-      if (deviceResources.length === 0) {
-        return yield* new VibeInvalidRequestError({
-          detail: "No device resources are configured on this device.",
+      // Releasing never needs the resource to be on, and releasing nothing is harmless.
+      const configured =
+        findConfiguredDeviceResource(deviceResources, input.resource) ??
+        findOffResource({
+          name: input.resource,
+          item,
+          itemLeases: yield* store.listItemResourceLeases(item.itemId),
+          deviceResources,
         });
-      }
-      const configured = findConfiguredDeviceResource(deviceResources, input.resource);
-      if (!configured) {
-        const allowed = deviceResources.map((r) => r.name).join(", ");
-        return yield* new VibeInvalidRequestError({
-          detail: `Device resource "${input.resource.trim()}" is not in this device's configured resources (${allowed}).`,
-        });
-      }
-      targetKey = vibeHostResourceKey(configured.name);
+      targetKey = vibeHostResourceKey(configured?.name ?? input.resource);
     }
 
     const removed = yield* store.deleteItemResourceLeases(item.itemId, targetKey);
@@ -2244,7 +2448,8 @@ export const readWorkerHostResourceStatus = (input: {
     if (configuredResources.length === 0) {
       return {
         resources: [],
-        detail: "No device resources are configured on this device.",
+        detail:
+          "No device resources are turned on for this device, so nothing is limited. Continue without a lease.",
       };
     }
 
@@ -2252,10 +2457,14 @@ export const readWorkerHostResourceStatus = (input: {
     if (input.resource !== undefined) {
       const matched = findConfiguredDeviceResource(configuredResources, input.resource);
       if (!matched) {
-        const allowed = configuredResources.map((r) => r.name).join(", ");
-        return yield* new VibeInvalidRequestError({
-          detail: `Device resource "${input.resource.trim()}" is not in this device's configured resources (${allowed}).`,
+        const off = findOffResource({
+          name: input.resource,
+          item,
+          itemLeases: yield* store.listItemResourceLeases(item.itemId),
+          deviceResources: configuredResources,
         });
+        if (!off) return yield* unknownResourceError(input.resource, configuredResources);
+        return { resources: [], detail: offResourceNotice(off.name) };
       }
       targets = [matched];
     }

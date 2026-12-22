@@ -146,7 +146,7 @@ export const VibeVerificationTool = Tool.make("vibe_verification", {
 
 export const VibeResourceLeaseTool = Tool.make("vibe_resource_lease", {
   description:
-    "Request, release, or check status of a host-wide FIFO lease for an owner-configured heavy host resource. Only resource names configured on this project's board are accepted; no shell access. When request returns waiting, end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes your chat once granted.",
+    "Request, release, or check status of a host-wide FIFO lease for an owner-configured heavy host resource. Only resource names configured on this project's board are accepted; no shell access. A resource the owner turned off has no limit, so requests for it are granted right away. When request returns waiting, end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes your chat once granted.",
   parameters: VibeResourceLeaseInput,
   success: VibeResourceLeaseResult,
   failure: VibeToolError,

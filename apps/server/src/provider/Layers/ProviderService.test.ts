@@ -731,7 +731,7 @@ for (const kind of [
       );
       assert.include(
         String(readSharedInput(secondInput.input!).protocol),
-        "authorized vibe_board triage, queueing or automatic board processing",
+        "Authorized vibe_board work and automatic Builder/Reviewer/Advisor runs are exempt",
       );
       assert.equal(secondInput.liveSteerTarget?.activeTurnId, "turn-" + host());
       assert.deepInclude(readSharedInput(secondInput.input!), {
