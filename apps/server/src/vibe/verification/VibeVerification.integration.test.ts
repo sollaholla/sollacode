@@ -189,9 +189,9 @@ const withRoomCheck = <A, E>(
     ) => Effect.Effect<{ readonly status: string; readonly reason?: string | undefined }>;
   }) => Effect.Effect<A, E>,
 ) =>
-  Effect.gen(function* () {
+  Effect.suspend(() => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.homedir(), ".solla-vibe-room-test-"));
-    try {
+    return Effect.gen(function* () {
       const target = NodePath.join(root, "target");
       const repo = NodePath.join(root, "repo");
       const baseDir = NodePath.join(root, ".solla-code");
@@ -282,10 +282,14 @@ const withRoomCheck = <A, E>(
               ),
         });
       }).pipe(Effect.provide(layer));
-    } finally {
-      clearCheckoutSizes();
-      NodeFS.rmSync(root, { recursive: true, force: true });
-    }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          clearCheckoutSizes();
+          NodeFS.rmSync(root, { recursive: true, force: true });
+        }),
+      ),
+    );
   });
 
 it.effect(
