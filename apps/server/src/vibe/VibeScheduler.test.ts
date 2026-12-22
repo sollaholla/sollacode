@@ -28728,6 +28728,14 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           recoveries.map((item) => item.itemId),
           [repair.itemId],
         );
+
+        // It is a new pass, so Retry starts another repair instead of only a deploy.
+        assert.isNull(reopened.mergedCommit);
+        assert.strictEqual((yield* boards.retryItem(repair.itemId, "front")).status, "queued");
+        yield* scheduler.drain;
+        const repairing = yield* getItem(repair.itemId);
+        assert.strictEqual(repairing.status, "working");
+        assert.notStrictEqual(repairing.worktreePath, repair.worktreePath);
       }),
     ),
   );
@@ -28823,6 +28831,10 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
         yield* drainSettled;
         yield* scheduler.drain;
         yield* assertOneRedeploy(world, repair);
+        const notes = yield* noteTexts(repair.itemId);
+        assert.isTrue(notes.some((text) => text.startsWith("Already up to date with main")));
+        assert.isFalse(notes.some((text) => text.includes("skipped deployment")));
+        assert.isEmpty((yield* releaseOf(repair.releaseId)).landedCommits);
       }),
     ),
   );
