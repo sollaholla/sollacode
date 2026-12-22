@@ -18545,7 +18545,7 @@ describe("ProviderCommandReactor", () => {
               {
                 id: "taps",
                 header: "Icon taps",
-                question: "Should icons still open the panel?",
+                question: "C2 says a tap does nothing. Should icons still open the panel?",
                 options: [
                   { label: waive, description: "Waives the part of C2 about icon taps." },
                   { label: "Fix the taps", description: "Takes another hour." },
@@ -18594,6 +18594,8 @@ describe("ProviderCommandReactor", () => {
           requestId,
           role: "builder",
           answers: { taps: waive },
+          // The message that carries the answer back quotes C2, and must not undo it.
+          reversed: {},
         });
       }),
     );

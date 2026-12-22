@@ -17121,7 +17121,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         (command) => command.type === "thread.turn.start" && command.threadId === threadId,
       ).length;
 
-    it.effect("takes one answered card from the builder to Reviewer and Release", () =>
+    it.effect.each([
+      { scope: "part", waives: "Waives the part of C2 about icon taps." },
+      { scope: "whole", waives: "Waives C2." },
+    ] as const)("takes one card that waives the $scope criterion through to Release", (card) =>
       withReviewerEditRepo((world) =>
         Effect.gen(function* () {
           const boards = yield* setUp;
@@ -17140,10 +17143,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           const askedIn = asking.workerThreadId!;
           NodeFS.writeFileSync(NodePath.join(asking.worktreePath!, "app.txt"), "icons\n");
           const requestId = "icon-taps";
-          yield* askOwner(world, askedIn, requestId, "Should icon taps still open the panel?", [
+          yield* askOwner(world, askedIn, requestId, "C2 forbids icon taps. Keep them?", [
             {
               label: "Keep the taps (Recommended)",
-              description: "Waives the part of C2 about icon taps.",
+              description: card.waives,
             },
             { label: "Fix the taps", description: "Takes another hour." },
           ]);
@@ -17184,15 +17187,20 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           });
           const icons = check("C1", "The C1 icon showed the project status without a panel");
           const taps = check("C2", "The C2 icon ignored the keyboard and the panel stayed shut");
-          // The card covers part of C2, so it cannot stand in for the whole of it.
-          const refused = yield* Effect.flip(
+          const waived = (waiver: string) =>
             report({
               action: "record",
               revision,
-              checks: [icons, { ...taps, status: "waived", waiver: citation }],
-            }),
-          );
-          assert.include(refused.message, "part of C2");
+              checks: [icons, { ...taps, status: "waived", waiver }],
+            });
+          // Quoting the card's wording back is the builder's own account of it.
+          const quoted = yield* Effect.flip(waived(card.waives));
+          assert.include(quoted.message, `cite waiver ${citation}`);
+          if (card.scope === "part") {
+            // It cannot stand in for the whole of C2.
+            const refused = yield* Effect.flip(waived(citation));
+            assert.include(refused.message, "waives only part of this criterion");
+          }
           yield* report({ action: "record", revision, checks: [icons] });
           const early = yield* Effect.flip(
             boards.submitWork({ threadId, summary: "Icons done", inspectionRevision: revision }),
@@ -17201,7 +17209,9 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           yield* report({
             action: "record",
             revision,
-            checks: [{ ...taps, waiver: citation }],
+            checks: [
+              { ...taps, status: card.scope === "part" ? "passed" : "waived", waiver: citation },
+            ],
           });
           yield* boards.submitWork({
             threadId,
@@ -17222,14 +17232,34 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           const review = Option.getOrThrow(
             yield* store.getReview(reviewing.activeReviewId as never),
           );
-          const bound = "Waives only this part of C2";
+          const bound = card.scope === "part" ? "Waives only this part of C2" : "  Waives C2.";
           const reviewPrompt = lastTurnStart(world);
           assert.strictEqual(reviewPrompt.threadId, review.reviewerThreadId);
           assert.include(reviewPrompt.message.text, bound);
-          assert.include(reviewPrompt.message.text, "Should icon taps still open the panel?");
+          assert.include(reviewPrompt.message.text, "C2 forbids icon taps. Keep them?");
           assert.notInclude(reviewPrompt.message.text, VIBE_WORKTREE_QUESTION_NOTE);
 
-          yield* gradeAndSettle(world, review as never, passingGrades);
+          const evidence = yield* passingEvidence(review.reviewerThreadId!);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId!,
+            grades: passingGrades,
+            evidence: {
+              ...evidence,
+              checks: evidence.checks.map((entry) =>
+                card.scope === "whole" && entry.criterion === "C2"
+                  ? { ...entry, status: "waived" as const, result: `Owner answered ${card.waives}` }
+                  : entry,
+              ),
+            },
+            summary: "Reviewed.",
+          });
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId!,
+            messageId: review.promptMessageId!,
+            state: "completed",
+          });
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(itemId)).status, "ready-to-release");
           yield* boards.shipRelease({ projectId });
           yield* scheduler.drain;
           const auditing = yield* getItem(itemId);

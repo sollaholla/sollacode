@@ -64,6 +64,8 @@ const keepTaps = {
   description: "Waives the part of C2 about icon taps.",
 };
 const fixTaps = { label: "Fix the taps", description: "Takes another hour." };
+/** Names criteria and a waiver itself, which must never count for or against one. */
+const QUESTION = "C2 says a tap does nothing. Waives C1. Should icons still open the panel?";
 type TestOption = { readonly label: string; readonly description: string };
 
 const ask = Effect.fn("test.ask")(function* (
@@ -72,9 +74,7 @@ const ask = Effect.fn("test.ask")(function* (
   chat: ThreadId = threadId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const questions = [
-    { id: "taps", header: "Icon taps", question: "Should icons still open the panel?", options },
-  ];
+  const questions = [{ id: "taps", header: "Icon taps", question: QUESTION, options }];
   yield* sql`INSERT INTO projection_thread_activities
     (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at, user_input_request_id)
     VALUES (${`ask-${requestId}`}, ${chat}, NULL, 'approval', 'user-input.requested', 'Question',
@@ -117,16 +117,13 @@ describe("owner decisions", () => {
       const decisions = yield* store.listOwnerDecisions(itemId);
       assert.lengthOf(decisions, 1);
       assert.deepEqual(decisions[0]!.answers, { taps: keepTaps.label });
-      assert.strictEqual(
-        decisions[0]!.questions[0]!.question,
-        "Should icons still open the panel?",
-      );
+      assert.strictEqual(decisions[0]!.questions[0]!.question, QUESTION);
       assert.strictEqual(decisions[0]!.role, "builder");
       assert.deepEqual(yield* waivers, ["C2:part"]);
 
       const notes = yield* store.listItemNotes(itemId, 100);
       assert.lengthOf(notes, 1);
-      assert.include(notes[0]!.text, "Should icons still open the panel?");
+      assert.include(notes[0]!.text, QUESTION);
       assert.include(notes[0]!.text, keepTaps.label);
       assert.notInclude(notes[0]!.text, footer.trim() || "\u0000");
       const [status] = ownerDecisionStatus(yield* getItem(), decisions);
@@ -370,7 +367,13 @@ describe("whose answer it is", () => {
       assert.isFalse(isOwnerAnswerCommand(command), String(command));
     assert.isTrue(isOwnerInstructionMessageId("vibe-steer:acme:1"));
     assert.isTrue(isOwnerInstructionMessageId("8c0f"));
-    assert.isFalse(isOwnerInstructionMessageId("vibe:work:acme"));
+    for (const id of [
+      "vibe:work:acme",
+      "user-input-response:r1",
+      "user-question-response:r1",
+      "action-approval-response:r1",
+    ])
+      assert.isFalse(isOwnerInstructionMessageId(id), id);
   });
 
   it("never lets Agent mode answer a card that waives something", () => {

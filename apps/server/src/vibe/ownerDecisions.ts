@@ -18,6 +18,7 @@ import {
   type VibeQuestionRole,
   VibeReviewId,
 } from "@t3tools/contracts";
+import { ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX } from "@t3tools/shared/actionApproval";
 import { isResponseApprovalRequestId } from "@t3tools/shared/responseApprovalPrompt";
 import { splitQuestionPreference } from "@t3tools/shared/userMessagePresentation";
 import { isVibeAutomatedPromptMessageId } from "@t3tools/shared/vibe";
@@ -63,9 +64,17 @@ export const isOwnerAnswerCommand = (commandId: string | null) =>
   commandId !== null &&
   OWNER_ANSWER_COMMAND_PREFIXES.some((prefix) => commandId.startsWith(prefix));
 
-/** Whether a chat message is an instruction the owner wrote, on the board or in the chat. */
+/**
+ * Whether a chat message is an instruction the owner wrote, on the board or in
+ * the chat. A message that carries a card's answer back quotes the role's own
+ * question, so it is not one.
+ */
 export const isOwnerInstructionMessageId = (messageId: string) =>
-  messageId.startsWith(VIBE_STEER_MESSAGE_ID_PREFIX) || !isVibeAutomatedPromptMessageId(messageId);
+  messageId.startsWith(VIBE_STEER_MESSAGE_ID_PREFIX) ||
+  !(
+    isVibeAutomatedPromptMessageId(messageId) ||
+    messageId.startsWith(ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX)
+  );
 
 export const isVibeSteerToBuilder = (threadId: string, messageId: string) =>
   messageId.startsWith(VIBE_STEER_MESSAGE_ID_PREFIX) && vibeQuestionRole(threadId) === "builder";
