@@ -11,11 +11,11 @@ import * as HttpServer from "effect/unstable/http/HttpServer";
 import { ServeError } from "effect/unstable/http/HttpServerError";
 import type * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import type * as NodeStream from "node:stream";
 
 import { normalizeSecurityRoutePath } from "../httpSecurity.ts";
 import { MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "../media/MediaRelay.ts";
 import { parseRelayPath } from "../relay/relayRoute.ts";
+import { isLoopbackHost } from "../startupAccess.ts";
 
 /** Maximum single inbound WebSocket message allowed on `/ws` (32 MiB). */
 export const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
@@ -37,12 +37,44 @@ export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   return relayed !== null && normalizeSecurityRoutePath(relayed.path) === MEDIA_CHANNEL_PATH;
 }
 
+/**
+ * Logs one line when an RPC socket ends, so a dropped phone can be explained
+ * afterwards: a lot sent over a short life means the link was swamped, little
+ * sent means the signal went. The desktop app keeps these in `server-child.log`.
+ */
+const logSocketEnd = (
+  request: NodeHttp.IncomingMessage,
+  socket: NodeNet.Socket,
+  log: (record: Readonly<Record<string, unknown>>) => void,
+) => {
+  const openedAt = performance.now();
+  // Node forgets the address once the socket closes.
+  const loopback =
+    socket.remoteAddress !== undefined &&
+    isLoopbackHost(socket.remoteAddress.replace(/^::ffff:/u, ""));
+  let errorCode: string | null = null;
+  socket.once("error", (error: NodeJS.ErrnoException) => {
+    errorCode = error.code ?? error.name;
+  });
+  socket.once("close", () => {
+    log({
+      heldSeconds: Math.round((performance.now() - openedAt) / 100) / 10,
+      sentBytes: socket.bytesWritten,
+      receivedBytes: socket.bytesRead,
+      errorCode,
+      loopback,
+      relayed: parseRelayPath((request.url ?? "").split("?", 1)[0]!) !== null,
+      userAgent: request.headers["user-agent"]?.slice(0, 200) ?? null,
+    });
+  });
+};
+
 const makeBoundedWebSocketServer = (
   scope: Scope.Scope,
-  maxPayload: number,
+  options: Pick<NodeWS.ServerOptions, "maxPayload" | "perMessageDeflate">,
 ): Effect.Effect<Effect.Effect<NodeWS.WebSocketServer>> =>
   Effect.acquireRelease(
-    Effect.sync(() => new NodeWS.WebSocketServer({ noServer: true, maxPayload })),
+    Effect.sync(() => new NodeWS.WebSocketServer({ noServer: true, ...options })),
     (wss) =>
       Effect.callback<void>((resume) => {
         wss.close(() => resume(Effect.void));
@@ -52,7 +84,12 @@ const makeBoundedWebSocketServer = (
 /**
  * Node `HttpServer` constructor matching `@effect/platform-node/NodeHttpServer`
  * while enforcing explicit transport-level `ws` `maxPayload` caps (`32 MiB` on
- * `/ws` and `4 MiB` on `/ws/media`) instead of `ws`'s 100 MiB default.
+ * `/ws` and `4 MiB` on `/ws/media`) instead of `ws`'s 100 MiB default. The caps
+ * apply to the inflated size.
+ *
+ * `/ws` negotiates permessage-deflate: `ws` leaves it off unless asked, and
+ * RPC JSON shrinks to about a third, which decides whether a phone on cellular
+ * stays connected. `/ws/media` declines it because media is already compressed.
  */
 export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
   evaluate: LazyArg<NodeHttp.Server>,
@@ -101,8 +138,14 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
 
   const rpcMaxPayload = options.maxPayloadBytes ?? WS_RPC_MAX_PAYLOAD_BYTES;
   const mediaMaxPayload = options.mediaMaxPayloadBytes ?? MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES;
-  const rpcWss = yield* makeBoundedWebSocketServer(scope, rpcMaxPayload);
-  const mediaWss = yield* makeBoundedWebSocketServer(scope, mediaMaxPayload);
+  const rpcWss = yield* makeBoundedWebSocketServer(scope, {
+    maxPayload: rpcMaxPayload,
+    perMessageDeflate: true,
+  });
+  const mediaWss = yield* makeBoundedWebSocketServer(scope, {
+    maxPayload: mediaMaxPayload,
+    perMessageDeflate: false,
+  });
 
   return HttpServer.make({
     address:
@@ -135,14 +178,18 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
         middleware,
         scope: requestScope,
       });
+      const runFork = Effect.runForkWith(yield* Effect.context<never>());
       const upgradeDispatcher = (
         nodeRequest: NodeHttp.IncomingMessage,
-        socket: NodeStream.Duplex,
+        socket: NodeNet.Socket,
         head: Buffer,
       ) => {
         if (isMediaChannelUpgradeUrl(nodeRequest.url)) {
           mediaUpgradeHandler(nodeRequest, socket, head);
         } else {
+          logSocketEnd(nodeRequest, socket, (record) => {
+            runFork(Effect.logInfo("client.socket.closed", record));
+          });
           rpcUpgradeHandler(nodeRequest, socket, head);
         }
       };
