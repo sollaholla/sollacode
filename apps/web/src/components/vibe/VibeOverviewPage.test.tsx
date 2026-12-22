@@ -1519,6 +1519,17 @@ describe("VibeOverviewPage", () => {
             expect(menu()).toBeNull();
             expect(container.querySelector(":focus-visible")).toBeNull();
             expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+            // The hold leaves nothing behind that would swallow the next tap on the card.
+            const title = target
+              .querySelector('[data-testid="vibe-overview-project-title"]')!
+              .getBoundingClientRect();
+            await act(async () => touch("touchStart", [{ x: title.left + 10, y: title.top + 8 }]));
+            await act(async () => touch("touchEnd", []));
+            await wait(400);
+            expect(menu()).toBeNull();
+            expect(fixture.navigate).toHaveBeenCalledTimes(1);
+            fixture.navigate.mockClear();
           }
         }
       } finally {
