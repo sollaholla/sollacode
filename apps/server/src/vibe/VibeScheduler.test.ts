@@ -25847,23 +25847,30 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
       ),
     );
 
-    for (const [label, limit, expected] of [
-      ["raises a review limit that was already used up", 1, 2],
-      ["keeps an unlimited review limit unlimited", 0, 0],
+    for (const [label, reviewStatus, limit, expected] of [
+      ["raises a review limit that was already used up", "running", 1, 2],
+      ["cancels a review that was itself paused", "paused", 5, 6],
+      ["keeps an unlimited review limit unlimited", "running", 0, 0],
     ] as const) {
       it.effect(label, () =>
         deployRecoveryFixture((world) =>
           Effect.gen(function* () {
             const store = yield* VibeStore;
             const item = yield* startItem(world, "In review");
-            yield* handInAndOpenReview(world, item.itemId);
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* store.saveReview({ ...review, status: reviewStatus });
             const reviewing = yield* getItem(item.itemId);
             assert.strictEqual(reviewing.reviewRound, 1);
             yield* store.saveItem({ ...reviewing, reviewRoundLimit: limit });
             yield* pause;
             const queued = yield* getItem(item.itemId);
             assert.strictEqual(queued.status, "queued");
+            assert.isNull(queued.attention);
+            assert.isNull(queued.activeReviewId);
             assert.strictEqual(queued.reviewRoundLimit, expected);
+            const cancelled = Option.getOrThrow(yield* store.getReview(review.reviewId));
+            assert.strictEqual(cancelled.status, "invalid");
+            assert.include(cancelled.summary ?? "", "The board was paused");
           }),
         ),
       );
