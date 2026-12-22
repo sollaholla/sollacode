@@ -683,6 +683,11 @@ export const VibeBoard = Schema.Struct({
   keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   projectId: ProjectId,
   status: VibeBoardStatus,
+  /**
+   * Keeps the project off the main Vibe dashboard grid until this time. Only the
+   * dashboard reads it: the board keeps working, and a time in the past means awake.
+   */
+  snoozedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   maxConcurrentAgents: NonNegativeInt,
   targetGrade: VibeGrade,
   /** Legacy persisted field; review rounds are unlimited. */
@@ -1572,6 +1577,8 @@ export const VibeBoardSummary = Schema.Struct({
   itemChatLinks: Schema.optionalKey(Schema.Array(VibeItemChatLink)),
   projectId: ProjectId,
   status: VibeBoardStatus,
+  /** See `VibeBoard.snoozedUntil`. Absent from servers without `vibeBoardSnooze`. */
+  snoozedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   maxConcurrentAgents: NonNegativeInt,
   targetGrade: VibeGrade,
   counts: VibeItemCounts,
@@ -1762,6 +1769,8 @@ export const VibeBoardUpdateInput = Schema.Struct({
   keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   projectId: ProjectId,
   status: Schema.optional(VibeBoardStatus),
+  /** A future time snoozes the project on the dashboard; `null` wakes it. */
+  snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   maxConcurrentAgents: Schema.optional(
     NonNegativeInt.check(
       Schema.isGreaterThanOrEqualTo(1),

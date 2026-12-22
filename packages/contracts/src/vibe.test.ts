@@ -1142,6 +1142,30 @@ describe("Vibe fast (expedited) modes", () => {
     expect(linked.supersededRecoveryItemIds).toEqual(["item-dup-1"]);
   });
 
+  it("decodes board snoozes from servers with and without them", () => {
+    const decodeSummary = Schema.decodeUnknownSync(VibeBoardSummary);
+    const decodeUpdate = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+    const summary = {
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 0, working: 0, reviewing: 0, done: 0, needsYou: 0 },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const snoozedUntil = "2026-01-02T09:00:00.000Z";
+    expect(decodeSummary(summary)).not.toHaveProperty("snoozedUntil");
+    expect(decodeSummary({ ...summary, snoozedUntil: null }).snoozedUntil).toBeNull();
+    expect(decodeSummary({ ...summary, snoozedUntil }).snoozedUntil).toBe(snoozedUntil);
+
+    expect(decodeUpdate({ projectId: "proj-acme", snoozedUntil }).snoozedUntil).toBe(snoozedUntil);
+    expect(decodeUpdate({ projectId: "proj-acme", snoozedUntil: null }).snoozedUntil).toBeNull();
+    expect(decodeUpdate({ projectId: "proj-acme" })).not.toHaveProperty("snoozedUntil");
+  });
+
   it("decodes device resource presets, spaced custom names like Unity Editor, and item requiredResources", () => {
     const decodeUpdateBoard = Schema.decodeUnknownSync(VibeBoardUpdateInput);
     const decodeCreateItem = Schema.decodeUnknownSync(VibeItemCreateInput);

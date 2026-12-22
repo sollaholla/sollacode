@@ -3604,6 +3604,47 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect("snoozes a project on the dashboard without touching its board status", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const summary = Effect.map(
+        boards.overview,
+        (overview) => overview.boards.find((board) => board.projectId === projectId)!,
+      );
+      const wakeAt = "2026-06-02T09:00:00.000Z";
+
+      // A project nobody has opened has no board row yet, and an offset time is stored as UTC.
+      const snoozed = yield* boards.updateBoard({
+        projectId,
+        snoozedUntil: "2026-06-02T11:00:00+02:00",
+      });
+      assert.strictEqual(snoozed.board.snoozedUntil, wakeAt);
+      assert.strictEqual(snoozed.board.status, "running");
+      assert.strictEqual((yield* summary).snoozedUntil, wakeAt);
+      assert.strictEqual((yield* summary).status, "running");
+
+      // Later saves of the same board keep the snooze.
+      yield* boards.updateBoard({ projectId, status: "paused" });
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
+      assert.strictEqual((yield* summary).snoozedUntil, wakeAt);
+      assert.strictEqual((yield* summary).status, "paused");
+
+      for (const invalid of ["soon", "2026-05-31T09:00:00.000Z", "2026-06-01T12:00:00.000Z"]) {
+        const refused = yield* Effect.flip(
+          boards.updateBoard({ projectId, snoozedUntil: invalid }),
+        );
+        assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+        assert.strictEqual((yield* summary).snoozedUntil, wakeAt);
+      }
+
+      const woken = yield* boards.updateBoard({ projectId, snoozedUntil: null });
+      assert.isNull(woken.board.snoozedUntil);
+      assert.isNull((yield* summary).snoozedUntil);
+      assert.strictEqual((yield* summary).status, "paused");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect("runs one item at a time in a folder, whatever the board allows", () => {
     const world = newWorld();
     return Effect.gen(function* () {

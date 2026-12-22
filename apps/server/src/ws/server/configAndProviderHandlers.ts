@@ -137,6 +137,7 @@ export const makeConfigAndProviderServerHandlers = (
         shellResumeCompletionMarker: true,
         shellPendingWorkUpdates: true,
         vibeBoards: true,
+        vibeBoardSnooze: true,
         providerAccountManagement: true,
         threadResumeCompletionMarker: true,
         storageCleanupThreads: true,

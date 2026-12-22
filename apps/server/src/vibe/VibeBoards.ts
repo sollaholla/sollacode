@@ -6278,6 +6278,7 @@ export const make = Effect.gen(function* () {
             },
         projectId: board.projectId,
         status: board.status,
+        snoozedUntil: board.snoozedUntil ?? null,
         maxConcurrentAgents: board.maxConcurrentAgents,
         targetGrade: board.targetGrade,
         counts: {
@@ -6583,12 +6584,26 @@ export const make = Effect.gen(function* () {
           nextHostResources = normalizedResources.resources;
         }
         const now = yield* nowIso;
+        let nextSnoozedUntil: VibeBoard["snoozedUntil"];
+        if (input.snoozedUntil === null) {
+          nextSnoozedUntil = null;
+        } else if (input.snoozedUntil !== undefined) {
+          // IsoDateTime is an unchecked string on the wire.
+          const wakeAt = DateTime.make(input.snoozedUntil);
+          if (Option.isNone(wakeAt) || wakeAt.value.epochMilliseconds <= Date.parse(now)) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Choose a time in the future to snooze this project.",
+            });
+          }
+          nextSnoozedUntil = DateTime.formatIso(wakeAt.value);
+        }
         // Pausing a board that is already paused changes nothing: the owner may have
         // queued a deploy or accepted work on it since.
         const pausing = board.status === "running" && input.status === "paused";
         const next: VibeStoredBoard = {
           ...board,
           ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(nextSnoozedUntil !== undefined ? { snoozedUntil: nextSnoozedUntil } : {}),
           ...(input.maxConcurrentAgents !== undefined
             ? { maxConcurrentAgents: input.maxConcurrentAgents }
             : {}),
