@@ -18,11 +18,11 @@ Touch and hold a project on the dashboard, right-click it, or select its three-d
 
 - **Open board** opens the project's board.
 - **New request** opens the board with the new request form ready.
-- **Project settings** opens the board with **Models & settings** showing.
+- **Project settings** opens the project's settings over the dashboard: its name, grouping rule, usage and storage, and **Remove project**. For the board's models and limits, open the board and use its own settings button.
 - **Pause** or **Resume** switches the board on or off right away. Pausing also stops the work in progress, including reviews, merges and deployments. See [Pausing a board](#pausing-a-board).
 - **Snooze** hides the project until the time you pick.
 
-If the project's computer is not connected, Pause, Resume and Snooze are unavailable until it is back. You can still open the board. Snooze appears only when that computer runs a version of Solla that supports it.
+If the project's computer is not connected, Pause, Resume and Snooze are unavailable until it is back. You can still open the board and **Project settings**. Snooze appears only when that computer runs a version of Solla that supports it.
 
 ### Snoozing a project
 
@@ -54,7 +54,7 @@ The **Vibe** overview behaves the same way for each computer. A line under the h
 
 For standard items, the builder records what should happen, what might break, how it checked and what it observed. You can follow the findings on the board. For motion work, look in the builder chat for marked frames from the player camera. The observation must name the affected behavior and describe what happened. A passing build or score alone cannot clear a defect.
 
-After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. To waive a check, name its ID or the specific test in your instructions. A feature that skips a step does not waive verification. Human decisions stay separate.
+After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. To waive a check, pick the option on the builder's question card that says it waives that check, such as "Waives C2." or "Waives the part of C2 about icon taps." Your answer is saved on the item and is enough on its own: you never need to repeat it in **Steer**. You can also waive a check without being asked by naming its ID or the specific test in your instructions, for example "Waive C2". A waiver covers only the check, and the part of it, that it names; the builder still has to prove the rest. It ends if the check is reworded, or if you later say the check must hold. A feature that skips a step does not waive verification. Human decisions stay separate.
 
 The reviewer records an independent observation before seeing the builder’s account. To resolve a discrepancy, the reviewer must identify the affected criterion, link the original evidence to a fresh passing retest of that criterion and explain the outcome. Fast mode keeps its shorter workflow.
 
@@ -134,6 +134,19 @@ A marked card that names any of these still waits for you: the marker is only th
 A question that waits for you shows a **Question** tag on the item's card. The board header shows a **Questions** count; select it to see only items with an open question, and again to show everything (on the phone layout it is in the board menu). A question Agent mode is about to answer shows a muted tag.
 
 Open the item to read the question in full: who asked, each question, its choices and why it waits for you. Pick a choice or type your own answer and choose **Answer**. This answers the same card in the role's chat, so answering in either place clears both, and an answer that lands second is ignored. Pointing at or typing in the card holds Agent mode's countdown. Sign-in cards, and cards too large for the board, are answered in the chat. Replying directly in the chat, or with **Steer**, also counts as the answer. Steer goes to the Reviewer or Advisor that asked, so it never abandons a review. If the question closes another way (cancelled, or its turn ends), the tag goes away.
+
+### Your answer is the decision
+
+Answering the card is enough. Solla saves the question and your answer on the item as an owner decision, which you can see in the item's activity. It survives restarts, retries and a fresh builder chat, and the Reviewer and Release agents see it and follow it the way they follow **Steer**. An agent should never ask you to type a set phrase or repeat your choice somewhere else.
+
+If the option you pick says it waives a check, the agent can cite that card instead of the evidence for exactly what the option names. A typed answer is saved word for word, and waives a check only if it says so plainly, such as "Waive C2". These never waive anything:
+
+- an answer Agent mode gave for you, or one another chat gave;
+- a card that was cancelled or replaced before you answered;
+- an option that does not name the check and say it is waived, or that adds a condition;
+- a card about another item, or about an earlier wording of the check.
+
+`[owner]` checks are still yours to verify, and an action that needs approval still asks for it separately. Changed your mind? Say so in the chat or with **Steer** and name the check, for example "C2 must hold after all". "Forget the waiver" works too. Confirming a waiver or asking about it doesn't end it. Your latest instruction wins.
 
 Items that an earlier version parked under **Needs you** with a question move back to their lane on their own, with the tag if the question is still open.
 

@@ -8,7 +8,8 @@ Other ways in:
 
 - The command palette's **Manage projects** action.
 - **Usage and storage** in a project's settings dialog (the project's **⋯** button in the
-  sidebar), or **Usage and Storage** in the classic sidebar's right-click menu. Both open that
+  sidebar, or **Project settings** in a project's quick actions on the Vibe dashboard), or
+  **Usage and Storage** in the classic sidebar's right-click menu. All of them open that
   project's page directly.
 - Searching Settings for "remove project", "storage", "folder size", "token spend", and similar.
 

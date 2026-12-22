@@ -1,6 +1,6 @@
-const VIBE_BOARD_ACTIONS = ["new-request", "settings"] as const;
+const VIBE_BOARD_ACTIONS = ["new-request"] as const;
 
-/** A panel a link can ask a Vibe board to open: the New request composer or Models & settings. */
+/** A panel a link can ask a Vibe board to open. */
 export type VibeBoardAction = (typeof VIBE_BOARD_ACTIONS)[number];
 
 export interface VibeBoardSearch {

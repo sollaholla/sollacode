@@ -37,6 +37,10 @@ const fixture = vi.hoisted(() => ({
   },
   retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
   navigate: vi.fn(),
+  routerNavigate: vi.fn(),
+  updateProject: vi.fn(async (_command: unknown): Promise<unknown> => AsyncResult.success({})),
+  deleteProject: vi.fn(async (_command: unknown): Promise<unknown> => AsyncResult.success({})),
+  otherCommand: vi.fn(async (): Promise<unknown> => AsyncResult.success(undefined)),
   updateBoard: vi.fn(async (_command: unknown): Promise<unknown> => AsyncResult.success({})),
   toasts: [] as Array<{
     readonly type?: string;
@@ -77,6 +81,7 @@ const fixture = vi.hoisted(() => ({
     readonly id: ProjectId;
     readonly title: string;
     readonly workspaceRoot: string;
+    readonly repositoryIdentity?: { readonly canonicalKey: string };
     defaultModelSelection?: { instanceId: string };
   }>,
   boards: [] as Array<VibeBoardSummary>,
@@ -125,12 +130,21 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => fixture.navigate,
+  useRouter: () => ({ navigate: fixture.routerNavigate }),
+  useParams: ({ select }: { readonly select: (params: object) => unknown }) => select({}),
 }));
 
 vi.mock("../../state/entities", () => ({
   useActiveEnvironmentId: () => fixture.activeEnvironmentId,
   useProject: () => null,
-  useProjects: () => fixture.projects,
+  useProjects: () => {
+    useFixtureVersion();
+    return fixture.projects;
+  },
+  useListedProjects: () => {
+    useFixtureVersion();
+    return fixture.projects;
+  },
   useThreadShellsForProjectRefs: () => {
     useFixtureVersion();
     return fixture.threads;
@@ -139,7 +153,27 @@ vi.mock("../../state/entities", () => ({
   useThreadShells: () => [],
 }));
 
-vi.mock("../../state/environments", () => ({
+vi.mock("../../state/projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/projects")>()),
+  projectEnvironment: {
+    update: { _tag: "updateProject" },
+    delete: { _tag: "deleteProject" },
+    removeWithFolder: { _tag: "removeWithFolder" },
+    checkFolderRemoval: { _tag: "checkFolderRemoval" },
+  },
+}));
+
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  useEnvironmentsWhen: (enabled: boolean) => {
+    useFixtureVersion();
+    return enabled
+      ? [...fixture.configs].map(([environmentId, config]) => ({
+          environmentId,
+          label: config.environment.label,
+        }))
+      : [];
+  },
   usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
   useEnvironment: (id: EnvironmentId | null) => {
     useFixtureVersion();
@@ -172,7 +206,8 @@ vi.mock("../../state/query", () => ({
   },
 }));
 
-vi.mock("../../state/server", () => ({
+vi.mock("../../state/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/server")>()),
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
     hostVitals: (target: { readonly environmentId: string }) => ({
@@ -190,7 +225,10 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "askChatsToCleanStorage") return fixture.askChatsToCleanStorage;
     if (cmd?._tag === "retryNow") return fixture.retryNow;
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
-    return vi.fn(async () => AsyncResult.success(undefined));
+    if (cmd?._tag === "updateProject") return fixture.updateProject;
+    if (cmd?._tag === "deleteProject") return fixture.deleteProject;
+    // One stable function, as the real hook returns: effects depend on it.
+    return fixture.otherCommand;
   },
 }));
 
@@ -232,6 +270,12 @@ vi.mock("../../connection/catalog", async (importOriginal) => {
   };
 });
 
+vi.mock("../../clientPersistenceStorage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../clientPersistenceStorage")>()),
+  readBrowserClientSettings: () => null,
+  writeBrowserClientSettings: () => {},
+}));
+
 vi.mock("../ProjectFavicon", () => ({
   ProjectFavicon: () => null,
 }));
@@ -240,6 +284,10 @@ import {
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
 } from "../../workspaceTitlebar";
+import {
+  __resetClientSettingsPersistenceForTests,
+  getClientSettings,
+} from "../../hooks/useSettings";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
@@ -248,6 +296,11 @@ import {
   orderVibeOverviewEnvironments,
   VibeOverviewPage,
 } from "./VibeOverviewPage";
+
+// happy-dom has no Element.getAnimations, and the dialog's ScrollArea calls it.
+if (typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
 
 function makeBoardSummary(
   projectId: string,
@@ -1300,6 +1353,85 @@ describe("VibeOverviewPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
+    "browser geometry fits Project settings over the dashboard and returns focus after real animations",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-acme" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/projects/acme",
+        },
+      ];
+      fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary("proj-acme")] });
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      __resetClientSettingsPersistenceForTests();
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      // The app's own root, so the dashboard goes inert behind the dialog as it does live.
+      container.id = "root";
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+      const gone = () =>
+        vi.waitFor(() => {
+          expect(dialog()).toBeNull();
+          expect(container.inert).toBe(false);
+        });
+      try {
+        root.render(
+          <SidebarProvider className="h-full">
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        );
+        const menuButton = page.getByRole("button", { name: "Quick actions for Acme" });
+        const settingsItem = page.getByRole("menuitem", { name: "Project settings" });
+        const opened = () =>
+          vi.waitFor(() => {
+            expect(document.querySelector('[role="menu"]')).toBeNull();
+            expect(dialog()!.contains(document.activeElement)).toBe(true);
+            expect(dialog()!.getAnimations()).toHaveLength(0);
+          });
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            await menuButton.click();
+            await settingsItem.click();
+            await opened();
+            const bounds = dialog()!.getBoundingClientRect();
+            expect(bounds.left).toBeGreaterThanOrEqual(0);
+            expect(bounds.right).toBeLessThanOrEqual(width);
+            expect(bounds.top).toBeGreaterThanOrEqual(0);
+            expect(bounds.bottom).toBeLessThanOrEqual(height);
+            await userEvent.keyboard("{Escape}");
+            await gone();
+            await vi.waitFor(() => expect(document.activeElement).toBe(menuButton.element()));
+
+            const card = container.querySelector('[data-slot="vibe-project-card"]')!;
+            await userEvent.click(card, { button: "right" });
+            await settingsItem.click();
+            await opened();
+            await page.getByRole("dialog").getByText("Close", { exact: true }).click();
+            await gone();
+            expect(card.querySelector(":focus-visible")).toBeNull();
+          }
+        }
+      } finally {
+        root.unmount();
+        document.documentElement.classList.toggle("dark", hadDark);
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
     "browser geometry keeps connection notices and badges compact in light and dark at phone and desktop widths",
     async () => {
       fixture.projects = [
@@ -2017,12 +2149,11 @@ describe("VibeOverviewPage", () => {
       expect(document.activeElement).toBe(cardButton());
     });
 
-    it("opens the board, its New request composer and its settings", async () => {
+    it("opens the board and its New request composer", async () => {
       await render();
       for (const [label, search] of [
         ["Open board", undefined],
         ["New request", { action: "new-request" }],
-        ["Project settings", { action: "settings" }],
       ] as const) {
         fixture.navigate.mockClear();
         await choose(label);
@@ -2036,6 +2167,276 @@ describe("VibeOverviewPage", () => {
       expect(useVibeNavigationStore.getState().lastBoard).toEqual({
         environmentId,
         projectId: acme,
+      });
+    });
+
+    describe("Project settings", () => {
+      const buildBox = "env-2" as EnvironmentId;
+      const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][data-open]');
+      const nameInput = (index = 0) =>
+        dialog()!.querySelectorAll<HTMLInputElement>('input[aria-label^="Project name"]')[index]!;
+      const dialogButton = (label: string) =>
+        [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent === label,
+        )!;
+      const publish = () => act(async () => publishFixture());
+      const openSettings = async (name = "Acme") => {
+        await choose("Project settings", name);
+        await settle(500);
+        expect(menu()).toBeNull();
+        expect(dialog()?.textContent).toContain("Project settings");
+      };
+      const rightClickToSettings = async () => {
+        const target = cardButton();
+        await fire(target, pointer("pointerdown", "mouse"));
+        await fire(target, mouse("contextmenu"));
+        await settle();
+        await click(item("Project settings"));
+        await settle(500);
+        expect(dialog()).not.toBeNull();
+      };
+      const rename = async (title: string) => {
+        const input = nameInput();
+        await act(async () => {
+          input.focus();
+          input.value = title;
+          input.blur();
+        });
+      };
+
+      beforeEach(() => {
+        __resetClientSettingsPersistenceForTests();
+        // Popups leave after their exit animation, once the next one has taken focus.
+        const animation = () => ({
+          finished: new Promise((resolve) => setTimeout(resolve, 100)),
+          playState: "running",
+        });
+        vi.spyOn(Element.prototype, "getAnimations").mockImplementation(
+          () => [animation()] as unknown as Animation[],
+        );
+        fixture.routerNavigate.mockReset();
+        fixture.updateProject.mockClear();
+        fixture.deleteProject.mockClear();
+      });
+
+      afterEach(() => vi.mocked(Element.prototype.getAnimations).mockRestore());
+
+      it.each(["three-dots button", "right-click", "held finger"])(
+        "opens over the dashboard for the chosen project from the %s",
+        async (way) => {
+          await render();
+          const target = cardButton("Studio");
+          if (way === "three-dots button") await click(menuButton("Studio"));
+          else if (way === "right-click") await fire(target, mouse("contextmenu"));
+          else {
+            await fire(target, pointer("pointerdown", "touch"));
+            await settle(500);
+            await fire(target, pointer("pointerup", "touch"));
+          }
+          await settle();
+          await click(item("Project settings"));
+          await settle(500);
+
+          expect(menu()).toBeNull();
+          expect(nameInput().value).toBe("Studio");
+          expect(dialog()?.textContent).toContain("/Users/me/studio");
+          expect(dialog()?.textContent).toContain("Studio Mac");
+          expect(dialog()?.textContent).not.toContain("/Users/me/acme");
+          expect(fixture.navigate).not.toHaveBeenCalled();
+          expect(fixture.routerNavigate).not.toHaveBeenCalled();
+        },
+      );
+
+      it("shows and renames the project on the right computer when two share its id", async () => {
+        fixture.configs.set(buildBox, { vibeBoards: true, environment: { label: "Build Box" } });
+        fixture.projects = [
+          { environmentId, id: acme, title: "Acme", workspaceRoot: "/Users/me/acme" },
+          { environmentId: buildBox, id: acme, title: "Remote", workspaceRoot: "/srv/acme" },
+        ];
+        await render();
+        await openSettings("Remote");
+        expect(dialog()?.textContent).toContain("/srv/acme");
+        expect(dialog()?.textContent).toContain("Build Box");
+        expect(dialog()?.textContent).not.toContain("/Users/me/acme");
+        await rename("Renamed");
+        expect(fixture.updateProject).toHaveBeenCalledExactlyOnceWith({
+          environmentId: buildBox,
+          input: { projectId: acme, title: "Renamed" },
+        });
+      });
+
+      it("opens for either card when one folder was added twice", async () => {
+        fixture.projects = [
+          { environmentId, id: acme, title: "Acme", workspaceRoot: "/Users/me/acme" },
+          { environmentId, id: studio, title: "Studio", workspaceRoot: "/Users/me/acme" },
+        ];
+        await render();
+        for (const name of ["Acme", "Studio"]) {
+          await openSettings(name);
+          expect(dialog()?.textContent).toContain("/Users/me/acme");
+          await click(dialogButton("Close"));
+          await settle(500);
+        }
+      });
+
+      it("opens while the project's computer is offline", async () => {
+        fixture.connection = { phase: "offline" };
+        await render();
+        await openSettings();
+        expect(nameInput().value).toBe("Acme");
+      });
+
+      it("keeps focus inside after the menu is gone, and gives it back to the three-dots button", async () => {
+        await render();
+        for (const close of [
+          () => key(document.activeElement!, "Escape"),
+          () => click(dialogButton("Close")),
+          () => fire(dialogButton("Close"), mouse("click")),
+        ]) {
+          await openSettings();
+          expect(dialog()!.contains(document.activeElement)).toBe(true);
+          await close();
+          await settle(500);
+          expect(dialog()).toBeNull();
+          expect(document.activeElement).toBe(menuButton());
+        }
+        expect(fixture.navigate).not.toHaveBeenCalled();
+      });
+
+      it("after a right-click, gives the card focus for a keyboard close but not a mouse one", async () => {
+        await render();
+        for (const close of [
+          () => key(document.activeElement!, "Escape"),
+          // Enter on a button arrives as a click without a pointer.
+          () => click(dialogButton("Close")),
+        ]) {
+          await rightClickToSettings();
+          await close();
+          await settle(500);
+          expect(dialog()).toBeNull();
+          expect(document.activeElement).toBe(cardButton());
+          await act(async () => cardButton().blur());
+        }
+
+        await rightClickToSettings();
+        await fire(dialogButton("Close"), mouse("click"));
+        await settle(500);
+        expect(dialog()).toBeNull();
+        expect(card().contains(document.activeElement)).toBe(false);
+      });
+
+      it("follows the live name, so a rename can be undone", async () => {
+        await render();
+        await openSettings();
+        await rename("Apex");
+        fixture.projects = fixture.projects.map((project) =>
+          project.id === acme ? { ...project, title: "Apex" } : project,
+        );
+        await publish();
+        expect(nameInput().value).toBe("Apex");
+        await rename("Acme");
+        expect(fixture.updateProject.mock.calls.map(([command]) => command)).toEqual([
+          { environmentId, input: { projectId: acme, title: "Apex" } },
+          { environmentId, input: { projectId: acme, title: "Acme" } },
+        ]);
+      });
+
+      it("shows every grouped entry and saves a grouping rule", async () => {
+        const repositoryIdentity = { canonicalKey: "example.com/acme" };
+        fixture.projects = fixture.projects.map((project) => ({ ...project, repositoryIdentity }));
+        await render();
+        await openSettings();
+        expect(nameInput(0).value).toBe("Acme");
+        expect(nameInput(1).value).toBe("Studio");
+
+        const rule = dialog()!.querySelector<HTMLElement>('[aria-label^="Grouping rule"]')!;
+        await fire(rule, mouse("mousedown"));
+        await click(rule);
+        const separate = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+          (option) => option.textContent === "Keep separate",
+        )!;
+        await key(separate, "Enter");
+        await click(separate);
+        expect(getClientSettings().sidebarProjectGroupingOverrides).toEqual({
+          "env-1:/Users/me/acme": "separate",
+        });
+        await settle(500);
+        // Still the project it was opened for, now on its own.
+        expect(nameInput(0).value).toBe("Acme");
+        expect(nameInput(1)).toBeUndefined();
+      });
+
+      it("asks before removing, and stays on the dashboard either way", async () => {
+        await render();
+        const askToRemove = async () => {
+          await openSettings();
+          await click(dialogButton("Remove project"));
+          await settle(500);
+          expect(dialog()?.textContent).toContain("Remove “Acme”?");
+          expect(dialog()!.contains(document.activeElement)).toBe(true);
+        };
+        await askToRemove();
+        await click(dialogButton("Cancel"));
+        await settle(500);
+        expect(dialog()).toBeNull();
+        expect(document.activeElement).toBe(menuButton());
+        expect(fixture.deleteProject).not.toHaveBeenCalled();
+
+        await askToRemove();
+        await click(dialogButton("Remove project"));
+        await settle(500);
+        expect(dialog()).toBeNull();
+        expect(fixture.deleteProject).toHaveBeenCalledExactlyOnceWith({
+          environmentId,
+          input: { projectId: acme, force: true },
+        });
+        expect(fixture.navigate).not.toHaveBeenCalled();
+        expect(fixture.routerNavigate).not.toHaveBeenCalled();
+      });
+
+      it("keeps removing a whole group after its first entry has left the dashboard", async () => {
+        const repositoryIdentity = { canonicalKey: "example.com/acme" };
+        fixture.projects = fixture.projects.map((project) => ({ ...project, repositoryIdentity }));
+        fixture.deleteProject.mockImplementationOnce(async () => {
+          fixture.projects = fixture.projects.filter((project) => project.id !== acme);
+          publishFixture();
+          return AsyncResult.success({});
+        });
+        await render();
+        await openSettings();
+        await click(dialogButton("Remove all entries"));
+        await settle(500);
+        await click(dialogButton("Remove all entries"));
+        await settle(500);
+        expect(fixture.deleteProject.mock.calls.map(([command]) => command)).toEqual([
+          { environmentId, input: { projectId: acme, force: true } },
+          { environmentId, input: { projectId: studio, force: true } },
+        ]);
+        expect(dialog()).toBeNull();
+      });
+
+      it("opens the project's usage and storage page", async () => {
+        await render();
+        await openSettings();
+        await click(dialogButton("Usage and storage"));
+        expect(fixture.routerNavigate).toHaveBeenCalledExactlyOnceWith({
+          to: "/settings/projects/$environmentId/$projectId",
+          params: { environmentId, projectId: acme },
+        });
+      });
+
+      it("closes when its project is removed elsewhere, and does not reopen", async () => {
+        await render();
+        await openSettings();
+        const before = fixture.projects;
+        fixture.projects = before.filter((project) => project.id !== acme);
+        await publish();
+        await settle(500);
+        expect(dialog()).toBeNull();
+        fixture.projects = before;
+        await publish();
+        await settle(500);
+        expect(dialog()).toBeNull();
       });
     });
 

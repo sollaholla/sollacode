@@ -316,6 +316,13 @@ import {
   vibeQuestionPrompts,
   vibeQuestionRole,
 } from "./questionPolicy.ts";
+import {
+  applyOwnerInstruction,
+  keepOpenCards,
+  ownerCards,
+  ownerDecisionStatus,
+  VIBE_STEER_MESSAGE_ID_PREFIX,
+} from "./ownerDecisions.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
@@ -7699,6 +7706,14 @@ export const make = Effect.gen(function* () {
             schedulePatch = { schedule: nextSchedule, nextRunAt };
           }
         }
+        if (
+          (input.title !== undefined && input.title !== item.title) ||
+          (input.description !== undefined && input.description !== item.description)
+        ) {
+          yield* keepOpenCards(store, item).pipe(
+            Effect.mapError(storeFailure("keeping open questions")),
+          );
+        }
         let next: VibeItemRecord = {
           ...item,
           ...(input.title !== undefined ? { title: input.title } : {}),
@@ -10448,6 +10463,7 @@ export const make = Effect.gen(function* () {
             Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
             Effect.mapError(storeFailure("saving the steering note")),
           );
+          yield* applyOwnerInstruction(store, next, message);
           yield* addNote({
             item: next,
             kind: "system",
@@ -10549,9 +10565,9 @@ export const make = Effect.gen(function* () {
         });
 
         const messageId = MessageId.make(
-          `vibe-steer:${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
+          `${VIBE_STEER_MESSAGE_ID_PREFIX}${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
         );
-        yield* engine.value
+        const steered = yield* engine.value
           .dispatch({
             type: "thread.turn.start",
             commandId: CommandId.make(`vibe-steer:${messageId}`),
@@ -10586,6 +10602,7 @@ export const make = Effect.gen(function* () {
             }),
             Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
           );
+        yield* applyOwnerInstruction(store, item, message, steered.sequence);
         const steerPromptSummary =
           message.length > 0
             ? persistedAttachments.length > 0
@@ -14293,6 +14310,11 @@ export const make = Effect.gen(function* () {
               .saveItem({ ...item, inspection: state })
               .pipe(Effect.mapError(storeFailure("starting inspection")));
           }
+          // Read apart from the steering text: a role writes its cards' wording.
+          const decisions = yield* store
+            .listOwnerDecisions(item.itemId)
+            .pipe(Effect.mapError(storeFailure("reading the owner's answers")));
+          const cards = ownerCards(item, decisions);
           const steering =
             input.action === "record" && input.checks.some((c) => c.status === "waived")
               ? ownerSteeringFromNotes(
@@ -14309,13 +14331,17 @@ export const make = Effect.gen(function* () {
                   revision,
                   criteria,
                   item.description + "\n" + (steering ?? ""),
+                  cards,
                 )
               : state;
           if (typeof next === "string") return yield* invalid(next);
           detail = yield* encodeDetail({
-            ...inspectionStatus(next, revision, criteria),
+            ...inspectionStatus(next, revision, criteria, cards),
             criteria,
             records: next.records,
+            ...(decisions.length > 0
+              ? { ownerDecisions: ownerDecisionStatus(item, decisions) }
+              : {}),
           });
           if (next === state) return detail;
           if (input.action === "record") {
@@ -14525,6 +14551,12 @@ export const make = Effect.gen(function* () {
             inspectionFor(item.value),
             revision,
             reviewCriteria(item.value),
+            ownerCards(
+              item.value,
+              yield* store
+                .listOwnerDecisions(item.value.itemId)
+                .pipe(Effect.mapError(storeFailure("reading the owner's answers"))),
+            ),
           );
           if (!status.ready || inspectionRevision !== revision) {
             return yield* new VibeInvalidRequestError({
@@ -15789,6 +15821,9 @@ export const make = Effect.gen(function* () {
         : {}),
       updatedAt: now,
     };
+    if (retained && (next.title !== retained.title || next.description !== retained.description)) {
+      yield* keepOpenCards(store, retained);
+    }
     if (prior === undefined) yield* store.insertItem(next);
     else yield* store.saveItem(next);
     // Migrate holds from any duplicate queued recovery cards before retiring them.

@@ -40,6 +40,7 @@ import * as Option from "effect/Option";
 import { userInputRequestText } from "../../../agentMode/openUserInputRequests.ts";
 import { resolveThreadWorkspaceCwd } from "../../../checkpointing/Utils.ts";
 import { isAsyncQuestionRequestId } from "../../../provider/asyncQuestions.ts";
+import { isOwnerAnswerCommand, recordOwnerAnswer } from "../../../vibe/ownerDecisions.ts";
 import { ProviderAdapterRequestError } from "../../../provider/Errors.ts";
 import { resolveUtilityAiModelSelection } from "../../../serverSettings.ts";
 import {
@@ -298,6 +299,15 @@ export function makeApprovalAndForkHandlers(
           });
         },
       );
+      /** Keeps the owner's answer to a Vibe role's card on its item; other answers just deliver. */
+      const recordOwnerDecision = <E, R>(deliver: Effect.Effect<boolean, E, R>) =>
+        isOwnerAnswerCommand(event.commandId)
+          ? recordOwnerAnswer(
+              vibeStore,
+              { threadId, requestId, answers, sequence: event.sequence },
+              deliver,
+            )
+          : deliver;
       const brokerResolution = yield* actionApprovalBroker.resolve({
         threadId: event.payload.threadId,
         requestId: event.payload.requestId,
@@ -425,24 +435,30 @@ export function makeApprovalAndForkHandlers(
       if (isUserQuestionRequestId(event.payload.requestId)) {
         const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
         if (!alreadyResolved) {
-          yield* orchestrationEngine.dispatch({
-            type: "thread.activity.append",
-            commandId: CommandId.make(`server:user-question-resolved:${event.payload.requestId}`),
-            threadId: event.payload.threadId,
-            activity: {
-              id: EventId.make(`user-question-resolved:${event.payload.requestId}`),
-              tone: "info",
-              kind: "user-input.resolved",
-              summary: "Question answered",
-              payload: {
-                requestId: event.payload.requestId,
-                answers: event.payload.answers,
-              },
-              turnId: null,
-              createdAt: event.payload.createdAt,
-            },
-            createdAt: event.payload.createdAt,
-          });
+          yield* recordOwnerDecision(
+            orchestrationEngine
+              .dispatch({
+                type: "thread.activity.append",
+                commandId: CommandId.make(
+                  `server:user-question-resolved:${event.payload.requestId}`,
+                ),
+                threadId: event.payload.threadId,
+                activity: {
+                  id: EventId.make(`user-question-resolved:${event.payload.requestId}`),
+                  tone: "info",
+                  kind: "user-input.resolved",
+                  summary: "Question answered",
+                  payload: {
+                    requestId: event.payload.requestId,
+                    answers: event.payload.answers,
+                  },
+                  turnId: null,
+                  createdAt: event.payload.createdAt,
+                },
+                createdAt: event.payload.createdAt,
+              })
+              .pipe(Effect.as(true)),
+          );
           yield* recordAutoAnswer(thread);
         }
 
@@ -609,74 +625,74 @@ export function makeApprovalAndForkHandlers(
       if (hasResolvedProviderRequest(thread.activities, resolvedRequest)) {
         return;
       }
+      const deliverAsMessage = recordOwnerDecision(
+        deliverUnroutableUserInputAnswers({ threadId, requestId, answers, createdAt }).pipe(
+          Effect.as(true),
+        ),
+      );
       if (isAsyncQuestionRequestId(event.payload.requestId)) {
-        yield* deliverUnroutableUserInputAnswers({
-          threadId: event.payload.threadId,
-          requestId: event.payload.requestId,
-          answers: event.payload.answers,
-          createdAt: event.payload.createdAt,
-        });
+        yield* deliverAsMessage;
         return yield* recordAutoAnswer(thread);
       }
       const hasSession = thread.session && thread.session.status !== "stopped";
       if (!hasSession) {
         // There is no session to route this into, but the answer is still
         // the user's and the turn.start below brings a session back with it.
-        yield* deliverUnroutableUserInputAnswers({
-          threadId: event.payload.threadId,
-          requestId: event.payload.requestId,
-          answers: event.payload.answers,
-          createdAt: event.payload.createdAt,
-        });
+        yield* deliverAsMessage;
         return yield* recordAutoAnswer(thread);
       }
 
-      const delivered = yield* providerService
-        .respondToUserInput({
-          threadId: event.payload.threadId,
-          requestId: event.payload.requestId,
-          answers: event.payload.answers,
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.catchCause((cause) => {
-            const stale = isUnknownPendingUserInputRequestError(cause);
-            if (!stale) {
-              return appendProviderFailureActivity({
-                threadId: event.payload.threadId,
-                kind: "provider.user-input.respond.failed",
-                summary: "Provider user input response failed",
-                detail: Cause.pretty(cause),
-                turnId: null,
-                createdAt: event.payload.createdAt,
-                requestId: event.payload.requestId,
-              }).pipe(Effect.as(false));
-            }
-            return Effect.gen(function* () {
-              const refreshed = yield* resolveThread(event.payload.threadId);
-              if (refreshed && hasResolvedProviderRequest(refreshed.activities, resolvedRequest)) {
-                return false;
+      const delivered = yield* recordOwnerDecision(
+        providerService
+          .respondToUserInput({
+            threadId: event.payload.threadId,
+            requestId: event.payload.requestId,
+            answers: event.payload.answers,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) => {
+              const stale = isUnknownPendingUserInputRequestError(cause);
+              if (!stale) {
+                return appendProviderFailureActivity({
+                  threadId: event.payload.threadId,
+                  kind: "provider.user-input.respond.failed",
+                  summary: "Provider user input response failed",
+                  detail: Cause.pretty(cause),
+                  turnId: null,
+                  createdAt: event.payload.createdAt,
+                  requestId: event.payload.requestId,
+                }).pipe(Effect.as(false));
               }
-              // Settle first: the callbacks are gone, so the session that
-              // owned them has to be retired before a new turn can carry the
-              // answer. Then deliver it rather than dropping it — a stale
-              // request is the one case where the person has already done
-              // their part and only the plumbing expired.
-              yield* settleThreadAfterStaleRequest({
-                threadId: event.payload.threadId,
-                ...resolvedRequest,
-                createdAt: event.payload.createdAt,
+              return Effect.gen(function* () {
+                const refreshed = yield* resolveThread(event.payload.threadId);
+                if (
+                  refreshed &&
+                  hasResolvedProviderRequest(refreshed.activities, resolvedRequest)
+                ) {
+                  return false;
+                }
+                // Settle first: the callbacks are gone, so the session that
+                // owned them has to be retired before a new turn can carry the
+                // answer. Then deliver it rather than dropping it — a stale
+                // request is the one case where the person has already done
+                // their part and only the plumbing expired.
+                yield* settleThreadAfterStaleRequest({
+                  threadId: event.payload.threadId,
+                  ...resolvedRequest,
+                  createdAt: event.payload.createdAt,
+                });
+                yield* deliverUnroutableUserInputAnswers({
+                  threadId: event.payload.threadId,
+                  requestId: event.payload.requestId,
+                  answers: event.payload.answers,
+                  createdAt: event.payload.createdAt,
+                });
+                return true;
               });
-              yield* deliverUnroutableUserInputAnswers({
-                threadId: event.payload.threadId,
-                requestId: event.payload.requestId,
-                answers: event.payload.answers,
-                createdAt: event.payload.createdAt,
-              });
-              return true;
-            });
-          }),
-        );
+            }),
+          ),
+      );
       if (delivered) yield* recordAutoAnswer(thread);
     },
   );

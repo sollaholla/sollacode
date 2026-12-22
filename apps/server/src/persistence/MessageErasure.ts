@@ -19,10 +19,13 @@ import {
   CREDENTIAL_USED_ONCE_ANSWER,
   CREDENTIAL_USERNAME_ANSWER,
 } from "@t3tools/shared/credentialRequest";
+import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresentation";
+import { USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ownerDecisionNoteId } from "./ownerDecisionNote.ts";
 import { findTranscriptMatches, transcriptNeedles } from "../provider/transcriptScrub.ts";
 
 export interface MessageErasureTarget {
@@ -187,6 +190,29 @@ const secretTexts = (content: ErasedMessageContent): ReadonlyArray<string> =>
     .filter((text) => text.trim().length >= 4)
     .toSorted((left, right) => right.length - left.length);
 
+/** The card whose answer a message carries back to the chat that asked, if it is one. */
+const answeredRequestId = (messageId: string) => {
+  const prefix = [USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX, USER_INPUT_RESPONSE_ID_PREFIX].find(
+    (entry) => messageId.startsWith(entry),
+  );
+  return prefix === undefined ? null : messageId.slice(prefix.length);
+};
+
+/** Removes the Vibe owner decision a message carried, with its activity note. */
+const eraseOwnerDecisions = Effect.fn("MessageErasure.eraseOwnerDecisions")(function* (
+  target: MessageErasureTarget,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const erased = yield* sql<{ readonly id: string }>`
+    DELETE FROM vibe_item_decisions
+    WHERE thread_id = ${target.threadId}
+      AND (message_id = ${target.messageId} OR request_id = ${answeredRequestId(target.messageId)})
+    RETURNING decision_id AS "id"
+  `;
+  for (const { id } of erased)
+    yield* sql`DELETE FROM vibe_item_notes WHERE note_id = ${ownerDecisionNoteId(id)}`;
+});
+
 /**
  * Blanks every database copy of the message and of any answer it carried, and
  * masks the same text where later rows of the thread repeat it (an agent's
@@ -315,6 +341,7 @@ export const blankErasedMessage = Effect.fn("MessageErasure.blank")(function* (
           DELETE FROM projection_thread_messages
           WHERE thread_id = ${target.threadId} AND message_id = ${target.messageId}
         `;
+        yield* eraseOwnerDecisions(target);
         yield* sql`DELETE FROM spark_message_summaries WHERE message_id = ${target.messageId}`;
         // Upserted: the scrub may finish before the projection recorded it.
         yield* sql`

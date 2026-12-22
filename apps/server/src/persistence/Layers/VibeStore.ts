@@ -1,4 +1,5 @@
 import { Inspection } from "../../vibe/inspection.ts";
+import { ownerDecisionNoteId } from "../ownerDecisionNote.ts";
 import { isInUnbrokenSyntheticLineage } from "../confirmedRecoveryChain.ts";
 import {
   parseThreadSegmentFromAttachmentId,
@@ -62,6 +63,7 @@ import {
   VibeItemStatus,
   VibeItemType,
   VibeNote,
+  VibeQuestionRole,
   VibeNoteId,
   VibeNoteKind,
   VibeReleaseApprovalMode,
@@ -507,6 +509,35 @@ const decodeNoteRecentTimestamps = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
 const decodeIsoDateTime = Schema.decodeUnknownOption(IsoDateTime);
+
+const OwnerDecisionDbRow = Schema.Struct({
+  decisionId: Schema.String,
+  itemId: VibeItemId,
+  threadId: ThreadId,
+  requestId: Schema.String,
+  role: VibeQuestionRole,
+  scheduleRun: Schema.Number,
+  questions: Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        header: Schema.String,
+        question: Schema.String,
+        options: Schema.Array(Schema.Struct({ label: Schema.String, description: Schema.String })),
+        multiSelect: Schema.Boolean,
+      }),
+    ),
+  ),
+  criteria: Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+  askedAt: Schema.String,
+  answers: Schema.fromJsonString(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+  ),
+  answeredAt: Schema.String,
+  answeredSequence: Schema.Number,
+  messageId: Schema.NullOr(MessageId),
+  reversed: Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+});
 
 function toVibeNote(row: typeof NoteDbRow.Type): VibeNote {
   const repeatCount = row.repeatCount ?? null;
@@ -1915,6 +1946,40 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       ORDER BY created_at ASC, rowid ASC
     `,
     });
+
+    const listOwnerDecisionRows = SqlSchema.findAll({
+      Request: Schema.Struct({ itemId: VibeItemId }),
+      Result: OwnerDecisionDbRow,
+      execute: ({ itemId }) => sql`
+        SELECT decision_id AS "decisionId", item_id AS "itemId", thread_id AS "threadId",
+          request_id AS "requestId", role, schedule_run AS "scheduleRun",
+          questions_json AS "questions", criteria_json AS "criteria", asked_at AS "askedAt",
+          answers_json AS "answers", answered_at AS "answeredAt",
+          answered_sequence AS "answeredSequence", message_id AS "messageId",
+          reversed_json AS "reversed"
+        FROM vibe_item_decisions
+        WHERE item_id = ${itemId} AND answers_json IS NOT NULL
+        ORDER BY answered_sequence, decision_id
+      `,
+    });
+
+    const saveOpenOwnerCard: VibeStoreShape["saveOpenOwnerCard"] = (card) =>
+      sql`
+        INSERT INTO vibe_item_decisions (
+          decision_id, item_id, thread_id, request_id, role, schedule_run,
+          questions_json, criteria_json, asked_at
+        ) VALUES (
+          ${card.decisionId}, ${card.itemId}, ${card.threadId}, ${card.requestId}, ${card.role},
+          ${card.scheduleRun}, ${JSON.stringify(card.questions)}, ${JSON.stringify(card.criteria)},
+          ${card.askedAt}
+        ) ON CONFLICT (decision_id) DO NOTHING
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveOpenOwnerCard")));
+
+    const insertNote: VibeStoreShape["insertNote"] = (note, options) =>
+      sql`
+        INSERT OR IGNORE INTO vibe_item_notes (note_id, item_id, kind, text, created_at,detail_only)
+        VALUES (${note.noteId}, ${note.itemId}, ${note.kind}, ${note.text}, ${note.createdAt},${options?.detailOnly ? 1 : 0})
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertNote")));
 
     const getReviewRow = SqlSchema.findOneOption({
       Request: Schema.Struct({ reviewId: VibeReviewId }),
@@ -3325,11 +3390,66 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             )
         ).pipe(Effect.mapError(mapStoreError("VibeStore.deleteItems"))),
       // A note written twice under one stable id (an automatic answer's record) is kept once.
-      insertNote: (note: VibeNote, options) =>
+      insertNote,
+      saveOpenOwnerCard,
+      saveOwnerDecision: (decision, note) =>
+        Effect.gen(function* () {
+          yield* saveOpenOwnerCard(decision);
+          const saved = yield* sql<{ readonly id: string }>`
+            UPDATE vibe_item_decisions
+            SET answers_json = ${yield* encodeUnknownJsonString(decision.answers)},
+              answered_at = ${decision.answeredAt},
+              answered_sequence = ${decision.answeredSequence},
+              message_id = ${decision.messageId},
+              reversed_json = ${yield* encodeUnknownJsonString(decision.reversed)}
+            WHERE decision_id = ${decision.decisionId} AND delivered_at IS NULL
+            RETURNING decision_id AS "id"
+          `;
+          if (saved.length === 0) return false;
+          yield* sql`DELETE FROM vibe_item_notes WHERE note_id = ${note.noteId}`;
+          yield* insertNote(note);
+          return true;
+        }).pipe(sql.withTransaction, Effect.mapError(mapStoreError("VibeStore.saveOwnerDecision"))),
+      confirmOwnerDecision: (decisionId, deliveredAt) =>
         sql`
-        INSERT OR IGNORE INTO vibe_item_notes (note_id, item_id, kind, text, created_at,detail_only)
-        VALUES (${note.noteId}, ${note.itemId}, ${note.kind}, ${note.text}, ${note.createdAt},${options?.detailOnly ? 1 : 0})
-      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertNote"))),
+          UPDATE vibe_item_decisions SET delivered_at = ${deliveredAt}
+          WHERE decision_id = ${decisionId} AND answers_json IS NOT NULL AND delivered_at IS NULL
+        `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.confirmOwnerDecision"))),
+      dropOwnerAnswer: (decisionId) =>
+        Effect.gen(function* () {
+          yield* sql`
+            UPDATE vibe_item_decisions
+            SET answers_json = NULL, answered_at = NULL, answered_sequence = NULL, message_id = NULL,
+              reversed_json = '{}'
+            WHERE decision_id = ${decisionId} AND delivered_at IS NULL
+          `;
+          yield* sql`DELETE FROM vibe_item_notes WHERE note_id = ${ownerDecisionNoteId(decisionId)}`;
+        }).pipe(sql.withTransaction, Effect.mapError(mapStoreError("VibeStore.dropOwnerAnswer"))),
+      listOwnerDecisions: (itemId) =>
+        listOwnerDecisionRows({ itemId }).pipe(
+          Effect.mapError(mapStoreError("VibeStore.listOwnerDecisions")),
+        ),
+      reverseOwnerDecision: ({ decisionId, criteria, at }) =>
+        sql`
+          UPDATE vibe_item_decisions
+          SET reversed_json = json_patch(
+            reversed_json,
+            ${JSON.stringify(Object.fromEntries(criteria.map((id) => [id, at])))}
+          )
+          WHERE decision_id = ${decisionId}
+        `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.reverseOwnerDecision"))),
+      listUserMessagesAfter: ({ threadId, sequence }) =>
+        sql<{ readonly messageId: string; readonly text: string; readonly sequence: number }>`
+          SELECT json_extract(payload_json, '$.messageId') AS "messageId",
+            json_extract(payload_json, '$.text') AS "text", sequence
+          FROM orchestration_events
+          WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            AND event_type = 'thread.message-sent' AND sequence > ${sequence}
+            AND json_extract(payload_json, '$.role') = 'user'
+            AND json_extract(payload_json, '$.senderThreadId') IS NULL
+            AND COALESCE(json_extract(payload_json, '$.inputOrigin'), '') != 'agent-loop'
+          ORDER BY sequence
+        `.pipe(Effect.mapError(mapStoreError("VibeStore.listUserMessagesAfter"))),
       pruneNotes: (itemId, keep) =>
         sql`
         DELETE FROM vibe_item_notes

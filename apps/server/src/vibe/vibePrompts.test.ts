@@ -145,6 +145,17 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     expect(prompt).toContain("Stop any dev servers or background watchers");
   });
 
+  it("tells Builders to ask for a waiver once, in the option, and never on another surface", () => {
+    const prompt = vibeWorkerStartPrompt(sampleItem);
+    expect(prompt).toContain("ask once");
+    expect(prompt).toContain(
+      "never ask them to type a phrase, press Steer or open another surface",
+    );
+    expect(prompt).toContain('"Waives C2." or "Waives the part of C2 about …"');
+    expect(prompt).toContain("waiver card:<id>");
+    expect(prompt).toContain("check the rest and record passed");
+  });
+
   it("instructs Builders to use vibe_merge_wait instead of asking the user when waiting on a sibling ticket to merge", () => {
     for (const prompt of [
       vibeWorkerStartPrompt(sampleItem),
@@ -898,6 +909,18 @@ describe("change-scoped verification policy", () => {
     expect(withExclusions).toContain(
       "An owner exclusion never excuses a different item's regression, a failure this delta causes in an untouched consumer, or a required build, install, migration, safety, smoke, or publish step.",
     );
+    // A card's waiver survives steering long enough to fill the item's note.
+    const crowded = vibeDeployAgentPrompt({
+      ...base,
+      ownerExclusions: [
+        {
+          itemTitle: "Icons",
+          steering: "x".repeat(2_000),
+          waivers: '- Owner waived C2: "Waives C2."',
+        },
+      ],
+    });
+    expect(crowded).toContain('    - Owner waived C2: "Waives C2."');
     const withoutExclusions = vibeDeployAgentPrompt(base);
     expect(withoutExclusions).not.toContain("Owner scope decisions recorded on deployed items");
     expect(withoutExclusions).toContain("when the last deployed baseline is unknown");

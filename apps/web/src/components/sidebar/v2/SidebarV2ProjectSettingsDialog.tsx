@@ -1,4 +1,3 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   formatByteSize,
@@ -19,8 +18,8 @@ import {
   ServerIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useParams, useRouter } from "@tanstack/react-router";
 
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { cn } from "~/lib/utils";
@@ -36,14 +35,16 @@ import type {
   SidebarProjectGroupMember,
   SidebarProjectSnapshot,
 } from "../../../sidebarProjectGrouping";
+import { useThreadShells } from "../../../state/entities";
 import { projectEnvironment } from "../../../state/projects";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import type { resolveThreadRouteTarget } from "../../../threadRoutes";
+import { resolveThreadRouteTarget } from "../../../threadRoutes";
 import { shouldNavigateAfterProjectRemoval } from "../../Sidebar.logic";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import {
   Dialog,
+  DialogClose,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -61,6 +62,8 @@ const PROJECT_GROUPING_MODE_LABELS: Record<SidebarProjectGroupingMode, string> =
   separate: "Keep separate",
 };
 
+type DialogFinalFocus = ComponentProps<typeof DialogPopup>["finalFocus"];
+
 interface PendingProjectRemoval {
   readonly projectGroup: SidebarProjectSnapshot;
   readonly members: readonly SidebarProjectGroupMember[];
@@ -72,16 +75,19 @@ function pluralCount(count: number, singular: string, pluralForm = `${singular}s
 
 function RemoveProjectMembersDialog({
   pending,
-  threads,
-  routeTarget,
+  finalFocus,
   onClose,
 }: {
   readonly pending: PendingProjectRemoval;
-  readonly threads: readonly EnvironmentThreadShell[];
-  readonly routeTarget: ReturnType<typeof resolveThreadRouteTarget>;
+  readonly finalFocus: DialogFinalFocus;
   readonly onClose: () => void;
 }) {
   const router = useRouter();
+  const threads = useThreadShells();
+  const routeTarget = useParams({
+    strict: false,
+    select: (params) => resolveThreadRouteTarget(params),
+  });
   const routeTargetRef = useLatestRef(routeTarget);
   const { overviews } = useProjectOverviews();
   const deleteProject = useAtomCommand(projectEnvironment.delete, {
@@ -317,7 +323,7 @@ function RemoveProjectMembersDialog({
         if (!open && !removing) onClose();
       }}
     >
-      <DialogPopup className="max-w-md">
+      <DialogPopup className="max-w-md" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle className="text-balance">{titleText}</DialogTitle>
           <DialogDescription>
@@ -495,14 +501,12 @@ function RemoveProjectMembersDialog({
           ) : null}
         </DialogPanel>
         <DialogFooter>
-          <Button
-            variant="outline"
-            className="max-sm:min-h-11 max-sm:w-full"
+          <DialogClose
             disabled={removing}
-            onClick={onClose}
+            render={<Button variant="outline" className="max-sm:min-h-11 max-sm:w-full" />}
           >
             Cancel
-          </Button>
+          </DialogClose>
           <Button
             variant="destructive"
             className="max-sm:min-h-11 max-sm:w-full"
@@ -527,13 +531,13 @@ function RemoveProjectMembersDialog({
 export interface SidebarV2ProjectSettingsDialogProps {
   readonly target: SidebarProjectSnapshot | null;
   readonly onClose: () => void;
-  readonly threads: readonly EnvironmentThreadShell[];
-  readonly routeTarget: ReturnType<typeof resolveThreadRouteTarget>;
   readonly projectGroupingSettings: ReturnType<typeof selectProjectGroupingSettings>;
+  /** What to focus once the dialog, or the removal confirmation it opened, has closed. */
+  readonly finalFocus?: DialogFinalFocus;
 }
 
 export function SidebarV2ProjectSettingsDialog(props: SidebarV2ProjectSettingsDialogProps) {
-  const { onClose, projectGroupingSettings, routeTarget, target, threads } = props;
+  const { finalFocus, onClose, projectGroupingSettings, target } = props;
   const router = useRouter();
   const updateProject = useAtomCommand(projectEnvironment.update, {
     reportFailure: false,
@@ -616,7 +620,11 @@ export function SidebarV2ProjectSettingsDialog(props: SidebarV2ProjectSettingsDi
           if (!open) onClose();
         }}
       >
-        <DialogPopup className="max-w-xl">
+        <DialogPopup
+          className="max-w-xl"
+          // The confirmation opens as this closes, and must keep the focus it takes.
+          finalFocus={pendingRemoval ? false : finalFocus}
+        >
           <DialogHeader className="gap-3 pb-1!">
             <DialogTitle className="text-balance">Project settings</DialogTitle>
             <DialogDescription className="sr-only">
@@ -797,9 +805,9 @@ export function SidebarV2ProjectSettingsDialog(props: SidebarV2ProjectSettingsDi
                 Remove project
               </Button>
             ) : null}
-            <Button className="max-sm:min-h-11 max-sm:w-full" onClick={onClose}>
+            <DialogClose render={<Button className="max-sm:min-h-11 max-sm:w-full" />}>
               Close
-            </Button>
+            </DialogClose>
           </DialogFooter>
         </DialogPopup>
       </Dialog>
@@ -807,8 +815,7 @@ export function SidebarV2ProjectSettingsDialog(props: SidebarV2ProjectSettingsDi
       {pendingRemoval ? (
         <RemoveProjectMembersDialog
           pending={pendingRemoval}
-          threads={threads}
-          routeTarget={routeTarget}
+          finalFocus={finalFocus}
           onClose={() => setPendingRemoval(null)}
         />
       ) : null}

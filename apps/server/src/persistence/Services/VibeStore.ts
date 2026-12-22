@@ -1,5 +1,6 @@
 import { Inspection } from "../../vibe/inspection.ts";
 import type { VibeActiveComposerLock } from "@t3tools/shared/vibe";
+import type { ParsedQuestion } from "../../vibe/questionPolicy.ts";
 import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
@@ -40,6 +41,7 @@ import {
   VibeReview,
   type VibeItemId,
   type VibeItemMergeWaitResolution,
+  type VibeQuestionRole,
   type VibeItemMergeWaitState,
   type VibeWorktreeRetentionInput,
   type VibeItemStatus,
@@ -54,6 +56,34 @@ import * as Schema from "effect/Schema";
 
 import type { OpenUserInputRequest } from "../../agentMode/openUserInputRequests.ts";
 import type { ProjectionRepositoryError } from "../Errors.ts";
+
+/**
+ * A question card a Vibe role asked on an item, with the owner's answer. The
+ * server fills it from the card itself, so a waiver is checked against what the
+ * owner saw and chose, never against a role's account of it.
+ */
+export interface VibeOwnerDecisionRecord {
+  readonly decisionId: string;
+  readonly itemId: VibeItemId;
+  readonly threadId: ThreadId;
+  readonly requestId: string;
+  readonly role: VibeQuestionRole;
+  /** The recurring item's run the card was asked in. */
+  readonly scheduleRun: number;
+  readonly questions: ReadonlyArray<ParsedQuestion>;
+  /** Digest of each criterion's wording when the card was asked, by criterion ID. */
+  readonly criteria: Readonly<Record<string, string>>;
+  readonly askedAt: string;
+  /** By question ID, without the appended question preference. */
+  readonly answers: Readonly<Record<string, string | ReadonlyArray<string>>>;
+  readonly answeredAt: string;
+  /** The answering event's sequence, so a later instruction can be told from an earlier one. */
+  readonly answeredSequence: number;
+  /** The owner's own chat message, when a reply rather than the card carried the answer. */
+  readonly messageId: MessageId | null;
+  /** Criterion IDs whose waiver a later owner instruction took back, and when. */
+  readonly reversed: Readonly<Record<string, string>>;
+}
 
 /**
  * An item as stored: the client-facing fields plus the loop's own bookkeeping.
@@ -699,6 +729,49 @@ export interface VibeStoreShape {
     itemId: VibeItemId,
     keep: number,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Saves an open card with no answer yet. A card already saved keeps the
+   * criteria it was first saved with.
+   */
+  readonly saveOpenOwnerCard: (
+    card: Omit<
+      VibeOwnerDecisionRecord,
+      "answers" | "answeredAt" | "answeredSequence" | "messageId" | "reversed"
+    >,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Saves the owner's answer with its activity note. The first answer that
+   * reached the role wins: returns false, changing nothing, once one has.
+   */
+  readonly saveOwnerDecision: (
+    decision: VibeOwnerDecisionRecord,
+    note: VibeNote,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Marks a saved answer as delivered, which makes it final. */
+  readonly confirmOwnerDecision: (
+    decisionId: string,
+    deliveredAt: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Drops an answer that never reached the role, and its note; the card stays askable. */
+  readonly dropOwnerAnswer: (decisionId: string) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** The item's answered cards, oldest answer first. */
+  readonly listOwnerDecisions: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeOwnerDecisionRecord>, ProjectionRepositoryError>;
+  /** Records that a later owner instruction took back these criteria's waivers. */
+  readonly reverseOwnerDecision: (input: {
+    readonly decisionId: string;
+    readonly criteria: ReadonlyArray<string>;
+    readonly at: string;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** User messages stored in a chat after an event sequence, leaving out other chats' messages. */
+  readonly listUserMessagesAfter: (input: {
+    readonly threadId: ThreadId;
+    readonly sequence: number;
+  }) => Effect.Effect<
+    ReadonlyArray<{ readonly messageId: string; readonly text: string; readonly sequence: number }>,
+    ProjectionRepositoryError
+  >;
   /** The newest `perItem` notes of every item on the board, oldest first. */
   readonly listRecentNotes: (
     projectId: ProjectId,

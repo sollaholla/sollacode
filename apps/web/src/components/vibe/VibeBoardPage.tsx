@@ -3107,16 +3107,11 @@ export function VibeBoardPage({
     setTerminalDrawerOpen(false);
   }, [environmentId, projectId]);
 
-  // Runs after the reset above, which closes the settings panel on mount.
   const boardLoaded = snapshot !== null;
   useEffect(() => {
     if (requestedAction === undefined || !boardLoaded) return;
-    if (requestedAction === "new-request") {
-      setCreateMode("auto");
-      setCreateOpen(true);
-    } else {
-      setModelsSettingsOpen(true);
-    }
+    setCreateMode("auto");
+    setCreateOpen(true);
     onActionConsumed?.();
   }, [boardLoaded, onActionConsumed, requestedAction]);
 

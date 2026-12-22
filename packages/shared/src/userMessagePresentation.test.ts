@@ -5,6 +5,7 @@ import {
   IMAGE_ONLY_BOOTSTRAP_PROMPT,
   LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
   parseUserInputResponseMessage,
+  splitQuestionPreference,
   USER_INPUT_RESPONSE_PREFIX,
   userInputQuestionExcerpt,
   VIBE_WORKTREE_QUESTION_NOTE,
@@ -20,6 +21,26 @@ describe("image-only messages", () => {
     expect(visibleAttachmentMessageText("Screenshot of the issue", true)).toBe(
       "Screenshot of the issue",
     );
+  });
+});
+
+describe("splitQuestionPreference", () => {
+  it.each([
+    ASK_FEWER_QUESTIONS_NOTE,
+    LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
+    VIBE_WORKTREE_QUESTION_NOTE,
+  ])("takes the footer off a typed, single or multiple choice", (note) => {
+    expect(splitQuestionPreference(`Keep it\n\n${note}`)).toEqual({ answer: "Keep it", note });
+    expect(splitQuestionPreference(["A", "B", note])).toEqual({ answer: ["A", "B"], note });
+  });
+
+  it("leaves an answer without the footer alone", () => {
+    expect(splitQuestionPreference("Keep it\n\nThanks")).toEqual({
+      answer: "Keep it\n\nThanks",
+      note: null,
+    });
+    expect(splitQuestionPreference(["A"])).toEqual({ answer: ["A"], note: null });
+    expect(splitQuestionPreference(undefined)).toEqual({ answer: undefined, note: null });
   });
 });
 
