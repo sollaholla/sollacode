@@ -10463,9 +10463,7 @@ export const make = Effect.gen(function* () {
             Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
             Effect.mapError(storeFailure("saving the steering note")),
           );
-          yield* applyOwnerInstruction(store, next, message).pipe(
-            Effect.mapError(storeFailure("applying the instruction to earlier answers")),
-          );
+          yield* applyOwnerInstruction(store, next, message);
           yield* addNote({
             item: next,
             kind: "system",
@@ -10604,9 +10602,7 @@ export const make = Effect.gen(function* () {
             }),
             Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
           );
-        yield* applyOwnerInstruction(store, item, message, steered.sequence).pipe(
-          Effect.mapError(storeFailure("applying the instruction to earlier answers")),
-        );
+        yield* applyOwnerInstruction(store, item, message, steered.sequence);
         const steerPromptSummary =
           message.length > 0
             ? persistedAttachments.length > 0

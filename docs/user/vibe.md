@@ -146,7 +146,7 @@ If the option you pick says it waives a check, the agent can cite that card inst
 - an option that does not name the check and say it is waived, or that adds a condition;
 - a card about another item, or about an earlier wording of the check.
 
-`[owner]` checks are still yours to verify, and an action that needs approval still asks for it separately. Changed your mind? Say so in the chat or with **Steer** and name the check, for example "C2 must hold after all". Your latest instruction wins.
+`[owner]` checks are still yours to verify, and an action that needs approval still asks for it separately. Changed your mind? Say so in the chat or with **Steer** and name the check, for example "C2 must hold after all". "Forget the waiver" works too. Confirming a waiver or asking about it doesn't end it. Your latest instruction wins.
 
 Items that an earlier version parked under **Needs you** with a question move back to their lane on their own, with the tag if the question is still open.
 

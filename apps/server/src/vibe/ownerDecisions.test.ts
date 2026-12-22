@@ -303,6 +303,40 @@ describe("owner decisions", () => {
     }).pipe(Effect.provide(layer())),
   );
 
+  it.effect(
+    "keeps the waiver when the owner confirms it, asks about it or answers another card",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* setUp;
+        const item = yield* getItem();
+        yield* ask("r1", [{ label: "Keep the taps", description: "Waives C2." }]);
+        yield* answer("r1", "Keep the taps");
+        for (const said of [
+          "Yes, C2 is waived, don't ask again",
+          "I already answered the C2 card.",
+          "Why is C2 still blocked?",
+        ])
+          yield* applyOwnerInstruction(store, item, said, 11);
+        yield* ask("r2", [{ label: "Blue icons", description: "C2 stays as you decided." }]);
+        yield* answer("r2", "Blue icons", 12);
+        assert.deepEqual(yield* waivers, ["C2:whole"]);
+        const lines = ownerDecisionLines(item, yield* store.listOwnerDecisions(itemId))!;
+        assert.include(lines, "Waives C2.");
+        assert.notInclude(lines, "took that back");
+        yield* applyOwnerInstruction(store, item, "Ignore the waiver, fix it", 13);
+        assert.deepEqual(yield* waivers, ["C2:withdrawn"]);
+      }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("never reports a storage failure for words that were already sent", () =>
+    Effect.gen(function* () {
+      const store = yield* setUp;
+      const item = yield* getItem();
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE vibe_item_decisions`;
+      yield* applyOwnerInstruction(store, item, "Forget the waiver", 11);
+    }).pipe(Effect.provide(layer())),
+  );
+
   it.effect("applies a steer that overtook the answer", () =>
     Effect.gen(function* () {
       yield* setUp;

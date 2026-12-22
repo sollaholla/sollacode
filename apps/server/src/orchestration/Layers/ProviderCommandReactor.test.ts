@@ -18655,7 +18655,9 @@ describe("ProviderCommandReactor", () => {
           expect(yield* decisions).toMatchObject([
             { answers: { taps: "Waive C2" }, messageId: "reply-1", reversed: {} },
           ]);
-          yield* say("reply-2", "C2 has to hold after all");
+          yield* say("reply-2", "Yes, C2 is waived, don't ask again");
+          expect((yield* decisions).map((entry) => entry.reversed)).toEqual([{}]);
+          yield* say("reply-3", "C2 has to hold after all");
           expect(yield* decisions).toMatchObject([
             { answers: { taps: "Waive C2" }, reversed: { C2: expect.any(String) } },
           ]);

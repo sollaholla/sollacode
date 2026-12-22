@@ -362,15 +362,22 @@ export function ownerWaiverLines(
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
-/**
- * Withdraws the waivers a later owner instruction takes back. `before` is the
- * instruction's event sequence; cards answered after it are left alone. `kept`
- * names criteria the instruction itself waives again.
- */
-export const applyOwnerInstruction = Effect.fn("vibe.applyOwnerInstruction")(function* (
+/** The words were already sent or saved, so a failure here is logged and never reported as theirs. */
+const logNotApplied = <E>(cause: Cause.Cause<E>) =>
+  Cause.hasInterruptsOnly(cause)
+    ? Effect.interrupt
+    : Effect.logWarning("vibe.owner-instruction.not-applied", { cause: Cause.pretty(cause) });
+
+/** What the owner said: their own words, or the text of an option a role wrote and they picked. */
+interface Said {
+  readonly text: string;
+  readonly written: "owner" | "role";
+}
+
+const withdrawWaivers = Effect.fn("vibe.withdrawWaivers")(function* (
   store: VibeStoreShape,
   item: VibeItemRecord,
-  text: string,
+  said: ReadonlyArray<Said>,
   before: number = Number.POSITIVE_INFINITY,
   kept: ReadonlySet<string> = new Set(),
 ) {
@@ -382,7 +389,9 @@ export const applyOwnerInstruction = Effect.fn("vibe.applyOwnerInstruction")(fun
       return target &&
         !kept.has(criterion) &&
         !Object.hasOwn(decision.reversed, criterion) &&
-        takesBackWaiver(text, criterion, typedWaives(target))
+        said.some(({ text, written }) =>
+          takesBackWaiver(text, criterion, typedWaives(target), written),
+        )
         ? [criterion]
         : [];
     });
@@ -395,24 +404,31 @@ export const applyOwnerInstruction = Effect.fn("vibe.applyOwnerInstruction")(fun
   }
 });
 
+/**
+ * Withdraws the waivers a later owner instruction takes back. `before` is the
+ * instruction's event sequence; cards answered after it are left alone.
+ */
+export const applyOwnerInstruction = (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  text: string,
+  before?: number,
+) =>
+  withdrawWaivers(store, item, [{ text, written: "owner" }], before).pipe(
+    Effect.catchCause(logNotApplied),
+  );
+
 /** The owner's instruction in a Vibe role's chat, applied to that chat's item. */
-export const applyOwnerChatInstruction = Effect.fn("vibe.applyOwnerChatInstruction")(
-  function* (
-    store: VibeStoreShape,
-    input: { readonly threadId: ThreadId; readonly text: string; readonly sequence: number },
-  ) {
-    if (vibeQuestionRole(input.threadId) === null) return;
-    const item = Option.getOrNull(
-      yield* store.getItem(VibeItemId.make(itemIdOfVibeThread(input.threadId))),
-    );
-    if (item) yield* applyOwnerInstruction(store, item, input.text, input.sequence);
-  },
-  Effect.catchCause((cause) =>
-    Cause.hasInterruptsOnly(cause)
-      ? Effect.failCause(cause as Cause.Cause<never>)
-      : Effect.logWarning("vibe.owner-instruction.not-applied", { cause: Cause.pretty(cause) }),
-  ),
-);
+export const applyOwnerChatInstruction = Effect.fn("vibe.applyOwnerChatInstruction")(function* (
+  store: VibeStoreShape,
+  input: { readonly threadId: ThreadId; readonly text: string; readonly sequence: number },
+) {
+  if (vibeQuestionRole(input.threadId) === null) return;
+  const item = Option.getOrNull(
+    yield* store.getItem(VibeItemId.make(itemIdOfVibeThread(input.threadId))),
+  );
+  if (item) yield* applyOwnerInstruction(store, item, input.text, input.sequence);
+}, Effect.catchCause(logNotApplied));
 
 /** The owner's words per question, or null when the card was dismissed. */
 function ownerAnswers(
@@ -484,11 +500,16 @@ const saveOwnerAnswer = Effect.fn("vibe.saveOwnerAnswer")(function* (
   const waived = new Set(
     options.flatMap((option) => visibleWaivers(option).map((entry) => entry.criterion)),
   );
-  const instruction = [
-    ...options.map(({ label, description }) => `${label}\n${description}`),
-    ...typed,
-  ].join("\n");
-  yield* applyOwnerInstruction(store, item, instruction, sequence, waived);
+  const said = [
+    ...options.map(
+      ({ label, description }): Said => ({
+        text: `${label}\n${description}`,
+        written: "role",
+      }),
+    ),
+    ...typed.map((text): Said => ({ text, written: "owner" })),
+  ];
+  yield* withdrawWaivers(store, item, said, sequence, waived);
   // A steer can overtake a queued answer; messages sent after it still win.
   for (const message of yield* store.listUserMessagesAfter({ threadId, sequence })) {
     if (message.messageId !== input.messageId && isOwnerInstructionMessageId(message.messageId))
