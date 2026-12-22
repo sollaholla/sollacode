@@ -106,6 +106,7 @@ import {
   type VibeBoardStreamItem,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
+  type VibeItemSpaceWait,
   type VibeCleanupStorageInput,
   type VibeWorktreeRetentionInput,
   type VibeClearDoneInput,
@@ -430,13 +431,24 @@ import { threadHasQueuedTurnStart } from "../orchestration/decider/shared.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
-import { manageSparse, journalPath, readJournal, pendingSparseItems } from "./vibeSparse.ts";
+import { storagePolicy, worktreeReserveBytes } from "./vibeStoragePolicy.ts";
 import {
-  listExistingManagedWorktreesDirs,
+  manageSparse,
+  journalPath,
+  pathKey,
+  readJournal,
+  pendingSparseItems,
+} from "./vibeSparse.ts";
+import {
+  allManagedWorktreesDirs,
+  presentWorktreesDirs,
+  checkProjectWorktreesDir,
+  isWithinDirectory,
   matchingWorktreesDir,
   measureWorktrees,
   resolveBackupWorktreesDir,
+  resolveProjectWorktreesDir,
+  type WorktreePause,
   sweepSafeHostCaches,
   withWorktreeDisk,
   worktreeDiskDirectory,
@@ -487,6 +499,10 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/** How much the numbers on a waiting card must move before the board is sent again. */
+const SPACE_WAIT_UPDATE_STEP_BYTES = 128 * 1024 ** 2;
+/** Earlier worktree folders a board remembers although no item uses them. */
+const VIBE_MAX_UNUSED_FORMER_WORKTREES_DIRS = 8;
 /** Finished Auto-route chats archived per pass; the scheduler comes back for the rest. */
 const VIBE_INTAKE_ARCHIVE_BATCH = 50;
 /** Wait after a refused archive (a side chat is still working, say) before trying that chat again. */
@@ -985,6 +1001,24 @@ export interface VibeBoardsShape {
    * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
    * checkout as orphaned before `worktreePath` is persisted on the item.
    */
+  /**
+   * Shows on an item's card why its checkout has not started. A wait applies to
+   * one stage only: it disappears once the item leaves it. Pass `null` to clear.
+   */
+  readonly setSpaceWait: (
+    item: Pick<VibeItemRecord, "itemId" | "projectId">,
+    stage: "queued" | "reviewing",
+    wait: WorktreePause | null,
+  ) => Effect.Effect<void>;
+  /** Replaces the waits of a board's queued items; `null` keeps an item's current one. */
+  readonly syncQueuedSpaceWaits: (
+    projectId: ProjectId,
+    waits: ReadonlyMap<VibeItemId, WorktreePause | null>,
+  ) => Effect.Effect<void>;
+  /** Every folder that may hold Vibe worktrees, the default one first. */
+  readonly loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
+  /** The ones that can be read now: a disconnected drive is left out. */
+  readonly loadExistingManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
   readonly withInFlightWorktree: <A, E, R>(
     input: { readonly worktreePath?: string | null; readonly branch?: string | null },
     effect: Effect.Effect<A, E, R>,
@@ -2201,40 +2235,48 @@ export const make = Effect.gen(function* () {
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
+  /** Validation rules shared by every configurable worktree folder on this host. */
+  const worktreesDirOptions = Option.match(serverConfig, {
+    onNone: () => ({}),
+    onSome: ({ worktreesDir, stateDir, baseDir }) => ({
+      primaryWorktreesDir: worktreesDir,
+      stateDir,
+      baseDir,
+      ...(hostPlatform ? { platform: hostPlatform } : {}),
+    }),
+  });
   const configuredBackupWorktreesDir =
     Option.isSome(serverConfig) && Option.isSome(retentionSettings)
       ? retentionSettings.value.getSettings.pipe(
           Effect.map((settings) =>
-            resolveBackupWorktreesDir(settings.backupWorktreesDir, {
-              primaryWorktreesDir: serverConfig.value.worktreesDir,
-              stateDir: serverConfig.value.stateDir,
-              baseDir: serverConfig.value.baseDir,
-              ...(hostPlatform ? { platform: hostPlatform } : {}),
-            }),
+            resolveBackupWorktreesDir(settings.backupWorktreesDir, worktreesDirOptions),
           ),
           Effect.orElseSucceed(() => null),
         )
       : Effect.succeed<string | null>(null);
-  const loadManagedWorktreesDirs = Option.isSome(serverConfig)
-    ? configuredBackupWorktreesDir.pipe(
-        Effect.map((backup) =>
-          backup
-            ? ([serverConfig.value.worktreesDir, backup] as const)
-            : ([serverConfig.value.worktreesDir] as const),
+  const loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>> = Option.isSome(serverConfig)
+    ? Effect.all([
+        configuredBackupWorktreesDir,
+        store.listProjectWorktreeFolders().pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning("vibe.worktree.folders_unreadable", { error: error.message }),
+          ),
+          Effect.orElseSucceed(() => []),
+        ),
+      ]).pipe(
+        Effect.map(([backup, projects]) =>
+          allManagedWorktreesDirs(
+            serverConfig.value.worktreesDir,
+            backup,
+            projects,
+            worktreesDirOptions,
+          ),
         ),
       )
-    : Effect.succeed<ReadonlyArray<string>>([]);
-  const loadExistingManagedWorktreesDirs = Option.isSome(serverConfig)
-    ? configuredBackupWorktreesDir.pipe(
-        Effect.flatMap((backup) =>
-          listExistingManagedWorktreesDirs(serverConfig.value.worktreesDir, backup, {
-            stateDir: serverConfig.value.stateDir,
-            baseDir: serverConfig.value.baseDir,
-            ...(hostPlatform ? { platform: hostPlatform } : {}),
-          }),
-        ),
-      )
-    : Effect.succeed<ReadonlyArray<string>>([]);
+    : Effect.succeed([]);
+  const loadExistingManagedWorktreesDirs = loadManagedWorktreesDirs.pipe(
+    Effect.flatMap((dirs) => presentWorktreesDirs(dirs, hostPlatform)),
+  );
   const defaultRetention = (board: VibeStoredBoard) =>
     board.keepWorktreeDefault != null
       ? Effect.succeed(board.keepWorktreeDefault)
@@ -3168,7 +3210,7 @@ export const make = Effect.gen(function* () {
                   merged: null,
                 },
                 null,
-                minWorktreeFreeDiskBytes(),
+                worktreeReserveBytes(null),
                 "restore",
                 "",
                 check,
@@ -3245,7 +3287,7 @@ export const make = Effect.gen(function* () {
                 merged: item.mergedCommit,
               },
               policy,
-              Math.max(policy?.reserveBytes ?? 0, minWorktreeFreeDiskBytes()),
+              worktreeReserveBytes(policy),
               "retain",
               evidence,
               check,
@@ -5994,6 +6036,7 @@ export const make = Effect.gen(function* () {
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                 }
               : {}),
+            ...liveCheckoutFields(item),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -6448,7 +6491,134 @@ export const make = Effect.gen(function* () {
   const finishChange = (projectId: ProjectId) =>
     Effect.andThen(changed(projectId), wake).pipe(Effect.ignoreCause({ log: true }));
 
-  const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
+  /**
+   * Validates a requested worktree folder and creates it when needed. Probing a
+   * slow drive must not hold up every board, so this runs before the board lock.
+   * Returns `undefined` when the request leaves the folder as it is.
+   */
+  const prepareWorktreesDir = Effect.fn("VibeBoards.prepareWorktreesDir")(function* (
+    input: VibeBoardUpdateInput,
+  ) {
+    if (input.worktreesDir === undefined) return undefined;
+    const requested = input.worktreesDir?.trim() || null;
+    if (requested === null) return null;
+    const saved = Option.getOrUndefined(
+      yield* store
+        .getBoard(input.projectId)
+        .pipe(Effect.mapError(storeFailure("reading the board"))),
+    );
+    // Saving other settings must still work while the drive is unplugged.
+    if (requested === saved?.worktreesDir) return undefined;
+    const { workspaceRoot } = yield* requireProject(input.projectId, {
+      gitRepoPath: saved?.gitRepoPath ?? null,
+      deployWorkspacePath: saved?.deployWorkspacePath ?? null,
+    });
+    const checked = yield* checkProjectWorktreesDir(requested, {
+      ...worktreesDirOptions,
+      repositoryRoot: workspaceRoot,
+      create: true,
+    });
+    if (!checked.ok) return yield* new VibeInvalidRequestError({ detail: checked.reason });
+    return checked.canonicalPath;
+  });
+
+  /**
+   * Folders a board stops using still hold its older worktrees. Keeps those any
+   * item uses, and the newest few others so what was left behind is cleaned up.
+   */
+  const formerWorktreesDirsAfter = Effect.fn("VibeBoards.formerWorktreesDirsAfter")(function* (
+    board: VibeStoredBoard,
+    next: string | null,
+  ) {
+    const former = [board.worktreesDir ?? null, ...(board.formerWorktreesDirs ?? [])].filter(
+      (dir): dir is string => dir !== null && (next === null || pathKey(dir) !== pathKey(next)),
+    );
+    const unique = [...new Map(former.map((dir) => [pathKey(dir), dir])).values()];
+    if (unique.length <= VIBE_MAX_UNUSED_FORMER_WORKTREES_DIRS) return unique;
+    const [tracked, deleted] = yield* Effect.all([
+      store.listAllTrackedWorktreePaths(),
+      store.listDeletedWorktrees(),
+    ]).pipe(Effect.mapError(storeFailure("reading worktree folders")));
+    const paths = [...tracked, ...deleted.flatMap((entry) => entry.worktreePath ?? [])];
+    const windows = hostPlatform === "win32";
+    let unused = 0;
+    return unique.filter(
+      (dir) =>
+        paths.some((path) => isWithinDirectory(path, dir, windows)) ||
+        ++unused <= VIBE_MAX_UNUSED_FORMER_WORKTREES_DIRS,
+    );
+  });
+
+  const spaceWaits = new Map<
+    VibeItemId,
+    {
+      readonly projectId: ProjectId;
+      readonly stage: "queued" | "reviewing";
+      readonly wait: VibeItemSpaceWait;
+    }
+  >();
+  /** Free space moves constantly; only a visible difference is worth a board update. */
+  const spaceWaitChanged = (current: VibeItemSpaceWait, next: WorktreePause) => {
+    const rounded = (bytes: number | null) =>
+      bytes === null ? null : Math.floor(bytes / SPACE_WAIT_UPDATE_STEP_BYTES);
+    return (
+      rounded(current.neededBytes) !== rounded(next.neededBytes) ||
+      rounded(current.freeBytes) !== rounded(next.freeBytes) ||
+      (next.neededBytes === null && current.message !== next.message)
+    );
+  };
+  /** Returns whether the card changes. */
+  const putSpaceWait = (
+    item: Pick<VibeItemRecord, "itemId" | "projectId">,
+    stage: "queued" | "reviewing",
+    wait: WorktreePause | null,
+  ) => {
+    const current = spaceWaits.get(item.itemId);
+    if (wait === null) return current?.stage === stage && spaceWaits.delete(item.itemId);
+    if (current?.stage === stage && !spaceWaitChanged(current.wait, wait)) return false;
+    spaceWaits.set(item.itemId, {
+      projectId: item.projectId,
+      stage,
+      wait: {
+        message: wait.message,
+        neededBytes: wait.neededBytes === null ? null : NonNegativeInt.make(wait.neededBytes),
+        freeBytes: wait.freeBytes === null ? null : NonNegativeInt.make(wait.freeBytes),
+      },
+    });
+    return true;
+  };
+  const setSpaceWait: VibeBoardsShape["setSpaceWait"] = (item, stage, wait) =>
+    Effect.suspend(() => (putSpaceWait(item, stage, wait) ? changed(item.projectId) : Effect.void));
+  const syncQueuedSpaceWaits: VibeBoardsShape["syncQueuedSpaceWaits"] = (projectId, waits) =>
+    Effect.suspend(() => {
+      let updated = false;
+      for (const [itemId, entry] of spaceWaits) {
+        if (entry.projectId === projectId && entry.stage === "queued" && !waits.has(itemId)) {
+          spaceWaits.delete(itemId);
+          updated = true;
+        }
+      }
+      for (const [itemId, wait] of waits) {
+        if (wait !== null && putSpaceWait({ itemId, projectId }, "queued", wait)) updated = true;
+      }
+      return updated ? changed(projectId) : Effect.void;
+    });
+  /** What the server knows about an item's checkout beyond its saved record. */
+  const liveCheckoutFields = (
+    item: Pick<VibeItemRecord, "itemId" | "status">,
+  ): Pick<VibeItem, "spaceWait"> => {
+    const entry = spaceWaits.get(item.itemId);
+    return entry?.stage === item.status ? { spaceWait: entry.wait } : {};
+  };
+
+  const updateBoard: VibeBoardsShape["updateBoard"] = Effect.fn("VibeBoards.updateBoard")(
+    function* (input) {
+      const worktreesDir = yield* prepareWorktreesDir(input);
+      return yield* saveBoardUpdate(input, worktreesDir);
+    },
+  );
+
+  const saveBoardUpdate = (input: VibeBoardUpdateInput, worktreesDir: string | null | undefined) =>
     withLock(
       Effect.gen(function* () {
         const board = yield* ensureBoard(input.projectId);
@@ -6529,6 +6699,16 @@ export const make = Effect.gen(function* () {
             : current;
         if (input.gitRepoPath != null && context.detection.kind !== "worktree") {
           return yield* new VibeInvalidRequestError({ detail: context.detection.reason });
+        }
+        const nextWorktreesDir =
+          worktreesDir === undefined ? (board.worktreesDir ?? null) : worktreesDir;
+        // The repository may be changing in this same request.
+        if (nextWorktreesDir !== null && (worktreesDir != null || input.gitRepoPath != null)) {
+          const resolved = resolveProjectWorktreesDir(nextWorktreesDir, {
+            ...worktreesDirOptions,
+            repositoryRoot: context.workspaceRoot,
+          });
+          if (!resolved.ok) return yield* new VibeInvalidRequestError({ detail: resolved.reason });
         }
         const repositoryChanged =
           !sameVibeWorkspacePath(context.workspaceRoot, current.workspaceRoot) ||
@@ -6643,6 +6823,15 @@ export const make = Effect.gen(function* () {
           ...(input.fastRelease !== undefined ? { fastRelease: input.fastRelease } : {}),
           ...(input.keepWorktreeDefault !== undefined
             ? { keepWorktreeDefault: input.keepWorktreeDefault }
+            : {}),
+          ...(nextWorktreesDir !== (board.worktreesDir ?? null)
+            ? {
+                worktreesDir: nextWorktreesDir,
+                formerWorktreesDirs: yield* formerWorktreesDirsAfter(board, nextWorktreesDir),
+              }
+            : {}),
+          ...(input.worktreeReserveBytes !== undefined
+            ? { worktreeReserveBytes: input.worktreeReserveBytes || null }
             : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           ...(nextAllowedTags !== undefined ? { allowedTags: nextAllowedTags } : {}),
@@ -11163,7 +11352,10 @@ export const make = Effect.gen(function* () {
         yield* resolveExistingReviewerThreads(reviews),
       ];
       return {
-        item: toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait),
+        item: {
+          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait),
+          ...liveCheckoutFields(item),
+        },
         notes,
         reviews: reviews.map((review) => ({
           ...toVibeReview(review, {
@@ -17051,6 +17243,10 @@ export const make = Effect.gen(function* () {
     clearThreadWorktreePath,
     archiveOrphanedItemThreads,
     withInFlightWorktree,
+    setSpaceWait,
+    syncQueuedSpaceWaits,
+    loadManagedWorktreesDirs,
+    loadExistingManagedWorktreesDirs,
     autoIntake,
     steerAutoIntake,
     retryAutoIntake,

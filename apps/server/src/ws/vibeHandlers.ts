@@ -1,7 +1,12 @@
-import { AuthOrchestrationOperateScope, WS_METHODS } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import { vibeBoardUpdateRequiresTerminalScope } from "../auth/RpcAuthorization.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
 
@@ -54,9 +59,16 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           { "rpc.aggregate": "vibe-board" },
         ),
       [WS_METHODS.vibeBoardUpdate]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeBoardUpdate, thenWake(boards.updateBoard(input)), {
-          "rpc.aggregate": "vibe-board",
-        }),
+        observeRpcEffect(
+          WS_METHODS.vibeBoardUpdate,
+          Effect.suspend(() => {
+            const update = thenWake(boards.updateBoard(input));
+            return vibeBoardUpdateRequiresTerminalScope(input)
+              ? ctx.authorizeEffect(AuthTerminalOperateScope, update)
+              : update;
+          }),
+          { "rpc.aggregate": "vibe-board" },
+        ),
       [WS_METHODS.vibeBoardSteer]: (input) =>
         observeRpcEffect(WS_METHODS.vibeBoardSteer, thenWake(boards.steerBoard(input)), {
           "rpc.aggregate": "vibe-board",

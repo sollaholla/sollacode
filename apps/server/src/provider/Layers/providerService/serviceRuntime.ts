@@ -74,6 +74,7 @@ import {
   provisionManagedScratchDir,
   resolveManagedScratchRoot,
 } from "../../../vibe/vibeScratch.ts";
+import { allManagedWorktreesDirs } from "../../../vibe/vibeStorage.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { VM_AGENT_MANAGE_AGENTS_CAPABILITY } from "../../../vm/VmAgentCollaboration.ts";
 import { boundVmAgentClaudeRules, resolveVmAgentRulesPath } from "../../../vm/VmAgentRules.ts";
@@ -146,7 +147,16 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       isVibeAdvisorThreadId(threadId) ||
       isVibeReleaseThreadId(threadId) ||
       isVibeDeployThreadId(threadId);
-    const managedWorktreeRoots = config?.worktreesDir ? [config.worktreesDir] : [];
+    const projectFolders = vibeStore
+      ? yield* vibeStore.listProjectWorktreeFolders().pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const managedWorktreeRoots = config?.worktreesDir
+      ? allManagedWorktreesDirs(config.worktreesDir, null, projectFolders, {
+          platform: yield* HostProcessPlatform,
+          stateDir: config.stateDir,
+          baseDir: config.baseDir,
+        })
+      : [];
     const matchedWorktree =
       cwd && managedWorktreeRoots.length > 0
         ? extractManagedVibeWorktreePath(cwd, managedWorktreeRoots)

@@ -126,4 +126,44 @@ describe("makeWorkspaceAuthorizer", () => {
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("authorizes the folder a project uses for its worktrees, but not one it left", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-auth-project-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-auth-base-" });
+      const drive = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-auth-drive-" });
+      const current = path.join(drive, "current");
+      const former = path.join(drive, "former");
+      yield* fs.makeDirectory(current);
+      yield* fs.makeDirectory(former);
+      const projectionLayer = Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
+        getSnapshotSequence: () => Effect.succeed({ snapshotSequence: 1 }),
+        listAuthorizedWorkspaceRoots: () => Effect.succeed({ snapshotSequence: 1, roots: [root] }),
+        listProjectWorktreeFolders: () =>
+          Effect.succeed([
+            { worktreesDir: current, formerWorktreesDirs: [former] },
+            // Saved before the rules changed, or edited by hand.
+            { worktreesDir: "/", formerWorktreesDirs: [] },
+          ]),
+      });
+      yield* Effect.gen(function* () {
+        const authorizer = yield* makeWorkspaceAuthorizer;
+        const authorized = (cwd: string) =>
+          authorizer
+            .verifyAuthorizedWorkspaceCwd(cwd)
+            .pipe(Effect.map((result) => result.authorized));
+        assert.isTrue(yield* authorized(path.join(current, "acme", "vibe-item")));
+        assert.isFalse(yield* authorized(path.join(former, "acme", "vibe-item")));
+        assert.isFalse(yield* authorized(drive));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(ServerConfig.layerTest(root, baseDir), projectionLayer).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

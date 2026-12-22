@@ -28,10 +28,10 @@ import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSn
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import { resolveBackupWorktreesDir } from "../vibe/vibeStorage.ts";
 import {
   canonicalizePathBestEffort,
   canonicalizePathStrict,
+  makeConfiguredWorktreesRootsLoader,
   makeDynamicWorkspaceRootsLoader,
 } from "../ws/workspaceAuthorization.ts";
 
@@ -96,6 +96,15 @@ export const make = Effect.gen(function* () {
       })
     : null;
 
+  const loadConfiguredWorktreesRoots = makeConfiguredWorktreesRootsLoader({
+    projectionSnapshotQuery: Option.getOrUndefined(projectionSnapshotQueryOption),
+    serverSettings: Option.getOrUndefined(serverSettingsOption),
+    platform: Option.getOrUndefined(hostPlatformOption),
+    primaryWorktreesDir: config.worktreesDir,
+    canonicalizeRoot: canonicalizeBestEffort,
+    sensitiveHostOptions: sensitiveOptions,
+  });
+
   const assertWorkspaceBoundCwd = Effect.fn("ReviewService.assertWorkspaceBoundCwd")(function* (
     cwd: string,
   ) {
@@ -124,28 +133,9 @@ export const make = Effect.gen(function* () {
       return;
     }
 
-    if (Option.isSome(serverSettingsOption)) {
-      const backupRoot = yield* serverSettingsOption.value.getSettings.pipe(
-        Effect.flatMap((settings) => {
-          const resolved = resolveBackupWorktreesDir(settings.backupWorktreesDir, {
-            homeDir: canonicalHomeDir,
-            primaryWorktreesDir: config.worktreesDir,
-            stateDir: canonicalStateDir,
-            baseDir: canonicalBaseDir,
-            ...(Option.isSome(hostPlatformOption) ? { platform: hostPlatformOption.value } : {}),
-          });
-          if (!resolved) return Effect.succeed<string | null>(null);
-          return canonicalizeBestEffort(resolved).pipe(
-            Effect.map((canonical) =>
-              isForbiddenWorkspaceRootPath(canonical, sensitiveOptions) ? null : canonical,
-            ),
-          );
-        }),
-        Effect.orElseSucceed(() => null),
-      );
-      if (backupRoot && isPathWithinCanonicalRoot(candidate, backupRoot)) {
-        return;
-      }
+    const configuredRoots = yield* loadConfiguredWorktreesRoots();
+    if (configuredRoots.some((root) => isPathWithinCanonicalRoot(candidate, root))) {
+      return;
     }
 
     if (

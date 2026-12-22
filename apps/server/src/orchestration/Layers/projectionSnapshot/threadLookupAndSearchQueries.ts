@@ -6,6 +6,7 @@ import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 import { isPersistenceError, toPersistenceSqlError } from "../../../persistence/Errors.ts";
+import { readProjectWorktreeFolders } from "../../../persistence/ProjectWorktreeFolders.ts";
 import { type ActivityFullOutputRepository } from "../../../persistence/Services/ActivityFullOutputs.ts";
 import { extractUnprojectedActivityContent } from "../../activityFullOutput.ts";
 import {
@@ -322,6 +323,18 @@ export function makeThreadLookupAndSearchQueries(deps: {
         }),
       );
 
+  const listProjectWorktreeFolders: NonNullable<
+    ProjectionSnapshotQueryShape["listProjectWorktreeFolders"]
+  > = () =>
+    readProjectWorktreeFolders(sql).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProjectionSnapshotQuery.listProjectWorktreeFolders:query",
+          "ProjectionSnapshotQuery.listProjectWorktreeFolders:decodeRows",
+        ),
+      ),
+    );
+
   return {
     getThreadIngestionContext,
     listThreadAssistantMessagesMentioning,
@@ -332,5 +345,6 @@ export function makeThreadLookupAndSearchQueries(deps: {
     getThreadMessageById,
     getThreadActivityContent,
     listAuthorizedWorkspaceRoots,
+    listProjectWorktreeFolders,
   };
 }

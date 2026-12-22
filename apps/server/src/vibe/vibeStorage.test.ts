@@ -1,21 +1,28 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests filesystem probes and path validation on temp directories.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
 import {
+  allManagedWorktreesDirs,
+  checkProjectWorktreesDir,
+  clearCheckoutSizes,
   clearWorktreeRootProbeCache,
-  listExistingManagedWorktreesDirs,
-  listManagedWorktreesDirs,
+  makeCheckoutMeasure,
   makeWorktreeBudget,
   matchingWorktreesDir,
+  presentWorktreesDirs,
   probeWorktreeRootUsable,
   resolveBackupWorktreesDir,
+  resolveProjectWorktreesDir,
+  selectProjectWorktreeDestination,
   selectWorktreeDestination,
   type WorktreeRootProbeResult,
 } from "./vibeStorage.ts";
@@ -27,6 +34,7 @@ describe("vibeStorage backup worktrees", () => {
 
   beforeEach(() => {
     clearWorktreeRootProbeCache();
+    clearCheckoutSizes();
     scratch = NodeFS.realpathSync.native(
       NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-test-")),
     );
@@ -34,6 +42,7 @@ describe("vibeStorage backup worktrees", () => {
 
   afterEach(() => {
     clearWorktreeRootProbeCache();
+    clearCheckoutSizes();
     NodeFS.rmSync(scratch, { recursive: true, force: true });
   });
 
@@ -106,7 +115,7 @@ describe("vibeStorage backup worktrees", () => {
   it("matches worktree paths across primary and backup roots", () => {
     const primary = "/Users/me/.solla-code/worktrees";
     const backup = "/Volumes/ExternalSSD/solla-worktrees";
-    const dirs = listManagedWorktreesDirs(primary, backup, {
+    const dirs = allManagedWorktreesDirs(primary, backup, [], {
       homeDir: "/Users/me",
       platform: "darwin",
     });
@@ -148,13 +157,13 @@ describe("vibeStorage backup worktrees", () => {
 
         const primary = NodePath.join(scratch, "primary-worktrees");
         NodeFS.mkdirSync(primary, { recursive: true });
-        const existingWithUnmounted = yield* listExistingManagedWorktreesDirs(primary, unmounted, {
-          platform: "darwin",
-        });
-        assert.deepStrictEqual(existingWithUnmounted, [primary]);
-
-        const existingWithMounted = yield* listExistingManagedWorktreesDirs(primary, backupDir);
-        assert.deepStrictEqual(existingWithMounted, [primary, backupDir]);
+        assert.deepStrictEqual(yield* presentWorktreesDirs([primary, unmounted], "darwin"), [
+          primary,
+        ]);
+        assert.deepStrictEqual(yield* presentWorktreesDirs([primary, backupDir]), [
+          primary,
+          backupDir,
+        ]);
       }),
   );
 
@@ -277,8 +286,10 @@ describe("vibeStorage backup worktrees", () => {
         });
         assert.strictEqual(bothBlocked.ok, false);
         if (!bothBlocked.ok) {
-          assert.include(bothBlocked.pause, "Paused");
-          assert.include(bothBlocked.pause, "symbolic links");
+          assert.strictEqual(bothBlocked.pause.kind, "space");
+          assert.isAbove(bothBlocked.pause.neededBytes ?? 0, 5 * GiB);
+          assert.strictEqual(bothBlocked.pause.freeBytes, 2 * GiB);
+          assert.include(bothBlocked.pause.message, "symbolic links");
         }
       }),
   );
@@ -310,9 +321,9 @@ describe("vibeStorage backup worktrees", () => {
       });
       assert.strictEqual(paused.ok, false);
       if (!paused.ok) {
-        assert.include(paused.pause, "D:\\.solla-worktrees");
-        assert.include(paused.pause, "backupWorktreesDir");
-        assert.include(paused.pause, "107.00 GiB");
+        assert.include(paused.pause.message, "D:\\.solla-worktrees");
+        assert.include(paused.pause.message, "this board's worktree folder");
+        assert.include(paused.pause.message, "107.00 GiB");
       }
 
       // Same-volume pauses stay as they were.
@@ -327,7 +338,7 @@ describe("vibeStorage backup worktrees", () => {
       });
       assert.strictEqual(sameVolumePause.ok, false);
       if (!sameVolumePause.ok) {
-        assert.notInclude(sameVolumePause.pause, "backupWorktreesDir");
+        assert.notInclude(sameVolumePause.pause.message, "worktree folder to");
       }
     }).pipe(Effect.provideService(HostProcessPlatform, "win32")),
   );
@@ -382,5 +393,273 @@ describe("vibeStorage backup worktrees", () => {
         assert.strictEqual(second.ok, true);
         assert.strictEqual(readFreeCalls, 1);
       }),
+  );
+});
+
+describe("a project's own worktree folder", () => {
+  let scratch: string;
+
+  beforeEach(() => {
+    clearWorktreeRootProbeCache();
+    clearCheckoutSizes();
+    scratch = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-project-folder-test-")),
+    );
+  });
+
+  afterEach(() => {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const windows = {
+    homeDir: "C:\\Users\\me",
+    primaryWorktreesDir: "C:\\Users\\me\\.solla-code\\worktrees",
+    stateDir: "C:\\Users\\me\\.solla-code\\userdata",
+    baseDir: "C:\\Users\\me\\.solla-code",
+    platform: "win32" as const,
+    repositoryRoot: "D:\\Work\\Game",
+  };
+
+  it("accepts a separate folder on a Windows drive", () => {
+    for (const [raw, path] of [
+      ["D:\\Work\\.solla-worktrees", "D:\\Work\\.solla-worktrees"],
+      ["  e:/trees/  ", "e:\\trees"],
+      // Shares a prefix with the repository, but is not inside it.
+      ["D:\\Work\\Game Trees", "D:\\Work\\Game Trees"],
+    ] as const)
+      assert.deepStrictEqual(resolveProjectWorktreesDir(raw, windows), { ok: true, path }, raw);
+  });
+
+  it("refuses Windows folders that would put worktrees somewhere unsafe", () => {
+    for (const raw of [
+      "D:\\", // the drive itself
+      "D:trees", // relative to the drive's current folder
+      "\\trees", // relative to the current drive
+      "trees",
+      "\\\\nas\\share\\trees",
+      "D:\\Work\\Game",
+      "d:\\work\\GAME\\trees", // inside the repository, in another letter case
+      "D:\\Work", // <folder>\\<repository name> is the repository
+      "D:/work/", // the same folder, spelled differently
+      "C:\\Users\\me",
+      "C:\\Users\\me\\.ssh\\trees",
+      "c:\\users\\ME\\.solla-code\\worktrees\\mine",
+      "D:\\Work\\trees\u0000",
+    ]) {
+      const resolved = resolveProjectWorktreesDir(raw, windows);
+      assert.isFalse(resolved.ok, raw);
+      if (!resolved.ok) assert.isNotEmpty(resolved.reason, raw);
+    }
+  });
+
+  it("ignores letter case on macOS but not on Linux", () => {
+    const check = (platform: NodeJS.Platform) =>
+      resolveProjectWorktreesDir("/work/game/trees", {
+        homeDir: "/home/me",
+        platform,
+        repositoryRoot: "/work/Game",
+      }).ok;
+    assert.isFalse(check("darwin"));
+    assert.isTrue(check("linux"));
+  });
+
+  it("keeps every folder a project used in the managed list, once each", () => {
+    assert.deepStrictEqual(
+      allManagedWorktreesDirs(
+        windows.primaryWorktreesDir,
+        "E:\\spill",
+        [
+          { worktreesDir: "D:\\trees", formerWorktreesDirs: ["e:\\Spill", "F:\\old"] },
+          { worktreesDir: "d:/Trees", formerWorktreesDirs: ["C:\\Users\\me"] },
+          { worktreesDir: null, formerWorktreesDirs: [] },
+        ],
+        windows,
+      ),
+      [windows.primaryWorktreesDir, "E:\\spill", "D:\\trees", "F:\\old"],
+    );
+  });
+
+  it.effect("creates a missing folder only while the setting is saved", () =>
+    Effect.gen(function* () {
+      const repositoryRoot = NodePath.join(scratch, "repo", "acme");
+      const folder = NodePath.join(scratch, "trees");
+      const options = { homeDir: "/Users/me", repositoryRoot };
+
+      const missing = yield* checkProjectWorktreesDir(folder, options);
+      assert.isFalse(missing.ok);
+      if (!missing.ok) assert.include(missing.reason, "missing");
+      assert.isFalse(NodeFS.existsSync(folder));
+
+      const saved = yield* checkProjectWorktreesDir(folder, { ...options, create: true });
+      assert.isTrue(saved.ok);
+      assert.isTrue(NodeFS.existsSync(folder));
+
+      // Another clone with the repository's name already lives there.
+      NodeFS.mkdirSync(NodePath.join(folder, "acme", ".git"), { recursive: true });
+      const occupied = yield* checkProjectWorktreesDir(folder, options);
+      assert.isFalse(occupied.ok);
+    }),
+  );
+
+  it.effect("refuses a link that leads back into the repository", () =>
+    Effect.gen(function* () {
+      const repositoryRoot = NodePath.join(scratch, "acme");
+      NodeFS.mkdirSync(NodePath.join(repositoryRoot, "trees"), { recursive: true });
+      const link = NodePath.join(scratch, "link");
+      NodeFS.symlinkSync(NodePath.join(repositoryRoot, "trees"), link);
+      const checked = yield* checkProjectWorktreesDir(link, {
+        homeDir: "/Users/me",
+        repositoryRoot,
+      });
+      assert.isFalse(checked.ok);
+    }),
+  );
+
+  const fakeGit = (tree: string) => ({
+    run: (_cwd: string, args: ReadonlyArray<string>) =>
+      Effect.succeed({
+        exitCode: 0,
+        stdout: args[0] === "rev-parse" ? `${tree.repeat(40)}\n` : "4096\n",
+        stderr: "",
+      }),
+  });
+
+  it.effect("waits for its folder instead of using another drive", () =>
+    Effect.gen(function* () {
+      const folder = NodePath.join(scratch, "trees");
+      const measured: Array<string> = [];
+      let free = 1 * GiB;
+      const choose = selectProjectWorktreeDestination({
+        root: "/repos/acme",
+        branch: "main",
+        folder,
+        reserve: 5 * GiB,
+        budget: makeWorktreeBudget(fakeGit("d"), (directory) =>
+          Effect.sync(() => {
+            measured.push(directory);
+            return free;
+          }),
+        ),
+        resolveOptions: { homeDir: "/Users/me" },
+      });
+
+      const missing = yield* choose;
+      assert.isFalse(missing.ok);
+      if (!missing.ok) {
+        assert.strictEqual(missing.pause.kind, "folder");
+        assert.include(missing.pause.message, folder);
+      }
+      assert.isFalse(NodeFS.existsSync(folder));
+      assert.deepStrictEqual(measured, []);
+
+      NodeFS.mkdirSync(folder);
+      const full = yield* choose;
+      assert.isFalse(full.ok);
+      if (!full.ok) {
+        assert.strictEqual(full.pause.kind, "space");
+        assert.strictEqual(full.pause.freeBytes, 1 * GiB);
+        assert.isAbove(full.pause.neededBytes ?? 0, 5 * GiB);
+      }
+
+      free = 50 * GiB;
+      const ready = yield* choose;
+      assert.isTrue(ready.ok);
+      if (ready.ok) assert.strictEqual(ready.worktreesDir, folder);
+      assert.deepStrictEqual([...new Set(measured)], [NodePath.join(folder, "acme")]);
+    }),
+  );
+});
+
+describe("the size of a new checkout", () => {
+  let scratch: string;
+
+  beforeEach(() => {
+    clearCheckoutSizes();
+    scratch = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-checkout-size-test-")),
+    );
+  });
+
+  afterEach(() => {
+    clearCheckoutSizes();
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const git = {
+    run: (cwd: string, args: ReadonlyArray<string>) =>
+      Effect.sync(() => {
+        const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      }),
+  };
+
+  it.effect("counts content that Git only stores a pointer to, and leaves out ignored files", () =>
+    Effect.gen(function* () {
+      // The same mechanism Git LFS uses: the repository stores a pointer and
+      // the filter writes the real content into each checkout.
+      const real = 3 * 1024 ** 2;
+      for (const args of [
+        ["init", "--quiet", "--initial-branch=main"],
+        ["config", "user.name", "Test"],
+        ["config", "user.email", "work@example.com"],
+        ["config", "commit.gpgsign", "false"],
+        ["config", "filter.big.clean", "echo pointer"],
+        ["config", "filter.big.smudge", `head -c ${real} /dev/zero`],
+      ])
+        yield* git.run(scratch, args);
+      NodeFS.writeFileSync(
+        NodePath.join(scratch, ".gitattributes"),
+        "*.bin filter=big diff=big -text\n",
+      );
+      NodeFS.writeFileSync(NodePath.join(scratch, ".gitignore"), "cache/\n");
+      NodeFS.writeFileSync(NodePath.join(scratch, "asset.bin"), Buffer.alloc(real));
+      NodeFS.mkdirSync(NodePath.join(scratch, "cache"));
+      NodeFS.writeFileSync(NodePath.join(scratch, "cache", "build"), Buffer.alloc(9 * 1024 ** 2));
+      yield* git.run(scratch, ["add", "."]);
+      const committed = yield* git.run(scratch, ["commit", "--quiet", "-m", "assets"]);
+      assert.strictEqual(committed.exitCode, 0, committed.stderr);
+
+      const budget = makeWorktreeBudget(git, () => Effect.succeed(1));
+      const pause = yield* budget({
+        root: scratch,
+        directory: scratch,
+        branch: "main",
+        reserve: 1,
+      });
+      const checkout = (pause?.neededBytes ?? 0) - 1 - 256 * 1024 ** 2;
+      assert.isAtLeast(checkout, real);
+      assert.isBelow(checkout, real + 64 * 1024);
+    }),
+  );
+
+  it.effect("waits for a slow first measurement, then reuses it", () =>
+    Effect.gen(function* () {
+      const root = NodePath.join(scratch, "slow");
+      NodeFS.mkdirSync(root);
+      NodeFS.writeFileSync(NodePath.join(root, "a.txt"), "a");
+      const release = yield* Deferred.make<void>();
+      const measured = yield* Deferred.make<void>();
+      let listings = 0;
+      const measure = makeCheckoutMeasure(
+        {
+          run: () =>
+            Effect.sync(() => {
+              listings += 1;
+            }).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as({ exitCode: 0, stdout: "a.txt\0gone.txt\0", stderr: "" }),
+            ),
+        },
+        { inlineWait: 0, onFirstMeasured: Deferred.succeed(measured, undefined) },
+      );
+      assert.deepStrictEqual(yield* measure(root), { ready: false });
+      assert.deepStrictEqual(yield* measure(root), { ready: false });
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(measured);
+      const ready = yield* measure(root);
+      assert.isTrue(ready.ready);
+      if (ready.ready) assert.strictEqual(ready.bytes, 4096);
+      assert.strictEqual(listings, 1);
+    }),
   );
 });

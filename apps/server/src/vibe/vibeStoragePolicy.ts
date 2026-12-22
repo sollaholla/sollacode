@@ -91,3 +91,12 @@ export const minWorktreeFreeDiskBytes = () =>
     process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES,
     VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES,
   );
+
+/**
+ * Free space to keep on a worktree drive. The host minimum and the launcher's
+ * policy are floors; a board can only ask for more, and only for new checkouts.
+ */
+export const worktreeReserveBytes = (
+  policy: StoragePolicy | null,
+  boardReserveBytes?: number | null,
+) => Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0, boardReserveBytes ?? 0);

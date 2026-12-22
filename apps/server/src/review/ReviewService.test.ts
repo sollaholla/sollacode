@@ -18,6 +18,7 @@ function makeLayer(input: {
   readonly baseDir: string;
   readonly detectCalls?: Array<{ readonly cwd: string }>;
   readonly authorizedDynamicRoots?: ReadonlyArray<string>;
+  readonly projectWorktreesDir?: string;
 }) {
   const baseLayer = ReviewService.layer.pipe(
     Layer.provide(
@@ -44,6 +45,10 @@ function makeLayer(input: {
         getSnapshotSequence: () => Effect.succeed({ snapshotSequence: 1 }),
         listAuthorizedWorkspaceRoots: () =>
           Effect.succeed({ snapshotSequence: 1, roots: dynamicRoots }),
+        listProjectWorktreeFolders: () =>
+          Effect.succeed([
+            { worktreesDir: input.projectWorktreesDir ?? null, formerWorktreesDirs: [] },
+          ]),
       } as never),
     ),
     Layer.provideMerge(NodeServices.layer),
@@ -130,6 +135,35 @@ describe("ReviewService", () => {
 
       assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
       assert.deepStrictEqual(detectCalls, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("allows diff previews in a project's own worktree folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-workspace-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-base-" });
+      const projectWorktreesDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-own-" });
+      const cwd = path.join(projectWorktreesDir, "acme", "vibe-item");
+      yield* fs.makeDirectory(cwd, { recursive: true });
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+
+      const result = yield* Effect.gen(function* () {
+        const review = yield* ReviewService.ReviewService;
+        return yield* review.getDiffPreview({ cwd });
+      }).pipe(
+        Effect.provide(
+          makeLayer({
+            workspaceRoot,
+            baseDir,
+            detectCalls,
+            authorizedDynamicRoots: [],
+            projectWorktreesDir,
+          }),
+        ),
+      );
+      assert.strictEqual(result.cwd, cwd);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

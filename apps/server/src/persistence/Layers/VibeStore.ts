@@ -104,6 +104,7 @@ import {
 import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
+import { readProjectWorktreeFolders } from "../ProjectWorktreeFolders.ts";
 import {
   VibeAdvisorReason,
   VibeCheckoutSnapshot,
@@ -187,6 +188,9 @@ const BoardDbRow = Schema.Struct({
   fastMode: Schema.Number,
   fastRelease: Schema.Number,
   keepWorktreeDefault: Schema.NullOr(Schema.Number),
+  worktreesDir: NullableString,
+  worktreeReserveBytes: Schema.NullOr(NonNegativeInt),
+  formerWorktreesDirs: Schema.fromJsonString(Schema.Array(Schema.String)),
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
   hostResources: Schema.fromJsonString(Schema.Array(VibeHostResourceConfig)),
@@ -840,6 +844,9 @@ const BOARD_COLUMNS = `
   fast_mode AS "fastMode",
   fast_release AS "fastRelease",
   keep_worktree_default AS "keepWorktreeDefault",
+  worktrees_dir AS "worktreesDir",
+  worktree_reserve_bytes AS "worktreeReserveBytes",
+  former_worktrees_dirs_json AS "formerWorktreesDirs",
   tag_styles_json AS "tagStyles",
   allowed_tags_json AS "allowedTags",
   host_resources_json AS "hostResources",
@@ -1092,6 +1099,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         fast_mode = ${board.fastMode ? 1 : 0},
         fast_release = ${board.fastRelease ? 1 : 0},
         keep_worktree_default = ${board.keepWorktreeDefault == null ? null : Number(board.keepWorktreeDefault)},
+        worktrees_dir = ${board.worktreesDir ?? null},
+        worktree_reserve_bytes = ${board.worktreeReserveBytes ?? null},
+        former_worktrees_dirs_json = ${JSON.stringify(board.formerWorktreesDirs ?? [])},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
         allowed_tags_json = ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
         host_resources_json = ${JSON.stringify(board.hostResources ?? [])},
@@ -2808,7 +2818,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map(toItemRecord)),
           Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
         ),
-      nextQueuedItemId: (projectId, nowIso) =>
+      nextQueuedItemId: (projectId, nowIso, skip) =>
         sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"
         FROM (
@@ -2840,6 +2850,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE project_id = ${projectId}
               AND status = 'queued'
               AND ${notHoldVetoed}
+              AND item_id NOT IN (SELECT value FROM json_each(${JSON.stringify([...(skip ?? [])])}))
               AND (
                 started_at IS NOT NULL
                 OR worker_thread_id IS NOT NULL
@@ -3120,6 +3131,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
           Effect.mapError(mapStoreError("VibeStore.listAllActiveWorktreePaths")),
+        ),
+      listProjectWorktreeFolders: () =>
+        readProjectWorktreeFolders(sql).pipe(
+          Effect.mapError(mapStoreError("VibeStore.listProjectWorktreeFolders")),
         ),
       listAllTrackedWorktreePaths: () =>
         sql<{ readonly worktreePath: string }>`

@@ -32,6 +32,7 @@ import {
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_TITLE,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_WORKTREE_RESERVE_BYTES,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
@@ -107,6 +108,7 @@ import {
   resolveVibeDeployCommit,
   vibeBranchName,
   vibeReviewWorktreePath,
+  VibeGitError,
 } from "./vibeGit.ts";
 import type { VibeLandedChanges } from "./vibeReleaseVersion.ts";
 import {
@@ -782,6 +784,14 @@ const getItem = (itemId: VibeItemId) =>
   });
 
 /** Two observations a settle period apart: the loop acts on a chat only once it stays finished. */
+/** What the item's card says about waiting for room, as clients receive it. */
+const spaceWaitOf = (itemId: VibeItemId) =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const snapshot = yield* boards.snapshot(projectId);
+    return snapshot.items.find((item) => item.itemId === itemId)?.spaceWait;
+  });
+
 const drainSettled = Effect.gen(function* () {
   const scheduler = yield* VibeScheduler;
   yield* scheduler.drain;
@@ -14137,7 +14147,7 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
-    "C2 sizes an 8192-entry tree once across blocked drains and admits Retry only after recovery",
+    "C2 sizes an 8192-entry tree once across blocked drains and admits the item only after recovery",
     () => {
       const world = newWorld();
       const scratch = NodeFS.realpathSync(
@@ -14184,7 +14194,8 @@ describe("VibeBoards", () => {
         });
         yield* scheduler.drain;
         const blocked = yield* getItem(item.itemId);
-        assert.strictEqual(blocked.attention?.kind, "low-disk");
+        assert.strictEqual(blocked.status, "queued");
+        assert.isNull(blocked.attention);
         assert.isNull(blocked.worktreePath);
         const first = calls.mock.calls.length;
         for (let i = 0; i < 8; i++) yield* scheduler.drain;
@@ -14213,7 +14224,6 @@ describe("VibeBoards", () => {
         // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
         calls.mockRestore();
-        yield* boards.retryItem(item.itemId, "front");
         yield* scheduler.drain;
         const started = yield* getItem(item.itemId);
         assert.lengthOf(create.mock.calls, 1);
@@ -14235,6 +14245,160 @@ describe("VibeBoards", () => {
         ),
       );
     },
+  );
+
+  const projectFolderTest = <E>(
+    name: string,
+    body: (paths: {
+      readonly world: World;
+      readonly scratch: string;
+      readonly repo: string;
+      readonly worktreesDir: string;
+    }) => Effect.Effect<void, E, Layer.Success<ReturnType<typeof makeLayer>>>,
+  ) =>
+    it.effect(name, () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-project-folder-")),
+      );
+      const repo = NodePath.join(scratch, "acme");
+      const worktreesDir = NodePath.join(scratch, "default-worktrees");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return body({ world, scratch, repo, worktreesDir }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(
+              Layer.succeed(ServerConfig, {
+                attachmentsDir: NodePath.join(scratch, "state", "attachments"),
+                worktreesDir,
+                stateDir: NodePath.join(scratch, "state"),
+                baseDir: NodePath.join(scratch, "state"),
+              } as never),
+            ),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    });
+
+  projectFolderTest(
+    "waits in the queue while the project's folder is unavailable, never using the default drive",
+    ({ scratch, worktreesDir }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const folder = NodePath.join(scratch, "drive", "trees");
+        const updated = yield* boards.updateBoard({ projectId, worktreesDir: folder });
+        assert.strictEqual(updated.board.worktreesDir, folder);
+        assert.isTrue(NodeFS.existsSync(folder));
+        // The drive is unplugged after the setting was saved.
+        const unplugged = NodePath.join(scratch, "unplugged");
+        NodeFS.renameSync(NodePath.join(scratch, "drive"), unplugged);
+
+        const item = yield* boards.createItem({ projectId, title: "Wait", description: "" });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const waiting = yield* getItem(item.itemId);
+        assert.strictEqual(waiting.status, "queued");
+        assert.isNull(waiting.attention);
+        const wait = yield* spaceWaitOf(item.itemId);
+        assert.include(wait?.message ?? "", folder);
+        assert.isNull(wait?.neededBytes);
+        assert.isFalse(NodeFS.existsSync(folder));
+        assert.isFalse(NodeFS.existsSync(NodePath.join(worktreesDir, "acme")));
+
+        // Other settings still save while the drive is away.
+        yield* boards.updateBoard({ projectId, worktreesDir: folder, maxReviewRounds: 4 });
+
+        NodeFS.renameSync(unplugged, NodePath.join(scratch, "drive"));
+        yield* scheduler.drain;
+        const started = yield* getItem(item.itemId);
+        assert.strictEqual(started.status, "working");
+        assert.isTrue(started.worktreePath?.startsWith(NodePath.join(folder, "acme", "vibe-")));
+        assert.isUndefined(yield* spaceWaitOf(item.itemId));
+      }),
+  );
+
+  projectFolderTest(
+    "starts queued work that has a worktree first while space is short, but not past a hold",
+    ({ world }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const kept = yield* startItem(world, "Has a worktree");
+        const fresh = yield* boards.createItem({ projectId, title: "New", description: "" });
+        yield* boards.moveItem({ itemId: kept.itemId, beforeItemId: null });
+        // More room than any test machine has. Only new checkouts have to leave it free.
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          maxConcurrentAgents: 2,
+          worktreeReserveBytes: VIBE_MAX_WORKTREE_RESERVE_BYTES,
+        });
+        const queue = yield* store.listProjectItemsByStatus(projectId, ["queued"]);
+        assert.deepStrictEqual(
+          queue.map((item) => item.itemId),
+          [fresh.itemId, kept.itemId],
+        );
+
+        yield* store.saveItem({ ...(yield* getItem(fresh.itemId)), mergePriority: true });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(kept.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(fresh.itemId)).status, "queued");
+
+        yield* store.saveItem({ ...(yield* getItem(fresh.itemId)), mergePriority: false });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(kept.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(kept.itemId)).worktreePath, kept.worktreePath);
+        assert.strictEqual((yield* getItem(fresh.itemId)).status, "queued");
+        const wait = yield* spaceWaitOf(fresh.itemId);
+        assert.isAbove(wait?.neededBytes ?? 0, VIBE_MAX_WORKTREE_RESERVE_BYTES);
+        assert.isBelow(wait?.freeBytes ?? Infinity, wait?.neededBytes ?? 0);
+
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(fresh.itemId)).status, "working");
+      }),
+  );
+
+  projectFolderTest(
+    "returns an item to the queue when the drive fills up during its checkout",
+    () =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const create = vi.spyOn(boards.git, "createWorktree").mockImplementation((input) =>
+          Effect.fail(
+            new VibeGitError({
+              operation: "worktree add",
+              detail: "fatal: write error: No space left on device",
+            }),
+          ),
+        );
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
+        const item = yield* boards.createItem({ projectId, title: "Full", description: "" });
+        yield* boards.startItem(item.itemId);
+        yield* scheduler.drain;
+        const waiting = yield* getItem(item.itemId);
+        assert.strictEqual(waiting.status, "queued");
+        assert.isNull(waiting.attention);
+        const wait = yield* spaceWaitOf(item.itemId);
+        // The estimate was wrong, so the next try asks for more than was free.
+        assert.isAbove(wait?.neededBytes ?? 0, wait?.freeBytes ?? Infinity);
+        const tries = create.mock.calls.length;
+        yield* scheduler.drain;
+        assert.strictEqual(create.mock.calls.length, tries);
+
+        // Started by hand, so it goes on by itself although the board is manual.
+        create.mockRestore();
+        yield* TestClock.adjust("11 minutes");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+      }),
   );
 
   it.effect(
@@ -14362,14 +14526,16 @@ describe("VibeBoards", () => {
         });
         yield* scheduler.drain;
         const blocked = yield* getItem(budgetItem.itemId);
-        assert.strictEqual(blocked.attention?.kind, "low-disk");
-        assert.include(blocked.attention!.message, "GiB including the checkout");
+        assert.strictEqual(blocked.status, "queued");
+        assert.isNull(blocked.attention);
+        const budgetWait = yield* spaceWaitOf(budgetItem.itemId);
+        assert.include(budgetWait?.message ?? "", "including the checkout");
+        assert.isAbove(budgetWait?.freeBytes ?? 0, 0);
         assert.strictEqual(blocked.worktreePath, null);
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(budgetItem.itemId)).updatedAt, blocked.updatedAt);
         // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
-        yield* boards.retryItem(budgetItem.itemId, "front");
         yield* scheduler.drain;
         const admitted = yield* getItem(budgetItem.itemId);
         assert.ok(admitted.worktreePath);
@@ -14386,16 +14552,21 @@ describe("VibeBoards", () => {
         });
         yield* scheduler.drain;
         const pausedLowDisk = yield* getItem(diskItem.itemId);
-        assert.strictEqual(pausedLowDisk.status, "needs-you");
-        assert.strictEqual(pausedLowDisk.attention?.kind, "low-disk");
+        assert.strictEqual(pausedLowDisk.status, "queued");
+        assert.isNull(pausedLowDisk.attention);
         assert.strictEqual(pausedLowDisk.worktreePath, null);
 
-        // Restore disk headroom -> auto-requeues and starts worktree cleanly.
-        assert.include(pausedLowDisk.attention!.message, "retry automatically");
+        // Restore disk headroom -> starts its worktree from the queue by itself.
+        assert.include(
+          (yield* spaceWaitOf(diskItem.itemId))?.message ?? "",
+          "starts it automatically",
+        );
         yield* boards.updateBoard({ projectId, status: "paused" });
         process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
         yield* scheduler.drain;
-        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "needs-you");
+        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "queued");
+        // A paused board waits for the owner, not for space.
+        assert.isUndefined(yield* spaceWaitOf(diskItem.itemId));
         yield* boards.updateBoard({ projectId, status: "running" });
         yield* scheduler.drain;
         const resumedDisk = yield* getItem(diskItem.itemId);

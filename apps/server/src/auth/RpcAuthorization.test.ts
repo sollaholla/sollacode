@@ -20,6 +20,7 @@ import {
   previewOpenRequiresTerminalScope,
   requiredScopeForRpcMethod,
   serverSettingsPatchRequiresTerminalScope,
+  vibeBoardUpdateRequiresTerminalScope,
 } from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
@@ -134,6 +135,14 @@ describe("RPC authorization scopes", () => {
       AuthTerminalOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
+  });
+
+  it("gates where a Vibe board puts its worktrees behind terminal:operate", () => {
+    expect(vibeBoardUpdateRequiresTerminalScope({})).toBe(false);
+    expect(vibeBoardUpdateRequiresTerminalScope({ worktreesDir: "/work/trees" })).toBe(true);
+    // Going back to the default is the same setting.
+    expect(vibeBoardUpdateRequiresTerminalScope({ worktreesDir: null })).toBe(true);
+    expect(vibeBoardUpdateRequiresTerminalScope({ worktreeReserveBytes: 0 })).toBe(true);
   });
 
   it("gates host-execution and security-boundary serverSettings patches behind terminal:operate", () => {

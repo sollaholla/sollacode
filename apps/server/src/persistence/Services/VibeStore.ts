@@ -56,6 +56,7 @@ import * as Schema from "effect/Schema";
 
 import type { OpenUserInputRequest } from "../../agentMode/openUserInputRequests.ts";
 import type { ProjectionRepositoryError } from "../Errors.ts";
+import type { ProjectWorktreeFolders } from "../ProjectWorktreeFolders.ts";
 
 /**
  * A question card a Vibe role asked on an item, with the owner's answer. The
@@ -185,6 +186,8 @@ export const VibeWorkspaceSettings = Schema.Struct({
 });
 export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
 export type VibeStoredBoard = VibeBoard & {
+  /** Earlier `worktreesDir` values that may still hold worktrees to clean up. Server only. */
+  readonly formerWorktreesDirs?: ReadonlyArray<string>;
   readonly scopedSettings?: boolean;
   readonly steeringThreadId?: ThreadId | null;
   readonly steeringStartedAt?: IsoDateTime | null;
@@ -524,9 +527,11 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     statuses: ReadonlyArray<VibeItemStatus>,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** `skip` never hides a merge-priority item: a hold keeps holding the board. */
   readonly nextQueuedItemId: (
     projectId: ProjectId,
     nowIso: string,
+    skip?: ReadonlySet<VibeItemId>,
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
   /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
   readonly listDueScheduledItems: (
@@ -650,6 +655,11 @@ export interface VibeStoreShape {
     ProjectionRepositoryError
   >;
   /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
+  /** Every board's own worktree folder, plus the ones it used before. */
+  readonly listProjectWorktreeFolders: () => Effect.Effect<
+    ReadonlyArray<ProjectWorktreeFolders>,
+    ProjectionRepositoryError
+  >;
   readonly listAllTrackedWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
     ProjectionRepositoryError

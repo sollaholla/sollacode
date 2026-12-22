@@ -90,6 +90,7 @@ import {
   isUsageLockedError,
 } from "@t3tools/shared/threadPause";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
+import { isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
 import {
   compareVibeReleaseOrder,
   lowestVibeGrade,
@@ -149,6 +150,7 @@ import {
   storagePolicy,
   minWorktreeFreeDiskBytes,
   parsePositiveIntEnv,
+  worktreeReserveBytes,
 } from "./vibeStoragePolicy.ts";
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
@@ -169,12 +171,17 @@ import {
   destinationFreeBytes,
   formatVibeLowDiskPauseMessage,
   isLowDiskErrorText,
-  listExistingManagedWorktreesDirs,
+  type WorktreeDestinationChoice,
+  type WorktreePause,
+  formatGiB,
+  makeCheckoutMeasure,
   makeWorktreeBudget,
   matchingWorktreesDir,
   resolveBackupWorktreesDir,
+  selectProjectWorktreeDestination,
   selectWorktreeDestination,
   withWorktreeDisk,
+  worktreesDirPresent,
 } from "./vibeStorage.ts";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import type {
@@ -383,6 +390,10 @@ const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
 const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_DISK_PROBE_TIMEOUT_MS = 30_000;
 const VIBE_STORAGE_RECLAIM_TIMEOUT_MS = 60_000;
+/** How much more room to ask for after a drive filled up during a checkout. */
+const VIBE_FULL_DRIVE_EXTRA_BYTES = 1024 ** 3;
+/** When to try such a checkout again even without that room: another drive may have been full. */
+const VIBE_SPACE_RETRY_MS = 10 * 60_000;
 const VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS = 15_000;
 const VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS = 10_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
@@ -764,15 +775,7 @@ export const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => null),
         )
       : Effect.succeed<string | null>(null);
-  const loadManagedWorktreesDirs = Option.isSome(serverConfig)
-    ? configuredBackupWorktreesDir.pipe(
-        Effect.map((backup) =>
-          backup
-            ? ([serverConfig.value.worktreesDir, backup] as const)
-            : ([serverConfig.value.worktreesDir] as const),
-        ),
-      )
-    : Effect.succeed<ReadonlyArray<string>>([]);
+  const { loadManagedWorktreesDirs, loadExistingManagedWorktreesDirs } = boards;
 
   const reclaimStorageUnderPressure = (options?: { readonly force?: boolean }) =>
     boards.reclaimStorageUnderPressure(options).pipe(
@@ -780,31 +783,57 @@ export const make = Effect.gen(function* () {
       Effect.map(Option.getOrElse(() => false)),
       Effect.orElseSucceed(() => false),
     );
-  const budget = makeWorktreeBudget(boards.git);
+  const budget = makeWorktreeBudget(
+    boards.git,
+    destinationFreeBytes,
+    makeCheckoutMeasure(boards.git, { onFirstMeasured: boards.wake }),
+  );
+  const invalidStoragePolicy: WorktreePause = {
+    kind: "config",
+    message: "Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.",
+    neededBytes: null,
+    freeBytes: null,
+  };
+  const loadWorktreeBoard = (project: ProjectId) =>
+    store.getBoard(project).pipe(
+      Effect.map(Option.getOrNull),
+      Effect.map((board) => ({
+        folder: board?.worktreesDir ?? null,
+        reserveBytes: board?.worktreeReserveBytes ?? null,
+      })),
+    );
+  /** Picks the folder for a new checkout, or says why it has to wait. */
   const chooseWorktreeDestination = (
     root: string,
     branch: string,
-    project: string,
+    project: ProjectId,
     polling = false,
-  ) =>
+  ): Effect.Effect<WorktreeDestinationChoice> =>
     Effect.gen(function* () {
       const policy = storagePolicy(project);
-      if (policy === "invalid") {
+      if (policy === "invalid") return { ok: false as const, pause: invalidStoragePolicy };
+      const settings = yield* loadWorktreeBoard(project).pipe(Effect.orElseSucceed(() => null));
+      // Guessing would put a project with its own folder on the default drive.
+      if (settings === null)
         return {
           ok: false as const,
-          pause: "Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.",
+          pause: {
+            kind: "folder" as const,
+            message:
+              "Waiting because this project's worktree settings could not be read. Vibe will retry automatically.",
+            neededBytes: null,
+            freeBytes: null,
+          },
         };
-      }
-      const reserve = Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0);
+      const request = {
+        root,
+        branch,
+        reserve: worktreeReserveBytes(policy, settings.reserveBytes),
+        strict: !!policy,
+        polling,
+      };
       if (Option.isNone(serverConfig)) {
-        const pause = yield* budget({
-          root,
-          branch,
-          strict: !!policy,
-          polling,
-          reserve,
-          directory: root,
-        });
+        const pause = yield* budget({ ...request, directory: root });
         if (pause !== null) return { ok: false as const, pause };
         const freeBytes = yield* destinationFreeBytes(root);
         return {
@@ -815,22 +844,98 @@ export const make = Effect.gen(function* () {
           backupReason: null,
         };
       }
-      const backupWorktreesDir = yield* configuredBackupWorktreesDir;
+      const { worktreesDir, stateDir, baseDir } = serverConfig.value;
+      if (settings.folder !== null)
+        return yield* selectProjectWorktreeDestination({
+          ...request,
+          folder: settings.folder,
+          budget,
+          resolveOptions: {
+            primaryWorktreesDir: worktreesDir,
+            stateDir,
+            baseDir,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          },
+        });
       return yield* selectWorktreeDestination({
-        root,
-        branch,
-        primaryWorktreesDir: serverConfig.value.worktreesDir,
-        backupWorktreesDir,
-        reserve,
-        strict: !!policy,
-        polling,
+        ...request,
+        primaryWorktreesDir: worktreesDir,
+        backupWorktreesDir: yield* configuredBackupWorktreesDir,
         budget,
       });
     });
-  const checkSpace = (root: string, branch: string, project: string, polling = false) =>
+  const checkSpace = (root: string, branch: string, project: ProjectId, polling = false) =>
     chooseWorktreeDestination(root, branch, project, polling).pipe(
       Effect.map((destination) => (destination.ok ? null : destination.pause)),
     );
+  /**
+   * Whether a lost checkout can be put back where the item recorded it. Its
+   * drive may only be unplugged, and the work on it is safe until it returns.
+   */
+  const checkRestoreSpace = (input: {
+    readonly root: string;
+    readonly worktreePath: string;
+    readonly branch: string;
+    readonly project: ProjectId;
+    readonly polling?: boolean;
+  }): Effect.Effect<WorktreePause | null> =>
+    Effect.gen(function* () {
+      const policy = storagePolicy(input.project);
+      if (policy === "invalid") return invalidStoragePolicy;
+      const managed = matchingWorktreesDir(
+        input.worktreePath,
+        yield* loadManagedWorktreesDirs,
+        hostPlatform === "win32",
+      );
+      if (
+        Option.isSome(serverConfig) &&
+        managed !== serverConfig.value.worktreesDir &&
+        !(yield* worktreesDirPresent(managed, hostPlatform))
+      )
+        return {
+          kind: "folder",
+          message: `Waiting because the worktree folder ${managed} is not available. This item's work is there. Reconnect the drive and Vibe continues automatically.`,
+          neededBytes: null,
+          freeBytes: null,
+        };
+      const settings = yield* loadWorktreeBoard(input.project).pipe(
+        Effect.orElseSucceed(() => ({ reserveBytes: null })),
+      );
+      return yield* budget({
+        root: input.root,
+        directory: input.worktreePath,
+        branch: input.branch,
+        reserve: worktreeReserveBytes(policy, settings.reserveBytes),
+        strict: !!policy,
+        polling: input.polling ?? false,
+      });
+    });
+  /** Runs a poll's disk check, which one stuck drive must not hold up. `null` when it timed out. */
+  const probeDisk = <A>(check: Effect.Effect<A>) =>
+    withWorktreeDisk(check).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+      Effect.map(Option.getOrNull),
+    );
+  /**
+   * Items whose checkout did not fit although the estimate said it would, or
+   * that the owner started by hand. They retry once there is more room than
+   * last time, or after a while in case another drive was the full one.
+   */
+  const retrySpacePause = (neededBytes: number, freeBytes: number | null): WorktreePause => ({
+    kind: "space",
+    message: `Waiting for disk space. The last try did not fit, so this worktree needs ${formatGiB(neededBytes)} free. ${freeBytes === null ? "Free space is unknown" : `${formatGiB(freeBytes)} is free`} on the worktree drive. Vibe starts it automatically when there is room.`,
+    neededBytes,
+    freeBytes,
+  });
+  const spaceRetries = new Map<
+    VibeItemId,
+    {
+      readonly projectId: ProjectId;
+      readonly minFreeBytes: number | null;
+      readonly retryAtMs: number;
+      readonly manual: boolean;
+    }
+  >();
   const restoreSparse = Effect.fn("Vibe.restoreSparse")(function* (
     item: VibeItemRecord,
     action: "probe" | "restore",
@@ -879,7 +984,7 @@ export const make = Effect.gen(function* () {
             itemId: item.itemId,
           },
           policy,
-          Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
+          worktreeReserveBytes(policy),
           action,
           "",
           confirm,
@@ -2712,6 +2817,48 @@ export const make = Effect.gen(function* () {
   // Working
   // -------------------------------------------------------------------------
 
+  /** The pause for a drive that filled up during a checkout the estimate had allowed. */
+  const describeFullDrive = Effect.fn("VibeScheduler.describeFullDrive")(function* (destination: {
+    readonly worktreesDir: string;
+    readonly freeBytes: number | null;
+  }): Effect.fn.Return<WorktreePause> {
+    const free = yield* destinationFreeBytes(destination.worktreesDir);
+    const needed = (destination.freeBytes ?? free ?? 0) + VIBE_FULL_DRIVE_EXTRA_BYTES;
+    return retrySpacePause(needed, free);
+  });
+
+  /** Puts a claimed item back where it was in the queue until its checkout fits. */
+  const returnToQueueForSpace = Effect.fn("VibeScheduler.returnToQueueForSpace")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    pause: WorktreePause,
+  ) {
+    yield* boards.setSpaceWait(item, "queued", pause);
+    const saved = yield* patchItem(item, (latest, now) =>
+      latest.status === "working" && latest.workspaceKind === null
+        ? {
+            ...latest,
+            status: "queued",
+            workerActivityState: "queued",
+            lastWorkerActivityAt: now,
+            updatedAt: now,
+          }
+        : null,
+    );
+    if (saved === null) {
+      yield* boards.setSpaceWait(item, "queued", null);
+      return;
+    }
+    spaceRetries.set(item.itemId, {
+      projectId: item.projectId,
+      minFreeBytes: pause.neededBytes,
+      retryAtMs: (yield* Clock.currentTimeMillis) + VIBE_SPACE_RETRY_MS,
+      manual: board.autoDequeue === false,
+    });
+    // A device this item reserved is free for others while it waits.
+    yield* boards.reconcileResourceLeases();
+  });
+
   /** Gives a freshly claimed item its worktree and chat. */
   const setUpWorker = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
@@ -2808,12 +2955,7 @@ export const make = Effect.gen(function* () {
           // has worked there yet.
           const clearEarlierAttempts = Effect.gen(function* () {
             if (Option.isNone(serverConfig)) return null;
-            const backupWorktreesDir = yield* configuredBackupWorktreesDir;
-            const worktreesDirs = [
-              serverConfig.value.worktreesDir,
-              ...(backupWorktreesDir ? [backupWorktreesDir] : []),
-            ];
-            for (const worktreesDir of worktreesDirs) {
+            for (const worktreesDir of yield* loadExistingManagedWorktreesDirs) {
               const worktreePath = expectedVibeWorktreePath({
                 root: context.workspaceRoot,
                 worktreesDir,
@@ -2857,7 +2999,7 @@ export const make = Effect.gen(function* () {
               startCommit ?? effectiveBaseBranch,
               item.projectId,
             );
-            if (!destination.ok) return { kind: "paused" as const, detail: destination.pause };
+            if (!destination.ok) return { kind: "paused" as const, pause: destination.pause };
             const expectedWorktreePath = Option.isSome(serverConfig)
               ? expectedVibeWorktreePath({
                   root: context.workspaceRoot,
@@ -2902,6 +3044,11 @@ export const make = Effect.gen(function* () {
                     detail: created.failure.detail,
                     leftover: leftover.cleared ? null : leftover.detail,
                   });
+                  if (isLowDiskErrorText(created.failure.detail))
+                    return {
+                      kind: "paused" as const,
+                      pause: yield* describeFullDrive(destination),
+                    };
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
                 // Before the builder starts, so even its own `git add -A` skips scratch.
@@ -2930,28 +3077,19 @@ export const make = Effect.gen(function* () {
             );
           }).pipe(withWorktreeDisk);
           let setupResult = yield* attemptWorktreeSetup;
-          if (
-            setupResult.kind === "paused" ||
-            (setupResult.kind === "failed" && isLowDiskErrorText(setupResult.detail))
-          ) {
+          if (setupResult.kind === "paused") {
             const reclaimed = yield* reclaimStorageUnderPressure({ force: true });
             if (reclaimed) {
               setupResult = yield* attemptWorktreeSetup;
             }
           }
           if (setupResult.kind === "paused") {
-            yield* needsYou(current, "low-disk", setupResult.detail);
+            yield* setupResult.pause.kind === "config"
+              ? needsYou(current, "low-disk", setupResult.pause.message)
+              : returnToQueueForSpace(current, board, setupResult.pause);
             return;
           }
           if (setupResult.kind === "failed") {
-            if (isLowDiskErrorText(setupResult.detail)) {
-              yield* needsYou(
-                current,
-                "low-disk",
-                formatVibeLowDiskPauseMessage("builder", setupResult.detail),
-              );
-              return;
-            }
             // The reason leads: the card and banner show two lines. Git's own
             // words follow, fenced in the notes so paths can't turn into Markdown.
             const { summary, gitSaid } = splitGitFailureDetail(setupResult.detail);
@@ -4374,55 +4512,55 @@ export const make = Effect.gen(function* () {
       });
     const warning =
       "The missing worktree had to be recreated. Uncommitted work may have been lost. Inspect the surviving files and commits, then use this thread history (query thread_history_query if needed), earlier tool results and review notes to reconstruct any lost changes. Preserve existing work, rerun verification and report any gaps before submitting.";
-    // Persist the warning before Git changes the disk, including across a host restart.
-    const saved = yield* patchItem(item, (current, now) =>
-      sameBuilderAttempt(current, item) &&
-      current.updatedAt === item.updatedAt &&
-      current.promptMessageId === null
-        ? {
-            ...current,
-            resumeNote: warning,
-            promptText: current.promptText ? warning + "\n\n" + current.promptText : null,
-            reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current),
-            updatedAt: now,
-          }
-        : null,
-    );
-    if (!saved) return null;
-    const restored = yield* boards
+    const outcome = yield* boards
       .withInFlightWorktree(
         { worktreePath: path, branch },
         Effect.gen(function* () {
           const tip = storagePolicy(item.projectId)
             ? yield* localBranchHead(boards.git, root, branch)
             : null;
-          const pause = yield* checkSpace(root, tip ?? item.baseBranch ?? branch, item.projectId);
+          const pause = yield* checkRestoreSpace({
+            root,
+            worktreePath: path,
+            branch: tip ?? item.baseBranch ?? branch,
+            project: item.projectId,
+          });
           if (pause) {
-            yield* boards.pauseBuilderForDisk(saved, pause);
+            yield* boards.pauseBuilderForDisk(item, pause.message);
             return null;
           }
-          const current = Option.getOrNull(yield* store.getItem(item.itemId));
-          if (
-            !current ||
-            !sameBuilderAttempt(current, saved) ||
-            current.updatedAt !== saved.updatedAt
-          )
-            return null;
-          return yield* restoreMissingVibeWorktree(
+          // Persist the warning before Git changes the disk, including across a host restart.
+          const saved = yield* patchItem(item, (current, now) =>
+            sameBuilderAttempt(current, item) &&
+            current.updatedAt === item.updatedAt &&
+            current.promptMessageId === null
+              ? {
+                  ...current,
+                  resumeNote: warning,
+                  promptText: current.promptText ? warning + "\n\n" + current.promptText : null,
+                  reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current),
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (!saved) return null;
+          const restored = yield* restoreMissingVibeWorktree(
             boards.git,
             root,
             path,
             branch,
             item.baseBranch,
             managed,
-          );
+          ).pipe(Effect.orElseSucceed(() => false));
+          return { saved, restored };
         }),
       )
       .pipe(
         withWorktreeDisk,
-        Effect.orElseSucceed(() => false),
+        Effect.orElseSucceed(() => ({ saved: item, restored: false })),
       );
-    if (restored === null) return null;
+    if (outcome === null) return null;
+    const { saved, restored } = outcome;
     if (!restored || !(yield* pathExistsOnDisk(workingDirectory(saved, context)))) {
       yield* needsYou(saved, "setup-failed", blocked, { builderAttempt: true });
       return null;
@@ -8202,75 +8340,141 @@ export const make = Effect.gen(function* () {
         liveContexts.set(board.projectId, context.value);
       }
     }
-    // Check disk headroom for new worktrees outside the board lock so tight
-    // volumes automatically reclaim done/deleted/orphan checkouts and throttle
-    // concurrent new checkouts cleanly in Queue instead of dumping extra cards
-    // into Needs you (low-disk) while active work is already moving.
-    const reserveBytes = minWorktreeFreeDiskBytes();
-    const spaceBlockedBoards = new Set<string>();
-    const tightDiskBoards = new Set<string>();
-    const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeBoard>) =>
+    // Check disk headroom for new worktrees outside the board lock. Items that
+    // do not fit wait in the queue with the reason on their card, and items
+    // that already have a worktree start ahead of them.
+    const spaceBlockedBoards = new Map<ProjectId, WorktreePause | null>();
+    /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
+    const waitingForSpace = new Set<VibeItemId>();
+    const tightDiskBoards = new Set<ProjectId>();
+    const probeTimeMs = yield* Clock.currentTimeMillis;
+    const retryPause = (itemId: VibeItemId, free: number | null) => {
+      const retry = spaceRetries.get(itemId);
+      return retry &&
+        retry.minFreeBytes !== null &&
+        probeTimeMs < retry.retryAtMs &&
+        free !== null &&
+        free < retry.minFreeBytes
+        ? retrySpacePause(retry.minFreeBytes, free)
+        : null;
+    };
+    const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeStoredBoard>) =>
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
-          if (board.status !== "running" || board.autoDequeue === false) continue;
-          const queued = yield* store
-            .listProjectItemsByStatus(board.projectId, ["queued"])
-            .pipe(Effect.orElseSucceed(() => []));
-          if (queued.length === 0) continue;
-          let context = liveContexts.get(board.projectId);
+          const { projectId } = board;
           if (
+            board.status !== "running" ||
+            (board.autoDequeue === false &&
+              ![...spaceRetries.values()].some((retry) => retry.projectId === projectId))
+          ) {
+            yield* boards.syncQueuedSpaceWaits(projectId, new Map());
+            continue;
+          }
+          const queued = yield* store
+            .listProjectItemsByStatus(projectId, ["queued"])
+            .pipe(Effect.orElseSucceed(() => null));
+          if (queued === null) continue;
+          const queuedIds = new Set(queued.map((item) => item.itemId));
+          for (const [itemId, retry] of spaceRetries)
+            if (retry.projectId === projectId && !queuedIds.has(itemId))
+              spaceRetries.delete(itemId);
+          const nowText = yield* nowIso;
+          const startable = queued.filter(
+            (item) =>
+              (board.autoDequeue !== false || spaceRetries.has(item.itemId)) &&
+              !vibeItemHoldVetoed(item) &&
+              (item.startedAt !== null ||
+                item.workerThreadId !== null ||
+                (!isVibeItemSchedulePaused(item) &&
+                  (item.nextRunAt == null || item.nextRunAt <= nowText))),
+          );
+          let context = liveContexts.get(projectId);
+          if (
+            startable.length > 0 &&
             context?.detection.kind === "folder" &&
             context.detection.bootstrap &&
             context.gitRepoPath === null
           ) {
             // Cards queued before the upgrade may have no open board client.
             context = Option.getOrUndefined(
-              yield* boards.projectContext(board.projectId, { prepare: true }),
+              yield* boards.projectContext(projectId, { prepare: true }),
             );
             if (context) {
-              liveContexts.set(board.projectId, context);
-              liveProjects.set(board.projectId, context.detection.kind === "worktree");
+              liveContexts.set(projectId, context);
+              liveProjects.set(projectId, context.detection.kind === "worktree");
             }
           }
-          if (!context || context.detection.kind !== "worktree") continue;
-          const scoped = storagePolicy(board.projectId)
-            ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))
-            : board;
-          const branch = scoped.targetBranch ?? context.detection.baseBranch;
-          const policy = storagePolicy(board.projectId);
-          const effectiveReserve = Math.max(
-            reserveBytes,
-            policy && policy !== "invalid" ? (policy.reserveBytes ?? 0) : 0,
+          if (startable.length === 0 || !context || context.detection.kind !== "worktree") {
+            yield* boards.syncQueuedSpaceWaits(projectId, new Map());
+            continue;
+          }
+          const waits = new Map<VibeItemId, WorktreePause | null>();
+          for (const item of startable) {
+            const { itemId, worktreePath, branch } = item;
+            waitingForSpace.delete(itemId);
+            if (
+              item.workspaceKind === "folder" ||
+              !worktreePath ||
+              !branch ||
+              (yield* pathExistsOnDisk(worktreePath))
+            )
+              continue;
+            const pause = yield* probeDisk(
+              checkRestoreSpace({
+                root: item.repositoryRoot ?? context.workspaceRoot,
+                worktreePath,
+                branch: item.baseBranch ?? branch,
+                project: projectId,
+                polling: true,
+              }).pipe(Effect.map((pause) => ({ pause }))),
+            );
+            if (pause !== null && (pause.pause === null || pause.pause.kind === "config")) continue;
+            waits.set(itemId, pause?.pause ?? null);
+          }
+          const needingCheckout = startable.filter(
+            (item) => item.workspaceKind !== "folder" && item.worktreePath === null,
           );
-          if (effectiveReserve <= 0) continue;
-          const destination = yield* withWorktreeDisk(
-            chooseWorktreeDestination(context.workspaceRoot, branch, board.projectId, true),
-          ).pipe(
-            Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
-            Effect.map(
-              Option.getOrElse(() => ({
-                ok: false as const,
-                pause: "Worktree disk probe timed out; deferring new checkout.",
-              })),
-            ),
-          );
-          if (!destination.ok) {
-            spaceBlockedBoards.add(board.projectId);
-          } else {
-            spaceBlockedBoards.delete(board.projectId);
-            if (destination.freeBytes !== null && destination.freeBytes < effectiveReserve * 2.5) {
-              tightDiskBoards.add(board.projectId);
+          if (needingCheckout.length > 0) {
+            const scoped = storagePolicy(projectId)
+              ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))
+              : board;
+            const branch = scoped.targetBranch ?? context.detection.baseBranch;
+            const destination = yield* probeDisk(
+              chooseWorktreeDestination(context.workspaceRoot, branch, projectId, true),
+            );
+            spaceBlockedBoards.delete(projectId);
+            tightDiskBoards.delete(projectId);
+            if (destination?.ok) {
+              const policy = storagePolicy(projectId);
+              const reserve = worktreeReserveBytes(
+                policy === "invalid" ? null : policy,
+                board.worktreeReserveBytes,
+              );
+              if (destination.freeBytes !== null && destination.freeBytes < reserve * 2.5)
+                tightDiskBoards.add(projectId);
+              for (const { itemId } of needingCheckout) {
+                const pause = retryPause(itemId, destination.freeBytes);
+                if (pause) waits.set(itemId, pause);
+              }
             } else {
-              tightDiskBoards.delete(board.projectId);
+              const pause = destination?.pause ?? null;
+              spaceBlockedBoards.set(projectId, pause);
+              if (pause?.kind !== "config")
+                for (const { itemId } of needingCheckout) waits.set(itemId, pause);
             }
           }
+          for (const itemId of waits.keys()) waitingForSpace.add(itemId);
+          yield* boards.syncQueuedSpaceWaits(projectId, waits);
         }
       });
     yield* probeWorktreeHeadroom(allBoards);
-    if (spaceBlockedBoards.size > 0 && (yield* reclaimStorageUnderPressure())) {
-      yield* probeWorktreeHeadroom(
-        allBoards.filter((board) => spaceBlockedBoards.has(board.projectId)),
-      );
+    const shortOfSpace = (projectId: ProjectId) =>
+      spaceBlockedBoards.get(projectId)?.kind === "space";
+    if (
+      allBoards.some((board) => shortOfSpace(board.projectId)) &&
+      (yield* reclaimStorageUnderPressure())
+    ) {
+      yield* probeWorktreeHeadroom(allBoards.filter((board) => shortOfSpace(board.projectId)));
     }
 
     const claimed = yield* boards.withLock(
@@ -8457,10 +8661,26 @@ export const make = Effect.gen(function* () {
             // turn 1 so regular queued items cannot steal their priority slot.
             if (occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity)
               continue;
-            if (board.autoDequeue === false) continue;
             const claimNow = yield* nowIso;
-            const nextId =
-              gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId, claimNow));
+            // On a manual board only items the owner already started may go on by themselves.
+            const manualRetries =
+              board.autoDequeue === false
+                ? [...spaceRetries]
+                    .filter(([, retry]) => retry.manual && retry.projectId === board.projectId)
+                    .map(([itemId]) => itemId)
+                : null;
+            const nextCandidate = manualRetries
+              ? Effect.succeed(
+                  manualRetries.find(
+                    (itemId) =>
+                      !waitingForSpace.has(itemId) &&
+                      (gate.blockerId === null || gate.blockerId === itemId),
+                  ) ?? null,
+                )
+              : gate.blockerId !== null
+                ? Effect.succeed(gate.blockerId)
+                : store.nextQueuedItemId(board.projectId, claimNow, waitingForSpace);
+            const nextId = yield* nextCandidate;
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
@@ -8468,20 +8688,30 @@ export const make = Effect.gen(function* () {
             // step finish first; it wakes the scheduler when it does.
             if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;
             const needsFreshWorktree =
-              liveProjects.get(board.projectId) === true && next.value.worktreePath === null;
-            if (needsFreshWorktree) {
-              // When active work is already running and will free disk as it finishes,
-              // keep extra new-worktree items cleanly queued instead of bouncing them
-              // into Needs you (low-disk). When zero items are active anywhere, allow
-              // one item through so setup can reclaim or surface a single clear card.
-              if (spaceBlockedBoards.has(board.projectId) && active.length + started.length > 0) {
-                continue;
+              liveProjects.get(board.projectId) === true &&
+              next.value.workspaceKind !== "folder" &&
+              next.value.worktreePath === null;
+            const boardPause = spaceBlockedBoards.get(board.projectId);
+            const mustWait =
+              waitingForSpace.has(nextId) ||
+              (needsFreshWorktree &&
+                ((spaceBlockedBoards.has(board.projectId) &&
+                  // A setting only the owner can fix goes to Needs you, one item at a time.
+                  (boardPause?.kind !== "config" || active.length + started.length > 0)) ||
+                  // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
+                  // per drain pass so its real disk footprint is measured before claiming more.
+                  (tightDiskBoards.has(board.projectId) && claimedNewWorktrees >= 1)));
+            if (mustWait) {
+              // A hold keeps holding the board. Otherwise look for work that needs no room.
+              if (
+                nextId !== gate.blockerId &&
+                !next.value.mergePriority &&
+                !waitingForSpace.has(nextId)
+              ) {
+                waitingForSpace.add(nextId);
+                progressed = true;
               }
-              // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
-              // per drain pass so its real disk footprint is measured before claiming more.
-              if (tightDiskBoards.has(board.projectId) && claimedNewWorktrees >= 1) {
-                continue;
-              }
+              continue;
             }
             const now = yield* nowIso;
             if ((next.value.requiredResources?.length ?? 0) > 0) {
@@ -8551,6 +8781,7 @@ export const make = Effect.gen(function* () {
     const notifiedProjects = new Set<ProjectId>();
     for (const { item, noteText } of claimed.started) {
       notifiedProjects.add(item.projectId);
+      spaceRetries.delete(item.itemId);
       yield* boards.changed(item.projectId);
       yield* note(item, noteText);
     }
@@ -9121,30 +9352,26 @@ export const make = Effect.gen(function* () {
           ? yield* boards.scopedBoard(board, context.value).pipe(Effect.orElseSucceed(() => null))
           : board;
         if (!settings) continue;
-        const checked = new Map<string, string | null>();
+        const checked = new Map<string, boolean>();
         for (const item of lowDiskWaiting) {
           if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
             if (yield* checkBuilderDisk(workingDirectory(item, context.value), false)) continue;
             if (yield* restoreSparse(item, "probe")) continue;
-            if (
-              item.worktreePath &&
-              item.branch &&
-              storagePolicy(item.projectId) &&
-              !(yield* pathExistsOnDisk(item.worktreePath))
-            ) {
+            if (item.worktreePath && item.branch && !(yield* pathExistsOnDisk(item.worktreePath))) {
               const root = item.repositoryRoot ?? workspaceRoot;
               const tip = yield* localBranchHead(boards.git, root, item.branch).pipe(
                 Effect.orElseSucceed(() => null),
               );
-              if (
-                yield* withWorktreeDisk(
-                  checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId, true),
-                ).pipe(
-                  Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
-                  Effect.map(Option.getOrElse(() => "Worktree disk probe timed out.")),
-                )
-              )
-                continue;
+              const restorable = yield* probeDisk(
+                checkRestoreSpace({
+                  root,
+                  worktreePath: item.worktreePath,
+                  branch: tip ?? item.baseBranch ?? item.branch,
+                  project: item.projectId,
+                  polling: true,
+                }).pipe(Effect.map((pause) => pause === null)),
+              );
+              if (!restorable) continue;
             }
           } else {
             const branch =
@@ -9152,14 +9379,13 @@ export const make = Effect.gen(function* () {
             if (!checked.has(branch))
               checked.set(
                 branch,
-                yield* withWorktreeDisk(
-                  checkSpace(workspaceRoot, branch, item.projectId, true),
-                ).pipe(
-                  Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
-                  Effect.map(Option.getOrElse(() => "Worktree disk probe timed out.")),
-                ),
+                (yield* probeDisk(
+                  checkSpace(workspaceRoot, branch, item.projectId, true).pipe(
+                    Effect.map((pause) => pause === null),
+                  ),
+                )) === true,
               );
-            if (checked.get(branch) !== null) continue;
+            if (!checked.get(branch)) continue;
           }
           const saved = yield* patchItem(item, (latest, now) => {
             if (
@@ -11132,7 +11358,6 @@ export const make = Effect.gen(function* () {
         );
       }
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
-        const primaryWorktreesDir = serverConfig.value.worktreesDir;
         const monitors = new Map<string, ReturnType<typeof makeWorktreePressureCheck>>();
         const monitorFor = (dir: string) => {
           let monitor = monitors.get(dir);
@@ -11143,17 +11368,7 @@ export const make = Effect.gen(function* () {
           return monitor;
         };
         const monitorAndReclaim = Effect.gen(function* () {
-          const backupDir = yield* configuredBackupWorktreesDir;
-          const activeDirs = yield* listExistingManagedWorktreesDirs(
-            primaryWorktreesDir,
-            backupDir,
-            {
-              stateDir: serverConfig.value.stateDir,
-              baseDir: serverConfig.value.baseDir,
-              ...(hostPlatform ? { platform: hostPlatform } : {}),
-            },
-          );
-          for (const dir of activeDirs) {
+          for (const dir of yield* loadExistingManagedWorktreesDirs) {
             const free = yield* destinationFreeBytes(dir);
             if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
               yield* reclaimStorageUnderPressure();

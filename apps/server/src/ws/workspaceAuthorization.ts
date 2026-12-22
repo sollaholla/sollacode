@@ -15,7 +15,7 @@ import {
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { canonicalizePathBestEffort, canonicalizePathStrict } from "../pathSecurity.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { resolveBackupWorktreesDir } from "../vibe/vibeStorage.ts";
+import { allManagedWorktreesDirs, resolveBackupWorktreesDir } from "../vibe/vibeStorage.ts";
 
 export { canonicalizePathBestEffort, canonicalizePathStrict };
 
@@ -92,6 +92,58 @@ export function makeDynamicWorkspaceRootsLoader(deps: {
     });
 }
 
+/**
+ * Loads the worktree folders the owner configured besides the default one: the
+ * app-wide backup folder and each Vibe project's own folder. Folders a project
+ * no longer uses are left out; their live worktrees are authorized by thread.
+ */
+export function makeConfiguredWorktreesRootsLoader(deps: {
+  readonly projectionSnapshotQuery:
+    | ProjectionSnapshotQuery.ProjectionSnapshotQuery["Service"]
+    | undefined;
+  readonly serverSettings: ServerSettingsService["Service"] | undefined;
+  readonly platform: NodeJS.Platform | undefined;
+  readonly primaryWorktreesDir: string;
+  readonly canonicalizeRoot: (target: string) => Effect.Effect<string>;
+  readonly sensitiveHostOptions: SensitiveHostPathOptions;
+}): () => Effect.Effect<ReadonlyArray<string>> {
+  const { sensitiveHostOptions } = deps;
+  const options = {
+    ...sensitiveHostOptions,
+    ...(deps.platform ? { platform: deps.platform } : {}),
+  };
+  const loadBackup = deps.serverSettings
+    ? deps.serverSettings.getSettings.pipe(
+        Effect.map((settings) =>
+          resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+            ...options,
+            primaryWorktreesDir: deps.primaryWorktreesDir,
+          }),
+        ),
+        Effect.orElseSucceed(() => null),
+      )
+    : Effect.succeed(null);
+  // Folders that cannot be read are not authorized.
+  const loadProjects = Effect.suspend(
+    () => deps.projectionSnapshotQuery?.listProjectWorktreeFolders?.() ?? Effect.succeed([]),
+  ).pipe(
+    Effect.map((folders) =>
+      folders.map((folder) => ({ worktreesDir: folder.worktreesDir, formerWorktreesDirs: [] })),
+    ),
+    Effect.catchCause(() => Effect.succeed([])),
+  );
+  return () =>
+    Effect.all([loadBackup, loadProjects]).pipe(
+      Effect.map(([backup, projects]) =>
+        allManagedWorktreesDirs(deps.primaryWorktreesDir, backup, projects, options).slice(1),
+      ),
+      Effect.flatMap(Effect.forEach((root) => deps.canonicalizeRoot(root))),
+      Effect.map((roots) =>
+        roots.filter((root) => !isForbiddenWorkspaceRootPath(root, sensitiveHostOptions)),
+      ),
+    );
+}
+
 export interface WorkspaceAuthorizer {
   readonly canonicalizePathBestEffort: (target: string) => Effect.Effect<string>;
   readonly isSensitiveHostPath: (canonicalPath: string) => boolean;
@@ -153,35 +205,22 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
     sensitiveHostOptions,
   });
 
-  const loadConfiguredBackupWorktreesRoot = () =>
-    Option.isSome(serverSettingsOption)
-      ? serverSettingsOption.value.getSettings.pipe(
-          Effect.flatMap((settings) => {
-            const resolved = resolveBackupWorktreesDir(settings.backupWorktreesDir, {
-              homeDir: canonicalHomeDir,
-              primaryWorktreesDir: serverConfig.worktreesDir,
-              stateDir: canonicalStateDir,
-              baseDir: canonicalBaseDir,
-              ...(Option.isSome(hostPlatformOption) ? { platform: hostPlatformOption.value } : {}),
-            });
-            if (!resolved) return Effect.succeed<string | null>(null);
-            return canonicalizeBestEffort(resolved).pipe(
-              Effect.map((canonical) =>
-                isForbiddenWorkspaceRootPath(canonical, sensitiveHostOptions) ? null : canonical,
-              ),
-            );
-          }),
-          Effect.orElseSucceed(() => null),
-        )
-      : Effect.succeed<string | null>(null);
+  const loadConfiguredWorktreesRoots = makeConfiguredWorktreesRootsLoader({
+    projectionSnapshotQuery,
+    serverSettings: Option.getOrUndefined(serverSettingsOption),
+    platform: Option.getOrUndefined(hostPlatformOption),
+    primaryWorktreesDir: serverConfig.worktreesDir,
+    canonicalizeRoot: canonicalizeBestEffort,
+    sensitiveHostOptions,
+  });
 
   const loadAuthorizedWorkspaceRoots = () =>
-    Effect.all([loadDynamicWorkspaceRoots(), loadConfiguredBackupWorktreesRoot()]).pipe(
-      Effect.map(([dynamicRoots, backupRoot]) =>
-        backupRoot
-          ? [...dynamicRoots, ...canonicalReservedRoots, backupRoot]
-          : [...dynamicRoots, ...canonicalReservedRoots],
-      ),
+    Effect.all([loadDynamicWorkspaceRoots(), loadConfiguredWorktreesRoots()]).pipe(
+      Effect.map(([dynamicRoots, worktreesRoots]) => [
+        ...dynamicRoots,
+        ...canonicalReservedRoots,
+        ...worktreesRoots,
+      ]),
     );
 
   const verifyAuthorizedWorkspaceCwd = (cwd: string) =>

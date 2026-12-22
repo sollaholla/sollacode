@@ -39,6 +39,7 @@ import type * as Option from "effect/Option";
 import type * as Effect from "effect/Effect";
 
 import type { ProjectionRepositoryError } from "../../persistence/Errors.ts";
+import type { ProjectWorktreeFolders } from "../../persistence/ProjectWorktreeFolders.ts";
 import type { ProjectStatisticsRows } from "../projectStatistics.ts";
 
 export interface ProjectionSnapshotCounts {
@@ -480,6 +481,12 @@ export interface ProjectionSnapshotQueryShape {
       readonly snapshotSequence: number;
       readonly roots: ReadonlyArray<string>;
     },
+    ProjectionRepositoryError
+  >;
+
+  /** Vibe boards' own worktree folders, for authorizing access to those worktrees. */
+  readonly listProjectWorktreeFolders?: () => Effect.Effect<
+    ReadonlyArray<ProjectWorktreeFolders>,
     ProjectionRepositoryError
   >;
 }

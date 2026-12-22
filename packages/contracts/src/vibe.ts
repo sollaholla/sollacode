@@ -670,6 +670,12 @@ export type VibeWorkspaceKind = typeof VibeWorkspaceKind.Type;
 
 export const VibeGitRepoPath = Schema.String.check(Schema.isMaxLength(4096));
 
+/** Largest free-space reserve a board may ask for (16 TiB). */
+export const VIBE_MAX_WORKTREE_RESERVE_BYTES = 16 * 1024 ** 4;
+export const VibeWorktreeReserveBytes = NonNegativeInt.check(
+  Schema.isLessThanOrEqualTo(VIBE_MAX_WORKTREE_RESERVE_BYTES),
+);
+
 const VibeRepositoryFields = {
   deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   deployWorkspaceRoot: Schema.optionalKey(Schema.String),
@@ -681,6 +687,13 @@ const VibeRepositoryFields = {
 
 export const VibeBoard = Schema.Struct({
   keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  /**
+   * Folder every new worktree of this project is created in; `null` uses the
+   * app-wide folders. Never falls back to another folder while it is set.
+   */
+  worktreesDir: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  /** Free space new worktrees must leave; `null` or a lower value uses the host minimum. */
+  worktreeReserveBytes: Schema.optionalKey(Schema.NullOr(VibeWorktreeReserveBytes)),
   projectId: ProjectId,
   status: VibeBoardStatus,
   /**
@@ -986,6 +999,17 @@ export type VibeWorkerActivityState = typeof VibeWorkerActivityState.Type;
 
 export const VIBE_NOTE_RECENT_TIMESTAMPS_MAX = 10;
 
+/**
+ * Why an item's worktree has not been created yet. `null` numbers were not
+ * measured, or do not apply because the folder itself is unavailable.
+ */
+export const VibeItemSpaceWait = Schema.Struct({
+  message: Schema.String,
+  neededBytes: Schema.NullOr(NonNegativeInt),
+  freeBytes: Schema.NullOr(NonNegativeInt),
+});
+export type VibeItemSpaceWait = typeof VibeItemSpaceWait.Type;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -1015,6 +1039,10 @@ export const VibeItem = Schema.Struct({
   requiredResources: Schema.optionalKey(Schema.Array(VibePersistedResourceEstimate)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /** Set while a queued item, or its reviewer, waits for room for a checkout. */
+  spaceWait: Schema.optionalKey(VibeItemSpaceWait),
+  /** Last measured disk size of the item's parked worktree; omitted until measured. */
+  worktreeBytes: Schema.optionalKey(NonNegativeInt),
   /**
    * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
    * first. Derived when the board is read; omitted when there are none.
@@ -1767,6 +1795,10 @@ export type VibeItemAcceptInput = typeof VibeItemAcceptInput.Type;
 
 export const VibeBoardUpdateInput = Schema.Struct({
   keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  /** Requires `terminal:operate`, like the app-wide backup folder. */
+  worktreesDir: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  /** Requires `terminal:operate`. */
+  worktreeReserveBytes: Schema.optionalKey(Schema.NullOr(VibeWorktreeReserveBytes)),
   projectId: ProjectId,
   status: Schema.optional(VibeBoardStatus),
   /** A future time snoozes the project on the dashboard; `null` wakes it. */

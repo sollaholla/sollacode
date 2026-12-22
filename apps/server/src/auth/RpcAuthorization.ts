@@ -10,6 +10,7 @@ import {
   type ClientOrchestrationCommand,
   type OrchestrationCommand,
   type ServerSettingsPatch,
+  type VibeBoardUpdateInput,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -397,6 +398,16 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
     }
   }
   return false;
+}
+
+/**
+ * Choosing where a board's worktrees go lets the server create and authorize a
+ * host folder, like the app-wide `backupWorktreesDir` setting.
+ */
+export function vibeBoardUpdateRequiresTerminalScope(
+  input: Pick<VibeBoardUpdateInput, "worktreesDir" | "worktreeReserveBytes">,
+): boolean {
+  return input.worktreesDir !== undefined || input.worktreeReserveBytes !== undefined;
 }
 
 /**
