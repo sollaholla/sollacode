@@ -1,7 +1,75 @@
+import { act } from "react";
 import { expect } from "vite-plus/test";
 
 export const inBrowser = typeof window !== "undefined" && "__vitest_browser_runner__" in window;
 export const phoneInset = 34;
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Real pointer input through DevTools, in this frame's coordinates. Unlike `element.click()` it goes
+ * through hit testing on press and again on release. Browser runs only.
+ */
+export async function createPointer() {
+  const { cdp } = await import("vite-plus/test/browser");
+  const session = cdp() as unknown as {
+    send: (method: string, params: unknown) => Promise<unknown>;
+  };
+  // DevTools takes top-level coordinates, and the runner scales this frame to fit.
+  function toTopLevel({ x, y }: Point): Point {
+    const frame = window.frameElement!.getBoundingClientRect();
+    const scale = frame.width / innerWidth;
+    return { x: frame.left + x * scale, y: frame.top + y * scale };
+  }
+  function touch(type: "touchStart" | "touchEnd", points: ReadonlyArray<Point>) {
+    return act(async () => {
+      await session.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: points.map(toTopLevel),
+      });
+    });
+  }
+  function mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: Point) {
+    return act(async () => {
+      await session.send("Input.dispatchMouseEvent", {
+        type,
+        ...toTopLevel(point),
+        buttons: type === "mousePressed" ? 1 : 0,
+        ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
+      });
+    });
+  }
+  return {
+    touch,
+    async tap(point: Point) {
+      await touch("touchStart", [point]);
+      await touch("touchEnd", []);
+    },
+    /** Clicks, holding the button down for `holdMs`, then moves the pointer out of the way. */
+    async click(point: Point, holdMs = 0) {
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      if (holdMs > 0) await settle(holdMs);
+      await mouse("mouseReleased", point);
+      await mouse("mouseMoved", { x: 1, y: 1 });
+    },
+  };
+}
+
+export function centerOf(element: Element): Point {
+  const box = element.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+}
+
+/** Lets real time pass, for holds and CSS transitions, while React flushes its updates. */
+export function settle(ms: number) {
+  return act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
 
 /** Override the environment value in compiled CSS while leaving the layout rules intact. */
 export async function simulateBottomSafeArea() {

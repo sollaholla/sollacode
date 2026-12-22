@@ -112,6 +112,7 @@ const vibeGeometryTestProject = {
       "src/components/settings/SharedUsageSectionGeometry.browser.tsx",
       "src/components/chat/ChatOverviewImages.browser.tsx",
       "src/components/sidebar/v2/SidebarV2RowGeometry.browser.tsx",
+      "src/components/NotificationBell.browser.tsx",
       "src/components/TypographyAndIcons.browser.tsx",
       "src/components/chat/RightPanelControls.browser.tsx",
       "src/components/chat/ModelPickerContent.browser.tsx",

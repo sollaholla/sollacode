@@ -91,6 +91,7 @@ function NotificationRows({
         <li key={hostApprovalKey(entry)}>
           <button
             type="button"
+            data-no-press-scale=""
             onClick={() => onReviewApproval(entry)}
             className="group flex w-full min-w-0 items-start gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-muted/65 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           >
@@ -121,10 +122,15 @@ function NotificationRows({
               <Icon aria-hidden className="size-4" />
             </span>
             <div className="min-w-0 flex-1">
+              {/* The `after:` overlay stretches this button over the whole row. A press transform
+                  would make the button its containing block and shrink it mid-press, so the padding
+                  would lose the click. `after:z-1` lifts it over a faded preview, whose mask paints
+                  above it otherwise. Dismiss sits at z-10. */}
               <button
                 type="button"
+                data-no-press-scale=""
                 onClick={() => onOpen(entry)}
-                className="block w-full min-w-0 text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+                className="block w-full min-w-0 text-left outline-none after:absolute after:inset-0 after:z-1 after:rounded-lg focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
               >
                 <span className="block truncate text-sm font-medium text-foreground">{title}</span>
                 <span className="block truncate text-xs text-muted-foreground">

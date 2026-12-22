@@ -17,9 +17,13 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
+  centerOf,
+  createPointer,
   expectSafeScrollport,
   expectSeparateTargets,
   inBrowser,
+  type Point,
+  settle,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
 
@@ -1573,38 +1577,8 @@ describe("VibeOverviewPage", () => {
       });
       useVibeNavigationStore.setState({ snoozedShelfExpanded: true });
       await import("../../index.css");
-      const { cdp, page } = await import("vite-plus/test/browser");
-      const session = cdp() as unknown as {
-        send: (method: string, params: unknown) => Promise<unknown>;
-      };
-      type Point = { readonly x: number; readonly y: number };
-      // DevTools takes top-level coordinates, and the runner scales this frame to fit.
-      const toTopLevel = ({ x, y }: Point): Point => {
-        const frame = window.frameElement!.getBoundingClientRect();
-        const scale = frame.width / innerWidth;
-        return { x: frame.left + x * scale, y: frame.top + y * scale };
-      };
-      const touch = (type: string, points: ReadonlyArray<Point>) =>
-        session.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(toTopLevel) });
-      const tap = async (point: Point) => {
-        await act(async () => touch("touchStart", [point]));
-        await act(async () => touch("touchEnd", []));
-      };
-      const mouse = (type: string, point: Point, buttons = 0) =>
-        session.send("Input.dispatchMouseEvent", {
-          type,
-          ...toTopLevel(point),
-          buttons,
-          ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
-        });
-      const centerOf = (element: Element): Point => {
-        const box = element.getBoundingClientRect();
-        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-      };
-      const wait = (ms: number) =>
-        act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, ms));
-        });
+      const { page } = await import("vite-plus/test/browser");
+      const { click, tap, touch } = await createPointer();
       const menu = () => document.querySelector<HTMLElement>('[role="menu"][data-open]');
       const hadDark = document.documentElement.classList.contains("dark");
       const container = document.createElement("div");
@@ -1663,12 +1637,12 @@ describe("VibeOverviewPage", () => {
             target.scrollIntoView({ block: "end" });
             const held = target.getBoundingClientRect();
             const point = { x: held.right - 20, y: held.bottom - 12 };
-            await act(async () => touch("touchStart", [point]));
-            await wait(1_200);
+            await touch("touchStart", [point]);
+            await settle(1_200);
             const opened = menu();
             expect(opened).not.toBeNull();
-            await act(async () => touch("touchEnd", []));
-            await wait(300);
+            await touch("touchEnd", []);
+            await settle(300);
             expect(menu()).toBe(opened);
             expect(fixture.navigate).not.toHaveBeenCalled();
             const bounds = opened!.getBoundingClientRect();
@@ -1678,7 +1652,7 @@ describe("VibeOverviewPage", () => {
             expect(bounds.bottom).toBeLessThanOrEqual(height);
 
             await tap({ x: bounds.left > 60 ? 8 : width - 8, y: 8 });
-            await wait(400);
+            await settle(400);
             expect(menu()).toBeNull();
             expect(container.querySelector(":focus-visible")).toBeNull();
             expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
@@ -1688,7 +1662,7 @@ describe("VibeOverviewPage", () => {
               .querySelector('[data-testid="vibe-overview-project-title"]')!
               .getBoundingClientRect();
             await tap({ x: title.left + 10, y: title.top + 8 });
-            await wait(400);
+            await settle(400);
             expect(menu()).toBeNull();
             expect(fixture.navigate).toHaveBeenCalledTimes(1);
             fixture.navigate.mockClear();
@@ -1723,7 +1697,7 @@ describe("VibeOverviewPage", () => {
               ];
               for (const [spot, point] of spots) {
                 await tap(point);
-                await wait(100);
+                await settle(100);
                 expect(
                   fixture.navigate,
                   `${width}px: tap on the ${spot} of ${project}`,
@@ -1735,23 +1709,20 @@ describe("VibeOverviewPage", () => {
             target.scrollIntoView({ block: "center" });
             const targetBox = target.getBoundingClientRect();
             const padding = { x: centerOf(target).x, y: targetBox.bottom - 5 };
-            await act(async () => mouse("mouseMoved", padding));
-            await act(async () => mouse("mousePressed", padding, 1));
-            await act(async () => mouse("mouseReleased", padding));
-            await act(async () => mouse("mouseMoved", { x: 1, y: 1 }));
+            await click(padding);
             expect(fixture.navigate, `${width}px: mouse click`).toHaveBeenCalledTimes(1);
             fixture.navigate.mockClear();
 
             // Controls on the card keep their taps to themselves.
             await tap(centerOf(target.querySelector('[data-slot="vibe-project-menu-button"]')!));
-            await wait(400);
+            await settle(400);
             expect(menu()).not.toBeNull();
             await tap({ x: 8, y: 8 });
-            await wait(400);
+            await settle(400);
             expect(menu()).toBeNull();
             unsnooze.scrollIntoView({ block: "center" });
             await tap(centerOf(unsnooze));
-            await wait(100);
+            await settle(100);
             expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
             fixture.updateBoard.mockClear();
             expect(fixture.navigate).not.toHaveBeenCalled();
