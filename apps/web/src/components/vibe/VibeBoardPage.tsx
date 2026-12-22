@@ -364,6 +364,7 @@ import {
 import {
   VibeWorktreeSettings,
   VibeWorktreeSizePill,
+  describeVibeStart,
   formatVibeSpaceWait,
 } from "./VibeWorktreeSettings";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
@@ -5042,10 +5043,8 @@ export function VibeBoardPage({
         setPendingSwapItem((current) => (current?.itemId === item.itemId ? null : current));
         toastManager.add({
           type: "success",
-          title: `Started "${item.title}"`,
-          description: replaceItem
-            ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
-            : "Moved from Queue into In progress.",
+          title: `Starting "${item.title}"`,
+          description: describeVibeStart(item, replaceItem),
         });
       }
     } finally {

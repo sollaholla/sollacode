@@ -17,7 +17,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 const updateBoard = vi.hoisted(() => vi.fn());
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => updateBoard }));
 
-import { formatVibeSpaceWait, parseReserveGb, VibeWorktreeSettings } from "./VibeWorktreeSettings";
+import {
+  describeVibeStart,
+  formatVibeSpaceWait,
+  parseReserveGb,
+  VibeWorktreeSettings,
+} from "./VibeWorktreeSettings";
 
 const ENV_ID = EnvironmentId.make("env-1");
 const PROJECT_ID = ProjectId.make("project-1");
@@ -188,5 +193,19 @@ describe("formatVibeSpaceWait", () => {
         freeBytes: null,
       }),
     ).toBe("The worktree folder is missing.");
+  });
+});
+
+describe("describeVibeStart", () => {
+  it("only says work moved on when the item already has its worktree", () => {
+    expect(describeVibeStart({ worktreePath: null })).toBe(
+      "Work begins as soon as its workspace is ready.",
+    );
+    expect(describeVibeStart({ worktreePath: "/work/demo/item" })).toBe(
+      "Moved from Queue into In progress.",
+    );
+    expect(describeVibeStart({ worktreePath: null }, { title: "Other" })).toBe(
+      'Paused "Other" and returned it to the front of the queue.',
+    );
   });
 });

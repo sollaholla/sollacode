@@ -36,6 +36,17 @@ export function formatVibeSpaceWait(wait: NonNullable<VibeItem["spaceWait"]>): s
   return `Waiting for disk space: needs ${formatBytes(wait.neededBytes)}, ${free}`;
 }
 
+/** What a manual start leads to. An item without a worktree may still have to wait for room. */
+export function describeVibeStart(
+  item: Pick<VibeItem, "worktreePath">,
+  replaced?: { readonly title: string },
+): string {
+  if (replaced) return `Paused "${replaced.title}" and returned it to the front of the queue.`;
+  return item.worktreePath
+    ? "Moved from Queue into In progress."
+    : "Work begins as soon as its workspace is ready.";
+}
+
 /** Disk size of an item's kept worktree. Nothing while it is unknown. */
 export function VibeWorktreeSizePill({ bytes }: { readonly bytes: number | undefined }) {
   if (bytes === undefined) return null;
@@ -213,8 +224,8 @@ export function VibeWorktreeSettings({
       ) : null}
       <p id={`${id}-help`} className={VIBE_FIELD_HELPER_CLASS}>
         Builders, reviewers and checks for this project use this folder. If its drive is unplugged
-        or full, items wait and no other drive is used. Existing worktrees stay where they are. Keep
-        free only raises this computer&rsquo;s minimum.
+        or full, items wait and no other drive is used. Existing worktrees stay where they are. The
+        space to keep free can&rsquo;t go below this computer&rsquo;s minimum.
       </p>
     </form>
   );

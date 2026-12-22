@@ -174,7 +174,7 @@ import {
 } from "./VibeItemSteerControl";
 import { VibeItemQuestionsSection } from "./VibeItemQuestions";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
-import { VibeWorktreeSizePill } from "./VibeWorktreeSettings";
+import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -1441,10 +1441,8 @@ export function VibeItemDetailPanel({
         } else {
           toastManager.add({
             type: "success",
-            title: `Started "${item.title}"`,
-            description: replaceItem
-              ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
-              : "Moved from Queue into In progress.",
+            title: `Starting "${item.title}"`,
+            description: describeVibeStart(item, replaceItem),
           });
         }
       } finally {
