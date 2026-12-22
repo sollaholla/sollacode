@@ -152,6 +152,8 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
       "never ask them to type a phrase, press Steer or open another surface",
     );
     expect(prompt).toContain('"Waives C2." or "Waives the part of C2 about …"');
+    expect(prompt).toContain("waiver card:<id>");
+    expect(prompt).toContain("check the rest and record passed");
   });
 
   it("instructs Builders to use vibe_merge_wait instead of asking the user when waiting on a sibling ticket to merge", () => {

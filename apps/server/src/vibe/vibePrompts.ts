@@ -84,13 +84,14 @@ const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
 const STANDARD_SUBMIT_LINE =
   "When the item is fully done and verified, call `vibe_submit_work` once with changes and proof. End with AGENT_STOP on its own line for independent review.";
 
+/** Sent in every Builder prompt. `promptTokenBudget.test.ts` caps the total length, so trim here when adding. */
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
-  "Report progress with `vibe_report_progress` (one short note per meaningful step).",
-  'If another board item must merge first, do NOT ask the user. Check vibe_board get_board then vibe_merge_wait (action: "wait", itemId, reason). On waiting end immediately with AGENT_STOP until resumed. On already_merged merge target and continue. Use status or clear to inspect or cancel a wait.',
+  "Report each meaningful step with `vibe_report_progress`.",
+  'If another board item must merge first, do NOT ask the user. Check vibe_board get_board then vibe_merge_wait (action: "wait", itemId, reason). On waiting end immediately with AGENT_STOP.',
   STANDARD_SUBMIT_LINE,
-  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool, ask once and wait without submitting. The owner's answer on the card is the decision: never ask them to type a phrase, press Steer or open another surface. If an option waives a criterion, say so in that option with its ID and no condition (${cardWaiverWording()}), then cite that card from inspection status. Mark your preferred option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice. Agent mode may choose these except locations, data, credentials, external actions or owner decisions.`,
+  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool, ask once and wait without submitting. The owner's answer decides: never ask them to type a phrase, press Steer or open another surface. Word a waiver option with the criterion ID and no condition (${cardWaiverWording()}). Mark your preferred option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice. Agent mode may choose these except locations, data, credentials, external actions or owner decisions.`,
 ];
 
 const FAST_SUBMIT_LINE =
@@ -350,7 +351,7 @@ export function vibeWorkerStartPrompt(
     "Pre-submit self-audit",
     "- Check all criteria, empty/null, errors, concurrency/locks and parity across affected contracts, clients, server and docs.",
     ...(item.fast ? fastSelfAuditLines(item) : standardSelfAuditLines(item)),
-    `- Stop any dev servers or background watchers you started. Keep verification screenshots in scratch + \`display_image\`; remove stray temp files, scripts, and unrequested docs screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
+    `- Stop any dev servers or background watchers you started. Remove stray temp files, scripts, and unrequested docs screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` for regressions and cleanup.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
