@@ -79,6 +79,9 @@ export class PythonBdbDebugSession implements ActiveDebugSession {
     );
     this.proc = proc;
 
+    // The debugged program can exit between our check and the write. The exit
+    // handler reports it; without this the late pipe error ends the server.
+    proc.stdin.on("error", () => undefined);
     proc.stdout.on("data", (chunk: Buffer) => {
       this.appendConsole("stdout", chunk.toString("utf8"));
     });

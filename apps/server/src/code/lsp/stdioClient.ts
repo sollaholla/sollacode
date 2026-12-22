@@ -83,6 +83,10 @@ export class StdioLspClient {
       }
     });
 
+    // A write to a server that already closed its input fails later, as an event
+    // on the pipe. Unhandled, that event ends the whole process.
+    this.proc.stdin.on("error", () => this.dispose());
+
     this.proc.on("exit", () => {
       this.alive = false;
       for (const entry of this.pending.values()) {
