@@ -835,24 +835,24 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       );
       const activeSessions = sessionsByProvider.flatMap((sessions) => sessions);
       if (options?.includeStale) return activeSessions;
-      const persistedBindings = yield* directory.listThreadIds().pipe(
-        Effect.flatMap((threadIds) =>
-          Effect.forEach(
-            threadIds,
-            (threadId) =>
-              directory
-                .getBinding(threadId)
-                .pipe(
-                  Effect.orElseSucceed(() =>
-                    Option.none<ProviderSessionDirectory.ProviderRuntimeBinding>(),
-                  ),
-                ),
-            { concurrency: "unbounded" },
-          ),
-        ),
-        Effect.orElseSucceed(
-          () => [] as Array<Option.Option<ProviderSessionDirectory.ProviderRuntimeBinding>>,
-        ),
+      // Bindings are only merged into sessions that are actually live, so ask
+      // the directory about exactly those threads. Listing every persisted
+      // thread here used to issue one SELECT per saved thread (thousands of
+      // concurrent queries on a long-lived install) on every turn start,
+      // interrupt, and checkpoint. A thread whose binding read fails is passed
+      // through unmerged, exactly as a thread with no binding is.
+      const activeThreadIds = [...new Set(activeSessions.map((session) => session.threadId))];
+      const persistedBindings = yield* Effect.forEach(
+        activeThreadIds,
+        (threadId) =>
+          directory
+            .getBinding(threadId)
+            .pipe(
+              Effect.orElseSucceed(() =>
+                Option.none<ProviderSessionDirectory.ProviderRuntimeBinding>(),
+              ),
+            ),
+        { concurrency: 8 },
       );
       const bindingsByThreadId = new Map<
         ThreadId,
