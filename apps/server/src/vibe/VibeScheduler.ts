@@ -35,6 +35,7 @@ import {
   isVibeAdvisorThreadId,
   isVibeIntakeThreadId,
   isVibeReviewThreadId,
+  isVibeDeployThreadId,
   isVibeSteerThreadId,
   isVibeThreadId,
   type ChatAttachment,
@@ -174,6 +175,7 @@ import {
   selectWorktreeDestination,
   withWorktreeDisk,
 } from "./vibeStorage.ts";
+import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import type {
   VibeItemRecord,
   VibePromptTurn,
@@ -2232,9 +2234,16 @@ export const make = Effect.gen(function* () {
     );
     readonly expectedActiveTurnId?: TurnId;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
+    /**
+     * Checked under the board lock right before sending; `false` sends nothing. Deploy
+     * chats and the shared Release Agent chat name no item, so only their caller knows
+     * whether a pause has since cancelled the work.
+     */
+    readonly stillCurrent?: Effect.Effect<boolean, ProjectionRepositoryError>;
   }) =>
     boards.withLock(
       Effect.gen(function* () {
+        if (input.stillCurrent && !(yield* input.stillCurrent)) return;
         // Order prompt sends against a concurrent pause so its interrupt always comes last.
         const itemId = itemIdOfVibeThread(input.threadId);
         let attachments = input.attachments;
@@ -2416,6 +2425,46 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /** Whether this merging item still owns its Release Agent prompt. */
+  const releaseAuditCurrent = (
+    item: VibeItemRecord,
+    threadId: ThreadId,
+    promptMessageId: MessageId | null,
+  ) =>
+    store
+      .getItem(item.itemId)
+      .pipe(
+        Effect.map(
+          (latest) =>
+            Option.isSome(latest) &&
+            latest.value.status === "merging" &&
+            latest.value.releaseThreadId === threadId &&
+            latest.value.releasePromptMessageId === promptMessageId,
+        ),
+      );
+
+  /** Whether this release is still on the deploy attempt and prompt it was read with. */
+  const deployAttemptCurrent = (release: VibeReleaseRecord) =>
+    store
+      .getRelease(release.releaseId)
+      .pipe(
+        Effect.map(
+          (latest) =>
+            Option.isSome(latest) &&
+            latest.value.deployStatus === "running" &&
+            latest.value.deployThreadId === release.deployThreadId &&
+            latest.value.deployPromptMessageId === release.deployPromptMessageId &&
+            latest.value.deployStartedAt === release.deployStartedAt,
+        ),
+      );
+
+  /** Whether the project's Deploy Agent chat is still being stopped. */
+  const deployStopPending = (projectId: ProjectId) =>
+    store.listPendingInterrupts(projectId).pipe(
+      Effect.map((entries) => entries.some((entry) => isVibeDeployThreadId(entry.threadId))),
+      Effect.mapError(storeFailure("checking stopped deploys")),
+    );
+
   /**
    * Keeps an active Vibe chat aligned with the board's current model/account
    * for its role. Updates thread metadata immediately and, when a turn is
@@ -2430,6 +2479,7 @@ export const make = Effect.gen(function* () {
     readonly shell: OrchestrationThreadShell;
     readonly desiredModel: ModelSelection | null;
     readonly hasActivePrompt: boolean;
+    readonly stillCurrent?: Effect.Effect<boolean, ProjectionRepositoryError>;
     readonly onSwitchDispatched: (
       messageId: MessageId,
       text: string,
@@ -2536,6 +2586,7 @@ export const make = Effect.gen(function* () {
             ? { reviewerFollowUp: { kind: "switch" as const, review: input.review } }
             : {}),
           modelSelection: desiredModel,
+          ...(input.stillCurrent ? { stillCurrent: input.stillCurrent } : {}),
           ...(runningTurnId !== null ? { expectedActiveTurnId: runningTurnId } : {}),
         }).pipe(Effect.result);
         // If the running turn finished right before our guarded switch landed,
@@ -2552,6 +2603,7 @@ export const make = Effect.gen(function* () {
             messageId: switchMessageId,
             text: switchText,
             modelSelection: desiredModel,
+            ...(input.stillCurrent ? { stillCurrent: input.stillCurrent } : {}),
           }).pipe(Effect.result);
         }
         if (switched._tag === "Success" && switched.success) {
@@ -6750,10 +6802,31 @@ export const make = Effect.gen(function* () {
                     latest.attention?.kind === "merge-blocked" &&
                     latest.acceptedReleaseId === item.acceptedReleaseId &&
                     latest.releaseApprovedAt === item.releaseApprovedAt;
-                  if (latest.status !== "merging" && !landedAfterStop) return null;
+                  // Pausing the board returned the item to the queue mid-landing. Its
+                  // approval may be gone, so the checkout says whether it is the same work.
+                  const landedAfterPause =
+                    !noChanges &&
+                    latest.status === "queued" &&
+                    latest.branch === item.branch &&
+                    latest.worktreePath === item.worktreePath;
+                  if (latest.status !== "merging" && !landedAfterStop && !landedAfterPause)
+                    return null;
                   const recorded = yield* boards.recordLandedItem(
-                    latest,
-                    { targetBranch, commit, noChanges, changes },
+                    landedAfterPause
+                      ? {
+                          ...latest,
+                          releaseApprovedAt: item.releaseApprovedAt ?? null,
+                          releaseSummary: item.releaseSummary,
+                          releaseVersion: item.releaseVersion,
+                        }
+                      : latest,
+                    {
+                      targetBranch,
+                      commit,
+                      noChanges,
+                      changes,
+                      ...(landedAfterPause ? { afterPause: { repositoryRoot } } : {}),
+                    },
                     yield* nowIso,
                     legacyScope,
                   );
@@ -6763,7 +6836,9 @@ export const make = Effect.gen(function* () {
                       ? isVibeMergeCancelled(latest)
                         ? ("cancel" as const)
                         : ("stop" as const)
-                      : null,
+                      : landedAfterPause
+                        ? ("pause" as const)
+                        : null,
                   };
                 }),
               ),
@@ -7628,6 +7703,7 @@ export const make = Effect.gen(function* () {
           messageId: promptMessageId,
           text: prompt,
           modelSelection: releaseModel,
+          stillCurrent: releaseAuditCurrent(saved, releaseThreadId, promptMessageId),
         }).pipe(Effect.result);
         if (
           dispatched._tag === "Failure" &&
@@ -7663,6 +7739,7 @@ export const make = Effect.gen(function* () {
                 messageId: retryMsgId,
                 text: prompt,
                 modelSelection: releaseModel,
+                stillCurrent: releaseAuditCurrent(swapped, releaseThreadId, retryMsgId),
               }).pipe(Effect.result);
             }
           }
@@ -7675,6 +7752,7 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
+        if (!dispatched.success) return;
         yield* note(
           activeSaved,
           conflictFiles.length > 0
@@ -7699,6 +7777,7 @@ export const make = Effect.gen(function* () {
             roleLabel: "release",
             item,
             hasActivePrompt: item.releasePromptMessageId !== null,
+            stillCurrent: releaseAuditCurrent(item, releaseThreadId, item.releasePromptMessageId),
             onSwitchDispatched: (switchMessageId) =>
               patchItem(item, (latest, now) =>
                 latest.status === "merging" && latest.releaseThreadId === releaseThreadId
@@ -7794,6 +7873,7 @@ export const make = Effect.gen(function* () {
           messageId: retryMsgId,
           text: vibeReleaseAgentNudgePrompt(),
           modelSelection: releaseModel,
+          stillCurrent: releaseAuditCurrent(item, releaseThreadId, item.releasePromptMessageId),
         }).pipe(Effect.result);
         if (sent._tag === "Success") {
           yield* patchItem(item, (latest, now) =>
@@ -7872,8 +7952,14 @@ export const make = Effect.gen(function* () {
                 messageId: recoveryMsgId,
                 text: VIBE_RELEASE_SHARED_RECOVERY,
                 modelSelection: releaseModel,
+                stillCurrent: releaseAuditCurrent(
+                  item,
+                  releaseThreadId,
+                  item.releasePromptMessageId,
+                ),
               }).pipe(Effect.result);
               if (sent._tag === "Success") {
+                if (!sent.success) return;
                 settleSeen.delete(releaseThreadId);
                 yield* patchItem(item, (latest, now) =>
                   latest.status === "merging" && latest.releaseThreadId === releaseThreadId
@@ -7922,6 +8008,7 @@ export const make = Effect.gen(function* () {
               messageId: resumeMsgId,
               text: "Continue your release audit from where it was interrupted, then call `vibe_submit_release_decision` and end with AGENT_STOP.",
               modelSelection: releaseModel,
+              stillCurrent: releaseAuditCurrent(item, releaseThreadId, item.releasePromptMessageId),
             }).pipe(Effect.result);
             if (sent._tag === "Success") {
               settleSeen.delete(releaseThreadId);
@@ -7965,8 +8052,10 @@ export const make = Effect.gen(function* () {
             messageId: nudgeId,
             text: vibeReleaseAgentNudgePrompt(),
             modelSelection: releaseModel,
+            stillCurrent: releaseAuditCurrent(item, releaseThreadId, item.releasePromptMessageId),
           }).pipe(Effect.result);
           if (sent._tag === "Success") {
+            if (!sent.success) return;
             settleSeen.delete(releaseThreadId);
             yield* patchItem(item, (latest, now) =>
               latest.status === "merging" && latest.releaseThreadId === releaseThreadId
@@ -8365,6 +8454,9 @@ export const make = Effect.gen(function* () {
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
+            // Pausing can requeue an item while its merge step is still landing. Let that
+            // step finish first; it wakes the scheduler when it does.
+            if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;
             const needsFreshWorktree =
               liveProjects.get(board.projectId) === true && next.value.worktreePath === null;
             if (needsFreshWorktree) {
@@ -9857,6 +9949,9 @@ export const make = Effect.gen(function* () {
         )
           return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
+        // Pausing cancelled a deploy whose shared chat may still be stopping. A new deploy
+        // started now would take that stop as its own.
+        if (yield* deployStopPending(release.projectId)) return;
         const needsResources = Boolean(execution.deployRequiredResources?.length);
         if (needsResources) {
           const admission = yield* checkDeployAdmission(store, release.releaseId).pipe(
@@ -9994,6 +10089,7 @@ export const make = Effect.gen(function* () {
               return null;
             }
             if (recheckedOrder.kind === "deferred" || latestBoard.status === "paused") return null;
+            if (yield* deployStopPending(release.projectId)) return null;
             const activeProjectDeploys = yield* store
               .listActiveDeploys()
               .pipe(Effect.mapError(storeFailure("checking running deploys")));
@@ -10102,6 +10198,7 @@ export const make = Effect.gen(function* () {
           messageId: promptMessageId,
           text: prompt,
           modelSelection: deployModel,
+          stillCurrent: deployAttemptCurrent(saved),
         }).pipe(Effect.result);
         if (dispatched._tag === "Failure") {
           yield* failDeploy(
@@ -10210,6 +10307,7 @@ export const make = Effect.gen(function* () {
               messageId: reattachMsgId,
               text: "A verified surviving deploy worker for this release and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
               modelSelection: deployModel,
+              stillCurrent: deployAttemptCurrent(release),
             }).pipe(Effect.result);
             if (sent._tag === "Success") {
               settleSeen.delete(deployThreadId);
@@ -10281,6 +10379,7 @@ export const make = Effect.gen(function* () {
           messageId: retryMsgId,
           text: retryText,
           modelSelection: deployModel,
+          stillCurrent: deployAttemptCurrent(release),
         }).pipe(Effect.result);
         const nextAttempts = release.deployPromptAttempts + 1;
         if (sent._tag === "Success") {
@@ -10356,6 +10455,7 @@ export const make = Effect.gen(function* () {
             messageId: recoveryMsgId,
             text: VIBE_DEPLOY_SHARED_RECOVERY,
             modelSelection: deployModel,
+            stillCurrent: deployAttemptCurrent(release),
           }).pipe(Effect.result);
           if (sent._tag === "Success") {
             settleSeen.delete(deployThreadId);
@@ -10407,6 +10507,7 @@ export const make = Effect.gen(function* () {
           messageId: nudgeId,
           text: vibeDeployAgentNudgePrompt(),
           modelSelection: deployModel,
+          stillCurrent: deployAttemptCurrent(release),
         }).pipe(Effect.result);
         if (sent._tag === "Success") {
           settleSeen.delete(deployThreadId);

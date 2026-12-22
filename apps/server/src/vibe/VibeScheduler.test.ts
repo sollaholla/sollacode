@@ -5611,7 +5611,8 @@ describe("VibeScheduler deploy failure recovery", () => {
             landedCommits: [other],
             releaseVersion: null,
           });
-          yield* boards.updateBoard({ projectId, status: "paused" });
+          // Already paused, not being paused now: that would cancel the queued deploys.
+          yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "paused" });
           yield* TestClock.adjust(1);
           yield* restarted.drain;
           assert.lengthOf(turnStarts(world), 0);
@@ -6070,7 +6071,8 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* finishDeploy(first);
         assert.isNotNull(Option.getOrThrow(yield* store.getRelease(next)).deployNotBefore);
         assert.isEmpty(yield* store.listDeployReservations());
-        yield* boards.updateBoard({ projectId, status: "paused" });
+        // Already paused, not being paused now: that would cancel the queued deploys.
+        yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "paused" });
         yield* TestClock.adjust(11 * 60_000);
         yield* scheduler.drain;
         assert.isEmpty(yield* store.listDeployReservations());
@@ -13348,7 +13350,7 @@ describe("VibeBoards", () => {
         const newer2Current = Option.getOrThrow(yield* store.getRelease(newer2.releaseId));
         yield* store.saveRelease({ ...newer2Current, deployStatus: null, deployExecution: null });
 
-        // 3. TOCTOU: board is paused while release is creating its deploy thread -> stays queued + orphan settled.
+        // 3. TOCTOU: board is paused while release is creating its deploy thread -> deploy cancelled + orphan settled.
         const pausedRel = makeRelease("rel-toctou-5", "2026-12-10T14:00:00.000Z");
         yield* store.insertRelease(pausedRel);
         yield* boards.deployRelease({ releaseId: pausedRel.releaseId });
@@ -13363,7 +13365,8 @@ describe("VibeBoards", () => {
         yield* scheduler.drain;
 
         const pausedAfter = Option.getOrUndefined(yield* store.getRelease(pausedRel.releaseId));
-        assert.strictEqual(pausedAfter?.deployStatus, "queued");
+        assert.strictEqual(pausedAfter?.deployStatus, null);
+        assert.isNull(pausedAfter?.deployError ?? null);
         assert.strictEqual(pausedAfter?.deployThreadId, null);
         assert.ok(pausedThreadId !== null);
         assert.ok(
@@ -25646,6 +25649,581 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         }),
       ),
   );
+
+  describe("when the owner pauses the board", () => {
+    const pause = Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      yield* boards.updateBoard({ projectId, status: "paused" });
+    });
+    const resume = Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      yield* boards.updateBoard({ projectId, status: "running" });
+    });
+    const releaseOf = (releaseId: VibeReleaseId) =>
+      Effect.gen(function* () {
+        const store = yield* VibeStore;
+        return Option.getOrThrow(yield* store.getRelease(releaseId));
+      });
+    const interruptedThreads = (world: World) =>
+      new Set(
+        world.commands.flatMap((command) =>
+          command.type === "thread.turn.interrupt" ? [command.threadId] : [],
+        ),
+      );
+
+    /** Builds an item with one file and passes its review, so it waits to be shipped. */
+    const readyItem = Effect.fn("test.readyItem")(function* (world: World, title: string) {
+      const boards = yield* VibeBoards;
+      yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+      const item = yield* startItem(world, title);
+      assert.ok(item.worktreePath);
+      NodeFS.writeFileSync(NodePath.join(item.worktreePath, `${item.itemId}.txt`), `${title}\n`);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* gradeAndSettle(world, review, passingGrades);
+      const ready = yield* getItem(item.itemId);
+      assert.strictEqual(ready.status, "ready-to-release");
+      return ready;
+    });
+
+    /** Ships a ready item after main moved, so its Release Agent has to audit the merge. */
+    const shipIntoAudit = Effect.fn("test.shipIntoAudit")(function* (world: World, title: string) {
+      const boards = yield* VibeBoards;
+      yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+      const ready = yield* readyItem(world, title);
+      NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "drift.txt"), "main moved\n");
+      git(world.workspaceRoot, "add", "--all");
+      git(world.workspaceRoot, "commit", "--message", "Main moved");
+      const { releaseId } = yield* boards.shipRelease({ projectId, itemIds: [ready.itemId] });
+      return { itemId: ready.itemId, releaseId };
+    });
+
+    /** Runs `effect` once, right after the board lock is released with `ready` true. */
+    const onceUnlocked = <E1, E2>(
+      ready: Effect.Effect<boolean, E1, VibeStore>,
+      effect: Effect.Effect<void, E2, VibeBoards>,
+    ) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const withLock = boards.withLock;
+        const ran = { current: false };
+        const hook = Effect.gen(function* () {
+          if (ran.current || !(yield* ready)) return;
+          ran.current = true;
+          yield* effect;
+        }).pipe(
+          Effect.provideService(VibeBoards, boards),
+          Effect.provideService(VibeStore, store),
+          Effect.orDie,
+        );
+        const hooked: typeof withLock = (locked) => withLock(locked).pipe(Effect.tap(() => hook));
+        Object.assign(boards, { withLock: hooked });
+        return ran;
+      });
+
+    /** Plays the stop arriving late, as an interrupted turn and then a provider error. */
+    const lateStop = Effect.fn("test.lateStop")(function* (world: World, threadId: ThreadId) {
+      yield* settleTurn(world, {
+        threadId,
+        messageId: `late-interrupt-${threadId}`,
+        state: "interrupted",
+        lastError: null,
+      });
+      yield* drainSettled;
+      yield* settleTurn(world, {
+        threadId,
+        messageId: `late-error-${threadId}`,
+        state: "error",
+        lastError: "The provider session ended unexpectedly.",
+      });
+      yield* drainSettled;
+    });
+
+    it.effect("returns every active item to the front of the queue and ignores late stops", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const repo = world.workspaceRoot;
+          const staged = yield* readyItem(world, "Staged for release");
+          const audit = yield* shipIntoAudit(world, "Being released");
+          yield* scheduler.drain;
+          const merging = yield* getItem(audit.itemId);
+          assert.strictEqual(merging.status, "merging");
+          assert.ok(merging.releaseThreadId);
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 4 });
+          const reviewed = yield* startItem(world, "In review");
+          const review = yield* handInAndOpenReview(world, reviewed.itemId);
+          const working = yield* startItem(world, "In progress");
+          assert.ok(working.workerThreadId && reviewed.workerThreadId);
+          const advisorThreadId = ThreadId.make(
+            `${VIBE_ADVISOR_THREAD_ID_PREFIX}${working.itemId}:1`,
+          );
+          yield* store.saveItem({ ...working, advisorThreadId });
+
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          const add = Effect.fn("test.addWithStatus")(function* (
+            title: string,
+            patch: Partial<VibeItemRecord>,
+          ) {
+            const { itemId } = yield* boards.createItem({ projectId, title, description: "" });
+            yield* store.saveItem({ ...(yield* getItem(itemId)), ...patch });
+            return itemId;
+          });
+          const stoppedAttention = {
+            kind: "stopped" as const,
+            message: "Stopped by the owner.",
+            at: working.updatedAt,
+          };
+          const queued = yield* add("Already queued", {});
+          yield* add("Waiting for a device", { status: "waiting-resource", promptSeq: 1 });
+          yield* add("Waiting for a merge", { status: "waiting-merge", promptSeq: 1 });
+          const done = yield* add("Finished", { status: "done" });
+          const needsYou = yield* add("Stopped earlier", {
+            status: "needs-you",
+            attention: stoppedAttention,
+          });
+          const untouchedIds = [staged.itemId, done, needsYou];
+          const untouched = yield* Effect.forEach(untouchedIds, getItem);
+          const active = (yield* store.listItems(projectId)).filter((item) =>
+            ["working", "reviewing", "waiting-resource", "waiting-merge", "merging"].includes(
+              item.status,
+            ),
+          );
+          assert.sameMembers(
+            active.map((item) => item.status),
+            ["working", "reviewing", "waiting-resource", "waiting-merge", "merging"],
+          );
+          const mainBefore = git(repo, "rev-parse", "main");
+
+          yield* pause;
+
+          const assertPaused = Effect.gen(function* () {
+            const items = yield* store.listItems(projectId);
+            assert.deepStrictEqual(
+              items.filter((item) => item.status === "queued").map((item) => item.itemId),
+              [...active.map((item) => item.itemId), queued],
+            );
+            for (const before of active) {
+              const after = yield* getItem(before.itemId);
+              assert.isNull(after.attention);
+              assert.isNull(after.activeReviewId);
+              assert.isNull(after.promptMessageId);
+              assert.isNull(after.advisorThreadId);
+              assert.isNull(after.releaseThreadId);
+              assert.isNull(after.acceptedReleaseId ?? null);
+              assert.strictEqual(after.worktreePath, before.worktreePath);
+              assert.strictEqual(after.branch, before.branch);
+              assert.ok(after.resumeNote);
+            }
+            assert.deepStrictEqual(yield* Effect.forEach(untouchedIds, getItem), untouched);
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+              "invalid",
+            );
+            assert.strictEqual((yield* releaseOf(audit.releaseId)).status, "cancelled");
+            assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+          });
+          yield* assertPaused;
+          const stoppedThreads = [
+            working.workerThreadId,
+            reviewed.workerThreadId,
+            review.reviewerThreadId,
+            merging.releaseThreadId,
+          ];
+          assert.includeMembers(
+            [...interruptedThreads(world)],
+            [...stoppedThreads, advisorThreadId],
+          );
+
+          const sent = turnStarts(world).length;
+          yield* Effect.forEach(stoppedThreads, (threadId) => lateStop(world, threadId));
+          yield* TestClock.adjust(VIBE_PROMPT_START_STALL_MS + VIBE_TURN_ERROR_GRACE_MS);
+          yield* scheduler.drain;
+          yield* assertPaused;
+          assert.lengthOf(turnStarts(world), sent);
+        }),
+      ),
+    );
+
+    for (const [label, limit, expected] of [
+      ["raises a review limit that was already used up", 1, 2],
+      ["keeps an unlimited review limit unlimited", 0, 0],
+    ] as const) {
+      it.effect(label, () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const store = yield* VibeStore;
+            const item = yield* startItem(world, "In review");
+            yield* handInAndOpenReview(world, item.itemId);
+            const reviewing = yield* getItem(item.itemId);
+            assert.strictEqual(reviewing.reviewRound, 1);
+            yield* store.saveItem({ ...reviewing, reviewRoundLimit: limit });
+            yield* pause;
+            const queued = yield* getItem(item.itemId);
+            assert.strictEqual(queued.status, "queued");
+            assert.strictEqual(queued.reviewRoundLimit, expected);
+          }),
+        ),
+      );
+    }
+
+    it.effect("waits for stopped chats before resuming the work, and keeps queued steering", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "In progress");
+          assert.ok(item.workerThreadId && item.promptMessageId);
+          yield* store.saveItem({ ...item, resumeNote: "Keep the old colours." });
+          world.deferInterrupts.add(item.workerThreadId);
+          yield* pause;
+          yield* resume;
+          const sent = turnStarts(world).length;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+          assert.lengthOf(turnStarts(world), sent);
+
+          const [stop] = yield* store.listPendingInterrupts(projectId);
+          assert.strictEqual(stop?.threadId, item.workerThreadId);
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId,
+            messageId: item.promptMessageId,
+            state: "interrupted",
+          });
+          yield* store.recordInterruptOutcome({
+            threadId: stop!.threadId,
+            commandId: stop!.commandId,
+            stopped: true,
+          });
+          yield* drainSettled;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.lengthOf(turnStarts(world), sent + 1);
+          const prompt = lastTurnStart(world);
+          assert.strictEqual(prompt.threadId, item.workerThreadId);
+          assert.include(prompt.message.text, "The board was paused");
+          assert.include(prompt.message.text, "Keep the old colours.");
+        }),
+      ),
+    );
+
+    it.effect("cancels running and queued deploys without a failure, and can deploy again", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const cpu = VibeHostResourceName.make("CPU");
+          yield* boards.updateBoard({
+            projectId,
+            hostResources: [{ name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+            deployRequiredResources: [
+              { resource: cpu, unit: "percent", amount: NonNegativeInt.make(80) },
+            ],
+          });
+          const running = yield* launchTestDeploy("v1.0.0");
+          const waiting = yield* releaseOf(running.releaseId).pipe(
+            Effect.map((release) => ({
+              ...release,
+              releaseId: VibeReleaseId.make("release-v1.0.1"),
+              releaseVersion: "v1.0.1" as typeof release.releaseVersion,
+              deployStatus: null,
+              deployThreadId: null,
+              deployPromptMessageId: null,
+              deployExecution: null,
+            })),
+          );
+          yield* store.insertRelease(waiting);
+          yield* boards.deployRelease({ releaseId: waiting.releaseId });
+          assert.strictEqual((yield* releaseOf(waiting.releaseId)).deployStatus, "queued");
+          assert.isNotEmpty(yield* store.listDeployReservations());
+          const itemsBefore = yield* store.listItems(projectId);
+
+          world.deferInterrupts.add(running.threadId);
+          yield* pause;
+          const assertCancelled = Effect.gen(function* () {
+            for (const releaseId of [running.releaseId, waiting.releaseId]) {
+              const release = yield* releaseOf(releaseId);
+              assert.strictEqual(release.status, "shipped");
+              assert.isNull(release.deployStatus);
+              assert.isNull(release.deployError);
+              assert.isNull(release.deployExecution ?? null);
+              assert.strictEqual(release.deployStopIntent, "cancelled");
+            }
+            assert.isEmpty(yield* store.listDeployReservations());
+            assert.deepStrictEqual(yield* store.listItems(projectId), itemsBefore);
+            assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount ?? 0, 0);
+          });
+          yield* assertCancelled;
+          assert.isTrue(interruptedThreads(world).has(running.threadId));
+
+          // The stopped Deploy Agent reports late: nothing may be recorded as failed.
+          const refused = yield* Effect.flip(
+            boards.submitDeployResult({
+              threadId: running.threadId,
+              status: "failed",
+              summary: "Interrupted before the install finished.",
+            }),
+          );
+          assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+          yield* lateStop(world, running.threadId);
+          yield* TestClock.adjust(VIBE_PROMPT_START_STALL_MS + VIBE_TURN_ERROR_GRACE_MS);
+          yield* scheduler.drain;
+          yield* assertCancelled;
+
+          // A new deploy shares the chat, so it waits until the old turn has stopped.
+          yield* resume;
+          yield* boards.deployRelease({ releaseId: running.releaseId });
+          const sent = turnStarts(world).length;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* releaseOf(running.releaseId)).deployStatus, "queued");
+          assert.lengthOf(turnStarts(world), sent);
+          const [stop] = yield* store.listPendingInterrupts(projectId);
+          assert.strictEqual(stop?.threadId, running.threadId);
+          yield* store.recordInterruptOutcome({
+            threadId: stop!.threadId,
+            commandId: stop!.commandId,
+            stopped: true,
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* releaseOf(running.releaseId)).deployStatus, "running");
+          assert.lengthOf(turnStarts(world), sent + 1);
+        }),
+      ),
+    );
+
+    it.effect("ships a partly landed batch without queueing its automatic deploy", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, deployMode: "auto" });
+          const first = yield* readyItem(world, "Lands first");
+          const second = yield* readyItem(world, "Still merging");
+          const { releaseId } = yield* boards.shipRelease({
+            projectId,
+            itemIds: [first.itemId, second.itemId],
+          });
+          assert.ok((yield* releaseOf(releaseId)).deployExecution);
+          const commit = git(world.workspaceRoot, "rev-parse", "main");
+          yield* boards.withLock(
+            store.withTransaction(
+              boards.recordLandedItem(
+                yield* getItem(first.itemId),
+                { targetBranch: "main", commit },
+                DateTime.formatIso(yield* DateTime.now),
+              ),
+            ),
+          );
+          assert.strictEqual((yield* releaseOf(releaseId)).status, "shipping");
+
+          yield* pause;
+          yield* scheduler.drain;
+          const release = yield* releaseOf(releaseId);
+          assert.strictEqual(release.status, "shipped");
+          assert.isNull(release.deployStatus);
+          assert.isNull(release.deployExecution ?? null);
+          assert.deepStrictEqual(
+            release.memberOutcomes?.map((member) => [member.itemId, member.status]),
+            [
+              [first.itemId, "landed"],
+              [second.itemId, "cancelled"],
+            ],
+          );
+          assert.strictEqual((yield* getItem(first.itemId)).status, "done");
+          assert.strictEqual((yield* getItem(second.itemId)).status, "queued");
+        }),
+      ),
+    );
+
+    it.effect("leaves a deploy queued on an already paused board alone", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const { releaseId, threadId } = yield* launchTestDeploy("v1.0.0");
+          yield* boards.submitDeployResult({ threadId, status: "succeeded", summary: "Done" });
+          yield* pause;
+          yield* boards.deployRelease({ releaseId });
+          yield* pause;
+          assert.strictEqual((yield* releaseOf(releaseId)).deployStatus, "queued");
+          assert.isFalse(interruptedThreads(world).has(threadId));
+        }),
+      ),
+    );
+
+    it.effect("a merge step already running leaves the target alone and requeues the item", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const item = yield* mergingItem(world, "Add a header");
+          const mainBefore = git(repo, "rev-parse", "main");
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          let held = false;
+          world.onGitExecute = ({ cwd }) =>
+            !held && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
+              ? Effect.gen(function* () {
+                  held = true;
+                  yield* Deferred.succeed(entered, undefined);
+                  yield* Deferred.await(release);
+                })
+              : Effect.void;
+          const pass = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* pause;
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(pass);
+          world.onGitExecute = undefined;
+          yield* scheduler.drain;
+
+          const after = yield* getItem(item.itemId);
+          assert.strictEqual(after.status, "queued");
+          assert.isNull(after.attention);
+          assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+          assert.strictEqual(
+            (yield* releaseOf(item.acceptedReleaseId as VibeReleaseId)).status,
+            "cancelled",
+          );
+        }),
+      ),
+    );
+
+    it.effect("records a merge that landed during the pause, without deploying it", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const repo = world.workspaceRoot;
+          yield* boards.updateBoard({ projectId, deployMode: "auto" });
+          const item = yield* mergingItem(world, "Add a sidebar");
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          let checkedStatus = false;
+          let held = false;
+          // Hold the step at the landing's own ancestry check, as in the cancel test above.
+          world.onGitExecute = ({ cwd, args }) => {
+            if (
+              args[0] === "status" &&
+              NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
+            )
+              checkedStatus = true;
+            return !held && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
+              ? Effect.gen(function* () {
+                  held = true;
+                  yield* Deferred.succeed(entered, undefined);
+                  yield* Deferred.await(release);
+                })
+              : Effect.void;
+          };
+          const pass = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* pause;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(pass);
+          world.onGitExecute = undefined;
+
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done");
+          assert.isNull(done.attention);
+          assert.ok(done.mergedCommit);
+          assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+          assert.isTrue(
+            (yield* noteTexts(item.itemId)).some((text) =>
+              text.includes("before the pause took effect"),
+            ),
+          );
+          const landed = (yield* store.listRecentAndActiveReleases(projectId, 20)).filter((entry) =>
+            entry.memberOutcomes?.some(
+              (member) => member.itemId === item.itemId && member.status === "landed",
+            ),
+          );
+          assert.lengthOf(landed, 1);
+          assert.strictEqual(landed[0]!.status, "shipped");
+          assert.isNull(landed[0]!.deployStatus);
+        }),
+      ),
+    );
+
+    it.effect("keeps a merge priority's approval and lands it after the board resumes", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* mergingItem(world, "Fix the sign-in race");
+          yield* store.saveItem({ ...(yield* getItem(item.itemId)), mergePriority: true });
+          yield* pause;
+          const queued = yield* getItem(item.itemId);
+          assert.strictEqual(queued.status, "queued");
+          assert.isTrue(queued.mergePriority);
+          assert.strictEqual(queued.releaseApprovedAt, item.releaseApprovedAt);
+          assert.strictEqual(queued.acceptedReleaseId, item.acceptedReleaseId);
+          const releaseId = item.acceptedReleaseId as VibeReleaseId;
+          assert.strictEqual((yield* releaseOf(releaseId)).status, "changes-requested");
+
+          yield* resume;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+          assert.strictEqual((yield* releaseOf(releaseId)).status, "shipped");
+        }),
+      ),
+    );
+
+    it.effect("sends no deploy prompt when the pause lands just before it", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const { releaseId, threadId } = yield* launchTestDeploy("v1.0.0");
+          yield* boards.submitDeployResult({ threadId, status: "succeeded", summary: "Done" });
+          yield* boards.deployRelease({ releaseId });
+          const sent = turnStarts(world).length;
+          const paused = yield* onceUnlocked(
+            releaseOf(releaseId).pipe(Effect.map((release) => release.deployStatus === "running")),
+            pause,
+          );
+          yield* scheduler.drain;
+          assert.isTrue(paused.current);
+          assert.lengthOf(turnStarts(world), sent);
+          assert.isNull((yield* releaseOf(releaseId)).deployStatus);
+          assert.isNull((yield* releaseOf(releaseId)).deployError);
+        }),
+      ),
+    );
+
+    it.effect("sends no Release Agent prompt when the pause lands just before it", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const audit = yield* shipIntoAudit(world, "Being released");
+          const sent = turnStarts(world).length;
+          const paused = yield* onceUnlocked(
+            getItem(audit.itemId).pipe(
+              Effect.map((item) => item.status === "merging" && item.releaseThreadId !== null),
+            ),
+            pause,
+          );
+          yield* scheduler.drain;
+          assert.isTrue(paused.current);
+          assert.lengthOf(turnStarts(world), sent);
+          const after = yield* getItem(audit.itemId);
+          assert.strictEqual(after.status, "queued");
+          assert.isNull(after.attention);
+        }),
+      ),
+    );
+  });
 });
 
 describe("VibeBoards deploy-recovery hold decisions", () => {

@@ -194,6 +194,7 @@ import {
   type ResourceLeaseStatusResult,
 } from "./hostResources.ts";
 import {
+  buildMergeWaitResumeNote,
   clearMergeWaitForOwnerTx,
   clearMergeWaitForWorkerTx,
   readWorkerMergeWaitStatus,
@@ -345,6 +346,7 @@ import {
   type DeletedWorktree,
   type VibeCheckoutSnapshot,
   type VibeLatestDeployedRelease,
+  type VibeMergeWaitRow,
   type VibeReleaseRecord,
   type VibeReviewRecord,
   type VibeStoreShape,
@@ -864,6 +866,11 @@ export interface VibeBoardsShape {
       readonly commit: string;
       readonly noChanges?: boolean;
       readonly changes?: VibeLandedChanges;
+      /**
+       * Set when pausing the board already took the item off its merge: the
+       * landing is recorded in a release that never deploys by itself.
+       */
+      readonly afterPause?: { readonly repositoryRoot: string };
     },
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
@@ -2007,6 +2014,73 @@ const CLEARED_RELEASE_STATE = {
   releaseSummary: null,
   releaseVersion: null,
 } as const satisfies Partial<VibeItemRecord>;
+
+/** Statuses only a board pause takes back, besides in-progress and in-review items. */
+const BOARD_PAUSE_EXTRA_STATUSES: ReadonlySet<VibeItemStatus> = new Set([
+  "waiting-resource",
+  "waiting-merge",
+  "merging",
+]);
+
+/**
+ * Whether a merging item keeps its approval and open release when its merge is stopped.
+ * A merge hold, merge resolution or deploy recovery gets no new release when it passes
+ * again, so dropping the old one would land it with no release record.
+ */
+const holdsMergeApproval = (item: VibeItemRecord) =>
+  item.mergePriority || item.mergeResolution != null || item.deployRecovery != null;
+
+/** Whether a release still waits on a member other than the ones in `settling`. */
+const releaseWaitsOnOthers = (
+  release: VibeReleaseRecord,
+  items: ReadonlyMap<VibeItemId, VibeItemRecord>,
+  settling: ReadonlySet<VibeItemId>,
+) => {
+  const settled = new Set(release.memberOutcomes?.map((member) => member.itemId));
+  return release.itemIds.some((id) => {
+    if (settled.has(id) || settling.has(id)) return false;
+    const item = items.get(id);
+    return item !== undefined && !(item.status === "done" && item.mergedCommit);
+  });
+};
+
+/** What the Builder is told when a board pause returned its item to the queue. */
+const boardPauseResumeNote = (
+  item: VibeItemRecord,
+  wait: VibeMergeWaitRow | null,
+): string | null => {
+  const prior = item.resumeNote?.trim() || null;
+  // The Builder has not had its first brief yet, so it still gets that one.
+  if (item.promptSeq === 0) return prior;
+  const base = (() => {
+    switch (item.status) {
+      case "reviewing":
+        return "The board was paused during this item's review. Verify your changes once more and call vibe_submit_work when ready for review.";
+      case "waiting-resource":
+        return "The board was paused while this item waited for a device resource, so it lost its place in that line. Request the resource again if the work still needs it, and otherwise pick up where you left off.";
+      case "waiting-merge":
+        return wait === null
+          ? "The board was paused while this item waited for another item to merge. Pick up where you left off."
+          : wait.state === "ready"
+            ? buildMergeWaitResumeNote(wait, { baseBranch: item.baseBranch, resumeNote: null })
+            : `The board was paused while this item waited for "${wait.targetItemTitle}" (${wait.targetItemId}) to merge, so that wait was cleared. Check whether it has merged. If this work still depends on it, call vibe_merge_wait again.`;
+      case "merging": {
+        const files = item.releaseConflictFiles;
+        const listed = files.slice(0, 20).join(", ");
+        const more = files.length > 20 ? ` and ${files.length - 20} more` : "";
+        return `The board was paused before this item's merge landed, so the merge was cancelled.${
+          files.length > 0
+            ? ` Merging the target branch left conflicts in ${listed}${more}. Resolve them first.`
+            : ""
+        } Check the branch still holds up and call vibe_submit_work to start its review and release again.`;
+      }
+      default:
+        return "The board was paused while this item was in progress. Pick up right where you left off.";
+    }
+  })();
+  // A note still here was never delivered. It also carries any queued owner steering.
+  return prior === null ? base : prior.includes(base) ? prior : `${base}\n\n${prior}`;
+};
 
 /** The Done record for an item whose commit landed on `targetBranch`. */
 const landedVibeItem = (
@@ -6509,6 +6583,9 @@ export const make = Effect.gen(function* () {
           nextHostResources = normalizedResources.resources;
         }
         const now = yield* nowIso;
+        // Pausing a board that is already paused changes nothing: the owner may have
+        // queued a deploy or accepted work on it since.
+        const pausing = board.status === "running" && input.status === "paused";
         const next: VibeStoredBoard = {
           ...board,
           ...(input.status !== undefined ? { status: input.status } : {}),
@@ -6641,7 +6718,9 @@ export const make = Effect.gen(function* () {
             ? context.deployWorkspaceRoot
             : undefined;
 
+        // A call that also pauses the board starts no new merges; staged items stay staged.
         const shouldPromoteStaged =
+          !pausing &&
           next.releaseApproval === "auto" &&
           (repositoryChanged ||
             input.releaseApproval === "auto" ||
@@ -6690,10 +6769,16 @@ export const make = Effect.gen(function* () {
             : yield* loadEffectiveDeviceResources(store).pipe(
                 Effect.mapError(storeFailure("reading device resources")),
               );
-        yield* (
+        const saveSettings =
           settings.size === 0
             ? store.saveBoard(next)
-            : store.saveScopedBoard(next, settings, disarmDeployRoot)
+            : store.saveScopedBoard(next, settings, disarmDeployRoot);
+        const requeued = yield* (
+          pausing
+            ? store.withTransaction(
+                saveSettings.pipe(Effect.andThen(stopBoardWork(input.projectId, now))),
+              )
+            : saveSettings.pipe(Effect.as([] as ReadonlyArray<VibeItemId>))
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
         if (nextHostResources !== undefined) {
@@ -6997,9 +7082,13 @@ export const make = Effect.gen(function* () {
             });
           }
         }
-        return next;
+        return { pausing, requeued };
       }),
     ).pipe(
+      // A stopped process must exit before its device resource goes to another board.
+      Effect.tap(({ requeued }) =>
+        Effect.forEach(requeued, sweepStoppingLeaseProcesses, { discard: true }),
+      ),
       Effect.tap(() =>
         input.status === "running" || input.autoDequeue === true
           ? projectContext(input.projectId, { prepare: true })
@@ -7028,6 +7117,8 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
       Effect.tap(() => finishChange(input.projectId)),
+      // Send the saved stops now rather than on the next reconcile tick.
+      Effect.tap(({ pausing }) => (pausing ? reconcilePendingInterrupts : Effect.void)),
       Effect.andThen(snapshot(input.projectId)),
     );
 
@@ -8466,8 +8557,67 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+  /**
+   * Gives a merge that landed as its board was paused a release to be recorded in. The
+   * pause either cancelled its release or parked it. A parked release this landing
+   * completes is disarmed, so it does not deploy on the paused board.
+   */
+  const prepareReleaseForLateLanding = Effect.fn("VibeBoards.prepareReleaseForLateLanding")(
+    function* (
+      item: VibeItemRecord,
+      landing: {
+        readonly targetBranch: string;
+        readonly repositoryRoot: string;
+        readonly now: string;
+      },
+    ) {
+      const open = (yield* store.listShippingReleases(item.projectId)).filter(
+        (release) =>
+          release.itemIds.includes(item.itemId) &&
+          !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
+      );
+      if (open.length === 0) {
+        yield* store.insertRelease(
+          makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+            projectId: item.projectId,
+            baseBranch: landing.targetBranch as VibeReleaseRecord["baseBranch"],
+            workspaceRoot: landing.repositoryRoot,
+            releaseVersion: null,
+            status: "shipping",
+            autoApproved: true,
+            itemIds: [item.itemId],
+            itemTitles: [item.title],
+            landedCommits: [],
+            createdAt: IsoDateTime.make(landing.now),
+            shippedAt: null,
+          }),
+        );
+        return;
+      }
+      const items = new Map(
+        (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry] as const),
+      );
+      for (const release of open) {
+        if (
+          release.deployExecution &&
+          !releaseWaitsOnOthers(release, items, new Set([item.itemId]))
+        ) {
+          yield* store.saveRelease({ ...release, deployExecution: null });
+        }
+      }
+    },
+  );
+
   const recordLandedItem: VibeBoardsShape["recordLandedItem"] = (item, landing, now, legacyScope) =>
     Effect.gen(function* () {
+      if (landing.afterPause) {
+        yield* prepareReleaseForLateLanding(item, {
+          targetBranch: landing.targetBranch,
+          repositoryRoot: landing.afterPause.repositoryRoot,
+          now,
+        });
+      }
       const done = landedVibeItem(item, landing.targetBranch, landing.commit, now);
       yield* store.saveItem(done);
       yield* store.deleteDeployHoldsForItem(done.itemId);
@@ -14569,35 +14719,65 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
-  /** Requeue work and persist the corresponding interrupts in the same transaction. */
+  /** Saves a stop that survives a restart and holds new starts until the chat has stopped. */
+  const savePauseInterrupt = (projectId: ProjectId, threadId: ThreadId) =>
+    store.savePendingInterrupt({
+      projectId,
+      threadId,
+      commandId: newInterruptCommandId(),
+      requestedAt: null,
+    });
+
+  /**
+   * Requeue work and persist the corresponding interrupts in the same transaction.
+   * `boardPause` also takes back waiting and merging items; every other caller leaves
+   * those alone. It keeps a merge hold's approval and drops an ordinary one, so the
+   * caller must settle the merging items' open releases (`stopBoardWork`).
+   */
   const pauseActiveItems = Effect.fn("vibe.pauseActiveItems")(function* (
     projectId: ProjectId,
     now: string,
     options: {
       readonly except?: VibeItemId;
       readonly only?: VibeItemId;
-      readonly resumeNote: string;
       readonly activity: string;
-      readonly lowDisk?: boolean;
-    },
+    } & (
+      | { readonly resumeNote: string; readonly lowDisk?: boolean; readonly boardPause?: never }
+      | {
+          readonly resumeNote: (item: VibeItemRecord) => string | null;
+          readonly lowDisk?: never;
+          readonly boardPause: true;
+        }
+    ),
   ) {
     const items = yield* store.listItems(projectId);
     const active = items.filter(
       (item) =>
         item.itemId !== options.except &&
         (options.only === undefined || item.itemId === options.only) &&
-        (item.status === "working" || item.status === "reviewing"),
+        (item.status === "working" ||
+          item.status === "reviewing" ||
+          (options.boardPause === true && BOARD_PAUSE_EXTRA_STATUSES.has(item.status))),
     );
     const firstQueued = items.find((item) => item.status === "queued")?.position ?? 1;
     const firstPosition = firstQueued - active.length;
     const threads = new Set<ThreadId>();
+    const stopped: Array<{ readonly before: VibeItemRecord; readonly after: VibeItemRecord }> = [];
     for (const [index, item] of active.entries()) {
       if (item.workerThreadId !== null) threads.add(item.workerThreadId);
       if (item.advisorThreadId !== null) threads.add(item.advisorThreadId);
-      let bumpedReviewRoundLimit = item.reviewRoundLimit;
+      if (item.status === "merging" && item.releaseThreadId !== null) {
+        threads.add(item.releaseThreadId);
+      }
+      // A limit of 0 means unlimited, so it is never raised into a cap. An item stopped
+      // after its last round was used still needs one to pass again.
+      let bumpedReviewRoundLimit =
+        options.boardPause && item.reviewRoundLimit > 0 && item.status === "merging"
+          ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
+          : item.reviewRoundLimit;
       if (item.activeReviewId !== null) {
         const abandoned = yield* abandonActiveReview(item, now, options.activity);
-        if (abandoned.invalidated) {
+        if (abandoned.invalidated && item.reviewRoundLimit > 0) {
           bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
         }
         if (abandoned.reviewerThreadId !== null) {
@@ -14609,14 +14789,22 @@ export const make = Effect.gen(function* () {
         ...CLEARED_REVIEW_FIELDS,
         ...CLEARED_PROMPT_FIELDS,
         ...CLEARED_ADVISOR_FIELDS,
+        ...(!options.boardPause
+          ? {}
+          : item.status === "merging" && !holdsMergeApproval(item)
+            ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null }
+            : CLEARED_RELEASE_AUDIT_FIELDS),
         status: options.lowDisk ? "needs-you" : "queued",
         attention: options.lowDisk
           ? { kind: "low-disk", message: options.activity, at: now }
-          : item.attention,
+          : options.boardPause
+            ? null
+            : item.attention,
         reviewRoundLimit: bumpedReviewRoundLimit,
         position: firstPosition + index,
         // Owner steering survives the pause so explicit waivers are not lost.
         resumeNote: (() => {
+          if (options.boardPause) return options.resumeNote(item);
           const priorSteering = extractQueuedSteeringSection(item.resumeNote);
           return priorSteering && !options.resumeNote.includes(priorSteering)
             ? `${options.resumeNote}\n\n${priorSteering}`
@@ -14626,16 +14814,71 @@ export const make = Effect.gen(function* () {
       };
       yield* store.saveItem(paused);
       yield* writeNote({ item: paused, kind: "system", text: options.activity });
+      stopped.push({ before: item, after: paused });
     }
-    for (const threadId of threads) {
-      yield* store.savePendingInterrupt({
-        projectId,
-        threadId,
-        commandId: newInterruptCommandId(),
-        requestedAt: null,
+    for (const threadId of threads) yield* savePauseInterrupt(projectId, threadId);
+    return { count: active.length, firstPosition, stopped };
+  });
+
+  /**
+   * Stops everything a board is running as it is paused: active items go to the front of
+   * the queue, their reviews and merges are cancelled, and queued or running deploys are
+   * cancelled. Call it under the board lock, in the transaction that saves the pause.
+   * Returns the requeued items.
+   */
+  const stopBoardWork = Effect.fn("vibe.stopBoardWork")(function* (
+    projectId: ProjectId,
+    now: string,
+  ) {
+    const waits = new Map(
+      (yield* store.listMergeWaits(projectId)).map((wait) => [wait.itemId, wait]),
+    );
+    const { stopped } = yield* pauseActiveItems(projectId, now, {
+      boardPause: true,
+      activity: "The board was paused, so this item returned to the queue.",
+      resumeNote: (item) => boardPauseResumeNote(item, waits.get(item.itemId) ?? null),
+    });
+    for (const { before } of stopped) {
+      if (waits.has(before.itemId)) yield* store.deleteMergeWait(before.itemId);
+    }
+
+    const merging = stopped.filter(({ before }) => before.status === "merging");
+    if (merging.length > 0) {
+      const mergingIds = new Set(merging.map(({ before }) => before.itemId));
+      const ordinary = merging.filter(({ before }) => !holdsMergeApproval(before));
+      const ordinaryIds = new Set(ordinary.map(({ before }) => before.itemId));
+      const items = new Map(
+        (yield* store.listItems(projectId)).map((item) => [item.itemId, item] as const),
+      );
+      for (const release of yield* store.listShippingReleases(projectId)) {
+        const settled = new Set(release.memberOutcomes?.map((member) => member.itemId));
+        if (!release.itemIds.some((id) => mergingIds.has(id) && !settled.has(id))) continue;
+        // Disarm before settling below: the last member of a partly landed batch
+        // ships it, and an armed release would queue its deploy on the paused board.
+        yield* store.saveRelease(
+          releaseWaitsOnOthers(release, items, ordinaryIds)
+            ? { ...release, status: "changes-requested" }
+            : { ...release, deployExecution: null },
+        );
+      }
+      for (const { after } of ordinary) {
+        yield* recordReleaseMember(after, { itemId: after.itemId, status: "cancelled" }, now);
+      }
+    }
+
+    for (const { releaseId } of yield* store.listProjectActiveDeploys(projectId)) {
+      const release = Option.getOrNull(yield* store.getRelease(releaseId));
+      if (release?.deployStatus !== "queued" && release?.deployStatus !== "running") continue;
+      yield* store.saveRelease({
+        ...clearCancelledVibeDeploy(release, "cancelled", IsoDateTime.make(now)),
+        ...(release.deployThreadId === null ? { deployDrain: null } : {}),
       });
+      if (release.deployThreadId !== null) {
+        yield* savePauseInterrupt(projectId, release.deployThreadId);
+      }
     }
-    return { count: active.length, firstPosition };
+    yield* store.clearDeployDrain(projectId);
+    return stopped.map(({ after }) => after.itemId);
   });
 
   const pauseBuilderForDisk: VibeBoardsShape["pauseBuilderForDisk"] = (item, message) =>

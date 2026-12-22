@@ -710,6 +710,58 @@ describe("Vibe item merge waits", () => {
       }),
   );
 
+  it.effect("pausing the board clears a merge wait and tells the builder on resume", () =>
+    withTempRepos(({ rootA, rootB }) => {
+      const world = makeWorld(rootA, rootB);
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          status: "running",
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        const add = (title: string) =>
+          boards.createItem({ projectId: projectA, title, description: "Acme work" });
+        const waiter = yield* add("Build dashboard widget");
+        const target = yield* add("Add shared schema");
+        yield* scheduler.drain; // claim + chat
+        yield* scheduler.drain; // first prompt
+        const worker = Option.getOrThrow(yield* store.getItem(waiter.itemId)).workerThreadId;
+        assert.ok(worker);
+        yield* callMergeWait(worker, { action: "wait", itemId: target.itemId });
+        finishTurn(world, worker);
+
+        yield* boards.updateBoard({ projectId: projectA, status: "paused" });
+        const paused = Option.getOrThrow(yield* store.getItem(waiter.itemId));
+        assert.strictEqual(paused.status, "queued");
+        assert.isNull(paused.attention);
+        assert.isEmpty(yield* store.listMergeWaits(projectA));
+
+        // The builder's chat confirms it has stopped, which lets its item start again.
+        for (const stop of yield* store.listPendingInterrupts(projectA)) {
+          assert.strictEqual(stop.threadId, worker);
+          yield* store.recordInterruptOutcome({ ...stop, stopped: true });
+        }
+        yield* boards.updateBoard({ projectId: projectA, status: "running" });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getItem(waiter.itemId)).status,
+          "working",
+        );
+        const prompt = world.commands.findLast(
+          (command) => command.type === "thread.turn.start" && command.threadId === worker,
+        );
+        assert.ok(prompt && prompt.type === "thread.turn.start");
+        assert.include(prompt.message.text, "Add shared schema");
+        assert.include(prompt.message.text, "call vibe_merge_wait again");
+      }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
+    }),
+  );
+
   it.effect(
     "wakes waiting items cleanly when the waited-on item is deleted or cancelled without merging",
     () =>
@@ -766,8 +818,8 @@ describe("Vibe item merge waits", () => {
           finishTurn(world, startedA.workerThreadId!);
           finishTurn(world, startedB.workerThreadId!);
 
-          // Pause the board briefly so depToDelete / depToCancel stay non-working while we delete & cancel them.
-          yield* boards.updateBoard({ projectId: projectA, status: "paused" });
+          // An already paused board keeps depToDelete / depToCancel non-working while we delete & cancel them.
+          yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectA)), status: "paused" });
 
           // 1. Delete depToDelete -> itemA's merge wait transitions immediately to ready/deleted.
           yield* boards.deleteItem(depToDelete.itemId);

@@ -1501,9 +1501,13 @@ describe("Vibe host resource leases", () => {
             assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
             assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
 
-            // Now pause Project A -> A2's granted reservation MUST demote back to waiting (keeping FIFO seq)
+            // Project A is now an already paused board -> A2's granted reservation MUST demote back to waiting (keeping FIFO seq)
             // and running Project B's waiter B1 MUST be granted immediately instead of starving!
-            yield* boards.updateBoard({ projectId: projectA, status: "paused" });
+            yield* store.saveBoard({
+              ...(yield* boards.ensureBoard(projectA)),
+              status: "paused",
+            });
+            yield* boards.reconcileResourceLeases();
             snapB = yield* boards.snapshot(projectB);
             assert.strictEqual(snapB.hostResources?.[0]?.holders.length, 1);
             assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB1.itemId);
@@ -3718,6 +3722,34 @@ describe("Turning device resources on and off", () => {
   );
 
   onDevice(
+    "pausing a board hands its device resources to another board straight away",
+    ["CPU"],
+    (device) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const holder = yield* device.add(projectA, "Holds the CPU", needs(["CPU", 60]));
+        yield* drain;
+        const inLine = yield* device.add(projectA, "First in line", needs(["CPU", 60]));
+        const other = yield* device.add(projectB, "On another board", needs(["CPU", 60]));
+        yield* drain;
+        assert.equal(yield* status(holder), "working");
+        assert.equal(yield* status(inLine), "waiting-resource");
+        assert.equal(yield* status(other), "waiting-resource");
+
+        yield* boards.updateBoard({ projectId: projectA, status: "paused" });
+        for (const item of [holder, inLine]) {
+          assert.equal(yield* status(item), "queued");
+          assert.isNull((yield* device.row(item)).attention);
+          assert.isEmpty(yield* store.listItemResourceLeases(item.itemId));
+        }
+        assert.deepEqual(yield* device.leases(other), ["CPU 60 granted"]);
+        yield* drain;
+        assert.equal(yield* status(other), "working");
+        assert.equal(yield* status(holder), "queued");
+      }),
+  );
+
+  onDevice(
     "leaves owner stops, paused boards and pending approvals alone",
     ["CPU"],
     (device, world) =>
@@ -3737,7 +3769,7 @@ describe("Turning device resources on and off", () => {
         yield* boards.revokeResourceLease({ projectId: projectA, leaseId: lease!.leaseId });
         const stop = (yield* device.row(stopped)).attention;
         assert.equal(stop?.kind, "stopped");
-        yield* boards.updateBoard({ projectId: projectB, status: "paused" });
+        yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectB)), status: "paused" });
 
         for (const names of [[], ["CPU"], []]) {
           yield* device.setPool(...names);

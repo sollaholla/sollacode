@@ -126,6 +126,17 @@ Items that an earlier version parked under **Needs you** with a question move ba
 - **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
 - **Active Auto-route visibility**: In-flight **Auto-route** intake chats appear at the top of the **Queue** column with live routing status, a direct **Open chat** link to jump into the triage thread, and a **Cancel** action to interrupt the request cleanly. Cards clear automatically once routing finishes or is cancelled, without affecting regular queue ordering or counts. A request you cancel is never reported as failed. One that ends on its own without creating or matching an item still shows **Auto-route failed** with **Retry**. Once every waiting request is done, the Auto-route chat moves to the archive so it doesn't stay in your sidebar. It stays put while it is still working or is waiting for your answer or approval. **Open chat** on a failed card still opens it from the archive.
 
+### Pausing a board
+
+**Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. Finished, staged and **Needs you** items stay where they are.
+
+- **Reviews** in progress are cancelled, and the item gets another review round so the cancelled one does not count against its limit.
+- **Merges** that have not landed are cancelled and the target branch is left alone. The item goes through review and release again, so on a manual-release board you ship it again. A **Merge priority** item keeps its approval. If a merge lands just as you pause, the item is marked done and is not deployed automatically.
+- **Deployments** that are queued or running are cancelled, not marked as failed, and no recovery item is created. The Deploy Agent is told to stop, but anything it already changed stays changed. Deploy the release again from **Release → Deploy** when you are ready.
+- **Device resources** held by the board go to the next board in line. If a stopped job is still shutting down, its resource is released when that job exits.
+
+**Resume** picks the queue up again once the stopped chats have finished stopping.
+
 Tap **Filter** to narrow the board by type, priority, or tag. The pencil beside a label opens its editor, where you can also merge a legacy tag into one of the board's curated tags. Saving a new name for an active tag keeps that filter selected. Close the editor to return to the filter sheet.
 
 ## Curated agent tags
@@ -290,7 +301,7 @@ The receipt records the commit and tree, snapshot kind, sandbox version and hash
 
 ## Active deployments
 
-The top of **Staged** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. For each deployment directory and branch that is at most two: the deploy that is running and the newest release waiting after it (see [Choose a deploy queue](#choose-a-deploy-queue)). Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled. On worktree boards, the **Staged** header also includes direct **Auto-merge** / **Manual release** and **Auto-deploy** / **Manual deploy** toggle chips alongside the target branch, matching the **Queue** header's **Auto-dequeue** / **Manual dequeue** toggle chip.
+The top of **Staged** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. For each deployment directory and branch that is at most two: the deploy that is running and the newest release waiting after it (see [Choose a deploy queue](#choose-a-deploy-queue)). Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled. [Pausing the board](#pausing-a-board) cancels its queued and running deployments. On worktree boards, the **Staged** header also includes direct **Auto-merge** / **Manual release** and **Auto-deploy** / **Manual deploy** toggle chips alongside the target branch, matching the **Queue** header's **Auto-dequeue** / **Manual dequeue** toggle chip.
 
 When the board uses **manual deploy** mode with deployment configured and a newer shipped release lands, the top of **Staged** also shows a compact **Ready to deploy** card with the release version and a direct **Deploy** button (or **Approve deploy** when approval is required). Selecting it queues that release's Deploy Agent directly and transitions into the active deployment status once started.
 
