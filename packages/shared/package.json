@@ -387,6 +387,10 @@
       "types": "./src/vibe.ts",
       "import": "./src/vibe.ts"
     },
+    "./vibeBoardPatches": {
+      "types": "./src/vibeBoardPatches.ts",
+      "import": "./src/vibeBoardPatches.ts"
+    },
     "./vibeSchedule": {
       "types": "./src/vibeSchedule.ts",
       "import": "./src/vibeSchedule.ts"

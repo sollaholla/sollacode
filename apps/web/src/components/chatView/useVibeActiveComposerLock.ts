@@ -4,6 +4,7 @@ import type { EnvironmentId, ProjectId, ThreadId, VibeBoardSnapshot } from "@t3t
 import {
   isVibeRoleComposerLockCandidateThreadId,
   resolveVibeActiveComposerLockForThread,
+  vibeComposerItemId,
   type VibeActiveComposerLock,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -49,18 +50,17 @@ export function useVibeActiveComposerLock(input: {
   readonly connectionPhase: EnvironmentConnectionPhase | null;
 }): VibeActiveComposerLock | null {
   const { environmentId, projectId, threadId, connectionPhase } = input;
+  // Only this chat's item is needed; the whole board can be megabytes.
+  const itemId = threadId === null ? null : vibeComposerItemId(threadId);
   const shouldSubscribe =
-    environmentId !== null &&
-    projectId !== null &&
-    threadId !== null &&
-    isVibeRoleComposerLockCandidateThreadId(threadId);
+    environmentId !== null && projectId !== null && threadId !== null && itemId !== null;
 
   const boardAtom = useMemo(
     () =>
       shouldSubscribe
-        ? vibeEnvironment.board({ environmentId, input: { projectId } })
+        ? vibeEnvironment.board({ environmentId, input: { projectId, itemId } })
         : NOOP_VIBE_BOARD_ATOM,
-    [environmentId, projectId, shouldSubscribe],
+    [environmentId, itemId, projectId, shouldSubscribe],
   );
   const boardResult = useAtomValue(boardAtom);
   const refreshBoard = useAtomRefresh(boardAtom);

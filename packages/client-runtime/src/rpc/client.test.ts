@@ -314,7 +314,12 @@ describe("environment RPC", () => {
         const subscriptionFiber = yield* subscribe(WS_METHODS.vibeBoardSubscribe, {
           projectId: "project-1" as never,
         }).pipe(
-          Stream.runForEach((item) => Ref.update(received, (items) => [...items, item.snapshot])),
+          Stream.runForEach((item) =>
+            Ref.update(received, (items) => [
+              ...items,
+              (item as unknown as { readonly snapshot: string }).snapshot,
+            ]),
+          ),
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
           Effect.forkChild,
         );

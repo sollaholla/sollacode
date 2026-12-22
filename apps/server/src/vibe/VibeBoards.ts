@@ -103,7 +103,9 @@ import {
   type VibeItemStatus,
   type VibeSchedulerPhase,
   type VibeSchedulerStall,
+  type VibeBoardSnapshotStreamItem,
   type VibeBoardStreamItem,
+  type VibeBoardSubscribeInput,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
   type VibeItemSpaceWait,
@@ -208,6 +210,7 @@ import {
 } from "./mergeWaits.ts";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
+import { boardUpdates, VibeBoardChangeLogs } from "./boardUpdates.ts";
 import {
   attachCi,
   inspectCi,
@@ -836,6 +839,11 @@ export interface VibeBoardsShape {
   readonly overview: Effect.Effect<VibeOverview, VibeError>;
   readonly boardStream: (
     projectId: ProjectId,
+    canOperate?: boolean,
+  ) => Stream.Stream<VibeBoardSnapshotStreamItem, VibeError>;
+  /** `boardStream` as one client asked to receive it: whole, limited to an item, or as patches. */
+  readonly boardUpdates: (
+    input: VibeBoardSubscribeInput,
     canOperate?: boolean,
   ) => Stream.Stream<VibeBoardStreamItem, VibeError>;
   readonly overviewStream: Stream.Stream<VibeOverviewStreamItem, VibeError>;
@@ -6557,6 +6565,10 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
+
+  const boardChangeLogs = new VibeBoardChangeLogs();
+  const boardUpdatesFor: VibeBoardsShape["boardUpdates"] = (input, canOperate) =>
+    boardUpdates(boardStream(input.projectId, canOperate), input, boardChangeLogs);
 
   const historyPageSize = 20;
   const historyFetchLimit = NonNegativeInt.make(historyPageSize + 1);
@@ -17478,6 +17490,7 @@ export const make = Effect.gen(function* () {
     snapshot,
     overview,
     boardStream,
+    boardUpdates: boardUpdatesFor,
     overviewStream,
     updateBoard,
     createItem,

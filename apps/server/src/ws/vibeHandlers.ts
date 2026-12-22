@@ -11,7 +11,7 @@ import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
 
 /**
- * Every Vibe stream item is a whole snapshot, so a client that falls behind
+ * Each of these stream items is a whole snapshot, so a client that falls behind
  * only ever needs the newest one: a sliding buffer of one keeps a slow
  * connection from holding more than a single snapshot in memory.
  */
@@ -50,11 +50,9 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
       [WS_METHODS.vibeBoardSubscribe]: (input) =>
         observeRpcStream(
           WS_METHODS.vibeBoardSubscribe,
-          latestOnly(
-            boards.boardStream(
-              input.projectId,
-              ctx.currentSession.scopes.includes(AuthOrchestrationOperateScope),
-            ),
+          boards.boardUpdates(
+            input,
+            ctx.currentSession.scopes.includes(AuthOrchestrationOperateScope),
           ),
           { "rpc.aggregate": "vibe-board" },
         ),
