@@ -1566,6 +1566,10 @@ describe("VibeOverviewPage", () => {
                 ["right", { x: box.right - 5, y: middle.y }],
                 ["bottom", { x: middle.x, y: box.bottom - 5 }],
                 ["left", { x: box.left + 5, y: middle.y }],
+                [
+                  "Working count",
+                  centerOf(card.querySelector('[data-slot="vibe-overview-working-tile"]')!),
+                ],
                 ...(bar ? [["progress bar", centerOf(bar)] as const] : []),
               ];
               for (const [spot, point] of spots) {
