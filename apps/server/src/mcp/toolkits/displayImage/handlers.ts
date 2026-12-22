@@ -1,20 +1,31 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-import { CommandId, MessageId, ThreadId, type ChatImageAttachment } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  ThreadId,
+  type ChatImageAttachment,
+  type OrchestrationThreadActivity,
+} from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/unstable/sql";
 
+import { activityAuthorizesExternalImagePath } from "../../../assets/ThreadAssetAuthorization.ts";
 import {
-  createAttachmentId,
+  createContentAttachmentId,
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPath,
   toSafeThreadAttachmentSegment,
+  writeContentAttachmentFile,
 } from "../../../attachmentStore.ts";
+import { detectImageMimeFromBytes, type SupportedRasterImageMime } from "../../../imageMime.ts";
 import { ServerConfig } from "../../../config.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { isSharedHost } from "../../../provider/Layers/sharedConversationProtocol.ts";
@@ -37,7 +48,25 @@ import {
   type DisplayImageResult,
 } from "./types.ts";
 
-export type SupportedDisplayImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+export type SupportedDisplayImageMime = SupportedRasterImageMime;
+export { detectImageMimeFromBytes };
+
+const decodeActivityPayload = Schema.decodeUnknownOption(Schema.UnknownFromJsonString);
+
+/** Reaches back through a very long chat; a page of rows takes a few milliseconds. */
+const TOOL_PATH_SCAN_ROWS = 5_000;
+const TOOL_PATH_SCAN_PAGE_ROWS = 100;
+
+interface ToolPathRow {
+  readonly id: string;
+  readonly turnId: string | null;
+  readonly tone: string;
+  readonly kind: string;
+  readonly summary: string;
+  /** Null unless the row mentions the file's name. */
+  readonly payloadJson: string | null;
+  readonly createdAt: string;
+}
 
 interface ThreadWorkspaceRow {
   readonly threadId: string;
@@ -68,53 +97,6 @@ const SENSITIVE_FILE_NAMES = new Set([
   "credentials.json",
   ".env",
 ]);
-
-/** Sniffs image format strictly from magic bytes (rejects SVG, HTML, text, and non-images). */
-export function detectImageMimeFromBytes(bytes: Uint8Array): SupportedDisplayImageMime | null {
-  if (bytes.length < 12) return null;
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return "image/png";
-  }
-  // JPEG: FF D8 FF
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
-  // GIF: GIF87a or GIF89a
-  if (
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38 &&
-    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
-    bytes[5] === 0x61
-  ) {
-    return "image/gif";
-  }
-  // WebP: RIFF....WEBP
-  if (
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return "image/webp";
-  }
-  return null;
-}
 
 function isPathInsideRoot(pathSvc: Path.Path, candidate: string, root: string): boolean {
   const rel = pathSvc.relative(root, candidate);
@@ -207,6 +189,53 @@ export const resolveDisplayImageTargetThread = (input: {
     }
     return Effect.succeed(input.invocationThreadId);
   });
+
+/**
+ * Whether one of the chat's recent tool rows read or generated exactly one of
+ * these paths. SQLite runs on the server's main thread and a chat can hold tens
+ * of megabytes of rows, so this reads small pages, newest first, and lets other
+ * work run between them.
+ */
+const threadToolAuthorizesImagePath = Effect.fn("threadToolAuthorizesImagePath")(function* (
+  threadId: ThreadId,
+  paths: ReadonlyArray<string>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const pathSvc = yield* Path.Path;
+  const names = [...new Set(paths.map((path) => pathSvc.basename(path)))];
+  const namesFile = sql.or(names.map((name) => sql`instr(payload_json, ${name}) > 0`));
+  let before: { readonly createdAt: string; readonly id: string } | null = null;
+  for (let scanned = 0; scanned < TOOL_PATH_SCAN_ROWS; scanned += TOOL_PATH_SCAN_PAGE_ROWS) {
+    const rows: ReadonlyArray<ToolPathRow> = yield* sql<ToolPathRow>`
+      SELECT
+        activity_id AS "id",
+        turn_id AS "turnId",
+        tone,
+        kind,
+        summary,
+        CASE WHEN ${namesFile} THEN payload_json END AS "payloadJson",
+        created_at AS "createdAt"
+      FROM projection_thread_activities
+      WHERE thread_id = ${threadId}
+        AND kind = 'tool.completed'
+        ${before ? sql`AND (created_at, activity_id) < (${before.createdAt}, ${before.id})` : sql``}
+      ORDER BY created_at DESC, activity_id DESC
+      LIMIT ${TOOL_PATH_SCAN_PAGE_ROWS}
+    `.pipe(Effect.orElseSucceed(() => []));
+    for (const { payloadJson, ...row } of rows) {
+      if (payloadJson === null) continue;
+      const payload = decodeActivityPayload(payloadJson);
+      if (Option.isNone(payload)) continue;
+      const activity = { ...row, payload: payload.value } as OrchestrationThreadActivity;
+      if (paths.some((path) => activityAuthorizesExternalImagePath(activity, path))) return true;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < TOOL_PATH_SCAN_PAGE_ROWS) return false;
+    before = last;
+    yield* Effect.yieldNow;
+  }
+  return false;
+});
 
 export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(function* (
   input: DisplayImageInput,
@@ -407,6 +436,16 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     );
   }
 
+  // Allow displaying an external image path (e.g. ~/.codex/generated_images/...)
+  // only when a persisted tool.completed activity on this exact target thread
+  // explicitly authorizes it, after sensitive paths and foreign chat stores
+  // have already been rejected above.
+  if (!withinAllowedRoot) {
+    withinAllowedRoot = yield* threadToolAuthorizesImagePath(targetThreadId, [
+      ...new Set([resolvedFilePath, candidatePath]),
+    ]);
+  }
+
   if (!withinAllowedRoot) {
     return yield* new DisplayImageError({
       code: "path_outside_allowed_roots",
@@ -469,8 +508,9 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     });
   }
 
-  if (turn) noteVisualProgress(targetThreadId, turn, "observed", yield* Clock.currentTimeMillis);
-  const attachmentId = createAttachmentId(targetThreadId);
+  const nowMs = yield* Clock.currentTimeMillis;
+  if (turn) noteVisualProgress(targetThreadId, turn, "observed", nowMs);
+  const attachmentId = createContentAttachmentId(targetThreadId, bytes);
   if (!attachmentId) {
     return yield* new DisplayImageError({
       code: "storage_failed",
@@ -495,16 +535,22 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     });
   }
 
-  yield* fs.makeDirectory(config.attachmentsDir, { recursive: true }).pipe(
-    Effect.andThen(fs.writeFile(destinationPath, bytes)),
-    Effect.mapError(
-      () =>
-        new DisplayImageError({
-          code: "storage_failed",
-          detail: "Failed to persist the image into Solla's attachment store.",
-        }),
-    ),
-  );
+  const nowSeconds = nowMs / 1000;
+  const createdNewFile = yield* Effect.tryPromise({
+    try: async () => {
+      await NodeFSP.mkdir(config.attachmentsDir, { recursive: true });
+      return writeContentAttachmentFile({ filePath: destinationPath, bytes, nowSeconds });
+    },
+    catch: () =>
+      new DisplayImageError({
+        code: "storage_failed",
+        detail: "Failed to persist the image into Solla's attachment store.",
+      }),
+  });
+
+  const cleanupCreatedFile = createdNewFile
+    ? fs.remove(destinationPath, { force: true }).pipe(Effect.ignore)
+    : Effect.void;
 
   const messageId = MessageId.make(
     `agent-image:${yield* crypto.randomUUIDv4.pipe(
@@ -535,7 +581,7 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     turn !== getLiveSharedTurn(targetThreadId)?.turnId ||
     (isSharedHost(invocation.threadId) && invocation.threadId !== owner)
   ) {
-    yield* fs.remove(destinationPath, { force: true }).pipe(Effect.ignore);
+    yield* cleanupCreatedFile;
     return yield* new DisplayImageError({
       code: "cross_chat_forbidden",
       detail: "The owning shared session changed before the image could be posted.",
@@ -553,7 +599,7 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
       createdAt,
     })
     .pipe(
-      Effect.tapError(() => fs.remove(destinationPath, { force: true }).pipe(Effect.ignore)),
+      Effect.tapError(() => cleanupCreatedFile),
       Effect.mapError(
         () =>
           new DisplayImageError({

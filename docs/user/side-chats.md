@@ -68,6 +68,12 @@ preserving the existing conversation.
 
 Agents can close side chats too. Any chat, including another side chat and the orchestrator, can close any side chat, and a side chat can close itself. It works like your own close: the conversation is archived, not deleted, and you can restore it from Archived. A side chat that is still working can't be closed by another chat, so its work is never cut off. One that closes itself finishes its reply first, then closes when its turn ends. Only side chats can be closed this way, never main chats.
 
+## Automatic archiving on reused scheduled threads
+
+When a custom agent's recurring scheduled task reuses the agent's persistent parent chat, Solla tidies older completed side chats created by that same schedule (including ephemeral worker delegations). The five most recently completed eligible side chats stay visible by default, and older completed ones are archived reversibly without touching the parent chat or its history.
+
+Side chats that are active, awaiting approval or user input, pinned, manually created, restored from Archive, uncertain in ownership or completion, or owned by another schedule or parent chat are preserved. Pin any side chat from its tab menu or pane header to keep it visible across future scheduled runs, and unpin it whenever you no longer need it protected. Archived side chats remain readable and restorable from **Settings → Archived** as well as the **Archived side chats** section in the parent chat's Overview panel; restoring a side chat brings it back and protects it from being auto-archived again.
+
 If archiving reports a full database or disk, free space on the machine running Solla, then retry.
 For a remote connection, this is the server's disk, not your phone's storage. A database-open error
 also calls out folder permissions as a possible cause. A failed archive leaves the conversation

@@ -91,7 +91,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
 import { refreshProjectionThreadBackgroundTasks } from "../persistence/BackgroundTaskProjection.ts";
-import { runMigrations } from "../persistence/Migrations.ts";
+import { migrationEntries, runMigrations } from "../persistence/Migrations.ts";
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import {
@@ -4208,7 +4208,8 @@ describe("Vibe repository selection", () => {
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
-        yield* runMigrations({ toMigrationInclusive: 122 });
+        const legacyMigrationId = 122;
+        yield* runMigrations({ toMigrationInclusive: legacyMigrationId });
         const boards = yield* VibeBoards;
         const store = yield* VibeStore;
         const sql = yield* SqlClient.SqlClient;
@@ -4281,48 +4282,14 @@ describe("Vibe repository selection", () => {
           }),
           latestTurn: { state: "running" } as NonNullable<OrchestrationThreadShell["latestTurn"]>,
         });
-        assert.deepStrictEqual(yield* runMigrations(), [
-          [123, "VibeDeployApproval"],
-          [124, "VibeDeploySupersededIndexes"],
-          [125, "VibeReleaseApprovalAutoDefault"],
-          [126, "VibeReviewerEditDecisions"],
-          [127, "VibeAllowedTags"],
-          [128, "VibeReviewAcceptCutoff"],
-          [129, "VibeDeployAttemptOrder"],
-          [130, "VibeDeletedWorktrees"],
-          [131, "VibeWorktreeRetention"],
-          [132, "VibeReviewEvidence"],
-          [133, "VibeDeployQueuePolicy"],
-          [134, "VibeDuplicateReleases"],
-          [135, "VibeProcessSessions"],
-          [136, "VibeProcessKeepOwnerQuestion"],
-          [137, "VibePreInstallDrain"],
-          [138, "VibeDeploySupersededBy"],
-          [139, "VibeHostResourceLeases"],
-          [140, "VibeMergeWaits"],
-          [141, "VibeBoardSteering"],
-          [142, "VibeItemSchedules"],
-          [143, "VibeItemRoleModels"],
-          [144, "VibeItemOwnerAcceptedFingerprint"],
-          [145, "VibeFastMode"],
-          [146, "VibeDeployAbandonment"],
-          [147, "ProjectionThreadPendingWorkWaitingFor"],
-          [148, "VibeMergeResolution"],
-          [149, "VibeReleaseVersionSkip"],
-          [150, "NativeProviderSessions"],
-          [151, "VibeAutoIntakeRuns"],
-          [152, "VibeDeployReconciliation"],
-          [153, "EventStoreRetentionIndexesAndCursor"],
-          [154, "VibeAttentionResumeStatus"],
-          [155, "VibeWorkerTelemetryAndInterruptRollup"],
-          [156, "VibeDeviceResources"],
-          [157, "VibeDeployEta"],
-          [158, "VibeResourceLeaseOrigin"],
-          [159, "VibeResourceModesAndEstimates"],
-          [160, "SharedConversationCheckpoints"],
-          [161, "VibeInspection"],
-          [162, "VibeDeployReservations"],
-        ]);
+        // The migrator runs by id; migrationEntries is not declared in id order.
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationEntries
+            .filter(([id]) => id > legacyMigrationId)
+            .map(([id, name]) => [id, name] as const)
+            .toSorted(([left], [right]) => left - right),
+        );
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
           store

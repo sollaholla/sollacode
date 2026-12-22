@@ -12,6 +12,7 @@ import {
   Globe2,
   MessagesSquare,
   Package,
+  Pin,
   Smartphone,
   Tablet,
   X,
@@ -390,6 +391,12 @@ export function SortableTab(props: {
                   sideChatStatus={props.sideChatStatus}
                   theme={props.theme}
                 />
+                {props.surface.kind === "side-chat" && props.sideChatStatus?.pinnedAt != null ? (
+                  <Pin
+                    className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
+                    aria-label="Pinned"
+                  />
+                ) : null}
                 <span className="truncate">{props.title}</span>
               </button>
             }
@@ -402,7 +409,11 @@ export function SortableTab(props: {
               // signal that it is not an ordinary thread is which panel it
               // happens to be docked in.
               <>
-                <span className="block text-xs opacity-70">Side chat</span>
+                <span className="block text-xs opacity-70">
+                  {props.sideChatStatus?.pinnedAt != null
+                    ? "Pinned side chat · kept visible across scheduled runs"
+                    : "Side chat"}
+                </span>
                 {formatPreviousThreadTitlesTooltip(props.sideChatStatus?.previousTitles) ? (
                   <span className="block text-xs opacity-70">
                     {formatPreviousThreadTitlesTooltip(props.sideChatStatus?.previousTitles)}

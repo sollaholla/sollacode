@@ -494,4 +494,65 @@ describe("ChatOverviewPanel", () => {
     expect(markup).toContain("max-h-56 overflow-y-auto overscroll-contain");
     expect(markup).toContain(">12<");
   });
+
+  it("renders pin indicators on pinned side chats and an expandable archived side chats section", () => {
+    const pinnedSideChat = makeSideChat({
+      id: ThreadId.make("side-pinned"),
+      title: "Pinned investigation (side chat)",
+      pinnedAt: "2026-10-01T10:02:00.000Z",
+    });
+    const archivedSideChat = makeSideChat({
+      id: ThreadId.make("side-archived-1"),
+      title: "Older scheduled check (side chat)",
+      archivedAt: "2026-10-01T09:00:00.000Z",
+      session: null,
+    });
+
+    const markup = renderToStaticMarkup(
+      <ChatOverviewPanel
+        threadRef={THREAD_REF}
+        isServerThread
+        resolvedTheme="dark"
+        panelWidth={260}
+        gitStatus={null}
+        isGitRepo={false}
+        isWorktree={false}
+        sideChats={[pinnedSideChat]}
+        archivedSideChats={[archivedSideChat]}
+        sideChatAvailable
+        sideChatPreviewOverrides={{
+          [pinnedSideChat.id]: { kind: "assistant", text: "Pinned summary" },
+        }}
+        taskList={null}
+        hasProposedPlan={false}
+        planSidebarLabel="Plan"
+        runningBackgroundTasks={[]}
+        terminals={[]}
+        browserTabs={[]}
+        filesAvailable={false}
+        diffAvailable={false}
+        remoteEnvironmentLabel={null}
+        messageCount={4}
+        checkpointCount={0}
+        onCollapse={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenFiles={vi.fn()}
+        onOpenSideChat={vi.fn()}
+        onOpenArchivedSideChat={vi.fn()}
+        onRestoreArchivedSideChat={vi.fn()}
+        onAddSideChat={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenPort={vi.fn()}
+        onOpenBrowserTab={vi.fn()}
+        artifactsOverride={[]}
+        discoveredPortsOverride={[]}
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Pinned"');
+    expect(markup).toContain('data-chat-overview-archived-side-chats="true"');
+    expect(markup).toContain("Archived side chats");
+  });
 });

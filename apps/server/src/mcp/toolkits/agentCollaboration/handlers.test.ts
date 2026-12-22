@@ -6,6 +6,8 @@ import {
   ThreadId,
   VmAgentDelegationId,
   VmAgentId,
+  VmAgentTaskId,
+  VmAgentTaskRunId,
   type OrchestrationThreadShell,
   type VmAgent,
 } from "@t3tools/contracts";
@@ -17,6 +19,7 @@ import * as Option from "effect/Option";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
+import { VmAgentScheduledSideChatStore } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import {
@@ -602,5 +605,61 @@ it.effect(
       assert.strictEqual(detail.usageLimit?.resetsAt, resetAt);
       assert.include(detail.status, "paused on a usage limit");
       assert.include(detail.status, "Do not keep retrying");
+    }),
+);
+
+it.effect(
+  "attaches schedule provenance to ephemeral delegations during scheduled runs, never to named agent delegations",
+  () =>
+    Effect.gen(function* () {
+      const scheduleTaskId = VmAgentTaskId.make("task-ephemeral-origin");
+      const scheduleRunId = VmAgentTaskRunId.make("run-ephemeral-origin");
+      const harness = makeHarness();
+      const scheduledStoreLayer = Layer.succeed(VmAgentScheduledSideChatStore, {
+        resolveActiveScheduledRunProvenance: () =>
+          Effect.succeed(
+            Option.some({
+              vmAgentId: sourceAgentId,
+              parentThreadId: sourceThreadId,
+              scheduleTaskId,
+              scheduleRunId,
+            }),
+          ),
+        record: () => Effect.void,
+        getByThreadId: () => Effect.succeed(Option.none()),
+        listCleanupCandidates: () => Effect.succeed([]),
+      });
+      const layer = Layer.merge(harness.layer, scheduledStoreLayer);
+
+      yield* run(
+        handleAgentCollaboration({
+          action: "delegate",
+          targetKind: "ephemeral",
+          title: "Scheduled ephemeral check",
+          task: "Audit logs",
+          idempotencyKey: "ephemeral-sched-1",
+        }),
+        layer,
+        sourceThreadId,
+      );
+      yield* run(
+        handleAgentCollaboration({
+          action: "delegate",
+          targetKind: "agent",
+          targetVmAgentId: targetAgentId,
+          title: "Named agent request",
+          task: "Review findings",
+          idempotencyKey: "agent-sched-1",
+        }),
+        layer,
+        sourceThreadId,
+      );
+
+      assert.strictEqual(harness.delegated.length, 2);
+      assert.deepStrictEqual(harness.delegated[0]?.input.originSchedule, {
+        taskId: scheduleTaskId,
+        runId: scheduleRunId,
+      });
+      assert.strictEqual(harness.delegated[1]?.input.originSchedule, undefined);
     }),
 );

@@ -29,6 +29,7 @@ import {
   type VmAgentLegacyDelegationSummary,
   VmAgentNotFoundError,
   VmAgentTaskId,
+  type VmAgentTaskRunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as NodeBuffer from "node:buffer";
@@ -69,6 +70,13 @@ export interface DelegateVmAgentWorkInput {
   readonly idempotencyKey: string;
   /** Server-only: grants the worker {@link VM_AGENT_MANAGE_AGENTS_CAPABILITY}. */
   readonly manageAgents?: boolean | undefined;
+  /** Server-only: schedule provenance for ephemeral workers spawned by a scheduled run. */
+  readonly originSchedule?:
+    | {
+        readonly taskId: VmAgentTaskId;
+        readonly runId: VmAgentTaskRunId;
+      }
+    | undefined;
 }
 
 export interface SendVmAgentCollaborationMessageInput {
@@ -728,6 +736,9 @@ export const make = Effect.gen(function* () {
         delegation,
         schedulerVmAgentId: targetAgent?.vmAgentId ?? sourceVmAgentId,
         idempotencyKey: input.idempotencyKey,
+        ...(input.target.kind === "ephemeral" && input.originSchedule !== undefined
+          ? { originSchedule: input.originSchedule }
+          : {}),
         initialMessage: {
           messageId: VmAgentDelegationMessageId.make(`delegation-message:${delegationId}:1`),
           delegationId,

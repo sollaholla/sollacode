@@ -32,6 +32,7 @@ import {
   resolveVibeAllowedTags,
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
+  vibeHostResourceKey,
 } from "@t3tools/shared/vibe";
 import { inspectionGuide } from "./inspection.ts";
 import { formatVibeDeviceHardwareSummary } from "./hostHardware.ts";
@@ -117,27 +118,38 @@ const hostResourceLines = (
 ): ReadonlyArray<string> => {
   if (!resources || resources.length === 0) return [];
   const names = resources.map(formatConfiguredResource).join(", ");
-  const reserved = (requiredResources ?? []).filter((entry) => entry.resource.trim().length > 0);
+  const enabledKeys = new Set(resources.map((entry) => vibeHostResourceKey(entry.name)));
+  const saved = (requiredResources ?? []).filter((entry) => entry.resource.trim().length > 0);
+  const formatEstimates = (entries: ReadonlyArray<VibeResourceEstimate>) =>
+    entries.map((entry) => `\`${formatVibeResourceEstimate(entry)}\``).join(", ");
+  const reserved = saved.filter((entry) => enabledKeys.has(vibeHostResourceKey(entry.resource)));
+  const off = saved.filter((entry) => !enabledKeys.has(vibeHostResourceKey(entry.resource)));
+  const offLine =
+    off.length > 0
+      ? `Saved estimates for device resources the owner turned off: ${formatEstimates(off)}. They have no limit right now and need no lease. Keep them in any \`revise\` list so this work is counted if they are turned back on.`
+      : null;
   const hwLine = deviceHardware
     ? `Target device hardware: ${formatVibeDeviceHardwareSummary(deviceHardware)}.`
     : null;
   if (role === "reviewer") {
     const reservedText =
       reserved.length > 0
-        ? `Current ticket resource estimates: ${reserved.map((entry) => `\`${formatVibeResourceEstimate(entry)}\``).join(", ")}.`
+        ? `Current ticket resource estimates: ${formatEstimates(reserved)}.`
         : "Current ticket resource estimates: none.";
     return [
       ...(hwLine ? [hwLine] : []),
       `${reservedText} Configured device resources: ${names}. If peak usage changes during review, revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`).`,
+      ...(offLine ? [offLine] : []),
     ];
   }
   const preReservedLine =
     reserved.length > 0
-      ? `Pre-reserved device resources held for this item: ${reserved.map((entry) => `\`${formatVibeResourceEstimate(entry)}\``).join(", ")}. Revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`) if peak need changes, or release early with \`action: "release"\`.`
+      ? `Pre-reserved device resources held for this item: ${formatEstimates(reserved)}. Revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`) if peak need changes, or release early with \`action: "release"\`.`
       : null;
   return [
     ...(hwLine ? [hwLine] : []),
     ...(preReservedLine ? [preReservedLine] : []),
+    ...(offLine ? [offLine] : []),
     `Shared device resources (${names}; percentage resources cap at 90% device-wide). Before using unreserved resources, call \`vibe_resource_lease\` (\`action: "request"\`, \`resource\`, optional \`amount\`/\`unit\`), or \`action: "revise"\` to adjust live estimates; release with \`action: "release"\`. On \`status: "waiting"\`, end immediately with AGENT_STOP.`,
   ];
 };

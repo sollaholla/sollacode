@@ -259,6 +259,20 @@ const make = Effect.gen(function* () {
       FROM vm_agent_delegations WHERE worker_thread_id = ${threadId}
       ORDER BY created_at DESC LIMIT 1`,
   });
+  const getScheduleOriginRow = SqlSchema.findOneOption({
+    Request: DelegationRef,
+    Result: Schema.Struct({
+      taskId: Schema.NullOr(VmAgentTaskId),
+      runId: Schema.NullOr(VmAgentTaskRunId),
+    }),
+    execute: ({ delegationId }) => sql`
+      SELECT
+        origin_schedule_task_id AS "taskId",
+        origin_schedule_run_id AS "runId"
+      FROM vm_agent_delegations
+      WHERE delegation_id = ${delegationId}
+    `,
+  });
   const getBySourceKeyRow = SqlSchema.findOneOption({
     Request: SourceKey,
     Result: DelegationDb,
@@ -311,14 +325,25 @@ const make = Effect.gen(function* () {
       ${input.delegationId})`,
   });
   const insertDelegation = SqlSchema.void({
-    Request: Schema.Struct({ delegation: DelegationDb, idempotencyKey: Schema.String }),
-    execute: ({ delegation, idempotencyKey }) => sql`INSERT INTO vm_agent_delegations (
+    Request: Schema.Struct({
+      delegation: DelegationDb,
+      idempotencyKey: Schema.String,
+      originScheduleTaskId: Schema.NullOr(VmAgentTaskId),
+      originScheduleRunId: Schema.NullOr(VmAgentTaskRunId),
+    }),
+    execute: ({
+      delegation,
+      idempotencyKey,
+      originScheduleTaskId,
+      originScheduleRunId,
+    }) => sql`INSERT INTO vm_agent_delegations (
       delegation_id, root_vm_agent_id, source_vm_agent_id, root_delegation_id,
       parent_delegation_id, depth, target_json, target_vm_agent_id, worker_thread_id,
       root_agent_snapshot_json, source_agent_snapshot_json, target_agent_snapshot_json,
       task_id, run_id, idempotency_key, title, task, completion_criteria_json,
       requested_capabilities_json, status, followup_count, message_count, limits_json,
-      revision, created_at, started_at, completed_at, expires_at, updated_at, result_json, error
+      revision, created_at, started_at, completed_at, expires_at, updated_at, result_json, error,
+      origin_schedule_task_id, origin_schedule_run_id
     ) VALUES (
       ${delegation.delegationId}, ${delegation.rootVmAgentId}, ${delegation.sourceVmAgentId},
       ${delegation.rootDelegationId}, ${delegation.parentDelegationId}, ${delegation.depth},
@@ -330,7 +355,8 @@ const make = Effect.gen(function* () {
       ${delegation.status}, ${delegation.followupCount}, ${delegation.messageCount},
       ${delegation.effectiveLimits}, ${delegation.revision}, ${delegation.createdAt},
       ${delegation.startedAt}, ${delegation.completedAt}, ${delegation.expiresAt},
-      ${delegation.updatedAt}, ${delegation.result}, ${delegation.error})`,
+      ${delegation.updatedAt}, ${delegation.result}, ${delegation.error},
+      ${originScheduleTaskId}, ${originScheduleRunId})`,
   });
   const insertMessage = SqlSchema.void({
     Request: VmAgentDelegationMessage,
@@ -385,6 +411,19 @@ const make = Effect.gen(function* () {
     sourceVmAgentId,
     idempotencyKey,
   ) => getBySourceKeyRow({ sourceVmAgentId, idempotencyKey }).pipe(mapError("getByIdempotencyKey"));
+  const getScheduleOrigin: NonNullable<VmAgentCollaborationStoreShape["getScheduleOrigin"]> = (
+    delegationId,
+  ) =>
+    getScheduleOriginRow({ delegationId }).pipe(
+      Effect.map(
+        Option.flatMap((row) =>
+          row.taskId !== null && row.runId !== null
+            ? Option.some({ taskId: row.taskId, runId: row.runId })
+            : Option.none(),
+        ),
+      ),
+      mapError("getScheduleOrigin"),
+    );
   const listMessages: VmAgentCollaborationStoreShape["listMessages"] = (delegationId) =>
     listMessageRows({ delegationId }).pipe(mapError("listMessages"));
   const listMessagesPage: VmAgentCollaborationStoreShape["listMessagesPage"] = (
@@ -416,6 +455,8 @@ const make = Effect.gen(function* () {
           yield* insertDelegation({
             delegation: input.delegation,
             idempotencyKey: input.idempotencyKey,
+            originScheduleTaskId: input.originSchedule?.taskId ?? null,
+            originScheduleRunId: input.originSchedule?.runId ?? null,
           });
           yield* insertMessage(input.initialMessage);
           yield* insertEvent({
@@ -710,6 +751,7 @@ const make = Effect.gen(function* () {
     getByTaskId,
     getByWorkerThreadId,
     getByIdempotencyKey,
+    getScheduleOrigin,
     listMessages,
     listMessagesPage,
     create,

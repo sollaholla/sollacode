@@ -164,6 +164,9 @@ export function ChatViewPaneOverlays({
             isGitRepo={isGitRepo}
             isWorktree={activeThreadWorktreePath !== null}
             sideChats={embeddedSideChat ? EMPTY_OVERVIEW_SIDE_CHATS : overviewSideChats}
+            archivedSideChats={
+              embeddedSideChat ? EMPTY_OVERVIEW_SIDE_CHATS : rightPanel.overviewArchivedSideChats
+            }
             sideChatAvailable={sideChatAvailable}
             taskList={taskList}
             hasProposedPlan={panelProposedPlan !== null}
@@ -187,6 +190,8 @@ export function ChatViewPaneOverlays({
             onOpenFile={openOverviewFile}
             onOpenFiles={openOverviewFiles}
             onOpenSideChat={openOverviewSideChat}
+            onOpenArchivedSideChat={rightPanel.openOverviewArchivedSideChat}
+            onRestoreArchivedSideChat={rightPanel.restoreOverviewArchivedSideChat}
             onAddSideChat={addSideChatSurface}
             {...(embeddedSideChat ? {} : { onOpenPlan: openOverviewPlan })}
             onOpenArtifact={embeddedSideChat ? openEmbeddedOverviewArtifact : openArtifactSurface}

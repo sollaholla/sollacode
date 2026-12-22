@@ -252,6 +252,7 @@ describe("right-panel tab naming", () => {
       title: "Research",
     };
     expect(rightPanelTabContextMenuItems(sideChat, 0, 2).map((item) => item.id)).toEqual([
+      "toggle-pin",
       "copy-chat-id",
       "rename",
       "close",
@@ -263,7 +264,15 @@ describe("right-panel tab naming", () => {
       rightPanelTabContextMenuItems({ ...sideChat, customTitle: "Stale local" }, 0, 2).map(
         (item) => item.id,
       ),
-    ).toEqual(["copy-chat-id", "rename", "close", "close-others", "close-to-right", "close-all"]);
+    ).toEqual([
+      "toggle-pin",
+      "copy-chat-id",
+      "rename",
+      "close",
+      "close-others",
+      "close-to-right",
+      "close-all",
+    ]);
     expect(resolveRightPanelSurfaceTitle({ ...sideChat, customTitle: "Stale local" }, {})).toBe(
       "Research",
     );
@@ -791,5 +800,69 @@ describe("right-panel split controls", () => {
     const domId = rightPanelTabDomId(spacedId);
     expect(domId).not.toMatch(/\s/);
     expect(domId).toBe("right-panel-tab-file%3Adocs%2FRelease%20Notes.md");
+  });
+
+  it("offers Pin/Unpin in the side-chat tab menu and renders a pin badge when pinned", () => {
+    const surface: RightPanelSurface = {
+      id: "side-chat:side-1",
+      kind: "side-chat",
+      resourceId: ThreadId.make("side-1"),
+      title: "Scheduled audit",
+    };
+    const unpinnedItems = rightPanelTabContextMenuItems(surface, 0, 1, undefined, {
+      pinned: false,
+    });
+    const pinnedItems = rightPanelTabContextMenuItems(surface, 0, 1, undefined, {
+      pinned: true,
+    });
+    expect(unpinnedItems.find((item) => item.id === "toggle-pin")?.label).toBe("Pin side chat");
+    expect(pinnedItems.find((item) => item.id === "toggle-pin")?.label).toBe("Unpin side chat");
+
+    const markup = renderToStaticMarkup(
+      <RightPanelTabs
+        mode="inline"
+        surfaces={[surface]}
+        activeSurfaceId={surface.id}
+        pendingSurfaceIds={new Set()}
+        previewSessions={{}}
+        floatingPreviewTabIds={undefined}
+        terminalLabelsById={new Map()}
+        sideChatStatusByThreadId={
+          new Map([
+            [
+              surface.resourceId,
+              {
+                hasConversation: true,
+                isWorking: false,
+                pinnedAt: "2026-10-01T10:00:00.000Z",
+                provider: null,
+              },
+            ],
+          ])
+        }
+        onActivate={vi.fn()}
+        onCloseSurface={vi.fn()}
+        onCloseOtherSurfaces={vi.fn()}
+        onCloseSurfacesToRight={vi.fn()}
+        onCloseAllSurfaces={vi.fn()}
+        onRenameSurface={vi.fn()}
+        onReorderSurface={vi.fn()}
+        onCopyFilePath={vi.fn()}
+        onCopySideChatId={vi.fn()}
+        onTogglePinSideChat={vi.fn()}
+        onAddBrowser={vi.fn()}
+        onAddTerminal={vi.fn()}
+        onAddDiff={vi.fn()}
+        onAddFiles={vi.fn()}
+        onAddSideChat={vi.fn()}
+        browserAvailable
+        diffAvailable
+        filesAvailable
+        sideChatAvailable
+      >
+        <div />
+      </RightPanelTabs>,
+    );
+    expect(markup).toContain('aria-label="Pinned"');
   });
 });

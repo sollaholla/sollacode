@@ -795,6 +795,48 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
       NodeAssert.equal(event.turnId, rootTurnId);
       NodeAssert.equal(event.itemId, "codex-subagent:native-child:image-1");
       NodeAssert.equal(readImageToolOutputPath(event.payload), path);
+
+      // Child imageGeneration completions (savedPath or inline result) also route through.
+      const genSaved = codexBackgroundImageViewEvent(
+        {
+          method: "item/completed",
+          params: {
+            threadId: "native-child",
+            turnId: "native-child-turn",
+            completedAtMs: 1_778_000_000_002,
+            item: {
+              id: "gen-1",
+              type: "imageGeneration",
+              status: "completed",
+              result: "",
+              savedPath: "/tmp/evidence/generated.png",
+            },
+          },
+        },
+        threadId,
+        tasks,
+      );
+      NodeAssert.equal(genSaved?.itemId, "codex-subagent:native-child:gen-1");
+      const genInline = codexBackgroundImageViewEvent(
+        {
+          method: "item/completed",
+          params: {
+            threadId: "native-child",
+            turnId: "native-child-turn",
+            completedAtMs: 1_778_000_000_003,
+            item: {
+              id: "gen-2",
+              type: "imageGeneration",
+              status: "completed",
+              result: "iVBORw0KGgo=",
+              savedPath: null,
+            },
+          },
+        },
+        threadId,
+        tasks,
+      );
+      NodeAssert.equal(genInline?.itemId, "codex-subagent:native-child:gen-2");
     }),
   );
 

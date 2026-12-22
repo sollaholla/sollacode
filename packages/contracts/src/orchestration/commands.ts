@@ -128,10 +128,20 @@ const ThreadDeleteCommand = Schema.Struct({
   ),
 });
 
+export const ScheduledSideChatCleanupPrecondition = Schema.Struct({
+  expectedParentThreadId: ThreadId,
+  expectedCompletedTurnId: TurnId,
+  expectedCompletedAt: IsoDateTime,
+  expectedUpdatedAt: IsoDateTime,
+});
+export type ScheduledSideChatCleanupPrecondition = typeof ScheduledSideChatCleanupPrecondition.Type;
+
 const ThreadArchiveCommand = Schema.Struct({
   type: Schema.Literal("thread.archive"),
   commandId: CommandId,
   threadId: ThreadId,
+  /** Scheduled side-chat cleanup may only archive an unchanged, eligible completed side chat. */
+  scheduledSideChatCleanup: Schema.optionalKey(ScheduledSideChatCleanupPrecondition),
 });
 
 const ThreadUnarchiveCommand = Schema.Struct({
@@ -183,6 +193,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   threadId: ThreadId,
   title: Schema.optional(TrimmedNonEmptyString),
   isSideChat: Schema.optionalKey(Schema.Boolean),
+  pinned: Schema.optionalKey(Schema.Boolean),
   modelSelection: Schema.optional(ModelSelection),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   expectedBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),

@@ -8,7 +8,7 @@ import type {
   TimestampFormat,
 } from "@t3tools/contracts";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
-import { ArrowUpRightIcon } from "lucide-react";
+import { ArrowUpRightIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { lazy, Suspense, type ReactNode, type RefObject } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
@@ -67,6 +67,10 @@ export interface ChatRightPanelSurfaceContentProps {
     readonly discard: () => void;
   } | null>;
   readonly onCloseSurface: (surface: RightPanelSurface) => void;
+  readonly sideChatPinned?: boolean | undefined;
+  readonly onTogglePinSideChat?: (
+    surface: Extract<RightPanelSurface, { kind: "side-chat" }>,
+  ) => void;
   readonly onPromoteSideChat: (surface: Extract<RightPanelSurface, { kind: "side-chat" }>) => void;
   readonly renderEmbeddedSideChat: (
     surface: Extract<RightPanelSurface, { kind: "side-chat" }>,
@@ -153,6 +157,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
     planSidebarOpen,
     codeSurfaceSaveControlRef,
     onCloseSurface,
+    sideChatPinned,
+    onTogglePinSideChat,
     onPromoteSideChat,
     renderEmbeddedSideChat,
     onAddTerminalContext,
@@ -217,20 +223,45 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
                 Back to main chat
               </button>
             ) : (
-              activeProject &&
-              !isAgentsProjectId(activeProject.id) && (
-                <button
-                  type="button"
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-                  disabled={promotingSideChatThreadId === surface.resourceId}
-                  onClick={() => onPromoteSideChat(surface)}
-                >
-                  <ArrowUpRightIcon className="size-3.5" aria-hidden />
-                  {promotingSideChatThreadId === surface.resourceId
-                    ? "Promoting…"
-                    : "Promote to thread"}
-                </button>
-              )
+              <div className="flex shrink-0 items-center gap-1">
+                {onTogglePinSideChat ? (
+                  <button
+                    type="button"
+                    aria-pressed={sideChatPinned === true}
+                    title={
+                      sideChatPinned === true
+                        ? "Unpin side chat"
+                        : "Pin side chat so scheduled runs keep it visible"
+                    }
+                    className={
+                      sideChatPinned === true
+                        ? "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-amber-500/12 px-2 text-xs font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                        : "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground"
+                    }
+                    onClick={() => onTogglePinSideChat(surface)}
+                  >
+                    {sideChatPinned === true ? (
+                      <PinOffIcon className="size-3.5" aria-hidden />
+                    ) : (
+                      <PinIcon className="size-3.5" aria-hidden />
+                    )}
+                    {sideChatPinned === true ? "Pinned" : "Pin"}
+                  </button>
+                ) : null}
+                {activeProject && !isAgentsProjectId(activeProject.id) ? (
+                  <button
+                    type="button"
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+                    disabled={promotingSideChatThreadId === surface.resourceId}
+                    onClick={() => onPromoteSideChat(surface)}
+                  >
+                    <ArrowUpRightIcon className="size-3.5" aria-hidden />
+                    {promotingSideChatThreadId === surface.resourceId
+                      ? "Promoting…"
+                      : "Promote to thread"}
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
           <RightPanelOwnerContext.Provider value={activeThreadRef}>

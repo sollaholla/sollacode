@@ -70,6 +70,9 @@ checks the caller is the orchestrator's reserved thread. Another chat that tries
 actions is told to message the thread with `workspace_consult` `ask` instead. The orchestrator can't
 interrupt its own thread.
 
+The orchestrator and any chat in Full access can also settle idle chats with `settle_threads`; see
+[Marking a thread settled](#marking-a-thread-settled).
+
 A message from the orchestrator counts as yours: a turn it starts in Agent mode still approves its
 own actions, and a chain of chats asking each other starts over from it.
 
@@ -481,6 +484,19 @@ reports that rather than claiming success.
 
 If the thread belongs to a computer that is offline, the orchestrator queues the settle or
 un-settle request and says that it will be applied when the computer reconnects.
+
+You can also ask in writing. The orchestrator, or any chat in Full access, can settle up to 100 chats
+at a time with `workspace_orchestration` `settle_threads`, for example every chat idle for more than
+two hours, and undo it with `unsettle_threads`. It doesn't ask you to confirm. Instead each chat is
+checked just before it is settled, and these are left alone, with the reason reported:
+
+- chats that are working, or waiting for an approval, an answer or a decision on a plan
+- chats paused on a usage limit, so they can still resume
+- chats you pinned or marked active
+- side chats, the orchestrator, custom agents, and the builder, reviewer, advisor, release and deploy
+  chats Vibe manages itself
+
+This works for chats on the same computer. New activity in a settled chat makes it active again.
 
 ## Changing a thread's settings by voice
 

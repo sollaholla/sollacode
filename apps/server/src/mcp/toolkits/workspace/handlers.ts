@@ -19,9 +19,11 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import type { OrchestrationDispatchError } from "../../../orchestration/Errors.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -46,6 +48,7 @@ import {
   selectionEffort,
   summarizeProviderUsage,
 } from "./providerUsage.ts";
+import { settleCallerRefusal, settleStateRefusal, settleTargetRefusal } from "./settle.ts";
 import {
   ORCHESTRATOR_ONLY_WORKSPACE_ACTIONS,
   WorkspaceOrchestrationInvalidInputError,
@@ -55,6 +58,7 @@ import {
   WorkspaceOrchestrationTerminalNotFoundError,
   WorkspaceOrchestrationThreadNotFoundError,
   type WorkspaceOrchestrationInput,
+  type WorkspaceSettleOutcome,
   type WorkspaceTerminalDetail,
   type WorkspaceTerminalSummary,
   type WorkspaceThreadSummary,
@@ -666,6 +670,111 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
       }
       yield* closeNow;
       return { action: "close_side_chat" as const, threadId, closed: "archived" as const };
+    }
+
+    case "settle_threads":
+    case "unsettle_threads": {
+      if (input.threadIds === undefined) {
+        return yield* new WorkspaceOrchestrationInvalidInputError({
+          action: input.action,
+          missing: "threadIds",
+        });
+      }
+      const settling = input.action === "settle_threads";
+      const caller = yield* projection.getThreadShellById(invocation.threadId).pipe(
+        Effect.mapError(
+          () =>
+            new WorkspaceOrchestrationOperationFailedError({
+              operation: "checking the calling chat's access",
+            }),
+        ),
+      );
+      const callerRefusal = settleCallerRefusal(invocation.threadId, Option.getOrNull(caller));
+      if (callerRefusal !== null) {
+        return yield* new WorkspaceOrchestrationRefusedError({ reason: callerRefusal });
+      }
+      const providers = settling ? yield* readProviderSnapshots() : [];
+
+      // Each thread is read just before it is changed, so one that woke since
+      // the caller listed it, or earlier in this batch, is seen as it is now.
+      const changeOne = Effect.fn("WorkspaceOrchestration.settleOne")(function* (
+        threadId: ThreadId,
+      ): Effect.fn.Return<
+        WorkspaceSettleOutcome,
+        OrchestrationDispatchError | PlatformError.PlatformError
+      > {
+        const thread = Option.getOrNull(yield* projection.getThreadShellById(threadId));
+        if (thread === null || thread.archivedAt !== null) {
+          return { threadId, outcome: "not_found" };
+        }
+        const { title } = thread;
+        const targetRefusal = settleTargetRefusal(thread, invocation.threadId);
+        if (targetRefusal !== null) {
+          return { threadId, title, outcome: "refused", reason: targetRefusal };
+        }
+        if (settling) {
+          if (thread.settledOverride === "settled") {
+            return { threadId, title, outcome: "already_settled" };
+          }
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const stateRefusal = settleStateRefusal(
+            thread,
+            summarizeThread(thread, { providers, nowMs }),
+            { nowMs, minIdleMinutes: input.minIdleMinutes },
+          );
+          if (stateRefusal !== null) {
+            return { threadId, title, outcome: "refused", reason: stateRefusal };
+          }
+        } else if (thread.settledOverride === "active") {
+          return { threadId, title, outcome: "already_active" };
+        }
+        const commandId = CommandId.make(yield* crypto.randomUUIDv4);
+        return yield* engine
+          .dispatch(
+            settling
+              ? { type: "thread.settle", commandId, threadId }
+              : { type: "thread.unsettle", commandId, threadId, reason: "user" },
+          )
+          .pipe(
+            Effect.as<WorkspaceSettleOutcome>({
+              threadId,
+              title,
+              outcome: settling ? "settled" : "unsettled",
+            }),
+            // The decider has the last word, e.g. on a message sent just now.
+            Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
+              Effect.succeed<WorkspaceSettleOutcome>({
+                threadId,
+                title,
+                outcome: "refused",
+                reason: error.detail,
+              }),
+            ),
+          );
+      });
+
+      const results = yield* Effect.forEach([...new Set(input.threadIds)], (threadId) =>
+        changeOne(threadId).pipe(
+          // Failing the call here would hide what the batch already changed.
+          Effect.catch((cause) =>
+            Effect.logWarning("could not change a chat's settled state", { threadId, cause }).pipe(
+              Effect.as<WorkspaceSettleOutcome>({
+                threadId,
+                outcome: "refused",
+                reason: "Something went wrong on the server. Try this one again.",
+              }),
+            ),
+          ),
+        ),
+      );
+      const countOf = (...outcomes: ReadonlyArray<WorkspaceSettleOutcome["outcome"]>) =>
+        results.filter((result) => outcomes.includes(result.outcome)).length;
+      return {
+        action: input.action,
+        results,
+        changedCount: countOf("settled", "unsettled"),
+        skippedCount: countOf("refused", "not_found"),
+      };
     }
 
     case "provider_usage": {

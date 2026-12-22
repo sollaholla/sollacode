@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
+import { VmAgentScheduledSideChatStore } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import {
   availableAlternativeProviders,
@@ -79,6 +80,9 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
   const projection = yield* ProjectionSnapshotQuery;
   const collaboration = yield* VmAgentCollaboration;
   const scheduler = yield* VmAgentTaskScheduler;
+  const scheduledSideChats = Option.getOrNull(
+    yield* Effect.serviceOption(VmAgentScheduledSideChatStore),
+  );
 
   /**
    * The delegated worker comes first: a worker thread is a side chat of an
@@ -312,6 +316,12 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
           }
         }
       }
+      const scheduleProvenance =
+        target.kind === "ephemeral" && scheduledSideChats !== null
+          ? yield* scheduledSideChats
+              .resolveActiveScheduledRunProvenance(invocation.threadId)
+              .pipe(Effect.catchCause(() => Effect.succeed(Option.none())))
+          : Option.none();
       const created = yield* collaboration.delegate(resolved.actor.vmAgentId, {
         target,
         title: title.trim(),
@@ -319,6 +329,15 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
         completionCriteria: input.completionCriteria,
         requestedCapabilities: input.requestedCapabilities,
         idempotencyKey: idempotencyKey.trim(),
+        ...(Option.isSome(scheduleProvenance) &&
+        scheduleProvenance.value.vmAgentId === resolved.actor.vmAgentId
+          ? {
+              originSchedule: {
+                taskId: scheduleProvenance.value.scheduleTaskId,
+                runId: scheduleProvenance.value.scheduleRunId,
+              },
+            }
+          : {}),
       });
       yield* scheduler.wake();
       return {

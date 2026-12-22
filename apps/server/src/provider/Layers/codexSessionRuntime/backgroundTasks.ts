@@ -108,7 +108,7 @@ export const stopCodexBackgroundTask = Effect.fn("stopCodexBackgroundTask")(func
   return yield* new CodexBackgroundTaskNotRunningError({ taskId: input.taskId });
 });
 
-/** Route a completed child image view through the same work log as a root image view. */
+/** Route a completed child image view or generation through the same work log as a root item. */
 export function codexBackgroundImageViewEvent(
   notification: CodexServerNotification,
   threadId: ThreadId,
@@ -116,7 +116,12 @@ export function codexBackgroundImageViewEvent(
 ): Omit<ProviderEvent, "id" | "provider" | "createdAt"> | undefined {
   if (notification.method !== "item/completed") return;
   const { threadId: childId, item } = notification.params;
-  if (item.type !== "imageView" || !isRasterImagePath(item.path)) return;
+  const isImageView = item.type === "imageView" && isRasterImagePath(item.path);
+  const isImageGeneration =
+    item.type === "imageGeneration" &&
+    ((typeof item.savedPath === "string" && isRasterImagePath(item.savedPath)) ||
+      (typeof item.result === "string" && item.result.trim().length > 0));
+  if (!isImageView && !isImageGeneration) return;
   const parentTurnId = tasks.get(childId)?.parentTurnId;
   if (!parentTurnId) return;
 

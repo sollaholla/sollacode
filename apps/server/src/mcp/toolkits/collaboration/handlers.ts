@@ -30,6 +30,7 @@ import {
   usageLimitErrorCode,
 } from "../../../provider/usageLimitStatus.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
+import { VmAgentScheduledSideChatStore } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
@@ -81,6 +82,9 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
   const crypto = yield* Crypto.Crypto;
   const agentCollaboration = yield* VmAgentCollaborationStore;
   const agents = yield* VmAgentStore;
+  const scheduledSideChats = Option.getOrNull(
+    yield* Effect.serviceOption(VmAgentScheduledSideChatStore),
+  );
 
   const readFamily = Effect.fn("ThreadCollaboration.readFamily")(function* () {
     const snapshot = yield* projection
@@ -279,6 +283,14 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
         });
       }
       const sideChatThreadId = ThreadId.make(yield* randomId);
+      // Resolve schedule provenance while the calling turn is active, before
+      // creating the side chat. Best-effort: never blocks or fails creation.
+      const scheduleProvenance =
+        scheduledSideChats === null
+          ? Option.none()
+          : yield* scheduledSideChats
+              .resolveActiveScheduledRunProvenance(source.id)
+              .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
 
       yield* dispatch(
         {
@@ -299,6 +311,24 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
         "creating the side chat",
         sideChatThreadId,
       );
+      if (
+        scheduledSideChats !== null &&
+        Option.isSome(scheduleProvenance) &&
+        scheduleProvenance.value.parentThreadId === owningParentThreadId
+      ) {
+        yield* scheduledSideChats
+          .record({
+            threadId: sideChatThreadId,
+            parentThreadId: owningParentThreadId,
+            vmAgentId: scheduleProvenance.value.vmAgentId,
+            scheduleTaskId: scheduleProvenance.value.scheduleTaskId,
+            scheduleRunId: scheduleProvenance.value.scheduleRunId,
+            sourceKind: "side-chat",
+            delegationId: null,
+            createdAt: now,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
       yield* dispatch(
         {
           type: "thread.turn.start",

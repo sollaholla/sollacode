@@ -1875,7 +1875,8 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     document.body.innerHTML = "";
   });
 
-  it("adds progress to the open attachment gallery while keeping uploads and tool screenshots distinct", async () => {
+  it("routes agent-generated and display_image outputs to Verification screenshots while keeping user uploads in Attachments", async () => {
+    fixture.noopCommand.mockClear();
     mockViewport({ width: 1280, height: 800, coarsePointer: false });
     createFakeImageLoader();
     const item = makeItem({
@@ -1883,51 +1884,87 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         { type: "image", id: "manual", name: "Brief.png", mimeType: "image/png", sizeBytes: 64 },
       ],
     });
-    const progress: VibeItemImage = {
+    const displayedExisting: VibeItemImage = {
       source: "display_image",
       threadId: item.workerThreadId!,
-      attachmentId: "draft",
-      title: "Draft.png",
-      createdAt: item.updatedAt,
+      attachmentId: "shown-existing",
+      title: "Existing UI capture",
+      createdAt: "2026-12-21T10:02:00.000Z",
     };
-    for (const id of ["manual", "draft", "tool"])
+    const generatedShot: VibeItemImage = {
+      threadId: item.workerThreadId!,
+      attachmentId: "generated-1",
+      title: "generated-banner.png",
+      createdAt: "2026-12-21T10:01:00.000Z",
+    };
+    for (const id of ["manual", "shown-existing", "generated-1"])
       fixture.assetUrls.set(id, `https://example.test/${id}.png`);
     const panel = await renderInAppRoot({ item });
-    const count = () => document.querySelector('h3[aria-live="polite"]')?.textContent;
-    const tile = () =>
-      document.querySelector<HTMLButtonElement>('button[aria-label="Preview Draft.png"]');
+    const attachmentsHeading = () =>
+      Array.from(document.querySelectorAll("h3")).find((heading) =>
+        heading.textContent?.startsWith("Attachments ("),
+      )?.textContent;
+    const verificationHeading = () =>
+      Array.from(document.querySelectorAll("h3")).find((heading) =>
+        heading.textContent?.startsWith("Verification screenshots ("),
+      )?.textContent;
+    const displayedTile = () =>
+      document.querySelector<HTMLButtonElement>('button[aria-label="Preview Existing UI capture"]');
+    const generatedTile = () =>
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview generated-banner.png"]',
+      );
     try {
-      expect(count()).toBe("Attachments (1)");
+      expect(attachmentsHeading()).toBe("Attachments (1)");
+      expect(verificationHeading()).toBeUndefined();
+      // Include a duplicate of generated-1 (e.g. if both sources ever surfaced) and a manual ID collision.
       fixture.itemImages = [
-        progress,
-        { ...progress, attachmentId: "manual" },
-        {
-          threadId: progress.threadId,
-          attachmentId: "tool",
-          title: "Check",
-          createdAt: item.updatedAt,
-        },
+        displayedExisting,
+        { ...displayedExisting, attachmentId: "manual" },
+        generatedShot,
+        { ...generatedShot, source: "display_image" },
       ];
       await panel.rerender({});
-      expect(count()).toBe("Attachments (2)");
-      expect(document.body.textContent).toContain("Verification screenshots (1)");
-      expect(tile()?.closest("section")?.textContent).toContain("Attachments (2)");
-      expect(document.querySelectorAll('button[aria-label="Preview Draft.png"]')).toHaveLength(1);
-      expect(document.querySelector('button[aria-label="Preview Brief.png"]')).not.toBeNull();
-      expect(document.querySelector('button[aria-label*="Remove Draft"]')).toBeNull();
+      expect(attachmentsHeading()).toBe("Attachments (1)");
+      expect(verificationHeading()).toBe("Verification screenshots (2)");
+      expect(displayedTile()?.closest("section")?.textContent).toContain(
+        "Verification screenshots (2)",
+      );
+      expect(generatedTile()?.closest("section")?.textContent).toContain(
+        "Verification screenshots (2)",
+      );
+      expect(
+        document.querySelector('button[aria-label="Preview Brief.png"]')?.closest("section")
+          ?.textContent,
+      ).toContain("Attachments (1)");
+      expect(
+        document.querySelectorAll('button[aria-label="Preview Existing UI capture"]'),
+      ).toHaveLength(1);
+      expect(
+        document.querySelectorAll('button[aria-label="Preview generated-banner.png"]'),
+      ).toHaveLength(1);
+      expect(document.querySelector('button[aria-label*="Remove Existing"]')).toBeNull();
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+
       await act(async () => {
-        tile()!.click();
+        displayedTile()!.click();
       });
       expect(
         document.querySelector('[role="dialog"][aria-label="Expanded image preview"]')?.textContent,
-      ).toContain("Draft.png (2/2)");
+      ).toContain("Existing UI capture (1/2)");
     } finally {
       await panel.unmount();
     }
     const reopened = await renderInAppRoot({ item });
     try {
-      expect(count()).toBe("Attachments (2)");
-      expect(tile()).not.toBeNull();
+      expect(attachmentsHeading()).toBe("Attachments (1)");
+      expect(verificationHeading()).toBe("Verification screenshots (2)");
+      expect(displayedTile()?.closest("section")?.textContent).toContain(
+        "Verification screenshots (2)",
+      );
+      expect(generatedTile()?.closest("section")?.textContent).toContain(
+        "Verification screenshots (2)",
+      );
     } finally {
       await reopened.unmount();
     }

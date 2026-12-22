@@ -1,10 +1,18 @@
 import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { ArchiveIcon, ArchiveRestoreIcon, ArrowLeftIcon } from "lucide-react";
 import { type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { isPreviewSupportedInRuntime } from "../../previewStateStore";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { NoActiveThreadState, SideChatLoadingState } from "../NoActiveThreadState";
 import { ProjectScriptsControlForProject } from "../ProjectScriptsControl";
 import { ThreadArtifactDeepLinkOpener } from "../artifacts/ThreadArtifactShelf";
@@ -239,6 +247,75 @@ export function ChatViewLayout({
             />
           ) : null}
           {chatColumnHeader}
+
+          {isServerThread && activeThreadRef && activeThread.archivedAt !== null ? (
+            <div
+              data-archived-thread-banner="true"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <ArchiveIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">
+                  {activeThread.isSideChat === true
+                    ? "Archived side chat · History preserved"
+                    : "Archived chat · History preserved"}
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeThread.isSideChat === true && activeThread.sideChatParentThreadId != null ? (
+                  <button
+                    type="button"
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => {
+                      const parentId = activeThread.sideChatParentThreadId;
+                      if (!parentId) return;
+                      void threadState.navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          scopeThreadRef(activeThread.environmentId, parentId),
+                        ),
+                      });
+                    }}
+                  >
+                    <ArrowLeftIcon className="size-3.5" aria-hidden />
+                    <span>Parent chat</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => {
+                    void threadState.unarchiveThreadAction(activeThreadRef).then((result) => {
+                      if (result._tag === "Success") {
+                        toastManager.add({
+                          type: "success",
+                          title:
+                            activeThread.isSideChat === true
+                              ? "Side chat restored"
+                              : "Chat restored",
+                        });
+                        return;
+                      }
+                      if (!isAtomCommandInterrupted(result)) {
+                        const error = squashAtomCommandFailure(result);
+                        toastManager.add(
+                          stackedThreadToast({
+                            type: "error",
+                            title: "Failed to restore chat",
+                            description:
+                              error instanceof Error ? error.message : "An error occurred.",
+                          }),
+                        );
+                      }
+                    });
+                  }}
+                >
+                  <ArchiveRestoreIcon className="size-3.5" aria-hidden />
+                  <span>Restore</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <ThreadErrorBanner error={threadError} occurredAt={null} onDismiss={dismissThreadError} />
           {/* Main content area with optional plan sidebar */}

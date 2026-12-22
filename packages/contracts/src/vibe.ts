@@ -2456,6 +2456,13 @@ export const isVibeThreadId = (threadId: string): boolean =>
   isVibeIntakeThreadId(threadId) ||
   isVibeTagThreadId(threadId) ||
   isVibeSteerThreadId(threadId);
+/** Chats the Vibe scheduler runs for an item or release, as opposed to steering, intake and tag chats. */
+export const isVibeBackgroundThreadId = (threadId: string): boolean =>
+  isVibeWorkerThreadId(threadId) ||
+  isVibeAdvisorThreadId(threadId) ||
+  isVibeReviewThreadId(threadId) ||
+  isVibeReleaseThreadId(threadId) ||
+  isVibeDeployThreadId(threadId);
 export const isVibeReadOnlyThreadId = (threadId: string): boolean =>
   isVibeAdvisorThreadId(threadId) ||
   isVibeReviewThreadId(threadId) ||

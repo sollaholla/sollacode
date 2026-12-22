@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
@@ -41,6 +42,47 @@ export function createAttachmentId(threadId: string): string | null {
     return null;
   }
   return `${threadSegment}-${NodeCrypto.randomUUID()}`;
+}
+
+/**
+ * Content-addressed attachment ID scoped to a thread.
+ * Uses the same UUID-shaped format as `createAttachmentId` so identical bytes
+ * stored by tool-result snapshotting and `display_image` in one thread share
+ * a file and deduplicate.
+ */
+export function createContentAttachmentId(threadId: string, bytes: Uint8Array): string | null {
+  const threadSegment = toSafeThreadAttachmentSegment(threadId);
+  if (!threadSegment) {
+    return null;
+  }
+  const hash = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+  return `${threadSegment}-${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
+}
+
+/**
+ * Stores bytes under their content-addressed name and returns whether this call
+ * created the file, so a caller that later fails only removes its own. A file
+ * already holding the bytes just has its retention clock restarted; one cut
+ * short by a crash or a full disk is written again.
+ */
+export async function writeContentAttachmentFile(input: {
+  readonly filePath: string;
+  readonly bytes: Uint8Array;
+  readonly nowSeconds: number;
+}): Promise<boolean> {
+  try {
+    await NodeFSP.writeFile(input.filePath, input.bytes, { flag: "wx" });
+    return true;
+  } catch (cause) {
+    if ((cause as { readonly code?: unknown }).code !== "EEXIST") throw cause;
+  }
+  const { size } = await NodeFSP.stat(input.filePath);
+  if (size === input.bytes.byteLength) {
+    await NodeFSP.utimes(input.filePath, input.nowSeconds, input.nowSeconds);
+  } else {
+    await NodeFSP.writeFile(input.filePath, input.bytes);
+  }
+  return false;
 }
 
 export function parseThreadSegmentFromAttachmentId(attachmentId: string): string | null {

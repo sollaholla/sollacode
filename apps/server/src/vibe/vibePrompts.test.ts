@@ -1,4 +1,9 @@
-import { VibeDisciplineGrade, VibeReviewSubmission } from "@t3tools/contracts";
+import {
+  NonNegativeInt,
+  VibeDisciplineGrade,
+  VibeHostResourceName,
+  VibeReviewSubmission,
+} from "@t3tools/contracts";
 import { Tool } from "effect/unstable/ai";
 import { VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
@@ -103,6 +108,34 @@ describe("withVibeWorkerQuestionGuidance", () => {
 });
 
 describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
+  it("does not call a turned-off resource reserved", () => {
+    const estimate = (name: string) => ({
+      resource: VibeHostResourceName.make(name),
+      amount: NonNegativeInt.make(60),
+      unit: "percent" as const,
+    });
+    const item: VibeItemBrief = {
+      ...sampleItem,
+      hostResources: [
+        {
+          name: VibeHostResourceName.make("CPU"),
+          mode: "percentage",
+          capacity: NonNegativeInt.make(90),
+        },
+      ],
+      requiredResources: [estimate("CPU"), estimate("GPU")],
+    };
+    for (const prompt of [
+      vibeWorkerStartPrompt(item),
+      vibeReviewerPrompt({ item, workerSummary: null }),
+    ]) {
+      expect(prompt).toMatch(/(held for this item|ticket resource estimates): `CPU 60%`\./);
+      expect(prompt).toContain("the owner turned off: `GPU 60%`");
+    }
+    const allOn = vibeWorkerStartPrompt({ ...item, requiredResources: [estimate("CPU")] });
+    expect(allOn).not.toContain("the owner turned off");
+  });
+
   it("includes a pre-submit self-audit checklist and base-branch diff inspection", () => {
     const prompt = vibeWorkerStartPrompt(sampleItem);
     expect(prompt).toContain("Pre-submit self-audit");

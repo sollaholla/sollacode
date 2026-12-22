@@ -254,6 +254,8 @@ describe("describeSollaToolCall", () => {
         "call_user",
         "provider_usage",
         "set_thread_model",
+        "settle_threads",
+        "unsettle_threads",
       ],
       vibe_board: ["list_boards", "get_board", "check_verification_config"],
       project_actions: ["list", "add", "update"],

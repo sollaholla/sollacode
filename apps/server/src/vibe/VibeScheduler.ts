@@ -156,6 +156,8 @@ import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import {
   checkDeployAdmission,
+  describeGrantedLeases,
+  loadEffectiveDeviceResources,
   acquireItemRequiredResourcesTx,
   pendingResourceWaitThreadId,
 } from "./hostResources.ts";
@@ -8220,6 +8222,7 @@ export const make = Effect.gen(function* () {
           readonly noteText: string;
         }> = [];
         const resourceWaitChangedProjects = new Set<ProjectId>();
+        const deviceResources = yield* loadEffectiveDeviceResources(store);
         let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
@@ -8271,13 +8274,7 @@ export const make = Effect.gen(function* () {
                 continue;
               }
               const now = yield* nowIso;
-              const resourceLabels = itemLeases
-                .map((entry) =>
-                  entry.unit === "percent"
-                    ? `${entry.resourceName} (${entry.amount}%)`
-                    : `${entry.resourceName} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
-                )
-                .join(", ");
+              const { summary, granted, off } = describeGrantedLeases(itemLeases, deviceResources);
               const isPreStartWait = waiting.workerThreadId === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
@@ -8290,7 +8287,18 @@ export const make = Effect.gen(function* () {
                 promptAttempts: 0,
                 resumeNote: isPreStartWait
                   ? null
-                  : `Device resource lease granted for "${resourceLabels}". You now hold the lease. Proceed with the work that needed "${resourceLabels}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                  : [
+                      ...(granted
+                        ? [
+                            `Device resource lease granted for "${granted}". You now hold the lease. Proceed with the work that needed "${granted}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                          ]
+                        : []),
+                      ...(off
+                        ? [
+                            `The owner turned off "${off}" in device settings, so it has no limit right now. Proceed with the work that needed "${off}" without waiting for it.`,
+                          ]
+                        : []),
+                    ].join(" "),
                 updatedAt: now,
               };
               yield* store.withTransaction(
@@ -8312,8 +8320,8 @@ export const make = Effect.gen(function* () {
               started.push({
                 item: resumed,
                 noteText: isPreStartWait
-                  ? `Device resource lease granted: ${resourceLabels}. Starting work.`
-                  : `Device resource lease granted: ${resourceLabels}. Resuming work.`,
+                  ? `${summary} Starting work.`
+                  : `${summary} Resuming work.`,
               });
               reservedByProject.set(board.projectId, occupied + 1);
               progressed = true;

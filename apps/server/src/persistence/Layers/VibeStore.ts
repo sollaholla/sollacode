@@ -132,6 +132,8 @@ import {
 const IMAGE_SCAN_ROWS_PER_THREAD = 2_000;
 /** Largest tool-result payload parsed for image references. */
 const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
+/** A generated file named only by an ID, such as `exec-<uuid>.png` or `ig_<hex>.png`. */
+const MACHINE_FILE_NAME_PATTERN = /^(?:[a-z]+[-_])?[0-9a-f][0-9a-f-]{15,}\.\w+$/iu;
 
 const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
 
@@ -896,14 +898,43 @@ export function extractToolResultImages(
   } catch {
     return [];
   }
-  const data = asRecord(asRecord(payload)?.data);
+  const payloadRecord = asRecord(payload);
+  const data = asRecord(payloadRecord?.data);
   if (!data) return [];
-  const blocks = [...imageBlocksIn(data.result), ...imageBlocksIn(asRecord(data.item)?.result)];
+  const item = asRecord(data.item);
+  const blocks = [...imageBlocksIn(data.result), ...imageBlocksIn(item?.result)];
   if (blocks.length === 0) return [];
   const input = asRecord(data.input);
-  const filePath = typeof input?.file_path === "string" ? input.file_path : null;
-  const toolName = typeof data.toolName === "string" ? data.toolName : null;
-  const title = filePath ? (filePath.split(/[\\/]/u).pop() ?? null) : toolName;
+  const args = asRecord(data.arguments);
+  const rawFilePath = [
+    input?.file_path,
+    input?.path,
+    args?.Path,
+    args?.path,
+    data.savedPath,
+    data.saved_path,
+    data.path,
+    item?.savedPath,
+    item?.saved_path,
+    item?.path,
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0);
+  const fileName = rawFilePath?.trim().split(/[\\/]/u).pop()?.trim() || null;
+  const fallbackToolLabel =
+    [data.toolName, item?.tool]
+      .find((value): value is string => typeof value === "string" && value.trim().length > 0)
+      ?.trim() ?? null;
+  const generatedLabel =
+    item?.type === "imageGeneration" || item?.type === "image_generation_call"
+      ? "Generated image"
+      : null;
+  const payloadTitle =
+    typeof payloadRecord?.title === "string" && payloadRecord.title.trim().length > 0
+      ? payloadRecord.title.trim()
+      : null;
+  // Codex names its files `exec-<uuid>.png`, which tells a person nothing.
+  const readableFileName =
+    generatedLabel && fileName && MACHINE_FILE_NAME_PATTERN.test(fileName) ? null : fileName;
+  const title = readableFileName ?? fallbackToolLabel ?? generatedLabel ?? payloadTitle;
   const seen = new Set<string>();
   return blocks.flatMap((block) => {
     if (seen.has(block.attachmentId)) return [];

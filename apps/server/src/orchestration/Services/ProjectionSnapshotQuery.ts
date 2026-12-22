@@ -429,6 +429,8 @@ export interface ProjectionSnapshotQueryShape {
        * however old, so a bounded read cannot hide one from the release loop.
        */
       readonly includeQueuedHeldMessages?: boolean;
+      /** Include archived (non-deleted) threads so archived history remains readable. */
+      readonly includeArchived?: boolean;
     },
   ) => Effect.Effect<Option.Option<OrchestrationThread>, ProjectionRepositoryError>;
 

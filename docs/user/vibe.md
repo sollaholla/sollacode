@@ -14,7 +14,7 @@ The **Working** count on the dashboard and **In progress** on the board show act
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
-For visual work, keep the item open to watch **Attachments** update as the builder or reviewer posts progress images in chat. Tap a thumbnail to open the gallery. These previews stay in chat and leave all your upload slots available. You can still use **Add image** to send your own references.
+For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.
 
 ## Starting with a new project
 
@@ -464,13 +464,19 @@ Host resources are **opt-in per project**. Boards that do not configure any host
 
 **Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `game-engine`) and a capacity (`1` for exclusive access, or up to `32` simultaneous holders). Leases are enforced **host-wide** in strict FIFO request order across every board on that computer that opts into the same resource name (using the strictest configured capacity if two projects share a name). You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
 
-**Worker MCP tool (`vibe_resource_lease`).** Once host resources are configured on a board, builders can call the narrow `vibe_resource_lease` MCP tool—supporting only three actions: `request`, `release`, and `status`. It provides no shell access and rejects any resource name outside the board's owner-configured list (and prompt instructions remain omitted on boards without configured resources).
+**Worker MCP tool (`vibe_resource_lease`).** Once host resources are configured on a board, builders can call the narrow `vibe_resource_lease` MCP tool—supporting only three actions: `request`, `release`, and `status`. It provides no shell access and rejects any resource name outside the board's owner-configured list (and prompt instructions remain omitted on boards without configured resources). If you turned a resource off, builders can still release it, and a request for it is granted right away because it has no limit.
 
 - **Immediate grant**: When capacity is available and nobody is waiting ahead in the queue, `request` grants the lease immediately and binds it to the worker's tracked process session.
 - **Waiting state (`Waiting on <resource> (position N)`)**: When the resource is busy, `request` places the item in the host-wide FIFO queue and transitions it to **Waiting on `<resource>` (position N)**. While waiting, the item **does not count against the board's concurrency limit**, so unrelated queued items (including blockers) can start immediately in the freed slot. The worker ends its turn with `AGENT_STOP` and waits quietly without triggering a `no-submit` pause.
 - **Priority pickup on grant**: When the lease is granted, the item takes the **next free concurrency slot ahead of queued items** and Vibe automatically resumes its worker chat with confirmation that it now holds the lease.
 
 **Board visibility & revocation.** Whenever a board configures host resources, a compact **Host resources** strip appears above the columns showing each resource's usage (`holders/capacity`), current holder(s), and FIFO queue (`#1`, `#2`, …). Select **Revoke** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to release that lease immediately and promote the next waiter in line.
+
+**Turning a resource on or off.** You can change resources at any time without stopping work that is already running.
+
+- **Off**: the resource no longer limits anything. Running chats continue in the same turn, and items or deploys that were waiting for it carry on when a slot is free. If an item needs several resources, the ones still on are reserved as usual. Solla hides the resource from the board but keeps track of who is using it.
+- **On again**: work that is still using the resource counts toward its limit straight away on every board, even if that puts it over budget. Items that have not resumed yet go back to waiting in their original order, and new work starts only when it fits.
+- Items you stopped, paused boards and pending approvals stay as they are.
 
 **Automatic release & restart survival.** A lease is released automatically—with no idle-gap timer—whenever:
 

@@ -372,6 +372,19 @@ export function useThreadActions() {
     [forkThreadMutation, resolveThreadTarget, router],
   );
 
+  const setThreadPinned = useCallback(
+    async (target: ScopedThreadRef, pinned: boolean) => {
+      return await updateThreadMetadataMutation({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          pinned,
+        },
+      });
+    },
+    [updateThreadMetadataMutation],
+  );
+
   const promoteSideChat = useCallback(
     async (target: ScopedThreadRef) => {
       if (!readEnvironmentSupportsSideChats(target.environmentId)) {
@@ -771,6 +784,7 @@ export function useThreadActions() {
       archiveThread,
       unarchiveThread,
       forkThread,
+      setThreadPinned,
       promoteSideChat,
       deleteThread,
       confirmAndDeleteThread,
@@ -785,6 +799,7 @@ export function useThreadActions() {
       deleteThread,
       forkThread,
       promoteSideChat,
+      setThreadPinned,
       settleThread,
       snoozeThread,
       unarchiveThread,

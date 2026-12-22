@@ -20,7 +20,11 @@ import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import * as Option from "effect/Option";
 import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleDotIcon,
   CircleIcon,
   ClipboardListIcon,
@@ -36,6 +40,7 @@ import {
   PackagePlusIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
+  PinIcon,
   PlusIcon,
   RadioIcon,
   TerminalSquareIcon,
@@ -107,6 +112,7 @@ export interface ChatOverviewPanelProps {
   readonly isGitRepo: boolean;
   readonly isWorktree: boolean;
   readonly sideChats: ReadonlyArray<ThreadShell>;
+  readonly archivedSideChats?: ReadonlyArray<ThreadShell>;
   readonly sideChatAvailable: boolean;
   readonly taskList: { readonly steps: ReadonlyArray<OverviewTaskStep> } | null;
   readonly hasProposedPlan: boolean;
@@ -128,6 +134,8 @@ export interface ChatOverviewPanelProps {
   readonly onOpenFile: (relativePath: string) => void;
   readonly onOpenFiles: () => void;
   readonly onOpenSideChat: (sideChat: ThreadShell) => void;
+  readonly onOpenArchivedSideChat?: (sideChat: ThreadShell) => void;
+  readonly onRestoreArchivedSideChat?: (sideChat: ThreadShell) => void;
   readonly onAddSideChat: () => void;
   /** Omitted where the plan can't be shown (a side chat's, in its parent's panel). */
   readonly onOpenPlan?: () => void;
@@ -227,6 +235,12 @@ const SideChatOverviewItem = memo(function SideChatOverviewItem(props: {
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {displayTitle}
         </span>
+        {sideChat.pinnedAt != null ? (
+          <PinIcon
+            className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-label="Pinned"
+          />
+        ) : null}
         {trailingText ? (
           <span
             className={cn(
@@ -256,16 +270,21 @@ const SideChatOverviewItem = memo(function SideChatOverviewItem(props: {
 
 const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(props: {
   readonly sideChats: ReadonlyArray<ThreadShell>;
+  readonly archivedSideChats?: ReadonlyArray<ThreadShell>;
   readonly sideChatAvailable: boolean;
   readonly previewOverrides?: Readonly<Record<string, SideChatOutputPreview>>;
   readonly onOpenSideChat: (sideChat: ThreadShell) => void;
+  readonly onOpenArchivedSideChat?: (sideChat: ThreadShell) => void;
+  readonly onRestoreArchivedSideChat?: (sideChat: ThreadShell) => void;
   readonly onAddSideChat: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const lastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const startupResumePendingByThreadKey = useStartupResumeStore(
     (state) => state.pendingStartedAtByThreadKey,
   );
+  const archivedSideChats = props.archivedSideChats ?? [];
 
   const { sorted, statusById } = useMemo(() => {
     const nextStatusById = new Map<string, SideChatOverviewStatus>();
@@ -349,6 +368,72 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
         >
           Show fewer
         </button>
+      ) : null}
+      {archivedSideChats.length > 0 ? (
+        <div
+          className="mt-1.5 border-t border-border/40 pt-1.5"
+          data-chat-overview-archived-side-chats="true"
+        >
+          <button
+            type="button"
+            aria-expanded={showArchived}
+            onClick={() => setShowArchived((value) => !value)}
+            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {showArchived ? (
+              <ChevronDownIcon className="size-3 shrink-0" aria-hidden />
+            ) : (
+              <ChevronRightIcon className="size-3 shrink-0" aria-hidden />
+            )}
+            <ArchiveIcon className="size-3 shrink-0 opacity-75" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">Archived side chats</span>
+            <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+              {archivedSideChats.length}
+            </span>
+          </button>
+          {showArchived ? (
+            <div className="mt-1 flex flex-col gap-0.5 pl-1">
+              {archivedSideChats.map((archived) => {
+                const title = sideChatDisplayTitle(archived.title);
+                const archivedTime = formatCompactOverviewRelativeTime(
+                  archived.archivedAt ?? archived.updatedAt,
+                );
+                return (
+                  <div
+                    key={archived.id}
+                    data-chat-overview-archived-side-chat={archived.id}
+                    className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors hover:bg-accent/50"
+                  >
+                    <button
+                      type="button"
+                      title={`View archived history: ${title}`}
+                      onClick={() => props.onOpenArchivedSideChat?.(archived)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{title}</span>
+                      {archivedTime ? (
+                        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+                          {archivedTime}
+                        </span>
+                      ) : null}
+                    </button>
+                    {props.onRestoreArchivedSideChat ? (
+                      <button
+                        type="button"
+                        aria-label={`Restore ${title}`}
+                        title={`Restore ${title}`}
+                        onClick={() => props.onRestoreArchivedSideChat?.(archived)}
+                        className="relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ArchiveRestoreIcon className="size-3" aria-hidden />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );
@@ -960,8 +1045,9 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
   );
   const overviewImages = props.images ?? EMPTY_OVERVIEW_IMAGES;
   const showImagesSection = overviewImages.length > 0;
-  const showSideChatsSection = props.sideChats.length > 0;
-  const showQuickSideChatAction = props.sideChatAvailable && props.sideChats.length === 0;
+  const archivedSideChats = props.archivedSideChats ?? [];
+  const showSideChatsSection = props.sideChats.length > 0 || archivedSideChats.length > 0;
+  const showQuickSideChatAction = props.sideChatAvailable && !showSideChatsSection;
   const showQuickFilesAction = props.filesAvailable;
   const showQuickTerminalAction =
     props.onOpenNewTerminal !== undefined && props.terminals.length === 0;
@@ -1200,11 +1286,18 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
         {showSideChatsSection ? (
           <ChatOverviewSideChatsSection
             sideChats={props.sideChats}
+            archivedSideChats={archivedSideChats}
             sideChatAvailable={props.sideChatAvailable}
             {...(props.sideChatPreviewOverrides
               ? { previewOverrides: props.sideChatPreviewOverrides }
               : {})}
             onOpenSideChat={props.onOpenSideChat}
+            {...(props.onOpenArchivedSideChat
+              ? { onOpenArchivedSideChat: props.onOpenArchivedSideChat }
+              : {})}
+            {...(props.onRestoreArchivedSideChat
+              ? { onRestoreArchivedSideChat: props.onRestoreArchivedSideChat }
+              : {})}
             onAddSideChat={props.onAddSideChat}
           />
         ) : null}

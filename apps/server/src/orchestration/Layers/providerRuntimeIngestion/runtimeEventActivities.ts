@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
 import {
   CheckpointRef,
   MessageId,
@@ -7,7 +9,10 @@ import {
   type OrchestrationThreadShell,
   type ProviderRuntimeEvent,
 } from "@t3tools/contracts";
+import { readImageToolOutputPath } from "@t3tools/shared/filePreview";
+import { normalizeEmbeddedWindowsAbsolutePath } from "@t3tools/shared/path";
 import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
+import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -36,6 +41,7 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
     providerRegistry,
     activityFullOutputRepository,
     serverConfig,
+    sql,
     providerCommandId,
     registerBrowserTabCleanupTurn,
     rememberTaskDescription,
@@ -204,6 +210,33 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
         (event.type === "runtime.error" && lifecycle.isLateSupersededTurnEvent)
           ? []
           : runtimeEventToActivities(event, taskTitle);
+      let snapshotWorkspaceRoot: string | undefined = thread.worktreePath ?? undefined;
+      if (
+        snapshotWorkspaceRoot === undefined &&
+        activities.some((activity) => {
+          const rawPayload =
+            activity.payload !== null &&
+            typeof activity.payload === "object" &&
+            !Array.isArray(activity.payload)
+              ? (activity.payload as Record<string, unknown>)
+              : null;
+          if (!rawPayload) return false;
+          const normalized = normalizeToolActivityPayload(rawPayload) ?? rawPayload;
+          const readPath = readImageToolOutputPath(normalized);
+          return (
+            readPath !== null &&
+            !NodePath.isAbsolute(normalizeEmbeddedWindowsAbsolutePath(readPath))
+          );
+        })
+      ) {
+        const [projectRow] = yield* sql<{ readonly workspaceRoot: string }>`
+          SELECT workspace_root AS "workspaceRoot"
+          FROM projection_projects
+          WHERE project_id = ${thread.projectId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly workspaceRoot: string }>));
+        snapshotWorkspaceRoot = projectRow?.workspaceRoot ?? undefined;
+      }
       yield* Effect.forEach(activities, (activity) =>
         Effect.all([
           providerCommandId(event, "thread-activity-append"),
@@ -211,6 +244,7 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
             activity,
             threadId: thread.id,
             attachmentsDir: serverConfig.attachmentsDir,
+            ...(snapshotWorkspaceRoot ? { workspaceRoot: snapshotWorkspaceRoot } : {}),
           }),
         ]).pipe(
           Effect.flatMap(([commandId, imageStoredActivity]) =>

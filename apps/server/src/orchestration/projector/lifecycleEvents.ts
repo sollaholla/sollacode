@@ -164,6 +164,7 @@ export function projectLifecycleEvent(
             createdAt: payload.createdAt,
             updatedAt: payload.updatedAt,
             archivedAt: null,
+            pinnedAt: null,
             settledOverride: null,
             settledAt: null,
             snoozedUntil: null,
@@ -240,6 +241,7 @@ export function projectLifecycleEvent(
             createdAt: payload.createdAt,
             updatedAt: payload.updatedAt,
             archivedAt: null,
+            pinnedAt: null,
             settledOverride: null,
             settledAt: null,
             snoozedUntil: null,
@@ -405,6 +407,7 @@ export function projectLifecycleEvent(
               ...(payload.isSideChat === false
                 ? { isSideChat: false, sideChatParentThreadId: null, deletedAt: null }
                 : {}),
+              ...(payload.pinnedAt !== undefined ? { pinnedAt: payload.pinnedAt } : {}),
               ...(payload.modelSelection !== undefined
                 ? { modelSelection: payload.modelSelection }
                 : {}),

@@ -87,6 +87,7 @@ export function applyThreadDetailEvent(
           createdAt: event.payload.createdAt,
           updatedAt: event.payload.updatedAt,
           archivedAt: null,
+          pinnedAt: null,
           settledOverride: null,
           settledAt: null,
           snoozedUntil: null,
@@ -189,6 +190,7 @@ export function applyThreadDetailEvent(
           ...(event.payload.isSideChat === false
             ? { isSideChat: false, sideChatParentThreadId: null, deletedAt: null }
             : {}),
+          ...(event.payload.pinnedAt !== undefined ? { pinnedAt: event.payload.pinnedAt } : {}),
           ...(event.payload.modelSelection !== undefined
             ? { modelSelection: event.payload.modelSelection }
             : {}),

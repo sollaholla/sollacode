@@ -172,6 +172,29 @@ describe("threadRoutes", () => {
     ).toBe("missing");
   });
 
+  it("keeps loading while checking archived threads for a non-active thread route", () => {
+    expect(
+      resolveThreadRouteRenderState({
+        bootstrapComplete: true,
+        serverThreadShellExists: false,
+        serverThreadDetailExists: false,
+        serverThreadDetailDeleted: false,
+        draftThreadExists: false,
+        archivedLookupPending: true,
+      }),
+    ).toBe("loading");
+    expect(
+      resolveThreadRouteRenderState({
+        bootstrapComplete: true,
+        serverThreadShellExists: false,
+        serverThreadDetailExists: false,
+        serverThreadDetailDeleted: false,
+        draftThreadExists: false,
+        archivedLookupPending: false,
+      }),
+    ).toBe("missing");
+  });
+
   it("redirects deleted shell-only threads", () => {
     expect(
       resolveThreadRouteRenderState({

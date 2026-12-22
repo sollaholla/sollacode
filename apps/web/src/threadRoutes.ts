@@ -27,6 +27,7 @@ export function resolveThreadRouteRenderState(input: {
   serverThreadDetailExists: boolean;
   serverThreadDetailDeleted: boolean;
   draftThreadExists: boolean;
+  archivedLookupPending?: boolean;
 }): ThreadRouteRenderState {
   if (!input.bootstrapComplete) {
     return "loading";
@@ -37,7 +38,10 @@ export function resolveThreadRouteRenderState(input: {
   if (input.serverThreadDetailDeleted) {
     return "missing";
   }
-  return input.serverThreadShellExists ? "loading" : "missing";
+  if (input.serverThreadShellExists || input.archivedLookupPending) {
+    return "loading";
+  }
+  return "missing";
 }
 
 export function buildThreadRouteParams(ref: ScopedThreadRef): {
