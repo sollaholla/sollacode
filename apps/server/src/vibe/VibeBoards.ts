@@ -2268,26 +2268,27 @@ export const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => null),
         )
       : Effect.succeed<string | null>(null);
-  const loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>> = Option.isSome(serverConfig)
-    ? Effect.all([
-        configuredBackupWorktreesDir,
-        store.listProjectWorktreeFolders().pipe(
-          Effect.tapError((error) =>
-            Effect.logWarning("vibe.worktree.folders_unreadable", { error: error.message }),
+  const loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>> =
+    Option.isSome(serverConfig) && serverConfig.value.worktreesDir
+      ? Effect.all([
+          configuredBackupWorktreesDir,
+          store.listProjectWorktreeFolders().pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("vibe.worktree.folders_unreadable", { error: error.message }),
+            ),
+            Effect.orElseSucceed(() => []),
           ),
-          Effect.orElseSucceed(() => []),
-        ),
-      ]).pipe(
-        Effect.map(([backup, projects]) =>
-          allManagedWorktreesDirs(
-            serverConfig.value.worktreesDir,
-            backup,
-            projects,
-            worktreesDirOptions,
+        ]).pipe(
+          Effect.map(([backup, projects]) =>
+            allManagedWorktreesDirs(
+              serverConfig.value.worktreesDir,
+              backup,
+              projects,
+              worktreesDirOptions,
+            ),
           ),
-        ),
-      )
-    : Effect.succeed([]);
+        )
+      : Effect.succeed([]);
   const loadExistingManagedWorktreesDirs = loadManagedWorktreesDirs.pipe(
     Effect.flatMap((dirs) => presentWorktreesDirs(dirs, hostPlatform)),
   );

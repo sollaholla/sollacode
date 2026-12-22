@@ -77,6 +77,7 @@ import {
   ExternalLinkIcon,
   GitBranchIcon,
   GitMergeIcon,
+  HardDriveIcon,
   ImageIcon,
   PaperclipIcon,
   PauseIcon,
@@ -173,6 +174,7 @@ import {
 } from "./VibeItemSteerControl";
 import { VibeItemQuestionsSection } from "./VibeItemQuestions";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
+import { VibeWorktreeSizePill } from "./VibeWorktreeSettings";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -2199,7 +2201,9 @@ export function VibeItemDetailPanel({
 
   const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible;
   const hasChatLinks = workflowChats.chats.length > 0;
-  const hasGitMetadata = Boolean(item.branch || item.mergedCommit);
+  const hasGitMetadata = Boolean(
+    item.branch || item.mergedCommit || item.worktreeBytes !== undefined,
+  );
   const Surface = isMobile ? DialogContent : "aside";
   const content = (
     <ExpandedImagePreviewProvider
@@ -2939,9 +2943,26 @@ export function VibeItemDetailPanel({
                       Merged {item.mergedCommit.slice(0, 7)}
                     </span>
                   ) : null}
+                  <VibeWorktreeSizePill bytes={item.worktreeBytes} />
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {item.spaceWait ? (
+            <section
+              aria-label="Waiting for disk space"
+              data-testid="vibe-detail-space-wait"
+              className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3"
+            >
+              <HardDriveIcon
+                className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+                aria-hidden="true"
+              />
+              <p className="min-w-0 flex-1 wrap-anywhere text-xs leading-relaxed text-foreground tabular-nums">
+                <RedactedInlineText text={item.spaceWait.message} />
+              </p>
+            </section>
           ) : null}
 
           {item.status === "waiting-merge" && item.mergeWait ? (

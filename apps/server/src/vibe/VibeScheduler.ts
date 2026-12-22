@@ -165,6 +165,7 @@ import {
   pendingResourceWaitThreadId,
 } from "./hostResources.ts";
 import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   builderDiskPause,
@@ -173,7 +174,6 @@ import {
   isLowDiskErrorText,
   type WorktreeDestinationChoice,
   type WorktreePause,
-  formatGiB,
   makeCheckoutMeasure,
   makeWorktreeBudget,
   matchingWorktreesDir,
@@ -929,7 +929,7 @@ export const make = Effect.gen(function* () {
    */
   const retrySpacePause = (neededBytes: number, freeBytes: number | null): WorktreePause => ({
     kind: "space",
-    message: `Waiting for disk space. The last try did not fit, so this worktree needs ${formatGiB(neededBytes)} free. ${freeBytes === null ? "Free space is unknown" : `${formatGiB(freeBytes)} is free`} on the worktree drive. Vibe starts it automatically when there is room.`,
+    message: `Waiting for disk space. The last try did not fit, so this worktree needs ${formatBytes(neededBytes)} free. ${freeBytes === null ? "Free space is unknown" : `${formatBytes(freeBytes)} is free`} on the worktree drive. Vibe starts it automatically when there is room.`,
     neededBytes,
     freeBytes,
   });

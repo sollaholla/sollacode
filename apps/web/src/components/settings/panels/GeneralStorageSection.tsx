@@ -154,7 +154,7 @@ export function GeneralStorageSection() {
 
         <SettingsRow
           title="Backup worktrees folder"
-          description="Optional folder on another mounted drive (APFS, ext4, or NTFS — not ExFAT/FAT32) used for new Vibe worktrees when primary disk headroom is low. Leave empty to use only the default folder."
+          description="Optional folder on another mounted drive (APFS, ext4, or NTFS — not ExFAT/FAT32) used for new Vibe worktrees when primary disk headroom is low. Projects with their own worktree folder never use it. Leave empty to use only the default folder."
           resetAction={
             settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir ? (
               <SettingResetButton

@@ -140,6 +140,7 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   GripVerticalIcon,
+  HardDriveIcon,
   HammerIcon,
   InboxIcon,
   LayersIcon,
@@ -360,6 +361,11 @@ import {
   VIBE_NUMERIC_INPUT_CLASS,
   VIBE_NUMERIC_INPUT_INNER_CLASS,
 } from "./vibeFieldStyles";
+import {
+  VibeWorktreeSettings,
+  VibeWorktreeSizePill,
+  formatVibeSpaceWait,
+} from "./VibeWorktreeSettings";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import {
   useVibeConnectionRetry,
@@ -1289,6 +1295,7 @@ function VibeItemCard({
     item.reviewRound > 0 ||
     (lowest && item.status !== "done") ||
     item.branch ||
+    item.worktreeBytes !== undefined ||
     attachmentsCount > 0,
   );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
@@ -1657,6 +1664,20 @@ function VibeItemCard({
             <RedactedInlineText text={item.attention.message} />
           </span>
         </div>
+      ) : item.spaceWait ? (
+        <div
+          data-testid={`vibe-item-space-wait-${item.itemId}`}
+          className={cn(
+            "flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5",
+            CARD_ALERT_TYPE,
+            CARD_WARNING_COLOR,
+          )}
+        >
+          <HardDriveIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span className="line-clamp-3 min-w-0 wrap-anywhere tabular-nums">
+            <RedactedInlineText text={formatVibeSpaceWait(item.spaceWait)} />
+          </span>
+        </div>
       ) : latestNotePreview ? (
         latestNotePreview.isRollup ? (
           <div
@@ -1694,6 +1715,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
+          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -1817,6 +1839,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
+          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -7090,6 +7113,14 @@ export function VibeBoardPage({
                   </div>
                 }
               />
+              {snapshot?.usesWorktrees && board.worktreesDir !== undefined ? (
+                <VibeWorktreeSettings
+                  key={`worktrees:${JSON.stringify([environmentId, projectId])}`}
+                  board={board}
+                  environmentId={environmentId}
+                  projectId={projectId}
+                />
+              ) : null}
               <VibeHostResourcesSettingsSection
                 environmentId={environmentId}
                 projectId={projectId}

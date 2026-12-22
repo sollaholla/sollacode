@@ -2562,6 +2562,53 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("shows what a waiting item needs, each parked worktree's size, and the project's worktree settings", async () => {
+    const waiting = {
+      ...makeItem("waiting", "queued"),
+      spaceWait: {
+        message: "The full explanation, shown in the item's details.",
+        neededBytes: 14 * 1024 ** 3,
+        freeBytes: 9 * 1024 ** 3,
+      },
+    } as VibeItem;
+    const kept = { ...makeItem("kept", "queued"), worktreeBytes: 3 * 1024 ** 3 } as VibeItem;
+    const unmeasured = makeItem("unmeasured", "queued");
+    const snapshot = makeSnapshot({ items: [waiting, kept, unmeasured] });
+    fixture.boardResult = AsyncResult.success(snapshot);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const settings = () => container.querySelector('[data-slot="vibe-board-worktree-settings"]');
+    try {
+      await render();
+      const wait = container.querySelector('[data-testid="vibe-item-space-wait-waiting"]');
+      expect(wait?.textContent).toBe("Waiting for disk space: needs 14.0 GB, 9.00 GB free");
+      expect(container.querySelectorAll('[data-testid^="vibe-item-space-wait-"]')).toHaveLength(1);
+      const sizes = Array.from(container.querySelectorAll('[data-slot="vibe-worktree-size"]'));
+      expect(new Set(sizes.map((size) => size.textContent))).toEqual(
+        new Set(["Worktree size 3.00 GB"]),
+      );
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+      // A server without the setting does not send it.
+      expect(settings()).toBeNull();
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        usesWorktrees: true,
+        board: { ...snapshot.board, worktreesDir: null, worktreeReserveBytes: null },
+      });
+      await render();
+      expect(settings()).not.toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   const freshChatTradeoff =
     "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 

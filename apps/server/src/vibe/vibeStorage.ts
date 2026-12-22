@@ -10,6 +10,7 @@ import {
   isForbiddenWorkspaceRootPath,
   isUncPath,
 } from "@t3tools/shared/fileView";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import type { ProjectWorktreeFolders } from "../persistence/ProjectWorktreeFolders.ts";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
@@ -36,7 +37,6 @@ export const worktreeDiskDirectory = (worktreesDir: string, root: string) =>
 const GiB = 1024 ** 3;
 /** Room left for Git's own writes during a checkout. */
 const WORKTREE_BUFFER_BYTES = GiB / 4;
-export const formatGiB = (bytes: number) => `${(bytes / GiB).toFixed(2)} GiB`;
 
 /**
  * When a backup worktrees directory is configured and primary free headroom drops
@@ -696,7 +696,7 @@ export const selectWorktreeDestination = (input: {
         const repoVolumeFree = yield* readFree(parent);
         if (repoVolumeFree !== null && repoVolumeFree > input.reserve) {
           const suggestion = pathApi.join(parent, ".solla-worktrees");
-          repoVolumeHint = ` The repository's own volume has ${formatGiB(repoVolumeFree)} free: set this board's worktree folder to ${suggestion} to create this project's worktrees there.`;
+          repoVolumeHint = ` The repository's own volume has ${formatBytes(repoVolumeFree)} free: set this board's worktree folder to ${suggestion} to create this project's worktrees there.`;
         }
       }
     }
@@ -748,7 +748,7 @@ export function builderDiskPause(free: number | null, reserve: number, running: 
       ? null
       : "Paused because Vibe cannot measure builder disk space. Vibe will retry automatically.";
   if (free >= (running ? reserve * 0.6 : reserve)) return null;
-  return `Paused with ${formatGiB(free)} free. Vibe will retry automatically at ${formatGiB(reserve)} free. The workspace is preserved.`;
+  return `Paused with ${formatBytes(free)} free. Vibe will retry automatically at ${formatBytes(reserve)} free. The workspace is preserved.`;
 }
 
 const CHECKOUT_SIZE_TTL_MS = 60 * 60_000;
@@ -989,7 +989,7 @@ export function makeWorktreeBudget(
     if (latest !== null && latest >= required) return null;
     return paused(
       "space",
-      `Waiting for disk space. A new worktree needs ${formatGiB(required)} free, including the checkout (${formatGiB(checkout)}), a 256 MiB buffer and the ${formatGiB(input.reserve)} reserve. ${latest === null ? "Free space is unknown" : `${formatGiB(latest)} is free`} on the worktree drive. ${resume}`,
+      `Waiting for disk space. A new worktree needs ${formatBytes(required)} free, including the checkout (${formatBytes(checkout)}), a 256 MB buffer and the ${formatBytes(input.reserve)} reserve. ${latest === null ? "Free space is unknown" : `${formatBytes(latest)} is free`} on the worktree drive. ${resume}`,
       required,
       latest,
     );

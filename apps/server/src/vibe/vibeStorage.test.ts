@@ -323,7 +323,7 @@ describe("vibeStorage backup worktrees", () => {
       if (!paused.ok) {
         assert.include(paused.pause.message, "D:\\.solla-worktrees");
         assert.include(paused.pause.message, "this board's worktree folder");
-        assert.include(paused.pause.message, "107.00 GiB");
+        assert.include(paused.pause.message, "107 GB");
       }
 
       // Same-volume pauses stay as they were.

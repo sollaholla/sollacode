@@ -14474,7 +14474,7 @@ describe("VibeBoards", () => {
       Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
-        const create = vi.spyOn(boards.git, "createWorktree").mockImplementation((input) =>
+        const create = vi.spyOn(boards.git, "createWorktree").mockImplementation(() =>
           Effect.fail(
             new VibeGitError({
               operation: "worktree add",

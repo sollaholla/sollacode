@@ -1,0 +1,192 @@
+// @vitest-environment happy-dom
+
+import {
+  EnvironmentId,
+  NonNegativeInt,
+  ProjectId,
+  VIBE_MAX_WORKTREE_RESERVE_BYTES,
+  VibeInvalidRequestError,
+  type VibeBoard,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const updateBoard = vi.hoisted(() => vi.fn());
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => updateBoard }));
+
+import { formatVibeSpaceWait, parseReserveGb, VibeWorktreeSettings } from "./VibeWorktreeSettings";
+
+const ENV_ID = EnvironmentId.make("env-1");
+const PROJECT_ID = ProjectId.make("project-1");
+const GB = 1024 ** 3;
+
+type Board = Pick<VibeBoard, "worktreesDir" | "worktreeReserveBytes" | "updatedAt">;
+const makeBoard = (overrides: Partial<Board> = {}): Board => ({
+  worktreesDir: null,
+  worktreeReserveBytes: null,
+  updatedAt: "2026-12-20T10:00:00.000Z",
+  ...overrides,
+});
+
+async function renderSettings(board: Board) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (next: Board) =>
+    act(async () =>
+      root.render(
+        <VibeWorktreeSettings board={next} environmentId={ENV_ID} projectId={PROJECT_ID} />,
+      ),
+    );
+  await render(board);
+  const field = (label: string) => {
+    const id = Array.from(container.querySelectorAll("label")).find(
+      (entry) => entry.textContent === label,
+    )?.htmlFor;
+    return document.getElementById(id ?? "") as HTMLInputElement;
+  };
+  const button = (text: string) =>
+    Array.from(container.querySelectorAll("button")).find((entry) => entry.textContent === text)!;
+  return {
+    container,
+    render,
+    folder: () => field("Folder for new worktrees"),
+    reserve: () => field("Keep free (GB)"),
+    button,
+    type: (input: HTMLInputElement, value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }),
+    submit: () =>
+      act(async () => {
+        container
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      }),
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+describe("VibeWorktreeSettings", () => {
+  afterEach(() => updateBoard.mockReset());
+
+  it("saves only what changed, keeps it until the board catches up, and clears it again", async () => {
+    const board = makeBoard();
+    const view = await renderSettings(board);
+    try {
+      expect(view.folder().placeholder).toBe("Default folder");
+      expect(view.button("Save").disabled).toBe(true);
+
+      const saved = makeBoard({
+        worktreesDir: "D:\\Studio\\worktrees",
+        updatedAt: "2026-12-20T10:01:00.000Z",
+      });
+      updateBoard.mockResolvedValueOnce(AsyncResult.success({ board: saved }));
+      await view.type(view.folder(), " D:\\Studio\\worktrees ");
+      await view.submit();
+      expect(updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, worktreesDir: "D:\\Studio\\worktrees" },
+      });
+      expect(view.folder().value).toBe("D:\\Studio\\worktrees");
+      expect(view.button("Save").disabled).toBe(true);
+
+      await view.render(saved);
+      updateBoard.mockResolvedValueOnce(
+        AsyncResult.success({
+          board: makeBoard({
+            worktreeReserveBytes: 20 * GB,
+            updatedAt: "2026-12-20T10:02:00.000Z",
+          }),
+        }),
+      );
+      await view.type(view.folder(), "");
+      await view.type(view.reserve(), "20");
+      await view.submit();
+      expect(updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, worktreesDir: null, worktreeReserveBytes: 20 * GB },
+      });
+      expect(view.folder().value).toBe("");
+      expect(view.reserve().value).toBe("20");
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("shows why a folder was refused and keeps the draft", async () => {
+    const view = await renderSettings(makeBoard());
+    try {
+      updateBoard.mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(new VibeInvalidRequestError({ detail: "The drive is not mounted." })),
+        ),
+      );
+      await view.type(view.folder(), "/Volumes/Studio/worktrees");
+      await view.submit();
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "The drive is not mounted.",
+      );
+      expect(view.folder().value).toBe("/Volumes/Studio/worktrees");
+
+      await act(async () => view.button("Cancel").click());
+      expect(view.folder().value).toBe("");
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("refuses an unusable reserve without asking the server", async () => {
+    const view = await renderSettings(makeBoard());
+    try {
+      await view.type(view.reserve(), "lots");
+      await view.submit();
+      expect(updateBoard).not.toHaveBeenCalled();
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("number of GB");
+    } finally {
+      await view.cleanup();
+    }
+  });
+});
+
+describe("parseReserveGb", () => {
+  it("reads amounts, treats empty and zero as no extra reserve, and refuses the rest", () => {
+    expect(parseReserveGb(" 14 ")).toBe(14 * GB);
+    expect(parseReserveGb("1,5")).toBe(1.5 * GB);
+    expect(parseReserveGb("")).toBeNull();
+    expect(parseReserveGb("0")).toBeNull();
+    expect(parseReserveGb("-3")).toBeUndefined();
+    expect(parseReserveGb("1e3")).toBeUndefined();
+    expect(parseReserveGb(String(VIBE_MAX_WORKTREE_RESERVE_BYTES / GB + 1))).toBeUndefined();
+  });
+});
+
+describe("formatVibeSpaceWait", () => {
+  it("gives the numbers when they are known and the reason when they are not", () => {
+    const bytes = (gb: number) => NonNegativeInt.make(gb * GB);
+    expect(
+      formatVibeSpaceWait({ message: "Long text", neededBytes: bytes(14), freeBytes: bytes(9) }),
+    ).toBe("Waiting for disk space: needs 14.0 GB, 9.00 GB free");
+    expect(
+      formatVibeSpaceWait({ message: "Long text", neededBytes: bytes(14), freeBytes: null }),
+    ).toBe("Waiting for disk space: needs 14.0 GB, free space unknown");
+    expect(
+      formatVibeSpaceWait({
+        message: "The worktree folder is missing.",
+        neededBytes: null,
+        freeBytes: null,
+      }),
+    ).toBe("The worktree folder is missing.");
+  });
+});
