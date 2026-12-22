@@ -456,6 +456,7 @@ function VibeProjectCard({
   const deploy = board?.activeDeployCount ? board.activeDeploy : null;
   // The `after:` overlay stretches this button over the whole card. A press transform would make
   // the button its containing block and shrink it mid-tap, so the padding would lose the click.
+  // `after:z-1` lifts it over the deploy progress bar; the card's own controls sit at z-10.
   const projectButton = (
     <button
       ref={cardButtonRef}
