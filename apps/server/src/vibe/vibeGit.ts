@@ -33,7 +33,7 @@ import {
 } from "./vibeWorktreeCaches.ts";
 import { VIBE_SCRATCH_DIR } from "./scratchPolicy.ts";
 import { isDocsScreenshotPath } from "./docsScreenshots.ts";
-import { isLowDiskErrorText } from "./vibeStorage.ts";
+import { isCheckoutOutOfSpace } from "./vibeStorage.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 import {
@@ -315,9 +315,10 @@ export function isManagedVibeWorktreePath(input: {
 }
 
 /**
- * Derives the disposable sibling review worktree path next to a Builder's worktree,
- * e.g. `<worktreesDir>/<repo>/vibe-review-<id8>`. Keeping it beside the Builder's
- * worktree inherits any configured backup-volume placement and stays compact on Windows.
+ * An item's review worktree path next to its Builder's worktree, e.g.
+ * `<worktreesDir>/<repo>/vibe-review-<id8>`. Use it to find checkouts and name new
+ * ones. Which folder a new one goes in follows the Builder's destination rules
+ * (see `vibeReviewWorktreePathIn`).
  */
 export function vibeReviewWorktreePath(itemWorktreePath: string, itemId: string): string | null {
   const suffix = vibeItemIdSuffix(itemId) || "item";
@@ -356,8 +357,9 @@ export function vibeReviewWorktreeCandidates(
 // A full checkout of a large game or media repository (tens of GiB of tracked
 // assets) takes minutes; the old 60-120 s limits killed `git worktree add`
 // mid-write on every attempt, leaving an `initializing`-locked registration
-// behind each time and never producing a usable review checkout.
-export const REVIEW_WORKTREE_ADD_TIMEOUT_MS = 15 * 60_000;
+// behind each time and never producing a usable review checkout. It has to end
+// well inside the scheduler's 12-minute step, or the cleanup after it is cut off.
+export const REVIEW_WORKTREE_ADD_TIMEOUT_MS = 10 * 60_000;
 export const REVIEW_WORKTREE_REFRESH_TIMEOUT_MS = 10 * 60_000;
 
 /** One `git worktree list --porcelain -z` registration with its lock state. */
@@ -522,11 +524,42 @@ export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWork
   },
 );
 
+/** The registration Git holds for `worktreePath`, comparing canonical paths as Git prints them. */
+const findWorktreeRegistration = Effect.fn("findWorktreeRegistration")(function* (
+  registrations: ReadonlyArray<WorktreeRegistration>,
+  worktreePath: string,
+) {
+  const target = yield* canonicalizeMaybeMissingPath(worktreePath);
+  let found: WorktreeRegistration | null = null;
+  for (const entry of registrations) {
+    if (
+      NodePath.basename(entry.path) === NodePath.basename(worktreePath) &&
+      (yield* canonicalizeMaybeMissingPath(entry.path)) === target
+    )
+      found = entry;
+  }
+  return found;
+});
+
+/**
+ * Whether the `git worktree add` that made this checkout never finished. Its
+ * `HEAD` can already name the right commit while most files are missing.
+ */
+export const isUnfinishedWorktree = Effect.fn("isUnfinishedWorktree")(function* (
+  git: VibeGitRunner,
+  input: { readonly repositoryRoot: string; readonly worktreePath: string },
+) {
+  const registrations = yield* listWorktreeRegistrations(git, input.repositoryRoot);
+  if (registrations === null) return false;
+  const registration = yield* findWorktreeRegistration(registrations, input.worktreePath);
+  return registration?.lockReason === "initializing";
+});
+
 /**
  * Removes a disposable `vibe-review-*` worktree and its registration. One the
  * owner locked with `git worktree lock` stays, and so does everything when Git
- * cannot say whether it is locked. Returns why a folder link kept the worktree,
- * or `null`.
+ * cannot say whether it is locked. Returns why the folder could not be removed,
+ * or `null` when it is gone or was left to the owner.
  */
 export const removeVibeReviewWorktree = (
   git: VibeGitRunner,
@@ -539,28 +572,25 @@ export const removeVibeReviewWorktree = (
     const { repositoryRoot, worktreePath } = input;
     if (!NodePath.basename(worktreePath).startsWith("vibe-review-")) return null;
     const registrations = yield* listWorktreeRegistrations(git, repositoryRoot);
-    if (registrations === null) return null;
-    // Git prints canonical paths.
-    const target = yield* canonicalizeMaybeMissingPath(worktreePath);
-    let registration: WorktreeRegistration | null = null;
-    for (const entry of registrations) {
-      if (
-        NodePath.basename(entry.path) === NodePath.basename(worktreePath) &&
-        (yield* canonicalizeMaybeMissingPath(entry.path)) === target
-      )
-        registration = entry;
-    }
+    if (registrations === null)
+      return (yield* pathExistsOnDisk(worktreePath))
+        ? "Git could not list this repository's worktrees, so the review checkout was left in place."
+        : null;
+    const registration = yield* findWorktreeRegistration(registrations, worktreePath);
     // An interrupted `git worktree add` leaves its own `initializing` lock behind.
     if (registration?.lockReason != null && registration.lockReason !== "initializing") return null;
     const deregister = removeWorktreeRegistration(git, repositoryRoot, worktreePath, 60_000);
     const removed = registration === null ? null : yield* deregister;
     if (removed?.keptForLink) return removed.stderr;
-    yield* Effect.tryPromise(() => NodeFSP.rm(worktreePath, { recursive: true, force: true })).pipe(
-      Effect.ignore,
-    );
+    yield* Effect.tryPromise(() =>
+      // Retries ride out antivirus or an editor briefly holding a file on Windows.
+      NodeFSP.rm(worktreePath, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }),
+    ).pipe(Effect.ignore);
     // Git refuses a checkout with a damaged `.git` file, but not a missing one.
     if (removed !== null && removed.exitCode !== 0) yield* deregister;
-    return null;
+    return (yield* pathExistsOnDisk(worktreePath))
+      ? "The review checkout could not be deleted. A program may still be using files in it."
+      : null;
   });
 
 export const ensureWorktreeParent = (worktreePath: string) =>
@@ -619,55 +649,70 @@ export const refreshVibeReviewWorktree = Effect.fn("refreshVibeReviewWorktree")(
   return true;
 });
 
+/** What Git says when a registration is left over from a checkout whose folder is gone. */
+const STALE_WORKTREE_REGISTRATION = /\bis a missing but (?:locked|already registered) worktree\b/iu;
+
 /**
  * Creates (or refreshes in-place) a detached disposable review worktree at
  * `commit` so the Reviewer can run unrestricted commands, builds, and tests
- * without touching the Builder's worktree.
+ * without touching the Builder's worktree. A failed checkout is removed again;
+ * `outOfSpace` says that it failed because a drive filled up.
  */
 export const prepareVibeReviewWorktree = (git: VibeGitRunner, input: ReviewWorktreeInput) =>
   Effect.gen(function* () {
+    const failed = (detail: string, outOfSpace = false) => ({
+      ok: false as const,
+      detail,
+      outOfSpace,
+    });
     if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) {
-      return { ok: false as const, detail: "Refused non-review worktree path." };
+      return failed("Refused non-review worktree path.");
     }
-    const alreadyExists = yield* pathExistsOnDisk(input.worktreePath);
-    if (alreadyExists) {
+    if (yield* pathExistsOnDisk(input.worktreePath)) {
       if (yield* refreshVibeReviewWorktree(git, input))
         return { ok: true as const, worktreePath: input.worktreePath };
       const kept = yield* removeVibeReviewWorktree(git, input);
-      if (kept !== null) return { ok: false as const, detail: kept };
+      if (kept !== null) return failed(kept);
     }
 
     const mkdir = yield* ensureWorktreeParent(input.worktreePath).pipe(Effect.result);
     if (mkdir._tag === "Failure") {
-      return {
-        ok: false as const,
-        detail: `Could not create review worktree parent directory: ${String(mkdir.failure)}`,
-      };
+      const reason = String(mkdir.failure.cause ?? mkdir.failure);
+      return failed(
+        `Could not create review worktree parent directory: ${reason}`,
+        isCheckoutOutOfSpace(reason),
+      );
     }
-    let detail = "";
-    // Stale registration data can still block a first `worktree add`: clear it
-    // and retry once.
-    for (let attempt = alreadyExists ? 1 : 0; attempt < 2; attempt += 1) {
-      const added = yield* git
-        .run(
-          input.repositoryRoot,
-          ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-          { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
-        )
-        .pipe(Effect.result);
-      if (added._tag === "Success" && added.success.exitCode === 0) {
-        yield* linkReviewDependencies(input);
-        return { ok: true as const, worktreePath: input.worktreePath };
-      }
-      detail = added._tag === "Failure" ? String(added.failure) : brief(added.success);
+    const add = Effect.suspend(() =>
+      git.run(
+        input.repositoryRoot,
+        ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
+        // The output is matched below, so Git must not translate it.
+        { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS, env: { LC_ALL: "C" } },
+      ),
+    ).pipe(
+      Effect.map((result) =>
+        result.exitCode === 0 ? null : { output: result.stderr, detail: brief(result) },
+      ),
+      Effect.catch((error) => Effect.succeed({ output: error.detail, detail: String(error) })),
+    );
+    let failure = yield* add;
+    if (failure !== null) {
       yield* removeVibeReviewWorktree(git, input);
-      // A second try cannot fit either.
-      if (isLowDiskErrorText(detail)) break;
+      // Only a leftover registration, which is gone now, makes a second try worth it.
+      if (STALE_WORKTREE_REGISTRATION.test(failure.output)) {
+        failure = yield* add;
+        if (failure !== null) yield* removeVibeReviewWorktree(git, input);
+      }
     }
-    return {
-      ok: false as const,
-      detail: `Could not create disposable review worktree: ${detail}`,
-    };
+    if (failure === null) {
+      yield* linkReviewDependencies(input);
+      return { ok: true as const, worktreePath: input.worktreePath };
+    }
+    return failed(
+      `Could not create disposable review worktree: ${failure.detail}`,
+      isCheckoutOutOfSpace(failure.output),
+    );
   });
 
 /** Decides whether a project folder can give each item its own worktree. */

@@ -15,6 +15,8 @@ import {
   checkProjectWorktreesDir,
   clearCheckoutSizes,
   clearWorktreeRootProbeCache,
+  hasFreedSpace,
+  isCheckoutOutOfSpace,
   makeCheckoutMeasure,
   makeWorktreeBudget,
   matchingWorktreesDir,
@@ -394,6 +396,36 @@ describe("vibeStorage backup worktrees", () => {
         assert.strictEqual(readFreeCalls, 1);
       }),
   );
+});
+
+describe("a checkout that ran out of room", () => {
+  it("recognises how Git reports a full drive", () => {
+    for (const output of [
+      "error: unable to write file assets/level.bin\nerror: unable to write file src/app.ts",
+      "fatal: unable to write new index file",
+      "error: unable to create file src/app.ts: No space left on device",
+      "Smudge error: There is not enough space on the disk.",
+    ])
+      assert.isTrue(isCheckoutOutOfSpace(output), output);
+    for (const output of [
+      "",
+      "fatal: invalid reference: abc1234",
+      "error: unable to create file src/app.ts: Filename too long",
+      "error: unable to read sha1 file of src/app.ts",
+    ])
+      assert.isFalse(isCheckoutOutOfSpace(output), output);
+  });
+
+  it("asks for clearly more room than there was", () => {
+    const then = 10 * GiB;
+    assert.isFalse(hasFreedSpace(then, then));
+    assert.isFalse(hasFreedSpace(then, then + GiB - 1));
+    assert.isTrue(hasFreedSpace(then, then + GiB));
+    assert.isTrue(hasFreedSpace(0, GiB));
+    assert.isFalse(hasFreedSpace(null, then));
+    assert.isFalse(hasFreedSpace(then, null));
+    assert.isFalse(hasFreedSpace(null, null));
+  });
 });
 
 describe("a project's own worktree folder", () => {

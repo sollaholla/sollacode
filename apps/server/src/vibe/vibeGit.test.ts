@@ -55,6 +55,7 @@ import {
   vibeItemIdSuffix,
   vibeReviewWorktreePath,
   workspaceFingerprint,
+  VibeGitError,
   type VibeGitRunner,
 } from "./vibeGit.ts";
 import { withVibeWorkerQuestionGuidance } from "./vibePrompts.ts";
@@ -4081,6 +4082,63 @@ describe("stale locked worktree registrations", () => {
       for (const path of [present, userLocked, builder])
         expect(listing).toContain(NodePath.basename(path));
       expect(NodeFS.existsSync(present)).toBe(true);
+    }),
+  );
+
+  const countingAdds = (instead?: ReturnType<VibeGitRunner["run"]>) => {
+    const adds: Array<Parameters<VibeGitRunner["run"]>[2]> = [];
+    const counting: VibeGitRunner = {
+      ...runner,
+      run: (cwd, args, options) => {
+        if (args[0] !== "worktree" || args[1] !== "add") return runner.run(cwd, args, options);
+        adds.push(options);
+        return instead ?? runner.run(cwd, args, options);
+      },
+    };
+    return { adds, counting };
+  };
+
+  it.effect("tries a failed review checkout once and says when a drive was full", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const input = {
+        repositoryRoot: repo,
+        worktreePath: NodePath.join(scratch, "vibe-review-abc12345"),
+        commit: git(repo, "rev-parse", "main"),
+      };
+      // Longer than the part of Git's output that is kept for the log.
+      const stderr = `${"warning: something else\n".repeat(40)}error: unable to write file a.bin`;
+      const full = countingAdds(Effect.succeed({ exitCode: 128, stdout: "", stderr }));
+      const filled = yield* prepareVibeReviewWorktree(full.counting, input);
+      expect(filled).toMatchObject({ ok: false, outOfSpace: true });
+      expect(full.adds).toHaveLength(1);
+      // The wording is matched, so Git must not translate it.
+      expect(full.adds[0]?.env).toMatchObject({ LC_ALL: "C" });
+
+      const slow = countingAdds(
+        Effect.fail(new VibeGitError({ operation: "git worktree", detail: "Git timed out." })),
+      );
+      const timedOut = yield* prepareVibeReviewWorktree(slow.counting, input);
+      expect(timedOut).toMatchObject({ ok: false, outOfSpace: false });
+      expect(slow.adds).toHaveLength(1);
+    }),
+  );
+
+  it.effect("clears a leftover registration and tries the review checkout again", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktreePath = NodePath.join(scratch, "vibe-review-abc12345");
+      git(repo, "worktree", "add", "--detach", worktreePath, "main");
+      lockInitializing(worktreePath);
+      NodeFS.rmSync(worktreePath, { recursive: true });
+      const { adds, counting } = countingAdds();
+      const prepared = yield* prepareVibeReviewWorktree(counting, {
+        repositoryRoot: repo,
+        worktreePath,
+        commit: git(repo, "rev-parse", "main"),
+      });
+      expect(prepared).toEqual({ ok: true, worktreePath });
+      expect(adds).toHaveLength(2);
     }),
   );
 

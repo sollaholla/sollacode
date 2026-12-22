@@ -45,6 +45,16 @@ const WORKTREE_BUFFER_BYTES = GiB / 4;
  */
 export const VIBE_OVERFLOW_HEADROOM_BYTES = 25 * GiB;
 
+/** How much more room to ask for after a drive filled up during a checkout. */
+export const VIBE_FULL_DRIVE_EXTRA_BYTES = GiB;
+
+/**
+ * Whether a drive that filled up has clearly more room than it had then. An
+ * unknown reading is no sign of that.
+ */
+export const hasFreedSpace = (freeThen: number | null, freeNow: number | null) =>
+  freeThen !== null && freeNow !== null && freeNow >= freeThen + VIBE_FULL_DRIVE_EXTRA_BYTES;
+
 export interface ResolveBackupWorktreesDirOptions {
   readonly homeDir?: string;
   readonly primaryWorktreesDir?: string;
@@ -1059,6 +1069,14 @@ export function isLowDiskErrorText(text: string | null | undefined): boolean {
   if (!text) return false;
   return LOW_DISK_ERROR_PATTERN.test(text);
 }
+
+/**
+ * Whether a failed `git worktree add` ran out of room, from its full untranslated
+ * output. Git reports a full drive only as "unable to write file", which is too
+ * vague for `isLowDiskErrorText` to accept from any command.
+ */
+export const isCheckoutOutOfSpace = (output: string) =>
+  isLowDiskErrorText(output) || /\bunable to write (?:file|new index file)\b/iu.test(output);
 
 /**
  * Formats a consistent, human-readable `low-disk` pause message that tells

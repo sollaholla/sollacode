@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - The worktree test builds a throwaway git repository in a temp directory.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
@@ -105,6 +106,7 @@ import {
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
   expectedVibeWorktreePath,
+  REVIEW_WORKTREE_ADD_TIMEOUT_MS,
   resolveVibeDeployCommit,
   vibeBranchName,
   vibeReviewWorktreePath,
@@ -14379,7 +14381,10 @@ describe("VibeBoards", () => {
       readonly scratch: string;
       readonly repo: string;
       readonly worktreesDir: string;
+      /** Only configured with `options.backup`. */
+      readonly backupWorktreesDir: string;
     }) => Effect.Effect<void, E, Layer.Success<ReturnType<typeof makeLayer>>>,
+    options: { readonly backup?: boolean } = {},
   ) =>
     it.effect(name, () => {
       const world = newWorld();
@@ -14388,9 +14393,13 @@ describe("VibeBoards", () => {
       );
       const repo = NodePath.join(scratch, "acme");
       const worktreesDir = NodePath.join(scratch, "default-worktrees");
+      const backupWorktreesDir = NodePath.join(scratch, "backup-worktrees");
       makeRepository(repo);
       world.workspaceRoot = repo;
-      return body({ world, scratch, repo, worktreesDir }).pipe(
+      const settings = Layer.mock(ServerSettingsService)({
+        getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, backupWorktreesDir }),
+      });
+      return body({ world, scratch, repo, worktreesDir, backupWorktreesDir }).pipe(
         Effect.provide(
           makeLayer(world, { realGit: true, worktreesDir }).pipe(
             Layer.provideMerge(
@@ -14401,6 +14410,7 @@ describe("VibeBoards", () => {
                 baseDir: NodePath.join(scratch, "state"),
               } as never),
             ),
+            Layer.provideMerge(options.backup ? settings : Layer.empty),
           ),
         ),
         Effect.ensuring(
@@ -14549,6 +14559,204 @@ describe("VibeBoards", () => {
         assert.strictEqual(world.shells.get(review.reviewerThreadId)?.worktreePath, beside);
         assert.isUndefined(yield* spaceWaitOf(item.itemId));
       }),
+  );
+
+  /** Makes every drive report `free` bytes until `restore`, whatever this machine has. */
+  const fakeFreeSpace = (free: number) => {
+    const drive = { free };
+    const statfs = vi
+      .spyOn(NodeFS.promises, "statfs")
+      .mockImplementation((async () => ({ bavail: drive.free, bsize: 1 })) as never);
+    NodeModule.syncBuiltinESMExports();
+    return {
+      drive,
+      restore: Effect.sync(() => {
+        statfs.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+      }),
+    };
+  };
+  const GIB = 1024 ** 3;
+
+  /** Counts review checkouts, and lets `fail` stand in for Git on one. */
+  const watchReviewCheckouts = (
+    boards: VibeBoards["Service"],
+    fail: (path: string) => { readonly exitCode: number; readonly stderr: string } | null,
+  ) => {
+    const added: string[] = [];
+    const run = boards.git.run;
+    const spy = vi.spyOn(boards.git, "run").mockImplementation((cwd, args, options) => {
+      const path = args.find((arg) => NodePath.basename(arg).startsWith("vibe-review-"));
+      if (args[0] !== "worktree" || args[1] !== "add" || path === undefined)
+        return run(cwd, args, options);
+      added.push(path);
+      const failure = fail(path);
+      return failure ? Effect.succeed({ stdout: "", ...failure }) : run(cwd, args, options);
+    });
+    return { added, spy };
+  };
+
+  /** What a stopped `git worktree add` leaves: the right commit, few files, Git's own lock. */
+  const leavePartialCheckout = (repo: string, path: string, commit: string) => {
+    for (const args of [
+      ["worktree", "add", "--detach", "--no-checkout", path, commit],
+      ["worktree", "lock", "--reason", "initializing", path],
+    ]) {
+      const result = runGit(repo, args);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+    }
+  };
+
+  projectFolderTest(
+    "tries a review checkout that filled the drive again only after space is freed or its folder changes",
+    ({ world, scratch, repo }) => {
+      const { drive, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Fills the drive");
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "changed");
+        const beside = vibeReviewWorktreePath(item.worktreePath, item.itemId)!;
+        let full = true;
+        // Git's own words for a full drive, which never say that space ran out.
+        const { added } = watchReviewCheckouts(boards, (path) => {
+          if (!full) return null;
+          leavePartialCheckout(repo, path, "main");
+          return {
+            exitCode: 128,
+            stderr:
+              "Preparing worktree (detached HEAD 1234567)\n" +
+              "error: unable to write file assets/level.bin\n".repeat(20),
+          };
+        });
+        const expectWaiting = (tries: number) =>
+          Effect.gen(function* () {
+            assert.lengthOf(added, tries);
+            assert.isFalse(world.shells.has(review.reviewerThreadId));
+            const current = yield* getItem(item.itemId);
+            assert.strictEqual(current.status, "reviewing");
+            assert.strictEqual(current.activeReviewId, review.reviewId);
+            const wait = yield* spaceWaitOf(item.itemId);
+            assert.include(wait?.message ?? "", "Waiting for disk space");
+            assert.isAbove(wait?.neededBytes ?? 0, wait?.freeBytes ?? Infinity);
+            assert.isFalse(NodeFS.existsSync(beside));
+            assert.notInclude(runGit(repo, ["worktree", "list"]).stdout, "vibe-review-");
+          });
+
+        // A checkout cut off by the step's own limit would skip its cleanup.
+        assert.isBelow(REVIEW_WORKTREE_ADD_TIMEOUT_MS, VIBE_SCHEDULER_STEP_TIMEOUT_MS);
+        // Handing in already drains several times.
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        yield* expectWaiting(1);
+
+        // Time alone changes nothing, and neither does a little more room.
+        yield* TestClock.adjust("11 minutes");
+        drive.free += GIB / 2;
+        yield* scheduler.drain;
+        yield* expectWaiting(1);
+
+        // A refusal by the space check does not forget what happened.
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: 200 * GIB });
+        yield* scheduler.drain;
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
+        yield* scheduler.drain;
+        yield* expectWaiting(1);
+
+        // Freed space allows one more try, which fills the drive again.
+        drive.free += GIB;
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        yield* expectWaiting(2);
+
+        full = false;
+        const folder = NodePath.join(scratch, "roomy");
+        yield* boards.updateBoard({ projectId, worktreesDir: folder });
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        assert.lengthOf(added, 3);
+        const reviewPath = world.shells.get(review.reviewerThreadId)?.worktreePath;
+        assert.strictEqual(reviewPath, NodePath.join(folder, "acme", NodePath.basename(beside)));
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(reviewPath!, "app.txt"), "utf8"),
+          "changed",
+        );
+        assert.isUndefined(yield* spaceWaitOf(item.itemId));
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "tries a review checkout that failed for another reason once, then reviews without one",
+    ({ world }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Broken checkout");
+        const { added } = watchReviewCheckouts(boards, () => ({
+          exitCode: 128,
+          stderr: "fatal: unable to read tree 1234567",
+        }));
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* scheduler.drain;
+        assert.lengthOf(added, 1);
+        assert.isNotNull(review.promptDispatchedAt);
+        assert.isTrue(world.shells.has(review.reviewerThreadId));
+        assert.isUndefined(yield* spaceWaitOf(item.itemId));
+      }),
+  );
+
+  projectFolderTest(
+    "never gives the reviewer a checkout that was stopped halfway",
+    ({ world, repo }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Stopped halfway");
+        assert.ok(item.worktreePath);
+        const beside = vibeReviewWorktreePath(item.worktreePath, item.itemId)!;
+        // Nothing changed since the branch point, so the reviewed commit is `main`.
+        leavePartialCheckout(repo, beside, "main");
+        assert.isFalse(NodeFS.existsSync(NodePath.join(beside, "app.txt")));
+        const { added } = watchReviewCheckouts(boards, () => null);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(
+          review.reviewedCommit,
+          runGit(repo, ["rev-parse", "main"]).stdout.trim(),
+        );
+        assert.strictEqual(world.shells.get(review.reviewerThreadId)?.worktreePath, beside);
+        assert.isTrue(NodeFS.existsSync(NodePath.join(beside, "app.txt")));
+        assert.lengthOf(added, 1);
+        assert.notInclude(runGit(repo, ["worktree", "list", "--porcelain"]).stdout, "locked");
+      }),
+  );
+
+  projectFolderTest(
+    "puts a review in the backup folder by the same headroom rule as a new Builder worktree",
+    ({ world, worktreesDir, backupWorktreesDir }) => {
+      const { restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Low headroom");
+        assert.ok(item.worktreePath);
+        assert.strictEqual(
+          NodePath.dirname(item.worktreePath),
+          NodePath.join(worktreesDir, "acme"),
+        );
+        // Still fits next to the Builder, but leaves less than 2.5 times the reserve.
+        yield* boards.updateBoard({
+          projectId,
+          worktreeReserveBytes: 60 * GIB,
+          maxConcurrentAgents: 2,
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const reviewPath = world.shells.get(review.reviewerThreadId)?.worktreePath;
+        assert.ok(reviewPath);
+        assert.strictEqual(NodePath.dirname(reviewPath), NodePath.join(backupWorktreesDir, "acme"));
+        // A Builder that starts now goes to the same folder.
+        const next = yield* startItem(world, "Next Builder");
+        assert.strictEqual(NodePath.dirname(next.worktreePath!), NodePath.dirname(reviewPath));
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
   );
 
   projectFolderTest(
