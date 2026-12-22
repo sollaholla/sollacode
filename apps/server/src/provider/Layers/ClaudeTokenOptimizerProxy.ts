@@ -17,6 +17,11 @@ import {
 import { attachmentRelativePath, createAttachmentId } from "../../attachmentStore.ts";
 import { isClaudeMessagesRequest, pinClaudeRequestEffort } from "../claudeAutoEffort.ts";
 import { isRetryableUpstreamStatus } from "../providerOverloadRetry.ts";
+import {
+  CLAUDE_UPLOAD_QUEUE_MAX_TOTAL_WAIT_MS,
+  defaultClaudeUploadGovernor,
+  type ClaudeUploadGovernor,
+} from "./claudeUploadGovernor.ts";
 
 const FABLE_MODEL_ID = "claude-fable-5";
 /**
@@ -95,9 +100,13 @@ const MAX_RETRYABLE_RESPONSE_BUFFER_BYTES = 8 * 1024 * 1024;
 const DEFAULT_INITIAL_RETRY_DELAY_MS = 1_000;
 export const CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS = 15_000;
 // Large-context requests can need more than five minutes before upstream
-// headers. Keep the CLI's first-byte deadline outside this upstream budget.
+// headers. Keep the CLI's first-byte deadline outside this upstream budget,
+// plus the proxy's own pre-upload work: an upload-governor queue wait happens
+// before the upstream headers timer starts, and a request that survived
+// upstream must not die to the CLI's clock.
 export const CLAUDE_UPSTREAM_HEADERS_TIMEOUT_MS = 10 * 60_000;
-export const CLAUDE_PROXY_FIRST_BYTE_TIMEOUT_MS = CLAUDE_UPSTREAM_HEADERS_TIMEOUT_MS + 60_000;
+export const CLAUDE_PROXY_FIRST_BYTE_TIMEOUT_MS =
+  CLAUDE_UPSTREAM_HEADERS_TIMEOUT_MS + CLAUDE_UPLOAD_QUEUE_MAX_TOTAL_WAIT_MS + 60_000;
 export const CLAUDE_PROXY_API_TIMEOUT_MS = CLAUDE_PROXY_FIRST_BYTE_TIMEOUT_MS + 60_000;
 
 /**
@@ -245,6 +254,17 @@ export interface ClaudeUpstreamFailureEvent {
 }
 
 /**
+ * Fired once per upstream attempt of a large request, after its upload slot
+ * was granted. Sizes and timings only — request contents are never reported.
+ */
+export interface ClaudeUploadAdmittedEvent {
+  readonly path: string;
+  readonly requestBytes: number;
+  readonly queuedMs: number;
+  readonly attempt: number;
+}
+
+/**
  * Solla owns Claude's upstream retry schedule. It is deliberately unbounded;
  * aborting the pending HTTP request (Stop, session shutdown, or disconnect)
  * is the only retry-loop terminator for a retryable transport failure.
@@ -316,6 +336,36 @@ async function requestBody(
   return Buffer.concat(chunks, totalBytes);
 }
 
+/**
+ * pxpipe does not watch the request's abort signal before upstream headers, so
+ * an aborted turn would otherwise pin its upload slot until the headers or
+ * stall timers fire. Racing the attempt against the signal frees the slot and
+ * ends the handler at once; pxpipe's own timers reap the orphaned fetch.
+ */
+function abortableAttempt<T>(attempt: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    attempt.catch(() => undefined);
+    return Promise.reject(signal.reason ?? new Error("Claude upstream attempt aborted."));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      attempt.catch(() => undefined);
+      reject(signal.reason ?? new Error("Claude upstream attempt aborted."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    attempt.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause instanceof Error ? cause : new Error(String(cause)));
+      },
+    );
+  });
+}
+
 function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<void>((resolve, reject) => {
@@ -342,6 +392,21 @@ async function reportRetry(
       await input.onError?.(cause);
     } catch {
       // Retry telemetry must never alter the transport retry loop.
+    }
+  }
+}
+
+async function reportUploadAdmitted(
+  input: Pick<Parameters<typeof startClaudeTokenOptimizerProxy>[0], "onUploadAdmitted" | "onError">,
+  event: ClaudeUploadAdmittedEvent,
+): Promise<void> {
+  try {
+    await input.onUploadAdmitted?.(event);
+  } catch (cause) {
+    try {
+      await input.onError?.(cause);
+    } catch {
+      // Upload telemetry must never alter the transport forwarding path.
     }
   }
 }
@@ -610,16 +675,27 @@ export async function startClaudeTokenOptimizerProxy(input: {
     | ((event: ClaudeUpstreamFailureEvent) => void | Promise<void>)
     | undefined;
   readonly onRetry?: ((event: ClaudeUpstreamRetryEvent) => void | Promise<void>) | undefined;
+  readonly onUploadAdmitted?:
+    | ((event: ClaudeUploadAdmittedEvent) => void | Promise<void>)
+    | undefined;
   readonly initialRetryDelayMs?: number | undefined;
   readonly maxRetryDelayMs?: number | undefined;
   readonly upstreamHeadersTimeoutMs?: number | undefined;
   readonly maxRequestBodyBytes?: number | undefined;
+  readonly uploadGovernor?: ClaudeUploadGovernor | undefined;
 }): Promise<ClaudeTokenOptimizerProxy> {
   const maxRequestBodyBytes = input.maxRequestBodyBytes ?? MAX_CLAUDE_PROXY_REQUEST_BYTES;
   const reportedRequests = new Set<string>();
   const upstream = normalizeUpstream(input.upstream);
   const proxy = createProxy({
     upstreamHeadersTimeoutMs: input.upstreamHeadersTimeoutMs ?? CLAUDE_UPSTREAM_HEADERS_TIMEOUT_MS,
+    // The probes re-upload the full pre-compression body (images included) to
+    // /v1/messages/count_tokens twice per request, purely for pxpipe's own
+    // dashboard baselines. On an image-heavy session that tripled upstream
+    // bytes and saturated the uplink; Solla's savings summary reads the
+    // transform's local estimates and never needed them. Patched into
+    // pxpipe-proxy via patches/pxpipe-proxy@0.11.1.patch.
+    disableBaselineProbes: true,
     ...(upstream !== undefined ? { upstream } : {}),
     transform: () => ({
       compress: input.state.enabled,
@@ -707,10 +783,31 @@ export async function startClaudeTokenOptimizerProxy(input: {
           if (body !== received) headers.set("content-length", String(body.byteLength));
         }
         const url = new URL(forwardedPath, origin).toString();
+        const uploadGovernor = input.uploadGovernor ?? defaultClaudeUploadGovernor;
+        const requestBytes = body?.byteLength ?? 0;
         let attempt = 0;
         while (!controller.signal.aborted) {
           try {
-            const response = await proxy(new Request(url, init));
+            // One slot per attempt, so a retry backoff never pins the uplink.
+            // Queue time counts against the CLI's own first-byte deadline, so
+            // the governor only ever delays an attempt; it cannot reject one.
+            const uploadSlot = await uploadGovernor.acquire(requestBytes, controller.signal);
+            let response: Response;
+            try {
+              if (uploadSlot.large) {
+                await reportUploadAdmitted(input, {
+                  path: forwardedPath,
+                  requestBytes,
+                  queuedMs: uploadSlot.queuedMs,
+                  attempt: attempt + 1,
+                });
+              }
+              response = await abortableAttempt(proxy(new Request(url, init)), controller.signal);
+            } finally {
+              // Upstream headers mean the request body is long uploaded; a
+              // thrown transport error means the upload is dead either way.
+              uploadSlot.release();
+            }
             if (!isRetryableUpstreamStatus(response.status)) {
               await writeFetchResponse(response, res);
               return;

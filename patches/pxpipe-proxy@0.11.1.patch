@@ -1,0 +1,28 @@
+diff --git a/dist/core/proxy.d.ts b/dist/core/proxy.d.ts
+index e4d3b3195e19f5beb043b1ee84cad6bafbcb92a4..2f0c2b599052bddeac41632f419a621d7faed83a 100644
+--- a/dist/core/proxy.d.ts
++++ b/dist/core/proxy.d.ts
+@@ -46,6 +46,10 @@ export interface ProxyConfig {
+      *  fails open. Prevents one stalled request from permanently 409-ing its retries.
+      *  0 disables dedupe entirely. */
+     duplicateHoldMs?: number;
++    /** Skip the two /v1/messages/count_tokens baseline probes. They re-upload the
++     *  full pre-compression body (images included) purely for dashboard baselines,
++     *  tripling upstream bytes per request on image-heavy sessions. */
++    disableBaselineProbes?: boolean;
+ }
+ export interface ProxyEvent {
+     method: string;
+diff --git a/dist/core/proxy.js b/dist/core/proxy.js
+index 64861f13d35998f794e6c7d4e4053d8a605d713f..bc66a764f83fbbff180e39eb92661e7363609668 100644
+--- a/dist/core/proxy.js
++++ b/dist/core/proxy.js
+@@ -1122,7 +1122,7 @@ export function createProxy(config = {}) {
+                         r.info.sizeLimitOutcome = 'within_limit';
+                     }
+                 }
+-                if (isMessages && messagesAnthropic) {
++                if (isMessages && messagesAnthropic && config.disableBaselineProbes !== true) {
+                     baselineStatusApplies = true;
+                     // Probes fire on the ORIGINAL body before the main forward so all three overlap.
+                     // count_tokens is not billed; ~30-80ms latency is hidden by the main forward.

@@ -20,6 +20,7 @@ import {
   type ClaudeTokenOptimizerApplied,
   type ClaudeTokenOptimizerProxy,
 } from "./ClaudeTokenOptimizerProxy.ts";
+import { makeClaudeUploadGovernor } from "./claudeUploadGovernor.ts";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -742,6 +743,217 @@ describe("claudeUpstreamRetryDelayMs", () => {
     await b.close();
     const c = await start("gamma");
     expect((await request(c)).body).toEqual({ name: "gamma" });
+  });
+
+  it("never sends count_tokens baseline probes upstream for an Anthropic Messages request", async () => {
+    const seenPaths: string[] = [];
+    const upstream = NodeHttp.createServer((req, res) => {
+      seenPaths.push(req.url ?? "?");
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          upstream.close((error) => (error ? reject(error) : resolve()));
+          upstream.closeAllConnections();
+        }),
+    );
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-no-probes"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: upstreamUrl,
+      state: { enabled: true, activeTurnId: TurnId.make("turn-no-probes") },
+      onApplied: () => undefined,
+    });
+    cleanup.push(proxy.close);
+
+    // A Claude-modeled Messages body is exactly what used to trigger the two
+    // full-body /v1/messages/count_tokens baseline probes.
+    const response = await postJson(`${proxy.baseUrl}/v1/messages`, {
+      model: "claude-fable-5",
+      max_tokens: 32,
+      messages: [{ role: "user", content: "hello" }],
+    });
+    expect(response.status).toBe(200);
+    // Give any stray parallel probe a moment to land before asserting.
+    await new Promise((resolve) => NodeTimers.setTimeout(resolve, 100));
+    expect(seenPaths).toEqual(["/v1/messages"]);
+  });
+
+  it("shares the large-upload limit across sessions while small requests pass through", async () => {
+    const arrivals: string[] = [];
+    let releaseFirst = () => undefined as void;
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = () => resolve();
+    });
+    const upstream = NodeHttp.createServer((req, res) => {
+      const label = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("s") ?? "?";
+      arrivals.push(label);
+      req.resume();
+      const respond = () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ label }));
+      };
+      if (label === "first") void firstHeld.then(respond);
+      else respond();
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          upstream.close((error) => (error ? reject(error) : resolve()));
+          upstream.closeAllConnections();
+        }),
+    );
+
+    const governor = makeClaudeUploadGovernor({
+      maxConcurrentLargeUploads: 1,
+      largeUploadThresholdBytes: 1024,
+      maxQueueWaitMs: 10_000,
+    });
+    const admissions: Array<{ queuedMs: number; attempt: number; requestBytes: number }> = [];
+    const transport = makeClaudeTransport();
+    const start = async (name: string) => {
+      const channel = await startClaudeTokenOptimizerProxy({
+        threadId: ThreadId.make(name),
+        attachmentsDir: NodeOS.tmpdir(),
+        state: { enabled: false, activeTurnId: TurnId.make(name) },
+        upstream: upstreamUrl,
+        transport,
+        uploadGovernor: governor,
+        onUploadAdmitted: ({ queuedMs, attempt, requestBytes }) => {
+          admissions.push({ queuedMs, attempt, requestBytes });
+        },
+        onApplied: () => undefined,
+      });
+      cleanup.push(channel.close);
+      return channel;
+    };
+    const [a, b] = await Promise.all([start("upload-chat-a"), start("upload-chat-b")]);
+
+    const largeBody = { prompt: "x".repeat(4096) };
+    const firstRequest = postJson(`${a.baseUrl}/v1/messages?s=first`, largeBody);
+    // Wait for the first large upload to reach upstream and hold its slot.
+    await expect.poll(() => arrivals).toContain("first");
+
+    const queuedRequest = postJson(`${b.baseUrl}/v1/messages?s=queued`, largeBody);
+    // A small request from the other session is never held behind the queue.
+    const small = await postJson(`${b.baseUrl}/v1/messages?s=small`, { prompt: "hi" });
+    expect(small.body).toEqual({ label: "small" });
+    expect(arrivals).toEqual(["first", "small"]);
+    expect(governor.queuedCount()).toBe(1);
+
+    releaseFirst();
+    const [first, queued] = await Promise.all([firstRequest, queuedRequest]);
+    expect(first.body).toEqual({ label: "first" });
+    expect(queued.body).toEqual({ label: "queued" });
+    expect(arrivals).toEqual(["first", "small", "queued"]);
+    const expectedBytes = Buffer.byteLength(JSON.stringify(largeBody));
+    expect(admissions.map(({ queuedMs, ...rest }) => ({ ...rest, waited: queuedMs > 0 }))).toEqual([
+      { attempt: 1, requestBytes: expectedBytes, waited: false },
+      { attempt: 1, requestBytes: expectedBytes, waited: true },
+    ]);
+  });
+
+  it("frees the upload slot when the client aborts an in-flight large upload", async () => {
+    let sawRequest = () => undefined as void;
+    const requestArrived = new Promise<void>((resolve) => {
+      sawRequest = () => resolve();
+    });
+    // Never answers: the upload slot can only come back via the abort path.
+    const upstream = NodeHttp.createServer((req) => {
+      req.resume();
+      sawRequest();
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          upstream.close(() => resolve());
+          upstream.closeAllConnections();
+        }),
+    );
+    const governor = makeClaudeUploadGovernor({
+      maxConcurrentLargeUploads: 1,
+      largeUploadThresholdBytes: 1024,
+    });
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-upload-abort"),
+      attachmentsDir: NodeOS.tmpdir(),
+      state: { enabled: false, activeTurnId: TurnId.make("turn-upload-abort") },
+      upstream: upstreamUrl,
+      uploadGovernor: governor,
+      upstreamHeadersTimeoutMs: 2_000,
+      onApplied: () => undefined,
+    });
+    cleanup.push(proxy.close);
+
+    const target = new URL(`${proxy.baseUrl}/v1/messages`);
+    const clientRequest = NodeHttp.request(target, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    clientRequest.on("error", () => undefined);
+    clientRequest.end(JSON.stringify({ prompt: "z".repeat(4096) }));
+    await requestArrived;
+    expect(governor.activeCount()).toBe(1);
+
+    clientRequest.destroy();
+    await expect.poll(() => governor.activeCount()).toBe(0);
+    expect(governor.queuedCount()).toBe(0);
+  });
+
+  it("frees the upload slot when an attempt fails, instead of pinning it through the backoff", async () => {
+    const arrivals: string[] = [];
+    const upstream = NodeHttp.createServer((req, res) => {
+      const label = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("s") ?? "?";
+      arrivals.push(label);
+      req.resume();
+      res.writeHead(
+        label === "flaky" && arrivals.filter((l) => l === "flaky").length === 1 ? 502 : 200,
+        {
+          "content-type": "application/json",
+        },
+      );
+      res.end(JSON.stringify({ label }));
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          upstream.close((error) => (error ? reject(error) : resolve()));
+          upstream.closeAllConnections();
+        }),
+    );
+
+    const governor = makeClaudeUploadGovernor({
+      maxConcurrentLargeUploads: 1,
+      largeUploadThresholdBytes: 1024,
+    });
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-upload-backoff"),
+      attachmentsDir: NodeOS.tmpdir(),
+      state: { enabled: false, activeTurnId: TurnId.make("turn-upload-backoff") },
+      upstream: upstreamUrl,
+      uploadGovernor: governor,
+      initialRetryDelayMs: 200,
+      maxRetryDelayMs: 200,
+      onApplied: () => undefined,
+    });
+    cleanup.push(proxy.close);
+
+    const largeBody = { prompt: "y".repeat(4096) };
+    const flaky = postJson(`${proxy.baseUrl}/v1/messages?s=flaky`, largeBody);
+    await expect.poll(() => arrivals).toContain("flaky");
+    // While the failed attempt waits out its 200 ms backoff, the slot is free
+    // for another large upload rather than pinned by the retry loop.
+    const other = await postJson(`${proxy.baseUrl}/v1/messages?s=other`, largeBody);
+    expect(other.body).toEqual({ label: "other" });
+    expect((await flaky).body).toEqual({ label: "flaky" });
+    expect(arrivals).toEqual(["flaky", "other", "flaky"]);
   });
 
   it("requires the per-session secret path prefix and rejects unauthenticated loopback requests", async () => {

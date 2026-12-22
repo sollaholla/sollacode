@@ -317,6 +317,18 @@ const startClaudeSessionProxies = Effect.fn("startClaudeSessionProxies")(functio
             }),
           ),
         onRetry: (retry) => runPromise(reportProxyRetry(retry)),
+        // Sizes and timings only, never contents: this is the line that shows
+        // which chats were filling the uplink the next time the network drags.
+        onUploadAdmitted: (upload) =>
+          runPromise(
+            Effect.logInfo("claude.transport-proxy.large-upload", {
+              threadId,
+              path: upload.path,
+              requestBytes: upload.requestBytes,
+              queuedMs: upload.queuedMs,
+              attempt: upload.attempt,
+            }),
+          ),
         onApplied: async (optimized) => {
           const context = await runPromise(Ref.get(contextRef));
           if (!context || context.stopped) return;
