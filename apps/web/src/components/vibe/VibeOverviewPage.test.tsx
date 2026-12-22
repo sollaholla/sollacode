@@ -1514,7 +1514,8 @@ describe("VibeOverviewPage", () => {
                   other.right <= box.left || other.top >= box.bottom || other.bottom <= box.top;
                 expect(apart).toBe(true);
               }
-              expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+              // The button's overlay covers the border, so measure to the card's outer edge.
+              expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + card.clientLeft);
               const hit = document.elementFromPoint(
                 box.left + box.width / 2,
                 box.top + box.height / 2,
@@ -1578,6 +1579,9 @@ describe("VibeOverviewPage", () => {
                 ["right", { x: box.right - 5, y: middle.y }],
                 ["bottom", { x: middle.x, y: box.bottom - 5 }],
                 ["left", { x: box.left + 5, y: middle.y }],
+                // Just inside the rounded corners, where a smaller overlay would leave a gap.
+                ["bottom left corner", { x: box.left + 6, y: box.bottom - 6 }],
+                ["bottom right corner", { x: box.right - 6, y: box.bottom - 6 }],
                 [
                   "Working count",
                   centerOf(card.querySelector('[data-slot="vibe-overview-working-tile"]')!),
