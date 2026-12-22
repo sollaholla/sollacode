@@ -14,6 +14,7 @@ import {
   VibeBoardSteerInput,
   VibeBoardSteerResult,
   VibeBoardStreamItem,
+  VibeBoardSubscribeInput,
   VibeBoardUpdateInput,
   VibeCleanupStorageInput,
   VibeWorktreeRetentionInput,
@@ -74,7 +75,7 @@ export const WsVibeOverviewSubscribeRpc = Rpc.make(WS_METHODS.vibeOverviewSubscr
 
 /** One project's board: a full snapshot first, then one per change. */
 export const WsVibeBoardSubscribeRpc = Rpc.make(WS_METHODS.vibeBoardSubscribe, {
-  payload: VibeBoardRef,
+  payload: VibeBoardSubscribeInput,
   success: VibeBoardStreamItem,
   error: VibeRpcError,
   stream: true,

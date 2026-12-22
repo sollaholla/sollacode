@@ -103,7 +103,9 @@ import {
   type VibeItemStatus,
   type VibeSchedulerPhase,
   type VibeSchedulerStall,
+  type VibeBoardSnapshotStreamItem,
   type VibeBoardStreamItem,
+  type VibeBoardSubscribeInput,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
   type VibeItemSpaceWait,
@@ -208,6 +210,7 @@ import {
 } from "./mergeWaits.ts";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
+import { boardUpdates, VibeBoardChangeLogs } from "./boardUpdates.ts";
 import {
   attachCi,
   inspectCi,
@@ -401,7 +404,9 @@ import {
   checkoutFromFingerprint,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
+  CONTAINED_COMMITS_MAX,
   findAddedVibeDocsScreenshots,
+  findContainedCommits,
   findLandedVibeCommit,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
@@ -848,6 +853,11 @@ export interface VibeBoardsShape {
   readonly overview: Effect.Effect<VibeOverview, VibeError>;
   readonly boardStream: (
     projectId: ProjectId,
+    canOperate?: boolean,
+  ) => Stream.Stream<VibeBoardSnapshotStreamItem, VibeError>;
+  /** `boardStream` as one client asked to receive it: whole, limited to an item, or as patches. */
+  readonly boardUpdates: (
+    input: VibeBoardSubscribeInput,
     canOperate?: boolean,
   ) => Stream.Stream<VibeBoardStreamItem, VibeError>;
   readonly overviewStream: Stream.Stream<VibeOverviewStreamItem, VibeError>;
@@ -5152,6 +5162,97 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** The store keeps 25 archived attempts per release, plus the newest success if older. */
+  const maxKeptDeployAttempts = NonNegativeInt.make(26);
+  /**
+   * The commit that `releaseId`'s newest successful deploy shipped, or `null` when unknown.
+   * A row that is not `succeeded` holds the pin of a queued, running or failed attempt, so its
+   * commit comes from the archived attempts instead. An unpinned deploy ran from the branch
+   * head, which contains the release's own landed commits. A recovery adds its merged fix to
+   * them later, so an archived attempt only proves the commits of the release's own items.
+   */
+  const successfullyDeployedCommit = Effect.fn("VibeBoards.successfullyDeployedCommit")(function* (
+    projectId: ProjectId,
+    releaseId: VibeReleaseId,
+  ) {
+    const release = Option.getOrNull(yield* store.getRelease(releaseId));
+    if (release === null || release.projectId !== projectId) return null;
+    const success =
+      release.deployStatus === "succeeded"
+        ? release
+        : (yield* store.listDeployAttempts({ projectId, releaseId }, maxKeptDeployAttempts)).find(
+            (attempt) => attempt.deployStatus === "succeeded",
+          );
+    if (success === undefined) return null;
+    if (success.deployedCommit) return success.deployedCommit;
+    if (success === release) return release.landedCommits.at(-1) ?? null;
+    const own = new Set(
+      release.memberOutcomes?.flatMap((member) =>
+        member.status === "landed" ? [member.commit] : [],
+      ),
+    );
+    return release.landedCommits.findLast((commit) => own.has(commit)) ?? null;
+  });
+
+  /**
+   * Older undeployed releases in `release`'s scope that the scope's latest successful deploy
+   * provably contains, although a history rewrite changed their commit ids, and that deploy's
+   * label. `null` when nothing is proven; a store or Git problem proves nothing and never
+   * fails the caller. Runs Git, so call it outside a transaction.
+   */
+  const findShippedOlderReleases = Effect.fn("VibeBoards.findShippedOlderReleases")(
+    function* (release: VibeReleaseRecord, board: VibeStoredBoard, context: VibeProjectContext) {
+      const candidates = yield* store.listCarryCandidates(release.projectId, release.baseBranch);
+      if (candidates.length === 0) return null;
+      const state = yield* loadDeployScopeState(board, context, [release, ...candidates]);
+      const key = vibeReleaseDeployScopeKey(release, state.scope);
+      const latest = state.latestDeployedByScope.get(key);
+      if (latest === undefined) return null;
+      // Oldest first, like the list on the recovery item, so the commit budget goes there.
+      const checked: Array<VibeCarryCandidate> = [];
+      let remaining = CONTAINED_COMMITS_MAX;
+      for (const candidate of candidates.toSorted(compareVibeReleaseOrder)) {
+        const commits = candidate.landedCommits;
+        if (
+          compareVibeReleaseOrder(release, candidate) <= 0 ||
+          vibeReleaseDeployScopeKey(candidate, state.scope) !== key ||
+          !state.findSuperseding(candidate) ||
+          commits.length === 0 ||
+          commits.length > remaining ||
+          !commits.every(isDeployedCommit)
+        )
+          continue;
+        remaining -= commits.length;
+        checked.push(candidate);
+      }
+      if (checked.length === 0) return null;
+      const tip = yield* successfullyDeployedCommit(release.projectId, latest.releaseId);
+      if (tip === null) return null;
+      const contained = yield* findContainedCommits(git, {
+        root: state.resolveWorkspaceRoot(release),
+        tip,
+        commits: checked.flatMap((candidate) => candidate.landedCommits),
+      });
+      const releaseIds = checked
+        .filter((candidate) =>
+          candidate.landedCommits.every((commit) => contained.has(commit.toLowerCase())),
+        )
+        .map((candidate) => candidate.releaseId);
+      return releaseIds.length === 0
+        ? null
+        : { carrier: releaseLabel(latest), releaseIds: new Set(releaseIds) };
+    },
+    (effect, release) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("vibe.deploy.shipped-check-failed", {
+            releaseId: release.releaseId,
+            error: error.message,
+          }).pipe(Effect.as(null)),
+        ),
+      ),
+  );
+
   const preInstallDrainMinutes: VibeBoardsShape["preInstallDrainMinutes"] = (
     board,
     context,
@@ -6503,6 +6604,10 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
+
+  const boardChangeLogs = new VibeBoardChangeLogs();
+  const boardUpdatesFor: VibeBoardsShape["boardUpdates"] = (input, canOperate) =>
+    boardUpdates(boardStream(input.projectId, canOperate), input, boardChangeLogs);
 
   const historyPageSize = 20;
   const historyFetchLimit = NonNegativeInt.make(historyPageSize + 1);
@@ -16049,6 +16154,8 @@ export const make = Effect.gen(function* () {
     releaseWorkspaceRoot: string | null,
     now: string,
     reason: string,
+    /** Older releases a successful deploy already shipped, so this failure does not list them. */
+    shippedReleaseIds: ReadonlySet<VibeReleaseId>,
     /** Whether the fix's landing deploys this release again without the owner. */
     redeploysAutomatically: boolean,
     failureCategory?: VibeDeployFailureCategory,
@@ -16226,6 +16333,7 @@ export const make = Effect.gen(function* () {
       }
       const loaded: Array<VibeReleaseRecord> = [];
       for (const id of candidateIds) {
+        if (shippedReleaseIds.has(id)) continue;
         const found = yield* store.getRelease(id);
         if (Option.isSome(found) && found.value.projectId === release.projectId) {
           loaded.push(found.value);
@@ -16255,7 +16363,12 @@ export const make = Effect.gen(function* () {
       const carriedRefs = bounded.map(toRef);
       for (const fallback of release.deployExecution?.carriedReleases ?? []) {
         if (carriedRefs.length >= 20) break;
-        if (fallback.releaseId === release.releaseId || seenIds.has(fallback.releaseId)) continue;
+        if (
+          fallback.releaseId === release.releaseId ||
+          seenIds.has(fallback.releaseId) ||
+          shippedReleaseIds.has(fallback.releaseId)
+        )
+          continue;
         seenIds.add(fallback.releaseId);
         carriedRefs.push({
           releaseId: fallback.releaseId,
@@ -16829,6 +16942,10 @@ export const make = Effect.gen(function* () {
       active.length && board && Option.isSome(context)
         ? (yield* resolveLegacyDeployScope(board, context.value, [release, ...active])).scope
         : undefined;
+    const shippedOlder =
+      board !== null && Option.isSome(context)
+        ? yield* findShippedOlderReleases(release, board, context.value)
+        : null;
     const txResult = yield* store
       .withTransaction(
         Effect.gen(function* () {
@@ -16940,9 +17057,17 @@ export const make = Effect.gen(function* () {
             releaseWorkspaceRoot,
             now,
             result.reason ?? deployFailureReasons.other,
+            shippedOlder?.releaseIds ?? new Set(),
             redeploysAutomatically,
             result.failureCategory,
           );
+          // Saved because the proof needs the old commits, which Git may later delete. Comes
+          // after the recovery item, which still matches existing blockers by these releases.
+          if (shippedOlder !== null) {
+            for (const releaseId of shippedOlder.releaseIds) {
+              yield* store.recordCarrier(release.projectId, releaseId, shippedOlder.carrier);
+            }
+          }
           return {
             outcome: "applied" as const,
             updated: appliedRelease,
@@ -17694,6 +17819,7 @@ export const make = Effect.gen(function* () {
     snapshot,
     overview,
     boardStream,
+    boardUpdates: boardUpdatesFor,
     overviewStream,
     updateBoard,
     createItem,

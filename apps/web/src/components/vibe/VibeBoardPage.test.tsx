@@ -12025,6 +12025,7 @@ describe("VibeBoardPage", () => {
         ],
       },
     });
+    if (decoded.kind !== "snapshot") throw new Error("Expected a whole board.");
     fixture.boardResult = AsyncResult.success(decoded.snapshot);
 
     const container = document.createElement("div");
@@ -12089,6 +12090,7 @@ describe("VibeBoardPage", () => {
           ],
         },
       });
+      if (decoded.kind !== "snapshot") throw new Error("Expected a whole board.");
       fixture.boardResult = AsyncResult.success(decoded.snapshot);
 
       const container = document.createElement("div");

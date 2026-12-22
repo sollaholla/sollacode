@@ -1523,6 +1523,121 @@ export const resolveVibeDeployCommit = Effect.fn("resolveVibeDeployCommit")(func
   return result.exitCode === 0 && !result.stdoutTruncated && objectId.test(sha) ? sha : null;
 });
 
+/** Most commits `findContainedCommits` checks in one call; the rest count as not contained. */
+export const CONTAINED_COMMITS_MAX = 64;
+const CONTAINED_MAX_HISTORIES = 4;
+const CONTAINED_MAX_ROWS = 20_000;
+const CONTAINED_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const CONTAINED_COMMAND_TIMEOUT_MS = 10_000;
+const CONTAINED_TOTAL_TIMEOUT_MS = 20_000;
+
+/**
+ * The commits from `log` whose content history `tip` also has. `log` holds one
+ * `<commit> <tree> <parents…>` row per commit, parents first. Two commits have the same
+ * content history when their trees match and so do their parents, in order, all the way
+ * down. Messages, authors and dates are ignored; a parent outside `log` must be the very
+ * same commit. A matching tree alone proves nothing: an undeployed revert has the tree of
+ * an older deployed commit. Returns nothing when a row is malformed or there are too many.
+ */
+const matchContentHistory = (
+  log: string,
+  tip: string,
+  commits: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const rows = log
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0)
+    .map((line) => line.trimEnd().split(" "));
+  if (
+    rows.length > CONTAINED_MAX_ROWS ||
+    !rows.every((row) => row.length >= 2 && row.every((id) => objectId.test(id)))
+  )
+    return [];
+  const contentIds = new Map<string, string>();
+  const interned = new Map<string, string>();
+  for (const [commit, tree, ...parents] of rows) {
+    const content = [tree, ...parents.map((parent) => contentIds.get(parent) ?? parent)].join(" ");
+    const id = interned.get(content) ?? `#${interned.size}`;
+    interned.set(content, id);
+    contentIds.set(commit!, id);
+  }
+  // Children come after their parents, so one backwards pass finds everything `tip` reaches.
+  const reachable = new Set([tip]);
+  const shipped = new Set<string>();
+  for (const [commit, , ...parents] of rows.toReversed()) {
+    if (!reachable.has(commit!)) continue;
+    shipped.add(contentIds.get(commit!)!);
+    for (const parent of parents) reachable.add(parent);
+  }
+  return commits.filter((commit) => {
+    const id = contentIds.get(commit);
+    return id !== undefined && shipped.has(id);
+  });
+};
+
+/**
+ * The `commits` (lowercased) that `tip`'s history provably contains: ancestors of `tip`, and
+ * commits a history rewrite replaced with identical content (see `matchContentHistory`).
+ * Everything else counts as not contained, including malformed or missing commits, Git
+ * errors, timeouts, shallow repositories and histories too long to read. Never fails.
+ */
+export const findContainedCommits = Effect.fn("vibeGit.findContainedCommits")(function* (
+  git: VibeGitRunner,
+  input: { readonly root: string; readonly tip: string; readonly commits: ReadonlyArray<string> },
+) {
+  const contained = new Set<string>();
+  const tip = input.tip.toLowerCase();
+  if (!objectId.test(tip)) return contained;
+  const commits = [...new Set(input.commits.map((commit) => commit.toLowerCase()))]
+    .filter((commit) => objectId.test(commit))
+    .slice(0, CONTAINED_COMMITS_MAX);
+  const run = (args: ReadonlyArray<string>, maxOutputBytes: number) =>
+    git
+      .run(input.root, args, { maxOutputBytes, timeoutMs: CONTAINED_COMMAND_TIMEOUT_MS })
+      .pipe(Effect.orElseSucceed(() => null));
+
+  const prove = Effect.gen(function* () {
+    /** Commits that are not ancestors of `tip`, by the commit both histories start from. */
+    const rewritten = new Map<string | null, Array<string>>();
+    for (const commit of commits) {
+      const result = yield* run(["merge-base", tip, commit], 1024);
+      if (result === null || result.stdoutTruncated) continue;
+      const base = result.stdout.trim();
+      if (result.exitCode === 0 && base === commit) contained.add(commit);
+      // A commit made on top of `tip` is not in it.
+      else if (result.exitCode === 0 && objectId.test(base) && base !== tip)
+        rewritten.set(base, [...(rewritten.get(base) ?? []), commit]);
+      else if (result.exitCode === 1 && base === "")
+        rewritten.set(null, [...(rewritten.get(null) ?? []), commit]);
+    }
+    if (rewritten.size === 0) return;
+    // A shallow repository hides parents, so equal histories there may really differ.
+    const shallow = yield* run(["rev-parse", "--is-shallow-repository"], 1024);
+    if (shallow?.exitCode !== 0 || shallow.stdout.trim() !== "false") return;
+    for (const [base, group] of [...rewritten].slice(0, CONTAINED_MAX_HISTORIES)) {
+      const log = yield* run(
+        [
+          "rev-list",
+          "--topo-order",
+          "--reverse",
+          "--no-commit-header",
+          "--format=%H %T %P",
+          `--max-count=${CONTAINED_MAX_ROWS + 1}`,
+          tip,
+          ...group,
+          ...(base === null ? [] : [`^${base}`]),
+        ],
+        CONTAINED_MAX_OUTPUT_BYTES,
+      );
+      if (log?.exitCode !== 0 || log.stdoutTruncated) continue;
+      for (const commit of matchContentHistory(log.stdout, tip, group)) contained.add(commit);
+    }
+  });
+  // Commits proven before the time ran out stay proven.
+  yield* prove.pipe(Effect.timeoutOption(CONTAINED_TOTAL_TIMEOUT_MS));
+  return contained;
+});
+
 export const localBranchHead = (git: VibeGitRunner, root: string, branch: string) =>
   git
     .run(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])

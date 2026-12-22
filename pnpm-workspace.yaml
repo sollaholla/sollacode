@@ -125,6 +125,7 @@ packageExtensions:
 
 patchedDependencies:
   "@effect/platform-bun@4.0.0-beta.102": patches/@effect__platform-bun@4.0.0-beta.102.patch
+  "@effect/platform-node-shared@4.0.0-beta.102": patches/@effect__platform-node-shared@4.0.0-beta.102.patch
   "@effect/platform-node@4.0.0-beta.102": patches/@effect__platform-node@4.0.0-beta.102.patch
   "@effect/vitest@4.0.0-beta.102": patches/@effect__vitest@4.0.0-beta.102.patch
   "@expo/metro-config@56.0.14": patches/@expo%2Fmetro-config@56.0.14.patch

@@ -62,7 +62,9 @@ The supervisor is the only retry owner.
    (a loopback socket, the desktop renderer's own server) skips the heartbeat,
    because macOS can pause its timers while the socket stays healthy. The
    primary environment reached over the network — a phone opening the host's
-   Tailscale URL — keeps it.
+   Tailscale URL — keeps it. A frame counts only once it has fully arrived,
+   so one message too large for the link in that window drops the connection
+   (see [Slow links](#slow-links)).
 8. Explicit removal closes the session and deletes the registration,
    credentials, shell cache, and thread cache.
 
@@ -126,6 +128,25 @@ Finite requests, durable subscriptions, and commands are separate APIs:
 
 The Promise bridge exists only at the React/Atom boundary. Runtime and business
 logic remain Effect-native.
+
+## Slow Links
+
+A phone on cellular may get well under 1 Mbps, and the heartbeat drops a socket
+after 15–20 seconds without a complete inbound message. Three rules keep it up:
+
+- `/ws` negotiates permessage-deflate (`apps/server/src/http/boundedNodeHttpServer.ts`).
+  `ws` leaves it off unless the server asks for it.
+- A subscription must not resend a large value whole. `vibe.board.subscribe`
+  sends the board in parts of about 128 KB before compression, then only the
+  items that changed. A client that sends `patches` gets this and can resume
+  from the revision it already holds after a reconnect; one that omits it still
+  gets whole snapshots. The server side is `apps/server/src/vibe/boardUpdates.ts`
+  and the client side `packages/shared/src/vibeBoardPatches.ts`.
+- Watch one item with `itemId` rather than the whole board.
+
+The server adds a line to `connections.ndjson` in its logs folder for every ended
+RPC socket, with how long it lasted and how many bytes it carried. Many bytes over
+a short life means the link was swamped; few means the signal went.
 
 ## Credential Renewal
 

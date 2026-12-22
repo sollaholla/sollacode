@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import {
   IsoDateTime,
@@ -1645,10 +1646,52 @@ export const VibeOverview = Schema.Struct({
 });
 export type VibeOverview = typeof VibeOverview.Type;
 
-export const VibeBoardStreamItem = Schema.Struct({
+/** The board's own fields: everything in a snapshot except its four growing lists. */
+export const VibeBoardOverviewFields = VibeBoardSnapshot.mapFields(
+  Struct.omit(["items", "notes", "reviews", "recentReleases"]),
+);
+export type VibeBoardOverviewFields = typeof VibeBoardOverviewFields.Type;
+
+const vibeBoardListPatch = <S extends Schema.Top>(entry: S) =>
+  Schema.Struct({
+    /** New and changed entries, each with its place in the finished list, ascending. */
+    upserts: Schema.Array(Schema.Struct({ index: NonNegativeInt, value: entry })),
+    /** Ids no longer in the list. */
+    removed: Schema.Array(Schema.String),
+  });
+
+/**
+ * One piece of a board update. A whole board is megabytes, and nothing else,
+ * not even a heartbeat reply, gets through the socket while a single message
+ * is arriving, so an update is split into parts small enough for a slow link.
+ * It takes effect once the part marked `last` arrives.
+ */
+export const VibeBoardPatchPart = Schema.Struct({
+  kind: Schema.Literal("patch"),
+  /** Identifies the server run that numbered `revision`. */
+  epoch: Schema.String,
+  /** The board's revision once every part is applied. */
+  revision: NonNegativeInt,
+  /** The revision this builds on, or `null` when it carries the whole board. */
+  since: Schema.NullOr(NonNegativeInt),
+  part: NonNegativeInt,
+  last: Schema.Boolean,
+  board: Schema.optionalKey(VibeBoardOverviewFields),
+  items: Schema.optionalKey(vibeBoardListPatch(VibeItem)),
+  notes: Schema.optionalKey(vibeBoardListPatch(VibeNote)),
+  reviews: Schema.optionalKey(vibeBoardListPatch(VibeReview)),
+  recentReleases: Schema.optionalKey(vibeBoardListPatch(VibeReleaseHistoryEntry)),
+});
+export type VibeBoardPatchPart = typeof VibeBoardPatchPart.Type;
+
+export const VibeBoardSnapshotStreamItem = Schema.Struct({
   kind: Schema.Literal("snapshot"),
   snapshot: VibeBoardSnapshot,
 });
+export type VibeBoardSnapshotStreamItem = typeof VibeBoardSnapshotStreamItem.Type;
+
+/** Patches go only to clients that ask for them; everyone else gets whole snapshots. */
+export const VibeBoardStreamItem = Schema.Union([VibeBoardSnapshotStreamItem, VibeBoardPatchPart]);
 export type VibeBoardStreamItem = typeof VibeBoardStreamItem.Type;
 
 export const VibeOverviewStreamItem = Schema.Struct({
@@ -1668,6 +1711,27 @@ const VibeItemDescription = Schema.String.check(
 
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
+
+export const VibeBoardSubscribeInput = Schema.Struct({
+  projectId: ProjectId,
+  /** Limits the board to one item and its reviews, for a chat that only follows that item. */
+  itemId: Schema.optionalKey(VibeItemId),
+  /**
+   * Asks for patches instead of whole snapshots. `resume` names the revision
+   * the client already holds, so a reconnect only downloads what it missed.
+   */
+  patches: Schema.optionalKey(
+    Schema.Struct({
+      resume: Schema.optionalKey(
+        Schema.Struct({
+          epoch: Schema.String.check(Schema.isMaxLength(64)),
+          revision: NonNegativeInt,
+        }),
+      ),
+    }),
+  ),
+});
+export type VibeBoardSubscribeInput = typeof VibeBoardSubscribeInput.Type;
 
 const DurableJobId = Schema.String.check(Schema.isMaxLength(64));
 const DurableJobArgv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(

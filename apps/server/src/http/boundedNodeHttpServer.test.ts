@@ -5,6 +5,7 @@ import { NodeWS } from "@effect/platform-node/NodeSocket";
 import { MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import {
   HttpRouter,
   HttpServer,
@@ -13,7 +14,7 @@ import {
 } from "effect/unstable/http";
 import { describe, expect, it } from "@effect/vitest";
 
-import { layerBoundedNodeHttpServer } from "./boundedNodeHttpServer.ts";
+import { layerBoundedNodeHttpServer, type SocketEndRecord } from "./boundedNodeHttpServer.ts";
 
 function sendFrameAndAwaitOutcome(
   url: string,
@@ -52,9 +53,9 @@ function sendFrameAndAwaitOutcome(
   });
 }
 
-describe("layerBoundedNodeHttpServer WebSocket maxPayload enforcement", () => {
+describe("layerBoundedNodeHttpServer WebSocket limits", () => {
   it.effect(
-    "enforces separate transport-level maxPayload caps on /ws and /ws/media with close code 1009",
+    "caps inflated payloads on /ws and /ws/media with close code 1009, and compresses only /ws",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -130,8 +131,86 @@ describe("layerBoundedNodeHttpServer WebSocket maxPayload enforcement", () => {
             );
             expect(mediaOversized.closedCode).toBe(1009);
             expect(mediaReceived).toEqual([128]);
+
+            // The client above offers compression, so the oversized frames also
+            // prove the caps count inflated bytes: 2 KB of zeros is tiny on the wire.
+            const negotiated = (path: string, perMessageDeflate: boolean) =>
+              Effect.promise(
+                () =>
+                  new Promise<string>((resolve, reject) => {
+                    const ws = new NodeWS.WebSocket(`${base}${path}`, { perMessageDeflate });
+                    ws.once("error", reject);
+                    ws.once("open", () => {
+                      resolve(ws.extensions);
+                      ws.close(1000);
+                    });
+                  }),
+              );
+            expect(yield* negotiated("/ws", true)).toContain("permessage-deflate");
+            expect(yield* negotiated("/ws", false)).toBe("");
+            expect(yield* negotiated(`${MEDIA_CHANNEL_PATH}?ticket=test`, true)).toBe("");
           }).pipe(Effect.provide(serverLayer));
         }),
       ),
+  );
+
+  it.effect("records how an RPC connection ended, and nothing for media", () =>
+    Effect.gen(function* () {
+      const records = yield* Queue.unbounded<SocketEndRecord>();
+      const drain = Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const socket = yield* request.upgrade;
+        yield* socket.runRaw(() => Effect.void).pipe(Effect.ignore);
+        return HttpServerResponse.empty();
+      });
+      const serverLayer = HttpRouter.serve(
+        Layer.mergeAll(
+          HttpRouter.add("GET", "/ws", drain),
+          HttpRouter.add("GET", MEDIA_CHANNEL_PATH, drain),
+        ),
+        { disableLogger: true },
+      ).pipe(
+        Layer.provideMerge(
+          layerBoundedNodeHttpServer(() => NodeHttp.createServer(), {
+            host: "127.0.0.1",
+            port: 0,
+            onSocketEnd: (record) => Queue.offerUnsafe(records, record),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const { address } = yield* HttpServer.HttpServer;
+        if (address._tag !== "TcpAddress") throw new Error("Expected TCP server address");
+        const openThenDrop = (path: string) =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                const ws = new NodeWS.WebSocket(`ws://127.0.0.1:${address.port}${path}`, {
+                  headers: { "user-agent": "Test Phone" },
+                });
+                ws.once("open", () => ws.terminate());
+                ws.once("close", () => resolve());
+                ws.once("error", reject);
+              }),
+          );
+        // Media goes first, so the record that arrives proves it left none.
+        yield* openThenDrop(`${MEDIA_CHANNEL_PATH}?ticket=test`);
+        yield* openThenDrop("/ws?ticket=secret");
+        const record = yield* Queue.take(records);
+        // Exact, so the URL and its ticket can't slip in.
+        expect(record).toEqual({
+          endedAt: expect.any(String),
+          heldSeconds: expect.any(Number),
+          sentBytes: expect.any(Number),
+          receivedBytes: expect.any(Number),
+          errorCode: null,
+          loopback: true,
+          relayed: false,
+          userAgent: "Test Phone",
+        });
+        expect(yield* Queue.size(records)).toBe(0);
+      }).pipe(Effect.provide(serverLayer));
+    }).pipe(Effect.scoped),
   );
 });

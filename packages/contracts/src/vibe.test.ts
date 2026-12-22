@@ -499,6 +499,7 @@ describe("Vibe forward-compatible item status decoding", () => {
     };
 
     const decodedStream = decodeStreamItem(rawStreamItem);
+    if (decodedStream.kind !== "snapshot") throw new Error("Expected a whole board.");
     expect(decodedStream.snapshot.items).toHaveLength(2);
     expect(decodedStream.snapshot.items[0]?.status).toBe("waiting-merge");
     expect(decodedStream.snapshot.items[1]?.status).toBe("waiting-deploy");

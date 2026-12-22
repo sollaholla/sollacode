@@ -1,13 +1,17 @@
-import { WS_METHODS } from "@t3tools/contracts";
+import { type VibeBoardSubscribeInput, WS_METHODS } from "@t3tools/contracts";
+import { createVibeBoardReceiver } from "@t3tools/shared/vibeBoardPatches";
+import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/unstable/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { subscribeDynamic } from "../rpc/client.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
+  createEnvironmentSubscriptionAtomFamily,
 } from "./runtime.ts";
 import { resubscribeVmStreamOnApplicationActive } from "./vmAgents.ts";
 
@@ -25,12 +29,22 @@ export function createVibeEnvironmentAtoms<R, E>(
       transform: (stream) =>
         resubscribeVmStreamOnApplicationActive(stream).pipe(Stream.map((item) => item.overview)),
     }),
-    board: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    board: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:vibe:board",
-      tag: WS_METHODS.vibeBoardSubscribe,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
-      transform: (stream) =>
-        resubscribeVmStreamOnApplicationActive(stream).pipe(Stream.map((item) => item.snapshot)),
+      subscribe: (input: Pick<VibeBoardSubscribeInput, "projectId" | "itemId">) => {
+        // Kept outside the stream so a reconnect, a refresh or a return to the
+        // app downloads only what changed since.
+        const receiver = createVibeBoardReceiver();
+        return resubscribeVmStreamOnApplicationActive(
+          subscribeDynamic(WS_METHODS.vibeBoardSubscribe, () =>
+            Effect.sync(() => receiver.request(input)),
+          ),
+        ).pipe(
+          Stream.map(receiver.receive),
+          Stream.filter((snapshot) => snapshot !== null),
+        );
+      },
     }),
     itemImages: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:vibe:item-images",

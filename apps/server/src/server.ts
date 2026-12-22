@@ -192,6 +192,7 @@ import {
 } from "./serverRuntimeState.ts";
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
 import * as NetService from "@t3tools/shared/Net";
+import { RotatingFileSink } from "@t3tools/shared/logging";
 import { disableTailscaleServe, ensureTailscaleServe } from "@t3tools/tailscale";
 import * as ThreadArtifactService from "./artifacts/ThreadArtifactService.ts";
 
@@ -269,6 +270,13 @@ const HttpServerLive = Layer.unwrap(
         Effect.promise(() => import("./http/boundedNodeHttpServer.ts")),
         Effect.promise(() => import("node:http")),
       ]);
+      const connectionLog = yield* Effect.promise(() =>
+        RotatingFileSink.create({
+          filePath: config.connectionLogPath,
+          maxBytes: 1024 * 1024,
+          maxFiles: 3,
+        }).catch(() => null),
+      );
       return layerBoundedNodeHttpServer(
         () => {
           const httpServer = NodeHttp.createServer();
@@ -281,6 +289,9 @@ const HttpServerLive = Layer.unwrap(
           host: config.host ?? "127.0.0.1",
           port: config.port,
           gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
+          onSocketEnd: (record) => {
+            connectionLog?.writeAsync(`${JSON.stringify(record)}\n`).catch(() => undefined);
+          },
         },
       );
     }

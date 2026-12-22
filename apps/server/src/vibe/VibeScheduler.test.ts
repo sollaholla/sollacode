@@ -6074,6 +6074,160 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
+  /**
+   * Ships v5.0.0, fails its deploy, then rewrites `main` so v5.0.0's commit is no longer an
+   * ancestor although its content is. v5.0.3 deploys that rewritten line successfully.
+   * v5.0.1 (a change that never landed) and v5.0.2 (a commit Git does not have) are older
+   * releases that nothing proves shipped.
+   */
+  const rewrittenHistory = Effect.fn("rewrittenHistoryFixture")(function* (
+    world: World,
+    policy: "every" | "newest",
+  ) {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const store = yield* VibeStore;
+    yield* boards.updateBoard({
+      projectId,
+      autoDequeue: false,
+      deployMode: "auto",
+      deployQueuePolicy: policy,
+    });
+    const git = (...args: string[]) => {
+      const result = runGit(world.workspaceRoot, args);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    const commitFile = (file: string) => {
+      NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, file), `${file}\n`);
+      git("add", file);
+      git("commit", "-q", "-m", `add ${file}`);
+      return git("rev-parse", "HEAD");
+    };
+    /** The same tree on `parent` under a new message, as a history rewrite leaves it. */
+    const rewrite = (commit: string, parent: string) =>
+      git("commit-tree", `${commit}^{tree}`, "-p", parent, "-m", "rewritten");
+    const finish = Effect.fn("finishRewrittenFixture")(function* (
+      releaseId: VibeReleaseId,
+      status: "failed" | "succeeded",
+    ) {
+      yield* scheduler.drain;
+      const running = Option.getOrThrow(yield* store.getRelease(releaseId));
+      assert.strictEqual(running.deployStatus, "running");
+      assert.ok(running.deployThreadId);
+      yield* boards.submitDeployResult({
+        threadId: running.deployThreadId,
+        status,
+        summary: status,
+        ...(status === "failed" ? { failureCategory: "tests" as const, error: "Red" } : {}),
+      });
+      yield* TestClock.adjust(1000);
+      return running;
+    });
+    const carriedBy = Effect.fn("carriedByFixture")(function* (releaseId: VibeReleaseId) {
+      return Option.getOrThrow(yield* store.getRelease(releaseId)).carriedBy ?? null;
+    });
+    const recoveryOf = Effect.fn("recoveryOfFixture")(function* (releaseId: VibeReleaseId) {
+      const items = yield* store.listItems(projectId);
+      const item = items.find((entry) => entry.deployRecovery?.releaseId === releaseId);
+      assert.ok(item);
+      return item;
+    });
+
+    const base = git("rev-parse", "main");
+    const landed = commitFile("older.txt");
+    const older = yield* ship(world, "v5.0.0", landed);
+    yield* finish(older, "failed");
+
+    git("checkout", "-q", "-b", "unlanded");
+    const unlandedCommit = commitFile("unlanded.txt");
+    git("checkout", "-q", "main");
+    const unlanded = yield* ship(world, "v5.0.1", unlandedCommit);
+    yield* TestClock.adjust(1000);
+    const missing = yield* ship(world, "v5.0.2", "f".repeat(40));
+    yield* TestClock.adjust(1000);
+
+    git("reset", "-q", "--hard", rewrite(landed, base));
+    assert.strictEqual(
+      runGit(world.workspaceRoot, ["merge-base", "--is-ancestor", landed, "main"]).exitCode,
+      1,
+    );
+    const deployed = commitFile("deployed.txt");
+    const successful = yield* ship(world, "v5.0.3", deployed);
+    const running = yield* finish(successful, "succeeded");
+    assert.strictEqual(running.deployedCommit ?? null, policy === "newest" ? deployed : null);
+    assert.isNull(yield* carriedBy(older));
+    return {
+      older,
+      unlanded,
+      unlandedCommit,
+      missing,
+      successful,
+      git,
+      commitFile,
+      rewrite,
+      finish,
+      carriedBy,
+      recoveryOf,
+    };
+  });
+
+  for (const policy of ["every", "newest"] as const) {
+    it.effect(
+      `a failed deploy drops releases whose rewritten commits already shipped under ${policy}`,
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const fixture = yield* rewrittenHistory(world, policy);
+            const failing = yield* ship(world, "v5.0.4", fixture.commitFile("failing.txt"));
+            yield* fixture.finish(failing, "failed");
+
+            const recovery = yield* fixture.recoveryOf(failing);
+            assert.deepStrictEqual(
+              recovery.deployRecovery?.carriedReleases?.map((entry) => entry.label),
+              ["v5.0.1", "v5.0.2"],
+            );
+            assert.include(recovery.title, "(v5.0.1..v5.0.4, 2 carried)");
+            assert.include(recovery.description, "starting at v5.0.1");
+            assert.notInclude(recovery.description, "v5.0.0");
+            assert.strictEqual(yield* fixture.carriedBy(fixture.older), "v5.0.3");
+            assert.isNull(yield* fixture.carriedBy(fixture.unlanded));
+            assert.isNull(yield* fixture.carriedBy(fixture.missing));
+          }),
+        ),
+    );
+  }
+
+  it.effect(
+    "a failed retry of the deployed release proves nothing with the commit it failed on",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const fixture = yield* rewrittenHistory(world, "newest");
+          // v5.0.1's content reaches `main` only now, so the failing retry holds it and the
+          // successful attempt does not.
+          const relanded = fixture.rewrite(
+            fixture.unlandedCommit,
+            fixture.git("rev-parse", "main~1"),
+          );
+          fixture.git("merge", "-q", "--no-edit", relanded);
+
+          yield* boards.deployRelease({ releaseId: fixture.successful });
+          const retry = yield* fixture.finish(fixture.successful, "failed");
+          assert.strictEqual(retry.deployedCommit, fixture.git("rev-parse", "main"));
+
+          const recovery = yield* fixture.recoveryOf(fixture.successful);
+          assert.deepStrictEqual(
+            recovery.deployRecovery?.carriedReleases?.map((entry) => entry.label),
+            ["v5.0.1", "v5.0.2"],
+          );
+          assert.strictEqual(yield* fixture.carriedBy(fixture.older), "v5.0.3");
+          assert.isNull(yield* fixture.carriedBy(fixture.unlanded));
+        }),
+      ),
+  );
+
   /** Commits on the fixture's `main` and returns the new SHA. */
   const mainCommit = (repo: string, message: string) => {
     const result = runGit(repo, ["commit", "-q", "--allow-empty", "--message", message]);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Node socket callbacks run outside Effect.
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { NodeWS } from "@effect/platform-node/NodeSocket";
 import { MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
@@ -11,11 +11,11 @@ import * as HttpServer from "effect/unstable/http/HttpServer";
 import { ServeError } from "effect/unstable/http/HttpServerError";
 import type * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import type * as NodeStream from "node:stream";
 
 import { normalizeSecurityRoutePath } from "../httpSecurity.ts";
 import { MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "../media/MediaRelay.ts";
 import { parseRelayPath } from "../relay/relayRoute.ts";
+import { isLoopbackHost } from "../startupAccess.ts";
 
 /** Maximum single inbound WebSocket message allowed on `/ws` (32 MiB). */
 export const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
@@ -25,7 +25,24 @@ export type BoundedNodeHttpServerOptions = NodeNet.ListenOptions & {
   readonly gracefulShutdownTimeout?: Duration.Input | undefined;
   readonly maxPayloadBytes?: number | undefined;
   readonly mediaMaxPayloadBytes?: number | undefined;
+  /** Told how each RPC socket ended. Media sockets are not reported. */
+  readonly onSocketEnd?: ((record: SocketEndRecord) => void) | undefined;
 };
+
+/**
+ * Explains a dropped phone afterwards: a lot sent over a short life means the
+ * link was swamped, little sent means the signal went.
+ */
+export interface SocketEndRecord {
+  readonly endedAt: string;
+  readonly heldSeconds: number;
+  readonly sentBytes: number;
+  readonly receivedBytes: number;
+  readonly errorCode: string | null;
+  readonly loopback: boolean;
+  readonly relayed: boolean;
+  readonly userAgent: string | null;
+}
 
 export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl) return false;
@@ -37,12 +54,41 @@ export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   return relayed !== null && normalizeSecurityRoutePath(relayed.path) === MEDIA_CHANNEL_PATH;
 }
 
+/** Leaves out the address and URL: the URL carries a sign-in ticket. */
+const reportSocketEnd = (
+  request: NodeHttp.IncomingMessage,
+  socket: NodeNet.Socket,
+  report: (record: SocketEndRecord) => void,
+) => {
+  const openedAt = performance.now();
+  // Node forgets the address once the socket closes.
+  const loopback =
+    socket.remoteAddress !== undefined &&
+    isLoopbackHost(socket.remoteAddress.replace(/^::ffff:/u, ""));
+  let errorCode: string | null = null;
+  socket.once("error", (error: NodeJS.ErrnoException) => {
+    errorCode = error.code ?? error.name;
+  });
+  socket.once("close", () => {
+    report({
+      endedAt: new Date().toISOString(),
+      heldSeconds: Math.round((performance.now() - openedAt) / 100) / 10,
+      sentBytes: socket.bytesWritten,
+      receivedBytes: socket.bytesRead,
+      errorCode,
+      loopback,
+      relayed: parseRelayPath((request.url ?? "").split("?", 1)[0]!) !== null,
+      userAgent: request.headers["user-agent"]?.slice(0, 200) ?? null,
+    });
+  });
+};
+
 const makeBoundedWebSocketServer = (
   scope: Scope.Scope,
-  maxPayload: number,
+  options: Pick<NodeWS.ServerOptions, "maxPayload" | "perMessageDeflate">,
 ): Effect.Effect<Effect.Effect<NodeWS.WebSocketServer>> =>
   Effect.acquireRelease(
-    Effect.sync(() => new NodeWS.WebSocketServer({ noServer: true, maxPayload })),
+    Effect.sync(() => new NodeWS.WebSocketServer({ noServer: true, ...options })),
     (wss) =>
       Effect.callback<void>((resume) => {
         wss.close(() => resume(Effect.void));
@@ -52,7 +98,12 @@ const makeBoundedWebSocketServer = (
 /**
  * Node `HttpServer` constructor matching `@effect/platform-node/NodeHttpServer`
  * while enforcing explicit transport-level `ws` `maxPayload` caps (`32 MiB` on
- * `/ws` and `4 MiB` on `/ws/media`) instead of `ws`'s 100 MiB default.
+ * `/ws` and `4 MiB` on `/ws/media`) instead of `ws`'s 100 MiB default. The caps
+ * apply to the inflated size.
+ *
+ * `/ws` negotiates permessage-deflate: `ws` leaves it off unless asked, and
+ * RPC JSON shrinks to about a third, which decides whether a phone on cellular
+ * stays connected. `/ws/media` declines it because media is already compressed.
  */
 export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
   evaluate: LazyArg<NodeHttp.Server>,
@@ -101,8 +152,14 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
 
   const rpcMaxPayload = options.maxPayloadBytes ?? WS_RPC_MAX_PAYLOAD_BYTES;
   const mediaMaxPayload = options.mediaMaxPayloadBytes ?? MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES;
-  const rpcWss = yield* makeBoundedWebSocketServer(scope, rpcMaxPayload);
-  const mediaWss = yield* makeBoundedWebSocketServer(scope, mediaMaxPayload);
+  const rpcWss = yield* makeBoundedWebSocketServer(scope, {
+    maxPayload: rpcMaxPayload,
+    perMessageDeflate: true,
+  });
+  const mediaWss = yield* makeBoundedWebSocketServer(scope, {
+    maxPayload: mediaMaxPayload,
+    perMessageDeflate: false,
+  });
 
   return HttpServer.make({
     address:
@@ -137,12 +194,13 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
       });
       const upgradeDispatcher = (
         nodeRequest: NodeHttp.IncomingMessage,
-        socket: NodeStream.Duplex,
+        socket: NodeNet.Socket,
         head: Buffer,
       ) => {
         if (isMediaChannelUpgradeUrl(nodeRequest.url)) {
           mediaUpgradeHandler(nodeRequest, socket, head);
         } else {
+          if (options.onSocketEnd) reportSocketEnd(nodeRequest, socket, options.onSocketEnd);
           rpcUpgradeHandler(nodeRequest, socket, head);
         }
       };

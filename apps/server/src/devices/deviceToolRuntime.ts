@@ -135,7 +135,12 @@ export function runCommand(
         });
       },
     );
-    if (options.input !== undefined) child.stdin?.end(options.input);
+    if (options.input !== undefined) {
+      // A tool may exit without reading its input. Its exit code is the result;
+      // the late pipe error must not end the server.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(options.input);
+    }
   });
 }
 

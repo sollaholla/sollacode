@@ -12,6 +12,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 import * as NodeOS from "node:os";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { createVibeBoardReceiver } from "@t3tools/shared/vibeBoardPatches";
 
 import {
   AuthAdministrativeScopes,
@@ -1158,6 +1159,15 @@ const withWsRpcClient = <A, E, R>(
   wsUrl: string,
   f: (client: WsRpcClient) => Effect.Effect<A, E, R>,
 ) => makeWsRpcClient.pipe(Effect.flatMap(f), Effect.provide(wsRpcProtocolLayer(wsUrl)));
+
+/** The board as the app receives it: patches over the socket, put back together. */
+const watchVibeBoard = (client: WsRpcClient, projectId: ProjectId) => {
+  const receiver = createVibeBoardReceiver();
+  return client[WS_METHODS.vibeBoardSubscribe](receiver.request({ projectId })).pipe(
+    Stream.map(receiver.receive),
+    Stream.filter((snapshot) => snapshot !== null),
+  );
+};
 
 const appendSessionCookieToWsUrl = (url: string, sessionCookieHeader: string) => {
   const isAbsoluteUrl = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(url);
@@ -3123,22 +3133,22 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         yield* Effect.scoped(
           withWsRpcClient(reader, (viewer) =>
             Effect.gen(function* () {
-              const updates = yield* viewer[WS_METHODS.vibeBoardSubscribe]({ projectId }).pipe(
+              const updates = yield* watchVibeBoard(viewer, projectId).pipe(
                 Stream.toQueue({ capacity: 4 }),
               );
-              assert.isFalse((yield* Queue.take(updates)).snapshot.usesWorktrees);
+              assert.isFalse((yield* Queue.take(updates)).usesWorktrees);
               assert.isFalse(yield* fs.exists(path.join(root, ".git")));
               const opened = Option.getOrThrow(
                 yield* withWsRpcClient(operator, (client) =>
-                  Stream.runHead(client[WS_METHODS.vibeBoardSubscribe]({ projectId })),
+                  Stream.runHead(watchVibeBoard(client, projectId)),
                 ),
               );
-              assert.isTrue(opened.snapshot.usesWorktrees);
-              assert.isOk(opened.snapshot.baseBranch);
+              assert.isTrue(opened.usesWorktrees);
+              assert.isOk(opened.baseBranch);
               assert.isTrue(yield* fs.exists(path.join(root, ".git", "HEAD")));
-              const refreshed = (yield* Queue.take(updates)).snapshot;
+              const refreshed = yield* Queue.take(updates);
               assert.isTrue(refreshed.usesWorktrees);
-              assert.equal(refreshed.baseBranch, opened.snapshot.baseBranch);
+              assert.equal(refreshed.baseBranch, opened.baseBranch);
             }),
           ),
         );
@@ -3381,8 +3391,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         Effect.scoped(
           withWsRpcClient(url, (client) =>
             Effect.gen(function* () {
-              const { snapshot } = Option.getOrThrow(
-                yield* Stream.runHead(client[WS_METHODS.vibeBoardSubscribe]({ projectId })),
+              const snapshot = Option.getOrThrow(
+                yield* Stream.runHead(watchVibeBoard(client, projectId)),
               );
               const { overview } = Option.getOrThrow(
                 yield* Stream.runHead(client[WS_METHODS.vibeOverviewSubscribe]({})),
@@ -3494,10 +3504,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               );
 
               const subscribe = (client: WsRpcClient) =>
-                client[WS_METHODS.vibeBoardSubscribe]({ projectId }).pipe(
-                  Stream.map((event) => event.snapshot),
-                  Stream.toQueue({ capacity: 4 }),
-                );
+                watchVibeBoard(client, projectId).pipe(Stream.toQueue({ capacity: 4 }));
               const boardUpdates = yield* Effect.all([subscribe(first), subscribe(second)]);
               for (const updates of boardUpdates) {
                 const snapshot = yield* Queue.take(updates);

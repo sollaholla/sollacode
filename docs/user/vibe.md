@@ -402,6 +402,8 @@ For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and sele
 
 At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
 
+When a deploy fails under either queue, its recovery item lists the older releases that no successful deploy is known to contain. Before listing them, Vibe checks them against the latest successful deploy in that directory and branch. A release is left out, and shows **Carried by** that deploy, when all its commits are in the deployed history, including when that history was rewritten and the commits have new IDs but identical content. Anything Vibe cannot prove stays listed, such as commits that were squashed, reordered, changed or deleted.
+
 ## Wait for running Vibe work before installing
 
 If a deploy can disrupt active work on the same computer—for example, by restarting shared services, databases, or local runtimes—you can tell Vibe to wait for running Vibe jobs before starting the deploy. By default deploys start at once. Every deploy still records what Vibe work was running when it started, and the Deploy Agent's prompt carries that list. Vibe does not pause that work when the wait is off, and **History** shows no note about it. **History** adds a note only when a deploy waited, or when the running work could not be read.
