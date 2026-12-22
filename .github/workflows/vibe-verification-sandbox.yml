@@ -73,7 +73,9 @@ jobs:
           curl -fsSL --retry 3 -o "${RUNNER_TEMP}/mingit.zip" \
             "https://github.com/git-for-windows/git/releases/download/v${AFFECTED_GIT}/MinGit-2.45.1-64-bit.zip"
           echo "${AFFECTED_GIT_SHA256}  ${RUNNER_TEMP//\\//}/mingit.zip" | sha256sum --check
-          unzip -q "${RUNNER_TEMP}/mingit.zip" -d "${RUNNER_TEMP}/mingit"
+          # Git Bash has no unzip, and its own tar can't read zip files.
+          mkdir "${RUNNER_TEMP}/mingit"
+          /c/Windows/System32/tar.exe -xf "${RUNNER_TEMP}/mingit.zip" -C "${RUNNER_TEMP}/mingit"
           export PATH="$(cygpath -u "${RUNNER_TEMP}")/mingit/cmd:${PATH}"
           git --version | grep -F "${AFFECTED_GIT}"
           vp test run --reporter=verbose \
