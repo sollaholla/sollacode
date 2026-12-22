@@ -769,6 +769,7 @@ describe("host-worktree verification security and isolation", () => {
         now: () => "2026-12-14T18:30:00.000Z",
         adHoc: true,
         executionMode: "host-worktree",
+        checkRoom: async () => null,
         builderWorktreePath: builderWt,
       });
 
@@ -814,6 +815,7 @@ describe("host-worktree verification security and isolation", () => {
         now: () => "2026-12-14T18:31:00.000Z",
         adHoc: true,
         executionMode: "host-worktree",
+        checkRoom: async () => null,
         builderWorktreePath: builderWt,
       });
       NodeAssert.equal(tampered.status, "failed");
@@ -967,6 +969,7 @@ describe("verification run temp placement outside Solla userdata", () => {
             key: receiptKey(proj, cmd, commit),
             now: () => "2026-12-14T19:00:00.000Z",
             executionMode: mode,
+            checkRoom: async () => null,
             ...(mode === "sandbox" ? { allowUncontainedHostForTests: true } : {}),
           });
           NodeAssert.equal(receipt.status, "passed", `${mode}: ${receipt.reason ?? ""}`);

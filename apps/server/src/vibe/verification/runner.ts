@@ -163,14 +163,14 @@ export interface RunRequest {
   readonly reserveBytes?: number;
   /**
    * Whether a full checkout fits in `directory` beside the reserve, asked right
-   * before a host-worktree run creates one: `null` when it does. Without it
-   * only the reserve itself is checked.
+   * before a host-worktree run creates one: `null` when it does. A
+   * host-worktree run without it is refused, never started on a guess.
    */
   readonly checkRoom?: (input: {
     readonly directory: string;
     readonly reserveBytes: number;
     readonly signal?: AbortSignal;
-  }) => Promise<Pick<WorktreePause, "kind" | "message" | "neededBytes" | "freeBytes"> | null>;
+  }) => Promise<WorktreePause | null>;
   /** Optional validated repo-relative subdirectory inside the snapshot. */
   readonly cwdRelative?: string;
   /** Optional trusted host binary directories appended to sandbox PATH for ad-hoc commands. */
@@ -184,13 +184,6 @@ export interface RunRequest {
    * Tests only: override host containment detection.
    */
   readonly allowUncontainedHostForTests?: boolean;
-  /**
-   * Tests only: override filesystem free-space probing for deterministic low-disk preflight tests.
-   */
-  readonly statfsForTests?: (path: string) => {
-    readonly bavail: number;
-    readonly bsize: number;
-  };
 }
 
 const WRITABLE_NODE_MODULES_SKIP = new Set([
@@ -595,6 +588,14 @@ async function reapRunLeftovers(
   return reapProcessesReferencing(roots);
 }
 
+/** Why a run's own checkout was not created, with the numbers when they are known. */
+const noRoomReason = ({ kind, message, neededBytes, freeBytes }: WorktreePause) => {
+  if (kind === "config") return message;
+  return neededBytes === null || freeBytes === null
+    ? "insufficient disk space information: the space this run needs, or what is free on its drive, could not be measured. Run it again shortly"
+    : `free disk space is below the reserve plus this run's checkout: it needs ${formatBytes(neededBytes)} free and ${formatBytes(freeBytes)} is free. Run it again when there is room`;
+};
+
 /**
  * Runs one owner-approved command against one commit and returns its final
  * receipt. Every refusal is explicit: `unsupported` when this host cannot run
@@ -649,36 +650,23 @@ export async function runVerification(request: RunRequest): Promise<Verification
     try {
       const identity = await resolveCommit(project, request.commit, signal);
       if (stopped()) return interrupted();
-      const readDiskStats = request.statfsForTests ?? NodeFS.statfsSync;
-      const reserveBytes = Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0);
-      /** Why a checkout must not start now, or `null` when it fits. */
-      const roomProblem = async () => {
-        const { bavail, bsize } = readDiskStats(runsRoot);
-        const freeBytes = bavail * bsize;
-        const room = request.checkRoom
+      const checkRoom = async () =>
+        request.checkRoom
           ? await request.checkRoom({
               directory: runsRoot,
-              reserveBytes,
+              reserveBytes: Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0),
               ...(signal ? { signal } : {}),
             })
-          : freeBytes < reserveBytes
-            ? { kind: "space" as const, message: "", neededBytes: reserveBytes, freeBytes }
-            : null;
-        if (room === null) return null;
-        if (room.kind === "config") return room.message;
-        return room.neededBytes === null || room.freeBytes === null
-          ? "insufficient disk space information: the space this run needs, or what is free on its drive, could not be measured. Run it again shortly"
-          : `free disk space is below the reserve plus this run's checkout: it needs ${formatBytes(room.neededBytes)} free and ${formatBytes(room.freeBytes)} is free. Run it again when there is room`;
-      };
-      let problem = await roomProblem();
+          : { kind: "space" as const, message: "", neededBytes: null, freeBytes: null };
+      let pause = await checkRoom();
       if (stopped()) return interrupted();
-      if (problem !== null && request.onLowDisk) {
+      if (pause !== null && pause.kind !== "config" && request.onLowDisk) {
         await request.onLowDisk().catch(() => undefined);
         if (stopped()) return interrupted();
-        problem = await roomProblem();
+        pause = await checkRoom();
         if (stopped()) return interrupted();
       }
-      if (problem !== null) return finish("unsupported", problem);
+      if (pause !== null) return finish("unsupported", noRoomReason(pause));
       const runRoot = createRunRootDirectory(
         runsRoot,
         receipt.receiptId,

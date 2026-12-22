@@ -19,6 +19,8 @@ import type { VerificationCommand, VerificationProject } from "./verification/co
 import { hashFile } from "./verification/files.ts";
 import { openReceiptStore } from "./verification/receipts.ts";
 
+const GiB = 1024 ** 3;
+
 describe("Vibe low-disk detection, safe host cache sweeping, and stage-preserving recovery", () => {
   it("classifies disk-exhaustion messages across POSIX, SQLite, and Windows error formats", () => {
     assert.isTrue(isLowDiskErrorText("fatal: write failure: No space left on device"));
@@ -176,6 +178,15 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
           commands: [command],
         };
 
+        /** The answer for a 23 GiB checkout beside the reserve the runner asks for. */
+        const roomFor =
+          (free: () => number): NonNullable<RunRequest["checkRoom"]> =>
+          async ({ reserveBytes }) => {
+            const neededBytes = reserveBytes + 23 * GiB;
+            return free() >= neededBytes
+              ? null
+              : { kind: "space", message: "Waiting.", neededBytes, freeBytes: free() };
+          };
         const request: RunRequest = {
           store,
           receiptId: "a".repeat(32),
@@ -188,6 +199,7 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
           baseDir: root,
           now: () => "2026-12-18T12:00:00.000Z",
           executionMode: "host-worktree",
+          checkRoom: roomFor(() => 64 * GiB),
           onLowDisk: async () => {
             onLowDiskCalls += 1;
           },
@@ -205,23 +217,24 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
           runVerification({
             ...request,
             receiptId: "c".repeat(32),
-            statfsForTests: () => ({ bavail: simulatedFreeBytes, bsize: 1 }),
+            checkRoom: roomFor(() => simulatedFreeBytes),
             onLowDisk: async () => {
               reclaimCalls += 1;
-              simulatedFreeBytes = 64 * 1024 ** 3;
+              simulatedFreeBytes = 64 * GiB;
             },
           }),
         );
         assert.equal(reclaimCalls, 1);
         assert.equal(recoveredReceipt.status, "passed");
 
-        // When headroom stays below reserve after onLowDisk, fail cleanly without looping.
+        // When it still does not fit after onLowDisk, fail cleanly without looping.
         let stillLowCalls = 0;
         const blockedReceipt = yield* Effect.promise(() =>
           runVerification({
             ...request,
             receiptId: "d".repeat(32),
-            statfsForTests: () => ({ bavail: 1024, bsize: 1 }),
+            reserveBytes: 10 * GiB,
+            checkRoom: roomFor(() => 6 * GiB),
             onLowDisk: async () => {
               stillLowCalls += 1;
             },
@@ -230,7 +243,33 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
         assert.equal(stillLowCalls, 1);
         assert.equal(blockedReceipt.status, "unsupported");
         assert.isTrue(isLowDiskErrorText(blockedReceipt.reason));
-        assert.include(blockedReceipt.reason ?? "", "it needs 2.00 GB free and 1.00 KB is free");
+        assert.include(blockedReceipt.reason ?? "", "it needs 33.0 GB free and 6.00 GB is free");
+
+        // Nobody said whether it fits: that is not the same as fitting.
+        const { checkRoom: _checkRoom, ...unchecked } = request;
+        const uncheckedReceipt = yield* Effect.promise(() =>
+          runVerification({ ...unchecked, receiptId: "e".repeat(32) }),
+        );
+        assert.equal(uncheckedReceipt.status, "unsupported");
+        assert.include(uncheckedReceipt.reason ?? "", "could not be measured");
+
+        // Cleaning up cannot fix a setting, so the owner's message is passed on at once.
+        const callsBefore = onLowDiskCalls;
+        const misconfigured = yield* Effect.promise(() =>
+          runVerification({
+            ...request,
+            receiptId: "f".repeat(32),
+            checkRoom: async () => ({
+              kind: "config",
+              message: "Cannot safely estimate checkout size.",
+              neededBytes: null,
+              freeBytes: 64 * GiB,
+            }),
+          }),
+        );
+        assert.equal(misconfigured.status, "unsupported");
+        assert.equal(misconfigured.reason, "Cannot safely estimate checkout size.");
+        assert.equal(onLowDiskCalls, callsBefore);
       } finally {
         NodeFS.rmSync(root, { recursive: true, force: true });
       }

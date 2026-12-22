@@ -438,6 +438,7 @@ describe("VibeVerification runs", () => {
       const review = { reviewId: "r1", itemId: "i1", status: "running", reviewedCommit: commit };
       const item = { itemId: "i1", projectId: "p1", activeReviewId: "r1", repositoryRoot: repo };
       const directories: string[] = [];
+      const reserves: Array<number | undefined> = [];
       let settled!: () => void;
       const finished = new Promise<void>((resolve) => (settled = resolve));
       const layer = Layer.effect(
@@ -445,6 +446,7 @@ describe("VibeVerification runs", () => {
         makeWith({
           runner: async (request) => {
             directories.push(request.runsDirectory);
+            reserves.push(request.reserveBytes);
             const failed = { ...startingReceipt(request), status: "failed" as const };
             saveReceipt(request.store, failed);
             return failed;
@@ -459,7 +461,10 @@ describe("VibeVerification runs", () => {
             VibeStore.of({
               getReviewByThread: () => Effect.succeed(Option.some(review)),
               getItem: () => Effect.succeed(Option.some(item)),
-              getBoard: () => Effect.succeed(Option.some({ worktreesDir: folder })),
+              getBoard: () =>
+                Effect.succeed(
+                  Option.some({ worktreesDir: folder, worktreeReserveBytes: 40 * 1024 ** 3 }),
+                ),
             } as never),
           ),
         ),
@@ -473,6 +478,7 @@ describe("VibeVerification runs", () => {
         yield* verification.run("thread-1" as never, "smoke");
         yield* Effect.promise(() => finished);
         NodeAssert.equal(directories.length, 1);
+        NodeAssert.deepEqual(reserves, [40 * 1024 ** 3]);
         NodeAssert.equal(NodePath.dirname(directories[0]!), NodePath.resolve(folder));
         NodeAssert.match(NodePath.basename(directories[0]!), /^vr-[0-9a-f]{6}$/u);
       }).pipe(
