@@ -340,7 +340,8 @@ describe(`worktree removal with ${isWindows ? "real junctions" : "symlinks stand
     expect(NodeFS.readdirSync(runsDirectory)).toEqual([]);
     expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
     expect(kept).toEqual([]);
-  });
+    // Finding leftover processes takes most of a minute on a Windows runner.
+  }, 180_000);
 
   it.effect("links Git can handle itself are left to it", () =>
     Effect.gen(function* () {

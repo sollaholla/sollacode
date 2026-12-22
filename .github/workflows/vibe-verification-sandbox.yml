@@ -59,15 +59,28 @@ jobs:
       # Git for Windows empties folders behind junctions when it removes a
       # worktree. Only this runner has real junctions, so this step is the proof
       # that Solla keeps them safe. It needs no sandbox and reports on its own.
+      # The runner's own Git may no longer do this (2.56.1 does not), so the
+      # step uses a pinned version that does and first checks that it still
+      # loses files without Solla's help. Otherwise a pass would prove nothing.
       - name: Remove worktrees that hold real junctions
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          AFFECTED_GIT: 2.45.1.windows.1
+          AFFECTED_GIT_SHA256: f7ba0e2acdc603cf8893b446f6871c869b7644b88a1116b00d6b30fb30f18c74
         run: |
           set -o pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/mingit.zip" \
+            "https://github.com/git-for-windows/git/releases/download/v${AFFECTED_GIT}/MinGit-2.45.1-64-bit.zip"
+          echo "${AFFECTED_GIT_SHA256}  ${RUNNER_TEMP//\\//}/mingit.zip" | sha256sum --check
+          unzip -q "${RUNNER_TEMP}/mingit.zip" -d "${RUNNER_TEMP}/mingit"
+          export PATH="$(cygpath -u "${RUNNER_TEMP}")/mingit/cmd:${PATH}"
+          git --version | grep -F "${AFFECTED_GIT}"
           vp test run --reporter=verbose \
             apps/server/src/vibe/worktreeLinks.integration.test.ts \
             2>&1 | tee worktree-links.log
           grep -E 'WORKTREE_LINK_(CONTROL|SKIPPED):' worktree-links.log >> "${GITHUB_STEP_SUMMARY}" || true
+          grep -E "WORKTREE_LINK_CONTROL: git version ${AFFECTED_GIT}; [0-5] of 6 package files survive git worktree remove" worktree-links.log
 
       - name: Install pinned Codex release and verify SHA-256
         shell: bash
