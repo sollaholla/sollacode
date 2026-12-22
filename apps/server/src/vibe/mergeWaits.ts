@@ -11,6 +11,7 @@ import {
   type VibeItemMergeWait,
   type VibeItemStatus,
 } from "@t3tools/contracts";
+import { vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -270,7 +271,7 @@ export const reconcileMergeWaitsTx = (input: {
         continue;
       }
 
-      if (target.status === "done") {
+      if (target.status === "done" || vibeRecoveryAwaitsRedeploy(target)) {
         const resolution = target.mergedCommit ? ("merged" as const) : ("done" as const);
         yield* store.updateMergeWait({
           itemId: wait.itemId,
@@ -410,7 +411,7 @@ export const requestMergeWaitTx = (input: {
     const normalizedReason = normalizeMergeWaitReason(input.reason);
 
     // If the target item already merged/completed, do not park the caller.
-    if (target.status === "done") {
+    if (target.status === "done" || vibeRecoveryAwaitsRedeploy(target)) {
       const branch = target.baseBranch ?? item.baseBranch ?? "the target branch";
       return {
         result: {

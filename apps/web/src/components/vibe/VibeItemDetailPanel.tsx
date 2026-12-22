@@ -59,6 +59,7 @@ import {
   vibeItemHasBlockedCheckoutCommit,
   vibeHoldDecisionRefusal,
   vibeItemHoldVetoed,
+  vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
@@ -1205,6 +1206,7 @@ export function VibeItemDetailPanel({
   const canEditBrief = item.status === "queued";
   // A vetoed hold is parked: Escalate or Reinstate in Deploy recovery resumes it.
   const holdVetoed = vibeItemHoldVetoed(item);
+  const awaitsRedeploy = vibeRecoveryAwaitsRedeploy(item);
   const canStartNow = item.status === "queued" && !holdVetoed;
   const canReturnToQueue =
     item.status === "working" ||
@@ -2710,11 +2712,13 @@ export function VibeItemDetailPanel({
                     (item.attention.kind === "release-commit-blocked" &&
                       item.releaseDecision === "approved")
                       ? "Retry merge"
-                      : item.deployRecovery?.manual
-                        ? "Retry recovery"
-                        : item.attention.kind === "owner-attestation"
-                          ? "Send back to Builder"
-                          : "Retry now"}
+                      : awaitsRedeploy
+                        ? "Retry deploy"
+                        : item.deployRecovery?.manual
+                          ? "Retry recovery"
+                          : item.attention.kind === "owner-attestation"
+                            ? "Send back to Builder"
+                            : "Retry now"}
                   </Button>
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
@@ -2730,15 +2734,17 @@ export function VibeItemDetailPanel({
                       Stash local changes &amp; retry
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => void handleRequeue()}
-                  >
-                    Move to end of queue
-                  </Button>
+                  {awaitsRedeploy ? null : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={saving}
+                      onClick={() => void handleRequeue()}
+                    >
+                      Move to end of queue
+                    </Button>
+                  )}
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
                     <p className="basis-full text-xs leading-relaxed text-muted-foreground">

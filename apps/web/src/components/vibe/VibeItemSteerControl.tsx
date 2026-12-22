@@ -6,7 +6,7 @@ import {
   type VibeItem,
   type VibeItemSteerDelivery,
 } from "@t3tools/contracts";
-import { isKnownVibeItemStatus } from "@t3tools/shared/vibe";
+import { isKnownVibeItemStatus, vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
 import { CheckIcon, PaperclipIcon, SendHorizontalIcon } from "lucide-react";
 import {
   useCallback,
@@ -51,7 +51,7 @@ export type VibeItemSteerHandler = (
 
 const CONFIRMATION_TIMEOUT_MS = 3_500;
 
-/** Completed, merging, staged-for-release, cancelled, checkout-paused, and unrecognized-status items cannot be steered directly. */
+/** Completed, already merged, merging, staged-for-release, cancelled, checkout-paused, and unrecognized-status items cannot be steered directly. */
 export function canSteerVibeItem(item: VibeItem): boolean {
   return (
     isKnownVibeItemStatus(item.status) &&
@@ -59,7 +59,8 @@ export function canSteerVibeItem(item: VibeItem): boolean {
     item.status !== "ready-to-release" &&
     item.status !== "merging" &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
-    item.attention?.kind !== "reviewer-edited"
+    item.attention?.kind !== "reviewer-edited" &&
+    !vibeRecoveryAwaitsRedeploy(item)
   );
 }
 

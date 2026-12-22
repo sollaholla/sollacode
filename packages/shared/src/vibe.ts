@@ -1704,6 +1704,18 @@ export function formatVibeQueuedBehindBlocker(
   return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands. ${vibeHoldOptions(blocker)}`;
 }
 
+/**
+ * True for a deploy recovery whose fix is merged but whose failed release could not be
+ * deployed again. No agent work is left on it: only the deploy has to be retried.
+ */
+export function vibeRecoveryAwaitsRedeploy(
+  item: Pick<VibeItem, "status" | "mergedCommit" | "deployRecovery">,
+): boolean {
+  return (
+    item.status === "needs-you" && item.mergedCommit !== null && item.deployRecovery !== undefined
+  );
+}
+
 /** True when the owner vetoed this deploy recovery's or merge resolution's board hold. */
 export function vibeItemHoldVetoed(
   item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,

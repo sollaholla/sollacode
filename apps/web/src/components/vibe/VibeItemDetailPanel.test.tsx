@@ -3130,6 +3130,47 @@ describe("VibeItemDetailPanel review cards", () => {
     }
   });
 
+  it("offers only Retry deploy when a merged recovery could not be deployed again", async () => {
+    fixture.retryItem.mockClear();
+    const findButton = (container: HTMLElement, label: string) =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (entry) => entry.textContent?.trim() === label,
+      );
+    const recovery = {
+      status: "needs-you" as const,
+      attention: {
+        kind: "turn-failed" as const,
+        message: "The fix is merged at abc1234, but v2.0.0 could not be deployed again.",
+        at: "2026-12-11T10:00:00.000Z",
+      },
+      deployRecovery: {
+        releaseId: "release-v2" as never,
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-10T10:10:00.000Z",
+        reason: "The build broke.",
+        manual: true,
+      },
+    };
+    const merged = await renderPanel({ item: makeItem({ ...recovery, mergedCommit: "abc1234" }) });
+    try {
+      expect(merged.container.textContent).toContain("could not be deployed again");
+      expect(merged.container.textContent).not.toMatch(/Retry recovery|Move to end of queue/u);
+      await act(async () => findButton(merged.container, "Retry deploy")?.click());
+      expect(fixture.retryItem).toHaveBeenCalledTimes(1);
+    } finally {
+      await merged.unmount();
+    }
+
+    const unmerged = await renderPanel({ item: makeItem(recovery) });
+    try {
+      expect(findButton(unmerged.container, "Retry recovery")).toBeTruthy();
+      expect(findButton(unmerged.container, "Move to end of queue")).toBeTruthy();
+    } finally {
+      await unmerged.unmount();
+    }
+  });
+
   it("offers Stash local changes & retry and Move to end of queue for local-change merge-blocked items", async () => {
     fixture.retryItem.mockClear();
     fixture.requeueItem.mockClear();

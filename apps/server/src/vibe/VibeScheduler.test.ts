@@ -26893,7 +26893,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             store.withTransaction(
               boards.recordLandedItem(
                 yield* getItem(first.itemId),
-                { targetBranch: "main", commit },
+                { targetBranch: "main", commit, redeploy: [] },
                 DateTime.formatIso(yield* DateTime.now),
               ),
             ),
@@ -28269,5 +28269,561 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         );
       }).pipe(Effect.provide(makeLayer(world)));
     },
+  );
+});
+
+describe("VibeScheduler redeploy after a landed recovery", () => {
+  const git = (cwd: string, ...args: Array<string>) => {
+    const result = runGit(cwd, args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const deployTurns = (world: World) =>
+    turnStarts(world).filter((turn) => isVibeDeployThreadId(turn.threadId));
+  const releaseOf = (releaseId: VibeReleaseId) =>
+    Effect.gen(function* () {
+      return Option.getOrThrow(yield* (yield* VibeStore).getRelease(releaseId));
+    });
+  const noteTexts = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      return (yield* (yield* VibeStore).listItemNotes(itemId, 50)).map((entry) => entry.text);
+    });
+  const failRunningDeploy = (releaseId: VibeReleaseId) =>
+    Effect.gen(function* () {
+      const { deployThreadId } = yield* releaseOf(releaseId);
+      assert.ok(deployThreadId);
+      yield* (yield* VibeBoards).submitDeployResult({
+        threadId: deployThreadId,
+        status: "failed",
+        summary: "The build broke.",
+        failureCategory: "build",
+      });
+    });
+
+  /** A failed deploy of ordinary work whose recovery has its repair handed in for review. */
+  const reviewedRepair = Effect.fn("test.reviewedRepair")(function* (
+    world: World,
+    options: {
+      readonly releaseAgent: boolean;
+      readonly deployMode?: "auto" | "manual";
+      readonly deployQueuePolicy?: "newest" | "every";
+    },
+  ) {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    yield* boards.updateBoard({
+      projectId,
+      releaseApproval: "auto",
+      autoReleaseReview: options.releaseAgent,
+      deployMode: options.deployMode ?? "auto",
+      deployQueuePolicy: options.deployQueuePolicy ?? "newest",
+    });
+    const failed = yield* launchTestDeploy("v3.0.0", [VibeItemId.make("ordinary-work")]);
+    yield* failRunningDeploy(failed.releaseId);
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const recovery = (yield* boards.snapshot(projectId)).items.find(
+      (item) => item.deployRecovery?.releaseId === failed.releaseId,
+    );
+    assert.ok(recovery?.worktreePath);
+    assert.isTrue(recovery.mergePriority);
+    NodeFS.writeFileSync(NodePath.join(recovery.worktreePath, "repair.txt"), "Repaired\n");
+    const review = yield* inspectionRepairReview(world, recovery.itemId);
+    return {
+      releaseId: failed.releaseId,
+      itemId: recovery.itemId,
+      worktreePath: recovery.worktreePath,
+      review,
+      turnsBefore: deployTurns(world).length,
+    };
+  });
+
+  /** The recovery landed and its release has exactly one new deploy, pinned to the repair. */
+  const assertOneRedeploy = Effect.fn("test.assertOneRedeploy")(function* (
+    world: World,
+    repair: {
+      readonly releaseId: VibeReleaseId;
+      readonly itemId: VibeItemId;
+      readonly turnsBefore: number;
+    },
+  ) {
+    const boards = yield* VibeBoards;
+    const landed = yield* getItem(repair.itemId);
+    assert.strictEqual(landed.status, "done");
+    assert.ok(landed.mergedCommit);
+    assert.strictEqual(git(world.workspaceRoot, "rev-parse", "main"), landed.mergedCommit);
+    const release = yield* releaseOf(repair.releaseId);
+    assert.strictEqual(release.deployStatus, "running");
+    assert.strictEqual(release.deployedCommit, landed.mergedCommit);
+    assert.lengthOf(deployTurns(world), repair.turnsBefore + 1);
+    assert.include(deployTurns(world).at(-1)?.message.text, landed.mergedCommit);
+    const history = (yield* boards.releaseHistory({ projectId })).releases;
+    assert.deepStrictEqual(
+      history.filter((entry) => entry.deployStatus === "running").map((entry) => entry.releaseId),
+      [repair.releaseId],
+    );
+    return landed;
+  });
+
+  /** Takes the repair to its Release Agent audit, which main moving on makes necessary. */
+  const auditingRepair = Effect.fn("test.auditingRepair")(function* (
+    world: World,
+    options: { readonly deployMode?: "auto" | "manual" } = {},
+  ) {
+    const scheduler = yield* VibeScheduler;
+    const repair = yield* reviewedRepair(world, { releaseAgent: true, ...options });
+    git(world.workspaceRoot, "commit", "--allow-empty", "--message", "Unrelated work");
+    yield* gradeAndSettle(world, repair.review, passingGrades);
+    yield* scheduler.drain;
+    const { status, releaseThreadId } = yield* getItem(repair.itemId);
+    assert.strictEqual(status, "merging");
+    assert.ok(releaseThreadId);
+    assert.lengthOf(deployTurns(world), repair.turnsBefore);
+    return { ...repair, releaseThreadId };
+  });
+
+  const approveRelease = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      yield* (yield* VibeBoards).submitReleaseDecision({
+        threadId,
+        verdict: "approve",
+        summary: "The repair is ready.",
+      });
+    });
+
+  /** Moves main to the repair outside Vibe's records, like a step a restart cut off. */
+  const landUnrecorded = (world: World, worktreePath: string) => {
+    git(worktreePath, "add", "--all");
+    git(worktreePath, "commit", "--allow-empty", "--message", "Repair");
+    git(worktreePath, "merge", "--no-edit", "main");
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    git(world.workspaceRoot, "merge", "--ff-only", head);
+    return head;
+  };
+
+  /** A landed repair whose failed release could not be deployed again waits for the owner. */
+  const assertAwaitsRedeploy = Effect.fn("test.assertAwaitsRedeploy")(function* (
+    world: World,
+    repair: {
+      readonly releaseId: VibeReleaseId;
+      readonly itemId: VibeItemId;
+      readonly turnsBefore: number;
+    },
+    reason: string,
+  ) {
+    const item = yield* getItem(repair.itemId);
+    assert.strictEqual(item.status, "needs-you");
+    assert.strictEqual(item.mergedCommit, git(world.workspaceRoot, "rev-parse", "main"));
+    assert.strictEqual(item.attention?.kind, "turn-failed");
+    assert.include(
+      item.attention?.message,
+      `The fix is merged at ${item.mergedCommit?.slice(0, 7)}, but v3.0.0 could not be deployed again: ${reason}`,
+    );
+    assert.isTrue(
+      (yield* noteTexts(repair.itemId)).some((text) =>
+        text.includes("Needs you: v3.0.0 could not be deployed again"),
+      ),
+    );
+    assert.strictEqual((yield* releaseOf(repair.releaseId)).deployStatus, "failed");
+    assert.lengthOf(deployTurns(world), repair.turnsBefore);
+    return item;
+  });
+
+  it.effect("deploys the linked release once after a Release Agent landing", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("deploys the linked release once after a zero-drift landing", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* reviewedRepair(world, { releaseAgent: true });
+        yield* gradeAndSettle(world, repair.review, passingGrades);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        const landed = yield* assertOneRedeploy(world, repair);
+        assert.isNull(landed.releaseThreadId);
+        assert.isTrue(
+          (yield* noteTexts(repair.itemId)).some((text) =>
+            text.includes("skipped redundant Release Agent audit"),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("deploys the linked release once after a direct merge", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* reviewedRepair(world, { releaseAgent: false });
+        yield* gradeAndSettle(world, repair.review, passingGrades);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("deploys once when a restart cut off a landing before it was recorded", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const repair = yield* auditingRepair(world);
+        yield* approveRelease(repair.releaseThreadId);
+        const head = landUnrecorded(world, repair.worktreePath);
+        assert.strictEqual((yield* getItem(repair.itemId)).status, "merging");
+
+        const restarted = yield* makeScheduler;
+        yield* restarted.drain;
+        yield* restarted.drain;
+        const landed = yield* assertOneRedeploy(world, repair);
+        assert.strictEqual(landed.mergedCommit, head);
+      }),
+    ),
+  );
+
+  it.effect("deploys once when the app restarts after the landing was recorded", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const repair = yield* auditingRepair(world);
+        yield* approveRelease(repair.releaseThreadId);
+        const commit = landUnrecorded(world, repair.worktreePath);
+        yield* boards.withLock(
+          boards.prepareRecoveryRedeploy(repair.itemId).pipe(
+            Effect.flatMap((redeploy) =>
+              Effect.gen(function* () {
+                yield* boards.recordLandedItem(
+                  yield* getItem(repair.itemId),
+                  { targetBranch: "main", commit, redeploy },
+                  DateTime.formatIso(yield* DateTime.now),
+                );
+              }).pipe(store.withTransaction),
+            ),
+          ),
+        );
+        assert.strictEqual((yield* releaseOf(repair.releaseId)).deployStatus, "queued");
+        assert.lengthOf(deployTurns(world), repair.turnsBefore);
+
+        for (let restart = 0; restart < 2; restart += 1) {
+          const restarted = yield* makeScheduler;
+          yield* restarted.drain;
+          yield* restarted.drain;
+        }
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("deploys once when Retry finds that a stopped merge already landed", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        landUnrecorded(world, repair.worktreePath);
+        const merging = yield* getItem(repair.itemId);
+        yield* (yield* VibeStore).saveItem({
+          ...merging,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "Merging into main did not finish and was stopped.",
+            at: merging.updatedAt,
+          },
+        });
+        assert.strictEqual((yield* boards.retryItem(repair.itemId, "front")).status, "done");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("asks for the owner when the redeploy cannot start, and Retry queues it", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const repair = yield* auditingRepair(world);
+        yield* boards.updateBoard({ projectId, deployPrompt: null });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        const reason = "Configure a deploy workflow file or custom prompt";
+        const waiting = yield* assertAwaitsRedeploy(world, repair, reason);
+        assert.isTrue(waiting.deployRecovery?.manual);
+        assert.isFalse(waiting.mergePriority);
+        assert.isNull((yield* boards.activationGate(projectId)).blockerId);
+        const holds = yield* store.listDeployHolds(projectId);
+        assert.deepStrictEqual(
+          holds.filter((hold) => hold.itemId === repair.itemId).map((hold) => hold.releaseId),
+          [repair.releaseId],
+        );
+
+        // It waits through restarts without starting an agent on work that is already merged.
+        const sent = turnStarts(world).length;
+        const restarted = yield* makeScheduler;
+        yield* restarted.drain;
+        yield* restarted.drain;
+        assert.lengthOf(turnStarts(world), sent);
+        yield* assertAwaitsRedeploy(world, repair, reason);
+
+        const requeued = yield* Effect.flip(boards.retryItem(repair.itemId, "end"));
+        assert.strictEqual(requeued._tag, "VibeInvalidRequestError");
+        assert.include(
+          (requeued as { readonly detail: string }).detail,
+          "Retry the deploy instead",
+        );
+        const steered = yield* Effect.flip(
+          boards.steerItem({ itemId: repair.itemId, message: "Try once more." }),
+        );
+        assert.include((steered as { readonly detail: string }).detail, "no work to steer");
+
+        // Retrying before the cause is fixed keeps the item waiting with the reason.
+        assert.strictEqual((yield* boards.retryItem(repair.itemId, "front")).status, "needs-you");
+        yield* assertAwaitsRedeploy(world, repair, reason);
+
+        yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
+        assert.strictEqual((yield* boards.retryItem(repair.itemId, "front")).status, "done");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("finishes a waiting recovery when Retry Deploy in Release History succeeds", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        yield* boards.updateBoard({ projectId, deployPrompt: null });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(repair.itemId)).status, "needs-you");
+
+        yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
+        yield* boards.deployRelease({ releaseId: repair.releaseId });
+        yield* scheduler.drain;
+        const running = yield* releaseOf(repair.releaseId);
+        assert.strictEqual(running.deployStatus, "running");
+        assert.isUndefined(running.deployExecution?.recoveryItemId);
+        const busy = yield* Effect.flip(boards.retryItem(repair.itemId, "front"));
+        assert.include((busy as { readonly detail: string }).detail, "is already being deployed");
+        assert.ok(running.deployThreadId);
+        yield* boards.submitDeployResult({
+          threadId: running.deployThreadId,
+          status: "succeeded",
+          summary: "Deployed and verified.",
+        });
+        yield* scheduler.drain;
+        const done = yield* getItem(repair.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.isNull(done.attention);
+        assert.ok(done.mergedCommit);
+        assert.lengthOf(deployTurns(world), repair.turnsBefore + 1);
+      }),
+    ),
+  );
+
+  it.effect("asks for the owner when the board was paused before a stopped landing", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const repair = yield* auditingRepair(world);
+        const commit = landUnrecorded(world, repair.worktreePath);
+        yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "paused" });
+        yield* boards.withLock(
+          boards.prepareRecoveryRedeploy(repair.itemId).pipe(
+            Effect.flatMap((redeploy) =>
+              Effect.gen(function* () {
+                yield* boards.recordLandedItem(
+                  yield* getItem(repair.itemId),
+                  { targetBranch: "main", commit, redeploy },
+                  DateTime.formatIso(yield* DateTime.now),
+                );
+              }).pipe(store.withTransaction),
+            ),
+          ),
+        );
+        const waiting = yield* getItem(repair.itemId);
+        assert.strictEqual(waiting.status, "needs-you");
+        assert.include(waiting.attention?.message, "The board is paused.");
+        yield* scheduler.drain;
+        assert.lengthOf(deployTurns(world), repair.turnsBefore);
+
+        yield* boards.updateBoard({ projectId, status: "running" });
+        assert.strictEqual((yield* boards.retryItem(repair.itemId, "front")).status, "done");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
+  );
+
+  it.effect("leaves the deploy to the owner on a board that deploys manually", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world, { deployMode: "manual" });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        const landed = yield* getItem(repair.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.ok(landed.mergedCommit);
+        assert.strictEqual((yield* releaseOf(repair.releaseId)).deployStatus, "failed");
+        assert.lengthOf(deployTurns(world), repair.turnsBefore);
+        assert.isTrue(
+          (yield* noteTexts(repair.itemId)).some((text) =>
+            text.includes("Deploy v3.0.0 from Release History when you are ready."),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("hands a second failed deploy of the merged fix to the owner", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+        assert.strictEqual(
+          (yield* releaseOf(repair.releaseId)).deployExecution?.recoveryItemId,
+          repair.itemId,
+        );
+        const sent = turnStarts(world).length;
+        yield* failRunningDeploy(repair.releaseId);
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const reopened = yield* getItem(repair.itemId);
+        assert.strictEqual(reopened.status, "needs-you");
+        assert.isTrue(reopened.deployRecovery?.manual);
+        assert.include(reopened.attention?.message, "that deploy failed too");
+        assert.isNull(reopened.worktreePath);
+        assert.lengthOf(turnStarts(world), sent);
+        const recoveries = (yield* boards.snapshot(projectId)).items.filter(
+          (item) => item.deployRecovery,
+        );
+        assert.deepStrictEqual(
+          recoveries.map((item) => item.itemId),
+          [repair.itemId],
+        );
+      }),
+    ),
+  );
+
+  it.effect("deploys only the newest of several failed releases the repair covers", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const repair = yield* auditingRepair(world);
+        const newest = yield* releaseOf(repair.releaseId);
+        const olderId = VibeReleaseId.make("release-older-failure");
+        yield* store.insertRelease({
+          ...newest,
+          releaseId: olderId,
+          releaseVersion: "v2.9.0" as VibeReleaseRecord["releaseVersion"],
+          createdAt: "2026-05-31T12:00:00.000Z" as VibeReleaseRecord["createdAt"],
+          deployThreadId: null,
+          deployPromptMessageId: null,
+        });
+        const item = yield* getItem(repair.itemId);
+        assert.ok(item.deployRecovery);
+        yield* store.saveItem({
+          ...item,
+          deployRecovery: {
+            ...item.deployRecovery,
+            linkedReleaseIds: [olderId, repair.releaseId],
+          },
+        });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+        assert.strictEqual((yield* releaseOf(olderId)).deployStatus, "failed");
+      }),
+    ),
+  );
+
+  it.effect("names the merged fix for the Deploy Agent when every release deploys", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* reviewedRepair(world, {
+          releaseAgent: true,
+          deployQueuePolicy: "every",
+        });
+        yield* gradeAndSettle(world, repair.review, passingGrades);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        const { mergedCommit } = yield* getItem(repair.itemId);
+        assert.ok(mergedCommit);
+        const release = yield* releaseOf(repair.releaseId);
+        assert.strictEqual(release.deployStatus, "running");
+        assert.deepStrictEqual(release.landedCommits, [mergedCommit]);
+        assert.lengthOf(deployTurns(world), repair.turnsBefore + 1);
+        assert.include(deployTurns(world).at(-1)?.message.text, mergedCommit);
+      }),
+    ),
+  );
+
+  it.effect("deploys once when a recovery without the board hold ships its own release", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const repair = yield* reviewedRepair(world, { releaseAgent: false });
+        yield* store.saveItem({ ...(yield* getItem(repair.itemId)), mergePriority: false });
+        yield* gradeAndSettle(world, repair.review, passingGrades);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(repair.itemId)).status, "done");
+        assert.lengthOf(deployTurns(world), repair.turnsBefore + 1);
+        const running = (yield* boards.releaseHistory({ projectId })).releases.filter(
+          (release) => release.deployStatus === "running" || release.deployStatus === "queued",
+        );
+        assert.lengthOf(running, 1);
+        assert.deepStrictEqual(running[0]?.itemIds, [repair.itemId]);
+      }),
+    ),
+  );
+
+  it.effect("deploys again when the repair needed no change", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* reviewedRepair(world, { releaseAgent: false });
+        // The same repair reached main another way, so the landing has nothing to merge.
+        NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "repair.txt"), "Repaired\n");
+        git(world.workspaceRoot, "add", "--all");
+        git(world.workspaceRoot, "commit", "--message", "Repair main directly");
+        yield* gradeAndSettle(world, repair.review, passingGrades);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* assertOneRedeploy(world, repair);
+      }),
+    ),
   );
 });

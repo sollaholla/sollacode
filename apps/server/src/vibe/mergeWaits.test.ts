@@ -13,6 +13,7 @@ import {
   ThreadId,
   VibeHostResourceName,
   VibeItemId,
+  VibeReleaseId,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -708,6 +709,62 @@ describe("Vibe item merge waits", () => {
           }).pipe(Effect.provide(layer2));
         });
       }),
+  );
+
+  it.effect("a recovery whose fix merged but still needs its deploy counts as merged", () =>
+    withTempRepos(({ rootA, rootB }) => {
+      const world = makeWorld(rootA, rootB);
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          status: "running",
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        const add = (title: string) =>
+          boards.createItem({ projectId: projectA, title, description: "Acme work" });
+        const waiter = yield* add("Build dashboard widget");
+        const target = yield* add("Resolve failed deploy");
+        yield* scheduler.drain; // claim + chat
+        yield* scheduler.drain; // first prompt
+        const worker = Option.getOrThrow(yield* store.getItem(waiter.itemId)).workerThreadId;
+        assert.ok(worker);
+        const parked = yield* callMergeWait(worker, { action: "wait", itemId: target.itemId });
+        assert.strictEqual(parked.result.status, "waiting");
+
+        const mergedCommit = "deadbeef1234567890abcdef1234567890abcdef";
+        const recovery = Option.getOrThrow(yield* store.getItem(target.itemId));
+        yield* store.saveItem({
+          ...recovery,
+          status: "needs-you",
+          baseBranch: "main",
+          mergedCommit,
+          attention: {
+            kind: "turn-failed",
+            message: "The fix is merged, but v1.0.0 could not be deployed again.",
+            at: recovery.updatedAt,
+          },
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("release-v1.0.0"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: recovery.updatedAt,
+            reason: "The build broke.",
+            manual: true,
+          },
+        });
+        yield* boards.reconcileMergeWaits(projectA);
+        assert.isEmpty(
+          (yield* store.listMergeWaits(projectA)).filter((wait) => wait.state !== "ready"),
+        );
+        const again = yield* callMergeWait(worker, { action: "wait", itemId: target.itemId });
+        assert.strictEqual(again.result.status, "already_merged");
+        assert.strictEqual(again.result.mergedCommit, mergedCommit);
+      }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
+    }),
   );
 
   it.effect("pausing the board clears a merge wait and tells the builder on resume", () =>

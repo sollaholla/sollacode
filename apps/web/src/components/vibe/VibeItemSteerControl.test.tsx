@@ -192,6 +192,21 @@ describe("VibeItemSteerControl", () => {
       ),
     ).toBe(false);
 
+    // A recovery whose fix merged has no work left, only a deploy to retry.
+    const recovery = makeItem({
+      status: "needs-you",
+      deployRecovery: {
+        releaseId: "release-v2" as never,
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-14T10:00:00.000Z",
+        reason: "The build broke.",
+        manual: true,
+      },
+    });
+    expect(canSteerVibeItem(recovery)).toBe(true);
+    expect(canSteerVibeItem({ ...recovery, mergedCommit: "abc1234" })).toBe(false);
+
     expect(vibeItemSteerWillQueue(makeItem({ status: "working" }))).toBe(false);
     expect(
       vibeItemSteerWillQueue(

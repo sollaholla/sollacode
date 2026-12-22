@@ -39,7 +39,7 @@ import {
   VibeResourceEstimate,
   type VibeResourceUnit,
   VibeReview,
-  type VibeItemId,
+  VibeItemId,
   type VibeItemMergeWaitResolution,
   type VibeQuestionRole,
   type VibeItemMergeWaitState,
@@ -223,6 +223,11 @@ export const VibeDeployExecution = Schema.Struct({
   modelSelection: ModelSelection,
   /** Snapshot of the directory's fast-deploy setting when the deploy was approved. */
   fastDeploy: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The recovery item whose landed fix queued this deploy. If it fails too, that item goes
+   * to the owner instead of starting another automatic recovery.
+   */
+  recoveryItemId: Schema.optionalKey(VibeItemId),
 });
 export const VibeDeployReservation = Schema.Struct({
   releaseId: VibeReleaseId,

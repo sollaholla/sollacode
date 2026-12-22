@@ -103,6 +103,7 @@ import {
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
+  vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
   isVibeMergeCancelled,
@@ -287,6 +288,7 @@ import {
   vibeWorkerStartPrompt,
   type VibeItemBrief,
 } from "./vibePrompts.ts";
+import { recoveryRedeployNote, type RecoveryRedeployPlan } from "./recoveryRedeploy.ts";
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
@@ -7115,97 +7117,111 @@ export const make = Effect.gen(function* () {
                   }).pipe(Effect.orElseSucceed(() => null)),
                 );
           const legacyScope = yield* boards.releaseLegacyScope(board, context);
-          const saved = yield* boards
-            .withLock(
-              store.withTransaction(
-                Effect.gen(function* () {
-                  const latest = Option.getOrNull(yield* store.getItem(item.itemId));
-                  if (latest === null) {
-                    yield* Effect.logWarning("vibe.merge.landed-after-delete", {
-                      itemId: item.itemId,
-                      projectId: item.projectId,
-                      commit,
-                    });
-                    return null;
-                  }
-                  // Landing is all-or-nothing, so a merge that landed after the item
-                  // was stopped (cancelled, or sent to Needs you by a timeout) is
-                  // recorded as landed: the target already has it.
-                  const landedAfterStop =
-                    !noChanges &&
-                    latest.status === "needs-you" &&
-                    latest.attention?.kind === "merge-blocked" &&
-                    latest.acceptedReleaseId === item.acceptedReleaseId &&
-                    latest.releaseApprovedAt === item.releaseApprovedAt;
-                  // Pausing the board returned the item to the queue mid-landing. Its
-                  // approval may be gone, so the checkout says whether it is the same work.
-                  const landedAfterPause =
-                    !noChanges &&
-                    latest.status === "queued" &&
-                    latest.branch === item.branch &&
-                    latest.worktreePath === item.worktreePath;
-                  if (latest.status !== "merging" && !landedAfterStop && !landedAfterPause)
-                    return null;
-                  const recorded = yield* boards.recordLandedItem(
-                    landedAfterPause
-                      ? {
-                          ...latest,
-                          releaseApprovedAt: item.releaseApprovedAt ?? null,
-                          releaseSummary: item.releaseSummary,
-                          releaseVersion: item.releaseVersion,
-                        }
-                      : latest,
-                    {
-                      targetBranch,
-                      commit,
-                      noChanges,
-                      changes,
-                      ...(landedAfterPause ? { afterPause: { repositoryRoot } } : {}),
-                    },
-                    yield* nowIso,
-                    legacyScope,
-                  );
-                  return {
-                    ...recorded,
-                    landedAfterStop: landedAfterStop
-                      ? isVibeMergeCancelled(latest)
-                        ? ("cancel" as const)
-                        : ("stop" as const)
-                      : landedAfterPause
-                        ? ("pause" as const)
-                        : null,
-                  };
-                }),
+          const recordLanding = (redeploy: RecoveryRedeployPlan) =>
+            store.withTransaction(
+              Effect.gen(function* () {
+                const latest = Option.getOrNull(yield* store.getItem(item.itemId));
+                if (latest === null) {
+                  yield* Effect.logWarning("vibe.merge.landed-after-delete", {
+                    itemId: item.itemId,
+                    projectId: item.projectId,
+                    commit,
+                  });
+                  return null;
+                }
+                // Landing is all-or-nothing, so a merge that landed after the item
+                // was stopped (cancelled, or sent to Needs you by a timeout) is
+                // recorded as landed: the target already has it.
+                const landedAfterStop =
+                  !noChanges &&
+                  latest.status === "needs-you" &&
+                  latest.attention?.kind === "merge-blocked" &&
+                  latest.acceptedReleaseId === item.acceptedReleaseId &&
+                  latest.releaseApprovedAt === item.releaseApprovedAt;
+                // Pausing the board returned the item to the queue mid-landing. Its
+                // approval may be gone, so the checkout says whether it is the same work.
+                const landedAfterPause =
+                  !noChanges &&
+                  latest.status === "queued" &&
+                  latest.branch === item.branch &&
+                  latest.worktreePath === item.worktreePath;
+                if (latest.status !== "merging" && !landedAfterStop && !landedAfterPause)
+                  return null;
+                const recorded = yield* boards.recordLandedItem(
+                  landedAfterPause
+                    ? {
+                        ...latest,
+                        releaseApprovedAt: item.releaseApprovedAt ?? null,
+                        releaseSummary: item.releaseSummary,
+                        releaseVersion: item.releaseVersion,
+                      }
+                    : latest,
+                  {
+                    targetBranch,
+                    commit,
+                    noChanges,
+                    changes,
+                    redeploy,
+                    ...(landedAfterPause ? { afterPause: { repositoryRoot } } : {}),
+                  },
+                  yield* nowIso,
+                  legacyScope,
+                );
+                return {
+                  ...recorded,
+                  landedAfterStop: landedAfterStop
+                    ? isVibeMergeCancelled(latest)
+                      ? ("cancel" as const)
+                      : ("stop" as const)
+                    : landedAfterPause
+                      ? ("pause" as const)
+                      : null,
+                };
+              }),
+            );
+          const saved = yield* boards.withLock(
+            boards
+              .prepareRecoveryRedeploy(item.itemId)
+              .pipe(
+                Effect.flatMap((redeploy) =>
+                  recordLanding(redeploy).pipe(
+                    Effect.mapError(storeFailure("recording the landed release")),
+                  ),
+                ),
               ),
-            )
-            .pipe(Effect.mapError(storeFailure("recording the landed release")));
+          );
+          const redeployNote = saved ? recoveryRedeployNote(saved.redeploy) : null;
+          const awaitsRedeploy = saved !== null && vibeRecoveryAwaitsRedeploy(saved.done);
           if (saved !== null) {
             yield* boards.reconcileMergeWaits(item.projectId);
             yield* boards.changed(item.projectId);
-            if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
+            if (saved.autoDeployQueued || saved.redeploy.queued.length > 0 || item.mergePriority)
+              yield* boards.wake;
           }
           // An item that left merging before an empty merge finished did not complete.
           if (saved === null && noChanges) return;
           if (saved?.landedAfterStop) {
             yield* note(
               item,
-              `The merge landed at ${commit.slice(0, 10)} before the ${saved.landedAfterStop} took effect, so the item is done.`,
+              `The merge landed at ${commit.slice(0, 10)} before the ${saved.landedAfterStop} took effect, so ${awaitsRedeploy ? "its fix is merged" : "the item is done"}.`,
             );
           }
           yield* note(
             item,
-            noChanges
-              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked complete and skipped deployment.`
+            (noChanges
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}${redeployNote ? "" : "; marked complete and skipped deployment"}.`
               : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${
                   saved?.done.releaseVersion
                     ? ` (${saved.done.releaseVersion})`
                     : saved?.releaseVersionSkip === "no-build-changes"
                       ? " (no version: it changed no build files)"
                       : ""
-                }.`,
+                }.`) + (redeployNote ? ` ${redeployNote}` : ""),
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
+            // Its checkout goes when the owner's retry or a later deploy finishes the item.
+            if (awaitsRedeploy) return;
             const cleanup = yield* boards.retireDoneWorktrees(saved);
             for (const text of cleanup) yield* note(item, text);
           }
