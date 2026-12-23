@@ -49,7 +49,15 @@ import {
 
 const decodeVibeBoardStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
 
+type FixtureSettings = Pick<
+  ServerSettings,
+  "providers" | "providerInstances" | "providerApiKeyAccounts" | "chatMode" | "sharedBackend"
+>;
+
 const fixture = vi.hoisted(() => ({
+  redrawnCards: [] as Array<VibeItemId>,
+  settingsByEnvironment: new Map<EnvironmentId, FixtureSettings>(),
+  noKeyAccounts: {} as ServerSettings["providerApiKeyAccounts"],
   configsAtom: { _tag: "configs" },
   boardAtom: { _tag: "board" },
   serverConfigAtom: { _tag: "serverConfig" },
@@ -296,23 +304,26 @@ vi.mock("../../hooks/useNowMinute", () => ({
 
 vi.mock("../../hooks/useSettings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
-  useEnvironmentSettings: (
-    id: EnvironmentId,
-    select?: (
-      settings: Pick<
-        ServerSettings,
-        "providers" | "providerInstances" | "providerApiKeyAccounts" | "chatMode" | "sharedBackend"
-      >,
-    ) => unknown,
-  ) => {
+  useEnvironmentSettings: (id: EnvironmentId, select?: (settings: FixtureSettings) => unknown) => {
     const settings = {
       providers: {} as ServerSettings["providers"],
       providerInstances: fixture.providerInstances,
-      providerApiKeyAccounts: fixture.keyAccountsByEnvironment.get(id) ?? {},
+      providerApiKeyAccounts: (fixture.keyAccountsByEnvironment.get(id) ??
+        fixture.noKeyAccounts) as FixtureSettings["providerApiKeyAccounts"],
       chatMode: fixture.chatMode,
       sharedBackend: fixture.sharedBackend,
-    };
-    return select ? select(settings) : settings;
+    } as FixtureSettings;
+    // The app hands back the same object until a setting changes.
+    const held = fixture.settingsByEnvironment.get(id);
+    const unchanged =
+      held !== undefined &&
+      held.providerInstances === settings.providerInstances &&
+      held.providerApiKeyAccounts === settings.providerApiKeyAccounts &&
+      held.chatMode === settings.chatMode &&
+      held.sharedBackend === settings.sharedBackend;
+    const current = unchanged ? held : settings;
+    fixture.settingsByEnvironment.set(id, current);
+    return select ? select(current) : current;
   },
   useUpdateEnvironmentSettings: () => vi.fn(),
 }));
@@ -474,6 +485,20 @@ vi.mock("../../hooks/useT3ProjectFileScripts", () => ({
     refresh: fixture.refreshFileScripts,
   }),
 }));
+
+// Every card asks for its worker activity once per redraw, so this counts redraws.
+vi.mock("./vibeWorkerActivity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./vibeWorkerActivity")>();
+  return {
+    ...actual,
+    formatWorkerActivityPresentation: (
+      ...args: Parameters<typeof actual.formatWorkerActivityPresentation>
+    ) => {
+      fixture.redrawnCards.push((args[0] as VibeItem).itemId);
+      return actual.formatWorkerActivityPresentation(...args);
+    },
+  };
+});
 
 vi.mock("./VibeBoardTerminalDrawer", () => ({
   VibeBoardTerminalDrawer: ({
@@ -8818,6 +8843,127 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("redraws only the cards a board update touches, in the queue and the shipped archive", async () => {
+    const noteFor = (noteId: string, itemId: string, text: string) =>
+      ({
+        noteId: noteId as VibeNoteId,
+        itemId: itemId as VibeItemId,
+        projectId: PROJECT_ID,
+        kind: "progress",
+        text,
+        createdAt: "2026-12-10T11:00:00.000Z",
+      }) as unknown as VibeNote;
+    const active = makeItem("active", "working");
+    // Both slots are taken, so every queued card also carries the list of items it could replace.
+    const reviewing = makeItem("reviewing", "reviewing");
+    const queued = Array.from({ length: 50 }, (_, index) => ({
+      ...makeItem(`queued-${index}`, "queued"),
+      position: index,
+    }));
+    const shipped = Array.from({ length: 50 }, (_, index) => makeItem(`shipped-${index}`, "done"));
+    const notes = [noteFor("n1", "queued-3", "Queued note"), noteFor("n2", "shipped-3", "Done")];
+    const first = makeSnapshot({
+      items: [active, reviewing, ...queued, ...shipped],
+      notes,
+      usesWorktrees: true,
+    });
+    fixture.boardResult = AsyncResult.success(first);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    const cardIds = (prefix: string) =>
+      container.querySelectorAll(`[id^="vibe-item-card-${prefix}-"]`).length;
+    try {
+      await board.render();
+      expect(cardIds("queued")).toBe(50);
+      await act(async () =>
+        [...container.querySelectorAll("button")]
+          .find((button) => button.textContent?.startsWith("Shipped archive (50)"))!
+          .click(),
+      );
+      expect(cardIds("shipped")).toBe(50);
+
+      // An update as it arrives while an agent works: new board object, one changed item, one note.
+      fixture.redrawnCards.length = 0;
+      fixture.boardResult = AsyncResult.success({
+        ...first,
+        board: { ...first.board, tagStyles: {} },
+        items: first.items.map((item) =>
+          item === active ? { ...item, updatedAt: "2026-12-10T11:30:00.000Z" } : item,
+        ),
+        notes: [...notes, noteFor("n3", "active", "Still going")],
+      });
+      await board.render();
+      expect(new Set(fixture.redrawnCards)).toContain("active");
+      expect(fixture.redrawnCards.filter((itemId) => /^(queued|shipped)-/.test(itemId))).toEqual(
+        [],
+      );
+
+      // Changes to the cards themselves still show.
+      fixture.redrawnCards.length = 0;
+      fixture.boardResult = AsyncResult.success({
+        ...first,
+        items: first.items.map((item) =>
+          item.itemId === "queued-7" || item.itemId === "shipped-7"
+            ? { ...item, title: `Renamed ${item.itemId}` }
+            : item,
+        ),
+        notes: [...notes, noteFor("n4", "queued-9", "A new note")],
+      });
+      await board.render();
+      expect(container.textContent).toContain("Renamed queued-7");
+      expect(container.textContent).toContain("Renamed shipped-7");
+      expect(container.textContent).toContain("A new note");
+      expect(
+        new Set(fixture.redrawnCards.filter((itemId) => /^(queued|shipped)-/.test(itemId))),
+      ).toEqual(new Set(["queued-7", "queued-9", "shipped-7"]));
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
+  it("moves a queued card by the queue's current order, even when the card itself did not redraw", async () => {
+    const queued = ["a", "b", "c", "d", "e"].map((id, position) => ({
+      ...makeItem(id, "queued"),
+      position,
+    }));
+    const first = makeSnapshot({ items: queued });
+    fixture.boardResult = AsyncResult.success(first);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    const move = async (title: string, label: string) => {
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(`button[aria-label="Reorder or move ${title}"]`)!
+          .click(),
+      );
+      await act(async () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((entry) => entry.textContent === label)!
+          .click(),
+      );
+      return fixture.moveItem.mock.lastCall?.[0];
+    };
+    try {
+      await board.render();
+      fixture.redrawnCards.length = 0;
+      fixture.boardResult = AsyncResult.success({
+        ...first,
+        items: first.items.filter((item) => item.itemId !== "c"),
+      });
+      await board.render();
+      expect(fixture.redrawnCards).not.toContain("b");
+      expect(await move("Item b", "Move down")).toMatchObject({
+        input: { itemId: "b", beforeItemId: "e" },
+      });
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
 
   it("shows compact quick Start and Stop buttons even with Auto enabled, supports swap when slots are full, and pauses Auto on Stop", async () => {
     const active = makeItem("active-1", "working");
