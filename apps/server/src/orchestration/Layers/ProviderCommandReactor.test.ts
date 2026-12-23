@@ -4699,7 +4699,7 @@ describe("ProviderCommandReactor", () => {
           expectedState: row.state,
           expectedAttempt: row.attempt,
           state,
-          nextAttemptAt: null,
+          nextAttemptAt: state === "sleeping" ? now : null,
           claimedAt: state === "executing" ? now : null,
           leaseExpiresAt: state === "executing" ? "2026-09-06T17:01:00.000Z" : null,
           blockedReason: reason,
