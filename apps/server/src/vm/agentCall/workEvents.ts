@@ -1,17 +1,24 @@
 import type {
   MessageId,
   OrchestrationEvent,
+  OrchestrationMessage,
   OrchestrationThread,
   OrchestratorLiveWorkEvent,
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import * as Predicate from "effect/Predicate";
 
+import {
+  speakWhenDone,
+  speakWhileWorking,
+  type CallSpeech,
+  type SpeechListener,
+} from "../../voice/callSpeech.ts";
 import {
   framedRequest,
   FULL_REPLY_IN_CHAT,
   SPOKEN_REPLY_MAX_CHARS,
-  spokenReplies,
   spokenReply,
 } from "./instructionsAndSpeech.ts";
 import {
@@ -30,7 +37,7 @@ export const TERMINAL_WORK = new Set<OrchestratorLiveWorkEvent["status"]>([
   "expired",
 ]);
 
-const FAILED_WORK = new Set<OrchestratorLiveWorkEvent["status"]>([
+export const FAILED_WORK = new Set<OrchestratorLiveWorkEvent["status"]>([
   "failed",
   "cancelled",
   "expired",
@@ -45,6 +52,23 @@ export const failedWork = (delegationId: string, text: string): OrchestratorLive
   delegationId,
   status: "failed",
   text,
+});
+
+/**
+ * The status something is read out with while the call's work goes on: the
+ * device speaks waiting-input (and pending-approval) without ending the work
+ * stream. The progress event sent right after it puts the call back to
+ * working.
+ */
+const AUDIBLE_PROGRESS: OrchestratorLiveWorkEvent["status"] = "waiting-input";
+/** A chat's work event; `onTheWay` tells something it said while it works from a question. */
+export type ChatWorkEvent = OrchestratorLiveWorkEvent & { readonly onTheWay?: true };
+/** Something to say while the work goes on, followed by an event that says where it stands. */
+export const saidOnTheWay = (delegationId: string, text: string): ChatWorkEvent => ({
+  delegationId,
+  status: AUDIBLE_PROGRESS,
+  text: text.slice(0, 8_000),
+  onTheWay: true,
 });
 
 export const sameWorkEvent = (left: OrchestratorLiveWorkEvent, right: OrchestratorLiveWorkEvent) =>
@@ -73,6 +97,22 @@ export interface AgentCallWatchTarget {
   readonly busyTurnId: TurnId | null;
 }
 
+/**
+ * What a call has said of one chat, and which of its text is for the call,
+ * from the words that started the work until the call heard it end.
+ */
+export interface ChatSpeech {
+  readonly heard: CallSpeech;
+  /** The messages the call sent the chat. */
+  readonly messageIds: Set<MessageId>;
+  /**
+   * The turn running when this work began, until one of the call's messages
+   * joins it: what it writes answers someone else. Null when everything the
+   * chat writes is for the call.
+   */
+  otherTurnId: TurnId | null;
+}
+
 export interface AgentCallThreadView {
   readonly thread: Pick<OrchestrationThread, "messages" | "activities" | "latestTurn" | "session">;
   readonly hasPendingApprovals: boolean;
@@ -97,25 +137,60 @@ const approvalText = (open: CallThreadActivity | undefined, maxChars?: number) =
   );
 
 /**
+ * What the chat wrote for the call, oldest first. A turn the call's words
+ * joined stays the call's once it is over and another has started, which Agent
+ * mode does within seconds.
+ */
+function writtenForCall(
+  speech: ChatSpeech,
+  target: AgentCallWatchTarget,
+  { thread, delivery }: AgentCallThreadView,
+): ReadonlyArray<OrchestrationMessage> {
+  const { otherTurnId } = speech;
+  const joined =
+    otherTurnId === null ||
+    (target.busyTurnId === otherTurnId &&
+      delivery === "settled" &&
+      thread.latestTurn?.turnId === otherTurnId) ||
+    thread.activities.some(
+      (activity) =>
+        activity.kind === "message.delivered" &&
+        activity.turnId === otherTurnId &&
+        Predicate.hasProperty(activity.payload, "messageId") &&
+        speech.messageIds.has(activity.payload.messageId as MessageId),
+    );
+  if (joined) speech.otherTurnId = null;
+  return thread.messages.filter(
+    (message) => message.role === "assistant" && (joined || message.turnId !== otherTurnId),
+  );
+}
+
+export interface AgentCallWorkInput {
+  readonly delegationId: string;
+  readonly target: AgentCallWatchTarget;
+  readonly view: AgentCallThreadView;
+  readonly speech: ChatSpeech;
+  /** The delegation hearing this, or null when a newer one replaced it. */
+  readonly listener: SpeechListener | null;
+  /**
+   * How much of the reply, or of a request's own text, to speak; a merged
+   * call splits SPOKEN_REPLY_MAX_CHARS.
+   */
+  readonly maxChars?: number | undefined;
+}
+
+/**
  * Where the agent's chat stands on what one delegation passed it, as a
  * GPT-Live work event: queued or working (quiet), waiting on the person (a
  * question or an approval), or finished with the reply it wrote since.
  *
  * The finished reply wins over requests that were already open when the words
  * reached the chat (an old card does not hide it); a request raised since
- * keeps the call waiting on the person.
+ * keeps the call waiting on the person. A finished reply is what the call has
+ * not said yet, said by `listener`.
  */
-export function agentCallWorkEvent(input: {
-  readonly delegationId: string;
-  readonly target: AgentCallWatchTarget;
-  readonly view: AgentCallThreadView;
-  /**
-   * How much of the reply, or of a request's own text, to speak; a merged
-   * call splits SPOKEN_REPLY_MAX_CHARS.
-   */
-  readonly maxChars?: number | undefined;
-}): OrchestratorLiveWorkEvent {
-  const { target, view } = input;
+export function agentCallWorkEvent(input: AgentCallWorkInput): OrchestratorLiveWorkEvent {
+  const { target, view, speech } = input;
   const { thread } = view;
   const event = (status: OrchestratorLiveWorkEvent["status"], text: string) => ({
     delegationId: input.delegationId,
@@ -159,20 +234,12 @@ export function agentCallWorkEvent(input: {
               turn.completedAt >= target.sentAt)
           ? turn
           : null;
-  // What the busy turn wrote after the message counts only if the message joined it.
-  const replies = thread.messages.filter(
-    (message) =>
-      message.role === "assistant" &&
-      message.createdAt >= target.sentAt &&
-      (target.busyTurnId === null ||
-        message.turnId !== target.busyTurnId ||
-        (inBusyTurn && view.delivery === "settled")),
-  );
+  const written = writtenForCall(speech, target, view);
   const working =
     thread.session?.status === "running" ||
     thread.session?.status === "starting" ||
     turn?.state === "running" ||
-    replies.some((message) => message.streaming);
+    written.some((message) => message.streaming && message.createdAt >= target.sentAt);
   const answered = new Set(target.answeredRequestId === null ? [] : [target.answeredRequestId]);
   const openInput = view.hasPendingUserInput
     ? openRequest(thread.activities, "user-input", { answered, latestTurnId: turn?.turnId })
@@ -199,14 +266,17 @@ export function agentCallWorkEvent(input: {
   ) {
     if (handling.state === "error")
       return event("failed", thread.session?.lastError ?? "I ran into an error.");
-    const reply = spokenReplies(
-      replies.map((message) => message.text),
-      input.maxChars,
-    );
+    const { owed } = speech.heard;
+    const reply = speakWhenDone(speech.heard, written, input.listener, input.maxChars);
     if (reply) return event("completed", reply);
     if (handling.state === "interrupted")
-      return event("failed", "My work on that was stopped before I could answer.");
-    return event("completed", "I finished without writing anything back.");
+      return event(
+        "failed",
+        owed
+          ? "My work on that was stopped before I could answer."
+          : "My work on that was stopped before I finished.",
+      );
+    return event("completed", owed ? "I finished without writing anything back." : "");
   }
 
   if (openInput !== undefined) {
@@ -240,7 +310,33 @@ export function agentCallWorkEvent(input: {
   return event("running", working || view.delivery === "unconfirmed" ? "Working on it." : "On it.");
 }
 
-/** Thread events that can change what a call is waiting on; streaming text is not one. */
+/**
+ * The events one read of the chat gives a call: what it wrote that is worth
+ * saying now (see `callSpeech`), then where its work stands. `step` is whether
+ * the chat started or finished a step of work since the last read.
+ */
+export function agentCallWorkEvents(
+  input: AgentCallWorkInput & { readonly step: boolean },
+): ReadonlyArray<ChatWorkEvent> {
+  const event = agentCallWorkEvent(input);
+  const { delegationId, target, view, speech, listener, step } = input;
+  if (listener === null) return [event];
+  if (TERMINAL_WORK.has(event.status)) {
+    speech.heard.ended = listener;
+    return [event];
+  }
+  const text = speakWhileWorking(speech.heard, writtenForCall(speech, target, view), listener, {
+    step,
+    asking: event.status === "waiting-input" || event.status === "pending-approval",
+  });
+  const { note } = speech.heard;
+  return [
+    ...(text ? [saidOnTheWay(delegationId, text)] : []),
+    event.status === "running" && note ? { ...event, text: note } : event,
+  ];
+}
+
+/** Thread events that can change what a call is waiting on; streaming text and the call's own words are not. */
 export function wakesCallWatch(event: OrchestrationEvent, threadId: ThreadId): boolean {
   if (event.aggregateKind !== "thread" || event.aggregateId !== threadId) return false;
   switch (event.type) {
@@ -249,7 +345,7 @@ export function wakesCallWatch(event: OrchestrationEvent, threadId: ThreadId): b
     case "thread.deleted":
       return true;
     case "thread.message-sent":
-      return !event.payload.streaming;
+      return !event.payload.streaming && event.payload.voiceTranscript !== true;
     case "thread.activity-appended":
       return (
         event.payload.activity.kind.startsWith("approval.") ||
@@ -271,14 +367,6 @@ export function callReplyShare(names: ReadonlyArray<string>): number {
   const overhead = names.reduce((total, name) => total + name.length + MERGED_PART_OVERHEAD, 0);
   return Math.max(80, Math.floor((SPOKEN_REPLY_MAX_CHARS - overhead) / Math.max(1, names.length)));
 }
-
-/**
- * The status a finished reply is read out with while other chats on the
- * call still work: the device speaks waiting-input (and pending-approval)
- * without ending the work stream. The progress event sent right after it
- * puts the call back to working.
- */
-const AUDIBLE_PROGRESS: OrchestratorLiveWorkEvent["status"] = "waiting-input";
 
 /**
  * The work events for a delegation that went to several chats on a call, as

@@ -349,6 +349,9 @@ goodbye (or "that's all") and the orchestrator answers with its own goodbye. A
 goodbye from only one side keeps the session open, so "bye for now, but first
 check the deploy" still gets its answer.
 
+When you hand it work by GPT-Live voice, you hear each answer as soon as it is written, even while
+the rest of the work goes on. Ask something else meanwhile and that is answered first.
+
 ## Coming back when work finishes
 
 The orchestrator often says it will report back. If the microphone closed on

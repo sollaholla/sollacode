@@ -3988,6 +3988,20 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         [oldQueued, asMessageId("message-2"), asMessageId("message-3")],
       );
       assert.equal(messages[0]?.queueState, "queued");
+
+      // What was said on a call never takes the place of what the chat wrote.
+      yield* sql`
+        UPDATE projection_thread_messages SET voice_transcript = 1
+        WHERE message_id = ${asMessageId("message-3")}
+      `;
+      const written = yield* snapshotQuery.getThreadDetailById(threadId, {
+        messageLimit: 2,
+        excludeVoiceTranscripts: true,
+      });
+      assert.deepEqual(
+        Option.getOrThrow(written).messages.map((message) => message.id),
+        [asMessageId("message-1"), asMessageId("message-2")],
+      );
     }),
   );
 

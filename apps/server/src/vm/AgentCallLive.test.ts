@@ -35,6 +35,7 @@ import { VoiceLookups } from "../voice/VoiceLookups.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { FetchHttpClient, HttpRouter } from "effect/unstable/http";
@@ -70,6 +71,8 @@ import {
   type AgentCallThreadView,
   type AgentCallWatchTarget,
 } from "./AgentCallLive.ts";
+import { chatSpeech } from "./agentCall/watchStream.ts";
+import type { AgentCallWorkInput } from "./agentCall/workEvents.ts";
 import { AgentCalls, layer as AgentCallsLayer } from "./AgentCalls.ts";
 import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 
@@ -603,6 +606,17 @@ it("speaks a long reply from its end: the final message, then earlier ones while
   assert.isAtMost(alone.length, 1_550);
 });
 
+/** The chat's work event for a call whose first words reached it at `target.sentAt`. */
+const workEvent = (input: Omit<AgentCallWorkInput, "speech" | "listener">) =>
+  agentCallWorkEvent({
+    ...input,
+    speech: chatSpeech(
+      input.view.thread.messages.filter((written) => written.createdAt < input.target.sentAt),
+      input.target.busyTurnId,
+    ),
+    listener: { delegationId: input.delegationId, at: Date.parse(at(30)) },
+  });
+
 it("follows the chat's work on what the call passed it", () => {
   const sentAt = at(10);
   const forwarded = (busyTurnId: string | null = null): AgentCallWatchTarget => ({
@@ -612,7 +626,7 @@ it("follows the chat's work on what the call passed it", () => {
     busyTurnId: busyTurnId === null ? null : TurnId.make(busyTurnId),
   });
   const event = (input: AgentCallThreadView, target = forwarded()) =>
-    agentCallWorkEvent({ delegationId: "delegation", target, view: input });
+    workEvent({ delegationId: "delegation", target, view: input });
 
   assert.deepStrictEqual(event(view({})), {
     delegationId: "delegation",
@@ -794,7 +808,7 @@ it("follows a spoken answer to the chat's question", () => {
     busyTurnId: null,
   };
   const event = (input: AgentCallThreadView) =>
-    agentCallWorkEvent({ delegationId: "delegation", target: answered, view: input });
+    workEvent({ delegationId: "delegation", target: answered, view: input });
   // The answered question still looks open until its resolution lands.
   assert.strictEqual(
     event(
@@ -851,18 +865,15 @@ it("credits a turn the words were steered into before the shell showed it runnin
     latestTurn: turn("completed", 13, { turnId: "live", requestedSecond: 5 }),
     session: session("ready"),
   });
-  assert.deepStrictEqual(
-    agentCallWorkEvent({ delegationId: "delegation", target, view: steered }),
-    {
-      delegationId: "delegation",
-      status: "completed",
-      text: "Staging is green.",
-    },
-  );
+  assert.deepStrictEqual(workEvent({ delegationId: "delegation", target, view: steered }), {
+    delegationId: "delegation",
+    status: "completed",
+    text: "Staging is green.",
+  });
   // Until the provider confirms the steer (a refused one gives the words their
   // own turn later), that turn is not the reply; the steer is still under way.
   assert.deepStrictEqual(
-    agentCallWorkEvent({
+    workEvent({
       delegationId: "delegation",
       target,
       view: { ...steered, delivery: "unconfirmed" },
@@ -873,7 +884,7 @@ it("credits a turn the words were steered into before the shell showed it runnin
   // worked on, not waiting behind that turn the way a queued message is.
   const busyTarget = { ...target, busyTurnId: TurnId.make("busy") };
   const busy = (delivery: AgentCallThreadView["delivery"]) =>
-    agentCallWorkEvent({
+    workEvent({
       delegationId: "delegation",
       target: busyTarget,
       view: view(
@@ -904,7 +915,7 @@ it("reads an earlier turn's leftover question as over", () => {
     { hasPendingUserInput: true },
   );
   assert.deepStrictEqual(
-    agentCallWorkEvent({
+    workEvent({
       delegationId: "delegation",
       target: {
         messageId: MessageId.make("forwarded"),
@@ -927,7 +938,7 @@ it("answers by voice only questions whose provider keeps free text", () => {
   // Kimi takes only one of its own option labels; free text dismisses the question.
   assert.isNull(voiceAnswerableRequest(question(), "kimi"));
   const kimiEvent = (activities: ReadonlyArray<OrchestrationThreadActivity>) =>
-    agentCallWorkEvent({
+    workEvent({
       delegationId: "delegation",
       // The forwarded words dismissed the question open when they were sent.
       target: {
@@ -1134,7 +1145,7 @@ function fixture(
     deleteChat: (id: ThreadId) => {
       chats.delete(id);
     },
-    layer: (events: PubSub.PubSub<OrchestrationEvent>, firstRead?: Deferred.Deferred<void>) =>
+    layer: (events: PubSub.PubSub<OrchestrationEvent>) =>
       Layer.mergeAll(
         AgentCallsLayer.pipe(Layer.provideMerge(base)),
         Layer.mock(OrchestrationEngineService)({
@@ -1152,15 +1163,13 @@ function fixture(
         Layer.mock(ProjectionSnapshotQuery)({
           getThreadShellById: (id) => Effect.sync(() => shellFor(id)),
           getThreadDetailById: (id) =>
-            Effect.gen(function* () {
-              if (id !== threadId)
-                return Option.map(Option.fromUndefinedOr(chats.get(id)), (chat) => ({
-                  ...chat.thread,
-                })) as never;
-              const current = { ...thread };
-              if (firstRead) yield* Deferred.succeed(firstRead, undefined);
-              return Option.some(current as never);
-            }),
+            Effect.sync(() =>
+              id === threadId
+                ? Option.some({ ...thread } as never)
+                : (Option.map(Option.fromUndefinedOr(chats.get(id)), (chat) => ({
+                    ...chat.thread,
+                  })) as never),
+            ),
           getShellSnapshot: () =>
             Effect.sync(() => ({
               snapshotSequence: 1,
@@ -1189,7 +1198,7 @@ function fixture(
 }
 
 const offer = { sdp: "offer", history: [] };
-/** What a call's device reads out of work events: terminal ones, questions and approvals. */
+/** What a call's device reads out: answers on the way, endings, questions and approvals. */
 const spokenText = (events: ReadonlyArray<OrchestratorLiveWorkEvent>) =>
   events
     .filter((event) => event.status !== "running" && event.status !== "queued")
@@ -1491,6 +1500,7 @@ it.effect("forwards each stretch of the call once and streams the chat's reply",
     yield* TestClock.setTime(Date.parse(at(0)));
     const events = yield* PubSub.unbounded<OrchestrationEvent>();
     const firstRead = yield* Deferred.make<void>();
+    f.setDeliveryRead(firstRead);
     yield* Effect.gen(function* () {
       const calls = yield* AgentCalls;
       const live = yield* makeAgentCallLive;
@@ -1573,7 +1583,7 @@ it.effect("forwards each stretch of the call once and streams the chat's reply",
         live.delegate({ ...request, delegationId: "d3", sequence: 4 }),
       );
       assert.strictEqual(afterHangUp.status, 409);
-    }).pipe(Effect.provide(f.layer(events, firstRead)));
+    }).pipe(Effect.provide(f.layer(events)));
   }).pipe(Effect.scoped);
 });
 
@@ -1905,10 +1915,12 @@ const busyCall = <A, E, R>(
   run: (
     live: Effect.Success<typeof makeAgentCallLive>,
     f: ReturnType<typeof fixture>,
+    events: PubSub.PubSub<OrchestrationEvent>,
   ) => Effect.Effect<A, E, R>,
 ) => {
   const f = fixture();
   return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(at(3)));
     const events = yield* PubSub.unbounded<OrchestrationEvent>();
     return yield* Effect.gen(function* () {
       const calls = yield* AgentCalls;
@@ -1930,10 +1942,257 @@ const busyCall = <A, E, R>(
         ...running,
         messages: [message("update", "assistant", "Reading the first-launch picker.", 2)],
       });
-      return yield* run(live, f);
+      return yield* run(live, f, events);
     }).pipe(Effect.provide(f.layer(events)));
   }).pipe(Effect.scoped);
 };
+
+/** What the device hears of one delegation: each thing said out loud, "" for a quiet end. */
+const hearing = Effect.fnUntraced(function* (stream: Stream.Stream<OrchestratorLiveWorkEvent>) {
+  const said = yield* Queue.unbounded<string>();
+  yield* stream.pipe(
+    Stream.filter((event) => event.status !== "running" && event.status !== "queued"),
+    Stream.runForEach((event) => Queue.offer(said, event.text)),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  return Queue.take(said);
+});
+const wrote = (id: string, streaming: boolean) =>
+  ({
+    type: "thread.message-sent",
+    aggregateKind: "thread",
+    aggregateId: threadId,
+    payload: { messageId: id, role: "assistant", streaming },
+  }) as never;
+
+it.effect("says an answer written mid-turn at once, though another turn follows", () =>
+  // 2026-12-23: the words joined a running turn, which answered them. The next
+  // automatic turn started seconds later, and from then on the answer was not
+  // the call's.
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(at(30)));
+      const inTurn = (turnId: string) => ({ turnId: TurnId.make(turnId) });
+      const before = message("update", "assistant", "Reading the first-launch picker.", 2);
+      const answer = message("answer", "assistant", "It takes a minute to query.", 40, {
+        ...inTurn("turn"),
+      });
+      const joined = {
+        ...activity("message.delivered", { messageId: "" }, "Delivered", 33),
+        ...inTurn("turn"),
+      };
+      f.setObligation({ state: "pending" });
+      const first = yield* hearing(yield* live.delegate(asked("d1", 1, "Can you query it?")));
+      const sent = f.dispatched[0];
+      if (sent?.type !== "thread.turn.start") return assert.fail("expected a forwarded message");
+
+      // While the words wait, the running turn's text answers someone else.
+      yield* TestClock.setTime(Date.parse(at(32)));
+      const other = message("other", "assistant", "The picker reads its list twice.", 31, {
+        ...inTurn("turn"),
+      });
+      f.setThread({ messages: [before, other] });
+      yield* PubSub.publish(events, wrote("other", false));
+      yield* TestClock.adjust("2 seconds");
+
+      // Taken into the turn, they are answered; the turn ends and the next one
+      // starts before the call reads the chat again.
+      yield* TestClock.setTime(Date.parse(at(44)));
+      f.setObligation({ state: "completed" });
+      f.setThread({
+        messages: [before, answer],
+        activities: [{ ...joined, payload: { messageId: sent.message.messageId } }],
+        latestTurn: turn("running", null, { turnId: "next", requestedSecond: 43 }),
+      });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* first, "It takes a minute to query.");
+
+      // Asked again later, the call says only what is new.
+      yield* TestClock.setTime(Date.parse(at(51)));
+      const second = yield* hearing(
+        yield* live.delegate({
+          ...asked("d2", 2, "Can you query it?"),
+          context: `${asked("d1", 1, "Can you query it?").context}\nuser [2000-2600ms]: What is taking so long?`,
+        }),
+      );
+      f.setThread({
+        messages: [
+          before,
+          answer,
+          message("found", "assistant", "Found it: the answer was never read out.", 55, {
+            ...inTurn("next"),
+          }),
+        ],
+        session: session("ready"),
+        latestTurn: turn("completed", 56, { turnId: "next", requestedSecond: 43 }),
+      });
+      yield* TestClock.setTime(Date.parse(at(56)));
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* second, "Found it: the answer was never read out.");
+    }),
+  ),
+);
+
+/** A first request the call heard answered and finished at second 32, on a turn of its own. */
+const answeredOnce = Effect.fnUntraced(function* (
+  live: Effect.Success<typeof makeAgentCallLive>,
+  f: ReturnType<typeof fixture>,
+) {
+  yield* TestClock.setTime(Date.parse(at(30)));
+  const idle = { session: session("ready"), latestTurn: turn("completed", 10) };
+  f.setShell(idle);
+  f.setThread({ ...idle, messages: [] });
+  const first = yield* hearing(yield* live.delegate(asked("d1", 1, "Is it live?")));
+  return { first, words: asked("d1", 1, "Is it live?").context };
+});
+
+it.effect("never reads out what the chat wrote between two finished requests", () =>
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      const { first, words } = yield* answeredOnce(live, f);
+      const answer = message("answer", "assistant", "Yes, it's live.", 31);
+      f.setThread({
+        messages: [answer],
+        latestTurn: turn("completed", 32, { turnId: "own", requestedSecond: 30 }),
+      });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* first, "Yes, it's live.");
+
+      // A scheduled check writes a long report while nobody asked anything.
+      const report = message(
+        "report",
+        "assistant",
+        "The nightly check found nothing. ".repeat(9),
+        40,
+      );
+      f.setThread({ messages: [answer, report] });
+      yield* TestClock.setTime(Date.parse(at(45)));
+      const second = yield* hearing(
+        yield* live.delegate({
+          ...asked("d2", 2, ""),
+          context: `${words}\nuser [2000-2600ms]: Who deployed it?`,
+        }),
+      );
+      f.setThread({
+        messages: [answer, report, message("who", "assistant", "Ana did.", 46)],
+        latestTurn: turn("completed", 47, { turnId: "second", requestedSecond: 45 }),
+      });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* second, "Ana did.");
+    }),
+  ),
+);
+
+it.effect("words queued behind someone else's turn never take that turn's text for theirs", () =>
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      const { first, words } = yield* answeredOnce(live, f);
+      const answer = message("answer", "assistant", "Yes, it's live.", 31);
+      f.setThread({
+        messages: [answer],
+        latestTurn: turn("completed", 32, { turnId: "own", requestedSecond: 30 }),
+      });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* first, "Yes, it's live.");
+
+      // Another chat's request is being worked on when the person speaks again.
+      yield* TestClock.setTime(Date.parse(at(40)));
+      const other = {
+        session: session("running"),
+        latestTurn: turn("running", null, { turnId: "other", requestedSecond: 38 }),
+      };
+      f.setShell(other);
+      f.setThread(other);
+      f.setObligation({ state: "pending" });
+      const second = yield* hearing(
+        yield* live.delegate({
+          ...asked("d2", 2, ""),
+          context: `${words}\nuser [2000-2600ms]: Who deployed it?`,
+        }),
+      );
+      const theirs = message("theirs", "assistant", "Your report is attached.", 42, {
+        turnId: TurnId.make("other"),
+      });
+      f.setThread({ messages: [answer, theirs] });
+      yield* PubSub.publish(events, wrote("theirs", false));
+      yield* TestClock.adjust("3 seconds");
+      f.setObligation({ state: "completed" });
+      f.setThread({
+        messages: [answer, theirs, message("who", "assistant", "Ana did.", 46)],
+        session: session("ready"),
+        latestTurn: turn("completed", 47, { turnId: "second", requestedSecond: 45 }),
+      });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* second, "Ana did.");
+    }),
+  ),
+);
+
+it.effect("what a dropped stream said during a quick lookup is said on the next one", () =>
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(at(30)));
+      const first = yield* hearing(yield* live.delegate(asked("d1", 1, "Is it live?")));
+      f.setThread({ messages: [message("answer", "assistant", "Yes, it's live.", 31)] });
+      yield* PubSub.publish(events, wrote("answer", false));
+      assert.strictEqual(yield* first, "Yes, it's live.");
+      // The device moved on to the next words a second later. The lookup that
+      // tried them first took a while, then left them to the chat.
+      yield* TestClock.setTime(Date.parse(at(32)));
+      const next = {
+        ...asked("d2", 2, ""),
+        context: `${asked("d1", 1, "Is it live?").context}\nuser [2000-2600ms]: Hello?`,
+      };
+      yield* live.quickRequest(next);
+      yield* TestClock.setTime(Date.parse(at(38)));
+      const second = yield* hearing(yield* live.delegate(next));
+      assert.strictEqual(yield* second, "Yes, it's live.");
+    }),
+  ),
+);
+
+it.effect("says what the chat wrote before the question it asks", () =>
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(at(30)));
+      const first = yield* hearing(yield* live.delegate(asked("d1", 1, "Send the invoice.")));
+      f.setThread({
+        messages: [message("found", "assistant", "I found two accounts.", 31)],
+        activities: [question("ask", 31)],
+      });
+      f.setShell({ hasPendingUserInput: true });
+      yield* PubSub.publish(events, sessionSet);
+      assert.strictEqual(yield* first, "I found two accounts.");
+      assert.include(yield* first, "Which account should I use?");
+    }),
+  ),
+);
+
+it.effect("a chat added to the call is heard by name as it writes", () =>
+  busyCall((live, f, events) =>
+    Effect.gen(function* () {
+      const calls = yield* AgentCalls;
+      const [call] = (yield* calls.snapshot).calls;
+      f.addChat(greggThreadId, "Gregg's chat");
+      yield* live.addParticipant({ callId: call!.callId, threadId: greggThreadId });
+      yield* TestClock.setTime(Date.parse(at(30)));
+      const heard = yield* hearing(yield* live.delegate(asked("d1", 1, "Gregg, run the tests.")));
+      const running = {
+        session: session("running"),
+        latestTurn: turn("running", null, { requestedSecond: 30 }),
+      };
+      f.setChatThread(greggThreadId, {
+        ...running,
+        messages: [message("g1", "assistant", "Unit tests pass, the rest are running.", 31)],
+      });
+      yield* PubSub.publish(events, {
+        ...(sessionSet as object),
+        aggregateId: greggThreadId,
+      } as never);
+      assert.strictEqual(yield* heard, "Gregg: Unit tests pass, the rest are running.");
+    }),
+  ),
+);
 
 const asked = (delegationId: string, sequence: number, words: string) => ({
   sessionId: "live-call",
@@ -1956,9 +2215,10 @@ it.effect("a busy chat does not stop the voice answering, or saying what it is d
 it.effect("a new job on a busy chat starts at once in a side chat", () =>
   busyCall((live, f) =>
     Effect.gen(function* () {
-      yield* live
-        .delegate({ ...asked("d1", 1, "Book the flights."), alongside: true })
-        .pipe(Effect.asVoid);
+      const stream = yield* live.delegate({
+        ...asked("d1", 1, "Book the flights."),
+        alongside: true,
+      });
       const [fork, started] = f.dispatched;
       if (fork?.type !== "thread.fork") return assert.fail("expected a side chat");
       assert.strictEqual(fork.sourceThreadId, threadId);
@@ -1969,6 +2229,20 @@ it.effect("a new job on a busy chat starts at once in a side chat", () =>
       // "Start chats in Agent mode" is off unless the person turns it on.
       assert.strictEqual(fork.interactionMode, "default");
       assert.strictEqual(started.interactionMode, "default");
+      // The side chat carries the conversation so far; the call hears its reply.
+      f.addChat(fork.threadId, "Call: Book the flights.");
+      f.setChatThread(fork.threadId, {
+        messages: [
+          message("copied", "assistant", "Reading the first-launch picker.", 2),
+          message("booked", "assistant", "Both flights are booked.", 5),
+        ],
+        session: session("ready"),
+        latestTurn: turn("completed", 6, { requestedSecond: 3 }),
+      });
+      assert.strictEqual(
+        spokenText([...(yield* Stream.runCollect(stream))]),
+        "Both flights are booked.",
+      );
     }),
   ),
 );
@@ -2233,14 +2507,16 @@ it.effect("a steer the provider has not confirmed is not the reply yet", () => {
       f.setObligation({ blockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON });
       const fiber = yield* Stream.runCollect(stream).pipe(Effect.forkChild);
       yield* Deferred.await(deliveryRead);
-      // The provider accepted the steer.
+      // The provider accepted the steer. What the chat wrote was read out
+      // already; only now is the request over.
       f.setObligation({});
       yield* PubSub.publish(events, sessionSet);
       assert.deepStrictEqual(
         [...(yield* Fiber.join(fiber))],
         [
+          { delegationId: "d1", status: "waiting-input", text: "Staging is green." },
           { delegationId: "d1", status: "running", text: "Working on it." },
-          { delegationId: "d1", status: "completed", text: "Staging is green." },
+          { delegationId: "d1", status: "completed", text: "" },
         ],
       );
     }).pipe(Effect.provide(f.layer(events)));
@@ -2630,18 +2906,20 @@ it.effect("words go to the chats the person names, and their replies come back m
       assert.notStrictEqual(toScout?.commandId, toGreggAgain?.commandId);
       f.setThread(finished(0, "Nothing else from me."));
       f.setChatThread(greggThreadId, {
-        messages: [message("reply-gregg", "assistant", "All quiet.", 0)],
+        messages: [
+          message("reply-0", "assistant", "Staging is green.", 0),
+          message("reply-gregg", "assistant", "All quiet.", 0),
+        ],
       });
       const merged = [...(yield* Stream.runCollect(toAll))];
       assert.strictEqual(merged.at(-1)?.status, "completed");
       // Each reply is read out once, by name, whichever lands first.
       const heard = spokenText(merged);
       assert.include(heard, "Scout: Nothing else from me.");
-      assert.include(heard, "Gregg: All quiet.");
       assert.strictEqual(heard.split("Scout:").length, 2);
       // The preceding reply is also recovered within the take-back window.
-      assert.include(heard, "Gregg: Staging is green.");
-      assert.strictEqual(heard.split("Gregg:").length, 3);
+      assert.include(heard, "Gregg: Staging is green. All quiet.");
+      assert.strictEqual(heard.split("Gregg:").length, 2);
 
       // A retry reattaches to both chats instead of sending again.
       const retried = yield* live.delegate({
@@ -2885,7 +3163,10 @@ it.effect("a finished reply survives new words sent to the same chat", () => {
         context: `${first}\nuser [1000-1900ms]: And lint?`,
       });
       f.setThread({
-        messages: [message("second-reply", "assistant", "Lint is clean.", 1)],
+        messages: [
+          message("first-reply", "assistant", "All tests pass.", 0),
+          message("second-reply", "assistant", "Lint is clean.", 1),
+        ],
         session: session("ready"),
         latestTurn: turn("completed", 1, { requestedSecond: 1 }),
       });
@@ -3002,7 +3283,7 @@ it("cuts a merged call's request to its share but keeps what the person must do"
     actionApproval: { actionKind: "send_email" },
   });
   const asking = (activities: ReadonlyArray<OrchestrationThreadActivity>, maxChars?: number) =>
-    agentCallWorkEvent({
+    workEvent({
       delegationId: "d",
       target: {
         messageId: MessageId.make("m"),
@@ -3023,7 +3304,7 @@ it("cuts a merged call's request to its share but keeps what the person must do"
   assert.notInclude(cut.text, "The rest is written up in Solla Code.");
   assert.isAtMost(cut.text.length, 400);
   // A question only Solla Code takes keeps saying so.
-  const kimi = agentCallWorkEvent({
+  const kimi = workEvent({
     delegationId: "d",
     target: {
       messageId: MessageId.make("m"),

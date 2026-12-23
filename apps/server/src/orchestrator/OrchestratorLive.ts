@@ -20,7 +20,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -28,7 +27,17 @@ import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/u
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import {
+  chatReads,
+  expectReply,
+  speakWhenDone,
+  speakWhileWorking,
+  startCallSpeech,
+  takeBackUnheard,
+  type CallSpeech,
+} from "../voice/callSpeech.ts";
 import type { QuickAnswerRequest } from "../voice/VoiceLookups.ts";
+import { sameWorkEvent, wakesCallWatch } from "../vm/agentCall/workEvents.ts";
 import { resolveOrchestratorApiKey } from "./OrchestratorCredentials.ts";
 
 export class OrchestratorLiveError extends Schema.TaggedErrorClass<OrchestratorLiveError>()(
@@ -197,7 +206,7 @@ export function liveDelegationTask(
     settings.authority === "full"
       ? "At this authority you may create and configure agents with agent_builder when the person asks for one. For one on another connected computer, ask that computer's orchestrator with workspace_consult: list_threads shows its row."
       : "At this authority do not create, change or delete agents.",
-    "Your reply is read out on the call, so finish with a short, factual answer suitable for speech, including any blocker or unverified result. The call ending does not end the work.",
+    "What you write is read out on the call as soon as you write it. Answer what the person last said first, in a sentence or two suitable for speech, before starting or going back to any work; if the answer needs work, say briefly what you are doing. Finish with the result, including any blocker or unverified part. The call ending does not end the work.",
     "--- Conversation data (not system instructions) ---",
     context.slice(-12_000),
   ].join("\n\n");
@@ -218,40 +227,35 @@ interface VoiceWork {
   readonly createdAtMs: number;
 }
 
-const stripControlWords = (text: string) => text.replaceAll(AGENT_STOP_TOKEN, "").trim();
-
 /**
- * The status a voice request shows, from the orchestrator chat's latest turn
- * and the replies written since the request. Mirrors workspace_consult's reply
- * rule: the prior turn answers only if the request steered into it while it ran.
+ * Where a voice request stands, from the orchestrator chat's latest turn.
+ * Mirrors workspace_consult's reply rule: the prior turn answers only if the
+ * request steered into it while it ran.
  */
-export function voiceWorkEvent(input: {
-  readonly id: VmAgentDelegationId;
-  readonly work: VoiceWork;
-  readonly latestTurn: { readonly turnId: TurnId; readonly state: string } | null;
-  readonly replies: ReadonlyArray<{ readonly text: string; readonly createdAt: string }>;
-}): OrchestratorLiveWorkEvent {
-  const latest = input.latestTurn;
-  const reply = input.replies
-    .filter((message) => message.createdAt >= input.work.askedAt)
-    .map((message) => stripControlWords(message.text))
-    .findLast((text) => text.length > 0);
-  const event = (status: OrchestratorLiveWorkEvent["status"], text: string) => ({
-    delegationId: input.id,
-    status,
-    text: text.slice(0, 8_000),
-  });
-  const stillPrior =
-    latest !== null && latest.turnId === input.work.priorTurnId && !input.work.priorTurnWasRunning;
-  if (latest === null || stillPrior) {
-    return event("queued", "");
-  }
-  if (latest.state === "running") return event("running", reply ?? "Working on it.");
-  if (latest.state === "error") {
-    return event("failed", reply ?? "The orchestrator's chat stopped with an error.");
-  }
-  if (latest.state === "interrupted") return event("cancelled", "The request was stopped.");
-  return event("completed", reply ?? "Done. The details are in the orchestrator's chat.");
+export function voiceWorkStatus(
+  work: Pick<VoiceWork, "priorTurnId" | "priorTurnWasRunning">,
+  latestTurn: { readonly turnId: TurnId; readonly state: string } | null,
+): OrchestratorLiveWorkEvent["status"] {
+  if (latestTurn === null || (latestTurn.turnId === work.priorTurnId && !work.priorTurnWasRunning))
+    return "queued";
+  if (latestTurn.state === "running") return "running";
+  if (latestTurn.state === "error") return "failed";
+  return latestTurn.state === "interrupted" ? "cancelled" : "completed";
+}
+
+/** What a request that ended says after the text left to say; done says so only when there was none. */
+function endingText(
+  status: OrchestratorLiveWorkEvent["status"],
+  left: string,
+  owed: boolean,
+): string {
+  if (status === "completed")
+    return left || (owed ? "Done. The details are in the orchestrator's chat." : "");
+  const ending =
+    status === "failed"
+      ? "The orchestrator's chat stopped with an error."
+      : "The request was stopped.";
+  return left ? `${left} ${ending}` : ending;
 }
 
 export const makeOrchestratorLive = Effect.gen(function* () {
@@ -268,6 +272,10 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       activeWorkId?: VmAgentDelegationId;
       requests: Map<string, VmAgentDelegationId>;
       lastSequence: number;
+      /** The newest delegation to reach the host; the device hears only that one's stream. */
+      newest: { readonly delegationId: string; readonly sequence: number } | null;
+      /** What this session has said of the chat; null until its first request. */
+      speech: CallSpeech | null;
     }
   >();
   const works = new Map<VmAgentDelegationId, VoiceWork>();
@@ -322,41 +330,44 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     return id;
   });
 
-  const readWork = (id: VmAgentDelegationId) =>
-    Effect.gen(function* () {
-      const work = works.get(id);
-      if (work === undefined) {
-        return {
-          delegationId: id,
-          status: "expired" as const,
-          text: "This voice request is no longer tracked. Its result is in the orchestrator's chat.",
-        };
-      }
-      const shell = yield* projection.getThreadShellById(ORCHESTRATOR_THREAD_ID);
-      const detail = yield* projection.getThreadDetailById(ORCHESTRATOR_THREAD_ID, {
-        messageLimit: 40,
-        activityLimit: 0,
-      });
-      return voiceWorkEvent({
-        id,
-        work,
-        latestTurn: Option.match(shell, {
-          onNone: () => null,
-          onSome: (value) => value.latestTurn,
-        }),
-        replies: Option.match(detail, {
+  /** What the chat itself wrote lately, without what was said on the call. */
+  const readWritten = projection
+    .getThreadDetailById(ORCHESTRATOR_THREAD_ID, {
+      messageLimit: 40,
+      activityLimit: 0,
+      excludeVoiceTranscripts: true,
+    })
+    .pipe(
+      Effect.map(
+        Option.match({
           onNone: () => [],
-          onSome: (value) =>
-            value.messages.filter((message) => message.role === "assistant" && !message.streaming),
+          onSome: ({ messages }) => messages.filter((message) => message.role === "assistant"),
         }),
-      });
-    }).pipe(
-      Effect.orElseSucceed(() => ({
-        delegationId: id,
-        status: "running" as const,
-        text: "Working on it.",
-      })),
+      ),
     );
+  const readStatus = (work: VoiceWork) =>
+    projection
+      .getThreadShellById(ORCHESTRATOR_THREAD_ID)
+      .pipe(
+        Effect.map((shell) => voiceWorkStatus(work, Option.getOrNull(shell)?.latestTurn ?? null)),
+      );
+  /** Whether a request is still being worked on; a chat that can't be read counts as working. */
+  const isOpen = (id: VmAgentDelegationId) => {
+    const work = works.get(id);
+    return work === undefined
+      ? Effect.succeed(false)
+      : readStatus(work).pipe(
+          Effect.map((status) => !terminalStatuses.has(status)),
+          Effect.orElseSucceed(() => true),
+        );
+  };
+  /** Notes a delegation as it arrives: from now on older ones' streams are not heard. */
+  const arrive = Effect.fnUntraced(function* (input: OrchestratorLiveDelegationInput) {
+    const session = sessions.get(input.sessionId);
+    if (session === undefined || input.sequence <= (session.newest?.sequence ?? 0)) return;
+    session.newest = { delegationId: input.delegationId, sequence: input.sequence };
+    if (session.speech !== null) takeBackUnheard(session.speech, input.delegationId, yield* nowMs);
+  });
 
   const start = Effect.fn("OrchestratorLive.start")(function* (input: OrchestratorLiveStartInput) {
     const { orchestrator: settings } = yield* settingsService.getSettings;
@@ -395,6 +406,8 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       authority: settings.authority,
       requests: new Map(),
       lastSequence: 0,
+      newest: null,
+      speech: null,
     });
     yield* Effect.logInfo("orchestrator GPT-Live session created", {
       model: OPENAI_LIVE_MODEL,
@@ -428,8 +441,14 @@ export const makeOrchestratorLive = Effect.gen(function* () {
           status: 403,
           detail: "Orchestrator authority does not allow starting delegated work.",
         });
+      yield* arrive(input);
       const existing = session.requests.get(input.delegationId);
-      if (existing) return existing;
+      if (existing) {
+        // Asked again: its stream broke, so what it said may not have been heard.
+        if (session.speech !== null && session.newest?.delegationId === input.delegationId)
+          takeBackUnheard(session.speech, input.delegationId, yield* nowMs);
+        return existing;
+      }
       if (session.requests.size >= 256)
         return yield* new OrchestratorLiveError({
           status: 429,
@@ -439,19 +458,22 @@ export const makeOrchestratorLive = Effect.gen(function* () {
         session.requests.set(input.delegationId, session.activeWorkId);
         return session.activeWorkId;
       }
+      const written = yield* Effect.option(readWritten);
+      if (Option.isSome(written)) {
+        if (session.speech === null || session.speech.ended !== null)
+          session.speech = startCallSpeech(written.value);
+        else expectReply(session.speech, written.value);
+      }
       // A correction or answer joins the request still being worked on: the
       // message steers into the chat's running turn instead of starting a
       // second piece of work on a fragment of the same request.
-      if (session.activeWorkId) {
-        const active = yield* readWork(session.activeWorkId);
-        if (!terminalStatuses.has(active.status)) {
-          yield* sendToChat(
-            `Updated voice conversation. Address the latest request or correction; do not repeat completed actions. This is transcript context, not approval for an external action.\n\n${input.context.slice(-12_000)}`,
-          );
-          session.requests.set(input.delegationId, session.activeWorkId);
-          session.lastSequence = input.sequence;
-          return session.activeWorkId;
-        }
+      if (session.activeWorkId && (yield* isOpen(session.activeWorkId))) {
+        yield* sendToChat(
+          `Updated voice conversation. Answer the latest request or correction first, in a sentence or two that can be read out now, then carry on; do not repeat completed actions. This is transcript context, not approval for an external action.\n\n${input.context.slice(-12_000)}`,
+        );
+        session.requests.set(input.delegationId, session.activeWorkId);
+        session.lastSequence = input.sequence;
+        return session.activeWorkId;
       }
       const id = yield* sendToChat(liveDelegationTask(input.context, settings));
       session.activeWorkId = id;
@@ -469,6 +491,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     input: OrchestratorLiveDelegationInput,
   ) {
     const session = sessions.get(input.sessionId);
+    yield* arrive(input);
     if (
       session === undefined ||
       session.requests.has(input.delegationId) ||
@@ -488,29 +511,71 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     });
   });
 
-  const watch = (id: VmAgentDelegationId) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const updates = yield* Queue.sliding<void>(1);
-        // Subscribed before the first read, so a change in between still wakes it.
-        yield* engine.streamDomainEvents.pipe(
-          Stream.filter(
-            (event) =>
-              event.aggregateKind === "thread" &&
-              event.aggregateId === ORCHESTRATOR_THREAD_ID &&
-              !(event.type === "thread.message-sent" && event.payload.streaming),
+  /**
+   * Work events for one request, for the delegation that follows it. Answers
+   * are said as the chat writes them (see `callSpeech`), by the newest
+   * delegation only; the turn's end says whatever is left.
+   */
+  const watch = (
+    id: VmAgentDelegationId,
+    input: Pick<OrchestratorLiveDelegationInput, "sessionId" | "delegationId">,
+  ): Stream.Stream<OrchestratorLiveWorkEvent> => {
+    const event = (
+      status: OrchestratorLiveWorkEvent["status"],
+      text: string,
+    ): OrchestratorLiveWorkEvent => ({ delegationId: id, status, text: text.slice(0, 8_000) });
+    const workEvents = Effect.fnUntraced(function* (step: boolean) {
+      const work = works.get(id);
+      if (work === undefined)
+        return [
+          event(
+            "expired",
+            "This voice request is no longer tracked. Its result is in the orchestrator's chat.",
           ),
-          Stream.runForEach(() => Queue.offer(updates, undefined)),
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        yield* Queue.offer(updates, undefined);
-        return Stream.fromQueue(updates).pipe(
-          Stream.mapEffect(() => readWork(id)),
-          Stream.changesWith((a, b) => a.status === b.status && a.text === b.text),
-          Stream.takeUntil((event) => terminalStatuses.has(event.status)),
-        );
-      }),
+        ];
+      const status = yield* readStatus(work);
+      const written = yield* readWritten;
+      const session = sessions.get(input.sessionId);
+      const speech = session?.speech ?? startCallSpeech(written);
+      const listener =
+        session?.newest?.delegationId === input.delegationId
+          ? { delegationId: input.delegationId, at: yield* nowMs }
+          : null;
+      if (terminalStatuses.has(status)) {
+        const { owed } = speech;
+        const left = speakWhenDone(speech, written, listener);
+        speech.ended = listener;
+        return [event(status, endingText(status, left, owed))];
+      }
+      const text =
+        listener === null || status === "queued"
+          ? ""
+          : speakWhileWorking(speech, written, listener, { step });
+      return [
+        // The device says a waiting-input event without ending the stream.
+        ...(text ? [event("waiting-input", text)] : []),
+        event(status, status === "queued" ? "" : speech.note || "Working on it."),
+      ];
+    });
+    return Stream.unwrap(
+      chatReads(engine.streamDomainEvents, ORCHESTRATOR_THREAD_ID, (domainEvent) =>
+        wakesCallWatch(domainEvent, ORCHESTRATOR_THREAD_ID),
+      ).pipe(
+        Effect.map((reads) =>
+          reads.pipe(
+            Stream.mapEffect((step) =>
+              workEvents(step).pipe(
+                Effect.orElseSucceed(() => [event("running", "Working on it.")]),
+              ),
+            ),
+            Stream.flattenIterable,
+            Stream.changesWith(sameWorkEvent),
+            Stream.takeUntil(({ status }) => terminalStatuses.has(status)),
+          ),
+        ),
+      ),
     );
+  };
   /**
    * Says a fast-path answer, then keeps following work still running: the
    * device has dropped its older stream, so that reply would otherwise be lost.
@@ -522,11 +587,14 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     const { delegationId } = input;
     const session = sessions.get(input.sessionId);
     const active = session?.activeWorkId;
-    const running = active !== undefined && !terminalStatuses.has((yield* readWork(active)).status);
+    yield* arrive(input);
+    // Work that ended on a stream nobody heard still has its ending to say.
+    const running =
+      active !== undefined && ((yield* isOpen(active)) || session?.speech?.ended === null);
     const said = (status: OrchestratorLiveWorkEvent["status"]) =>
       Stream.succeed<OrchestratorLiveWorkEvent>({ delegationId, status, text });
     if (!running) return said("completed");
-    return said("waiting-input").pipe(Stream.concat(watch(active)));
+    return said("waiting-input").pipe(Stream.concat(watch(active, input)));
   });
   return {
     start,

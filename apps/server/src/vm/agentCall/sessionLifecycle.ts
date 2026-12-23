@@ -197,6 +197,7 @@ export function makeSessionLifecycle(rt: AgentCallLiveRuntime) {
       newest: null,
       active: null,
       lastDelivery: { sequence: 0, targets: [] },
+      speech: new Map(),
       awaitingWords: new Set(),
       requests: new Map(),
     });

@@ -1,4 +1,4 @@
-import type { OrchestratorLiveWorkEvent, ThreadId } from "@t3tools/contracts";
+import type { OrchestratorLiveWorkEvent, ThreadId, TurnId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -6,8 +6,10 @@ import * as Stream from "effect/Stream";
 
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
 import { ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
+import { chatReads, startCallSpeech } from "../../voice/callSpeech.ts";
 import { FULL_REPLY_IN_CHAT } from "./instructionsAndSpeech.ts";
 import {
+  CALL_MESSAGE_WINDOW,
   UNCONFIRMED_STEER_RECHECK,
   type AgentCallLiveRuntime,
   type CallSession,
@@ -15,17 +17,50 @@ import {
   type Hearing,
 } from "./sessionTypes.ts";
 import {
-  agentCallWorkEvent,
+  agentCallWorkEvents,
   callReplyShare,
   failedWork,
   mergeCallWorkEvents,
   PARTICIPANT_GONE,
+  saidOnTheWay,
   sameWorkEvent,
   TERMINAL_WORK,
   wakesCallWatch,
   type AgentCallThreadView,
   type AgentCallWatchTarget,
+  type ChatSpeech,
+  type ChatWorkEvent,
 } from "./workEvents.ts";
+
+/** The call's words start work on a chat that has written `messages` so far. */
+export const chatSpeech = (
+  messages: AgentCallThreadView["thread"]["messages"],
+  busyTurnId: TurnId | null,
+): ChatSpeech => ({
+  heard: startCallSpeech(messages),
+  messageIds: new Set(),
+  otherTurnId: busyTurnId,
+});
+
+/**
+ * What the call has said of a chat it follows. When the chat could not be read
+ * as the words went out, that starts from what it had written by then.
+ */
+const speechFor = (
+  session: CallSession,
+  threadId: ThreadId,
+  target: AgentCallWatchTarget,
+  view: AgentCallThreadView,
+) => {
+  const known = session.speech.get(threadId);
+  if (known !== undefined) return known;
+  const speech = chatSpeech(
+    view.thread.messages.filter((message) => message.createdAt < target.sentAt),
+    target.busyTurnId,
+  );
+  session.speech.set(threadId, speech);
+  return speech;
+};
 
 export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
   const { calls, engine, projections, obligations, nowMs } = rt;
@@ -65,7 +100,7 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
       const shell = yield* projections.getThreadShellById(threadId);
       if (Option.isNone(shell)) return Option.some(null);
       const thread = yield* projections.getThreadDetailById(threadId, {
-        messageLimit: 40,
+        messageLimit: CALL_MESSAGE_WINDOW,
         activityLimit: 80,
       });
       if (Option.isNone(thread)) return Option.some(null);
@@ -77,22 +112,14 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
       });
     }).pipe(Effect.orElseSucceed(() => Option.none<AgentCallThreadView | null>()));
 
-  const workEvent = (
-    target: AgentCallWatchTarget,
-    delegationId: string,
-    view: AgentCallThreadView | null,
-    maxChars?: number,
-  ): OrchestratorLiveWorkEvent =>
-    view === null
-      ? failedWork(delegationId, "I'm no longer available.")
-      : agentCallWorkEvent({ delegationId, target, view, maxChars });
-
   /**
-   * Work events for what one delegation passed a chat, until it replies or
-   * fails. `gone` runs if the chat disappears (a chat added to the call
-   * leaves it), which then reads as PARTICIPANT_GONE.
+   * Work events for what one delegation passed a chat, until it finishes or
+   * fails: what the chat writes on the way is said once it is written. `gone`
+   * runs if the chat disappears (a chat added to the call leaves it), which
+   * then reads as PARTICIPANT_GONE.
    */
   const watch = (
+    session: CallSession,
     threadId: ThreadId,
     target: AgentCallWatchTarget,
     delegationId: string,
@@ -103,14 +130,10 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
   ) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const wake = yield* Queue.sliding<void>(1);
-        // Subscribe before the first read so a reply landing in between still wakes us.
-        yield* engine.streamDomainEvents.pipe(
-          Stream.filter((event) => wakesCallWatch(event, threadId)),
-          Stream.runForEach(() => Queue.offer(wake, undefined)),
-          Effect.forkScoped({ startImmediately: true }),
+        const reads = yield* chatReads(engine.streamDomainEvents, threadId, (event) =>
+          wakesCallWatch(event, threadId),
         );
-        yield* Queue.offer(wake, undefined);
+        const steerConfirmed = yield* Queue.sliding<void>(1);
         // A provider without delivery receipts (Cursor) has its steer confirmed
         // by the reactor only once the merged turn ends, with no domain event.
         // While the last read saw an unconfirmed steer, one fiber re-reads the
@@ -126,7 +149,7 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
             if (delivery !== "unconfirmed") break;
           }
           awaitingSteer = false;
-          yield* Queue.offer(wake, undefined);
+          yield* Queue.offer(steerConfirmed, undefined);
         });
         const followUnconfirmedSteer = (view: Option.Option<AgentCallThreadView | null>) =>
           awaitingSteer || Option.getOrNull(view)?.delivery !== "unconfirmed"
@@ -139,16 +162,34 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
                 ),
                 Effect.asVoid,
               );
-        return Stream.fromQueue(wake).pipe(
-          Stream.mapEffect(() =>
-            readView(threadId, target).pipe(Effect.tap(followUnconfirmedSteer)),
-          ),
-          Stream.filter(Option.isSome),
-          Stream.mapEffect(({ value: view }) =>
-            view === null && options.gone !== undefined
-              ? options.gone.pipe(Effect.as(failedWork(delegationId, PARTICIPANT_GONE)))
-              : Effect.succeed(workEvent(target, delegationId, view, options.maxChars)),
-          ),
+        const eventsAt = Effect.fnUntraced(function* (step: boolean) {
+          const read = yield* readView(threadId, target);
+          yield* followUnconfirmedSteer(read);
+          if (Option.isNone(read)) return [];
+          const view = read.value;
+          if (view === null) {
+            if (options.gone === undefined)
+              return [failedWork(delegationId, "I'm no longer available.")];
+            yield* options.gone;
+            return [failedWork(delegationId, PARTICIPANT_GONE)];
+          }
+          const at = yield* nowMs;
+          return agentCallWorkEvents({
+            delegationId,
+            target,
+            view,
+            speech: speechFor(session, threadId, target, view),
+            listener: session.newest?.delegationId === delegationId ? { delegationId, at } : null,
+            maxChars: options.maxChars,
+            step,
+          });
+        });
+        return Stream.merge(
+          reads,
+          Stream.fromQueue(steerConfirmed).pipe(Stream.map(() => false)),
+        ).pipe(
+          Stream.mapEffect(eventsAt),
+          Stream.flattenIterable,
           Stream.changesWith(sameWorkEvent),
           Stream.takeUntil((event) => TERMINAL_WORK.has(event.status)),
         );
@@ -165,30 +206,24 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
     target: DelegationTarget,
     delegationId: string,
     maxChars?: number,
-  ) => {
+  ): Stream.Stream<ChatWorkEvent> => {
     const current =
       "sentAt" in target.work
-        ? watch(target.threadId, target.work, delegationId, {
+        ? watch(session, target.threadId, target.work, delegationId, {
             maxChars,
             gone: target.primary ? undefined : leave(session, target.threadId),
           })
         : Stream.make({ ...target.work, delegationId });
-    return target.previousReply
-      ? Stream.concat(
-          Stream.make({
-            delegationId,
-            status: "waiting-input" as const,
-            text: target.previousReply,
-          }),
-          current,
-        )
+    return target.previousFailure
+      ? Stream.concat(Stream.make(saidOnTheWay(delegationId, target.previousFailure)), current)
       : current;
   };
 
   /**
    * What one delegation passed its chats, as one stream of work events. Only
-   * the agent called: its own events, unchanged. Otherwise each chat's events
-   * merged (see `mergeCallWorkEvents`). Either way a chat whose finished
+   * the agent called: its own events, unchanged. Otherwise what each chat says
+   * on the way, by name, and the rest of its events merged (see
+   * `mergeCallWorkEvents`). Either way a chat whose finished
    * reply goes out is marked `reported`, and one whose request goes out
    * `heardRequest`, while this is the newest delegation (see `Hearing`).
    */
@@ -210,10 +245,14 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
         Stream.tap((event) =>
           heard((hearing) => {
             if (TERMINAL_WORK.has(event.status)) only.reported = hearing;
-            if (event.status === "waiting-input" || event.status === "pending-approval")
+            if (
+              event.onTheWay !== true &&
+              (event.status === "waiting-input" || event.status === "pending-approval")
+            )
               only.heardRequest = { ...hearing, text: event.text };
           }),
         ),
+        Stream.map(({ status, text }) => ({ delegationId, status, text })),
       );
     const maxChars =
       callReplyShare(targets.map((target) => target.name)) - FULL_REPLY_IN_CHAT.length - 1;
@@ -238,6 +277,13 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
           ),
         }),
         (state, { index, event }) => {
+          if (event.onTheWay === true) {
+            const name = targets[index]?.name ?? "";
+            const { status, text } = event;
+            const said = { delegationId, status, text: `${name}: ${text}` };
+            const { requests } = state;
+            return [state, [{ events: [said], reported: [], asked: [], requests }]] as const;
+          }
           const latest = state.latest.with(index, event);
           const merged = mergeCallWorkEvents({
             delegationId,
@@ -280,7 +326,6 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
 
   return {
     readView,
-    workEvent,
     leave,
     follow,
   };

@@ -46,7 +46,7 @@ export function makeThreadMessagePreparedQueries(sql: SqlClient.SqlClient) {
   const listRecentThreadMessageRowsByThread = SqlSchema.findAll({
     Request: ThreadMessageWindowLookupInput,
     Result: ProjectionThreadMessageDbRowSchema,
-    execute: ({ threadId, limit }) =>
+    execute: ({ threadId, limit, excludeVoiceTranscripts }) =>
       sql`
         SELECT
           message_id AS "messageId",
@@ -69,6 +69,7 @@ export function makeThreadMessagePreparedQueries(sql: SqlClient.SqlClient) {
           SELECT *
           FROM projection_thread_messages
           WHERE thread_id = ${threadId}
+            ${excludeVoiceTranscripts ? sql`AND voice_transcript = 0` : sql``}
           ORDER BY created_at DESC, message_id DESC
           LIMIT ${limit}
         ) AS recent_thread_messages

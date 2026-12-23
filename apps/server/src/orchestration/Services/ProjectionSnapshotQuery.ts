@@ -437,6 +437,11 @@ export interface ProjectionSnapshotQueryShape {
       readonly activityLimit?: number;
       readonly messageLimit?: number;
       /**
+       * With `messageLimit`: count only what was written in the chat, not what
+       * was said on a voice call, which fills a small window in a minute.
+       */
+      readonly excludeVoiceTranscripts?: boolean;
+      /**
        * With `messageLimit`: also return every held message still queued,
        * however old, so a bounded read cannot hide one from the release loop.
        */
