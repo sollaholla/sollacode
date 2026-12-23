@@ -140,9 +140,11 @@ export function limitReset(input: {
   const { driver, report, account, model, nowMs } = input;
   const info = claudeLimitInfo(driver, report?.raw);
   const reportedExtraUsage = claudeReportedExtraUsage(info);
-  // The live report is the newer source, and covers readings that leave extra usage out.
+  // The live report is the newer source, and covers readings that leave extra usage out. An
+  // account without a full reading has its last live report stored instead.
   const extraUsage =
     reportedExtraUsage ??
+    claudeReportedExtraUsage(claudeLimitInfo(driver, account?.accountUsage)) ??
     (driver === "claudeAgent" && claudeExtraUsageEnabled(account?.accountUsage));
   const read = (windows: ReadonlyArray<ProviderUsageWindow>) =>
     windowsReset(driver, windows, extraUsage, model, nowMs);

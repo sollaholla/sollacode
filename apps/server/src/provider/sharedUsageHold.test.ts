@@ -162,6 +162,10 @@ describe("shared usage hold", () => {
       expect(certain({ report: report("allowed", pays) })).toBe(false);
       expect(certain({ report: report("rejected", pays), stored: stored() })).toBe(false);
     }
+    // Without a full reading, the last live report is what gets stored.
+    const paying = report("rejected", { overageStatus: "allowed", isUsingOverage: true });
+    expect(certain({ stored: paying })).toBe(false);
+    expect(certain({ stored: report("rejected", { overageStatus: "rejected" }) })).toBe(true);
     // Refused by the plan with nothing to pay past it.
     expect(certain({ report: report("rejected"), stored: stored(on) })).toBe(true);
     const spent = report("rejected", { overageStatus: "rejected", overageInUse: true });
