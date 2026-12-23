@@ -38,6 +38,7 @@ import * as Context from "effect/Context";
 import type * as Option from "effect/Option";
 import type * as Effect from "effect/Effect";
 
+import type { RunningBackgroundTask } from "../../persistence/BackgroundTaskProjection.ts";
 import type { ProjectionRepositoryError } from "../../persistence/Errors.ts";
 import type { ProjectWorktreeFolders } from "../../persistence/ProjectWorktreeFolders.ts";
 import type { ProjectStatisticsRows } from "../projectStatistics.ts";
@@ -351,6 +352,12 @@ export interface ProjectionSnapshotQueryShape {
   readonly isThreadStoppedByPerson?: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+
+  /** Background tasks a thread still has open and has heard from lately, oldest first. */
+  readonly listRunningBackgroundTasks?: (
+    threadId: ThreadId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<RunningBackgroundTask>, ProjectionRepositoryError>;
 
   /** Resolve delegation provenance from the active turn's exact input message. */
   readonly getActiveTurnDelegation?: (

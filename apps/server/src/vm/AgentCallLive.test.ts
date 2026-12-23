@@ -1016,7 +1016,7 @@ function fixture(
     session: null,
   };
   let shell = {
-    runtimeMode: "approval-required" as const,
+    runtimeMode: "approval-required" as OrchestrationThread["runtimeMode"],
     interactionMode: "agent" as const,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -2201,13 +2201,30 @@ const asked = (delegationId: string, sequence: number, words: string) => ({
   context: `assistant [0-900ms]: Hello.\nuser [1000-1600ms]: ${words}`,
 });
 
-it.effect("a busy chat does not stop the voice answering, or saying what it is doing", () =>
-  busyCall((live) =>
+it.effect("a busy chat does not stop the voice answering, and only full access lets it act", () =>
+  busyCall((live, f) =>
     Effect.gen(function* () {
-      const quick = yield* live.quickRequest(asked("d1", 1, "What are you working on?"));
-      if (Option.isNone(quick)) return assert.fail("expected the fast path");
-      assert.isTrue(quick.value.working);
-      assert.strictEqual(quick.value.latestUpdate, "Reading the first-launch picker.");
+      const authorityFor = (delegationId: string, sequence: number) =>
+        live
+          .quickRequest(asked(delegationId, sequence, "What are you working on?"))
+          .pipe(Effect.map(Option.map((quick) => quick.authority)));
+      f.setShell({ runtimeMode: "approval-required" });
+      assert.deepStrictEqual(yield* authorityFor("d1", 1), Option.some("read-only"));
+      f.setShell({ runtimeMode: "full-access" });
+      assert.deepStrictEqual(yield* authorityFor("d2", 2), Option.some("full"));
+    }),
+  ),
+);
+
+it.effect("work handed to the chat names what the voice already did on the call", () =>
+  busyCall((live, f) =>
+    Effect.gen(function* () {
+      yield* live
+        .delegate(asked("d1", 1, "Pause the board and fix the timer."), ["Paused the Acme board."])
+        .pipe(Effect.asVoid);
+      const [started] = f.dispatched;
+      if (started?.type !== "thread.turn.start") return assert.fail("expected the chat's turn");
+      assert.include(started.message.text, "don't do it again:\n- Paused the Acme board.");
     }),
   ),
 );
@@ -2681,7 +2698,8 @@ it.effect(
           HttpRouter.provideRequest(AgentCallLiveLayer.pipe(Layer.provide(provided))),
           HttpRouter.provideRequest(
             Layer.mock(VoiceLookups)({
-              quickAnswer: () => Effect.succeed({ kind: "work", alongside: false }),
+              quickAnswer: () =>
+                Effect.succeed({ kind: "work", alongside: false, alreadyDone: [] }),
             }),
           ),
           HttpRouter.provideRequest(provided),

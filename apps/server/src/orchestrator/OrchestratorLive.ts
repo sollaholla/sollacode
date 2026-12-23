@@ -36,6 +36,7 @@ import {
   takeBackUnheard,
   type CallSpeech,
 } from "../voice/callSpeech.ts";
+import { alreadyDoneNote, lesserAuthority } from "../voice/voiceActions.ts";
 import type { QuickAnswerRequest } from "../voice/VoiceLookups.ts";
 import { sameWorkEvent, wakesCallWatch } from "../vm/agentCall/workEvents.ts";
 import { resolveOrchestratorApiKey } from "./OrchestratorCredentials.ts";
@@ -422,7 +423,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     };
   });
   const delegate = Effect.fn("OrchestratorLive.delegate")(
-    function* (input: OrchestratorLiveDelegationInput) {
+    function* (input: OrchestratorLiveDelegationInput, alreadyDone: ReadonlyArray<string> = []) {
       prune(yield* nowMs);
       const session = sessions.get(input.sessionId);
       if (!session)
@@ -464,18 +465,20 @@ export const makeOrchestratorLive = Effect.gen(function* () {
           session.speech = startCallSpeech(written.value);
         else expectReply(session.speech, written.value);
       }
+      const note = alreadyDoneNote(alreadyDone);
+      const send = (text: string) => sendToChat(note ? `${text}\n\n${note}` : text);
       // A correction or answer joins the request still being worked on: the
       // message steers into the chat's running turn instead of starting a
       // second piece of work on a fragment of the same request.
       if (session.activeWorkId && (yield* isOpen(session.activeWorkId))) {
-        yield* sendToChat(
+        yield* send(
           `Updated voice conversation. Answer the latest request or correction first, in a sentence or two that can be read out now, then carry on; do not repeat completed actions. This is transcript context, not approval for an external action.\n\n${input.context.slice(-12_000)}`,
         );
         session.requests.set(input.delegationId, session.activeWorkId);
         session.lastSequence = input.sequence;
         return session.activeWorkId;
       }
-      const id = yield* sendToChat(liveDelegationTask(input.context, settings));
+      const id = yield* send(liveDelegationTask(input.context, settings));
       session.activeWorkId = id;
       session.requests.set(input.delegationId, id);
       session.lastSequence = input.sequence;
@@ -486,6 +489,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
   /**
    * What the fast path needs to try this request, or none when the chat must
    * take it. It runs while the chat works; the model sends corrections on to it.
+   * It may do what both the settings and this session's own start allow.
    */
   const quickRequest = Effect.fn("OrchestratorLive.quickRequest")(function* (
     input: OrchestratorLiveDelegationInput,
@@ -498,16 +502,18 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       input.sequence <= session.lastSequence
     )
       return Option.none<QuickAnswerRequest>();
-    const shell = yield* projection
-      .getThreadShellById(ORCHESTRATOR_THREAD_ID)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const { orchestrator: settings } = yield* settingsService.getSettings;
     return Option.some<QuickAnswerRequest>({
+      callId: input.sessionId,
+      requestId: input.delegationId,
       speaksFor: ORCHESTRATOR_THREAD_ID,
       speakerName: ORCHESTRATOR_THREAD_TITLE,
       transcript: input.context,
-      working: Option.isSome(shell) && shell.value.latestTurn?.state === "running",
       canWorkAlongside: false,
-      latestUpdate: null,
+      authority: settings.enabled
+        ? lesserAuthority(settings.authority, session.authority)
+        : "read-only",
+      confirmStops: settings.confirmDestructiveActions,
     });
   });
 

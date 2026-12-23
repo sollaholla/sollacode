@@ -23,6 +23,7 @@ import * as Stream from "effect/Stream";
 import { startedChatInteractionModeFrom } from "../../agentMode/agentModeSettings.ts";
 import { OrchestratorLiveError } from "../../orchestrator/OrchestratorLive.ts";
 import { expectReply, HEARD_GRACE_MS, takeBackUnheard } from "../../voice/callSpeech.ts";
+import { alreadyDoneNote } from "../../voice/voiceActions.ts";
 import type { QuickAnswerRequest } from "../../voice/VoiceLookups.ts";
 import { callAddressing, groupCallNote, type CallDelegationTarget } from "../agentCallGroup.ts";
 import { extractCallDelta, forwardedCallMessage, plainSpoken } from "./instructionsAndSpeech.ts";
@@ -272,7 +273,10 @@ export function makeCallDelegation(
    * its retry reads the transcript again once the person's words have
    * arrived.
    */
-  const delegateInOrder = Effect.fnUntraced(function* (input: OrchestratorLiveDelegationInput) {
+  const delegateInOrder = Effect.fnUntraced(function* (
+    input: OrchestratorLiveDelegationInput,
+    alreadyDone: ReadonlyArray<string>,
+  ) {
     const session = yield* liveSession(input.sessionId);
     const answer = (work: DelegationAnswer) =>
       "status" in work
@@ -366,7 +370,10 @@ export function makeCallDelegation(
     ];
     /** With chats added to the call, every message says who is on it. */
     const messageFor = (target: CallDelegationTarget) => {
-      if (participants.length === 0) return forwardedCallMessage(delta);
+      const note = alreadyDoneNote(alreadyDone);
+      // The fast path runs only on a call with nobody else, so the note is the agent's own.
+      if (participants.length === 0)
+        return [forwardedCallMessage(delta), ...(note ? [note] : [])].join("\n\n");
       const others = onCall
         .filter((entry) => entry.threadId !== target.threadId)
         .map((entry) => entry.name);
@@ -566,29 +573,18 @@ export function makeCallDelegation(
 
   const delegate = Effect.fn("AgentCallLive.delegate")(function* (
     input: OrchestratorLiveDelegationInput,
+    alreadyDone: ReadonlyArray<string> = [],
   ) {
     yield* arrive(input);
-    return yield* semaphore.withPermits(1)(delegateInOrder(input));
+    return yield* semaphore.withPermits(1)(delegateInOrder(input, alreadyDone));
   });
-
-  /** What the chat last wrote, so the voice can say what it is doing without reading it first. */
-  const latestChatUpdate = (threadId: ThreadId) =>
-    projections.getThreadDetailById(threadId, { messageLimit: 6, activityLimit: 0 }).pipe(
-      Effect.map((thread) =>
-        Option.match(thread, {
-          onNone: () => null,
-          onSome: ({ messages }) =>
-            messages.findLast((message) => message.role === "assistant")?.text.slice(0, 800) ??
-            null,
-        }),
-      ),
-      Effect.orElseSucceed(() => null),
-    );
 
   /**
    * What the fast path needs to try this delegation, or none when the chats
    * must take it: the words may be for someone else on the call, may answer
-   * something a chat asked, or there is nothing new to answer.
+   * something a chat asked, or there is nothing new to answer. An agent acts by
+   * voice only when its chat has full access; otherwise its chat does, asking
+   * for approval as it always would.
    */
   const quickRequest = Effect.fn("AgentCallLive.quickRequest")(function* (
     input: OrchestratorLiveDelegationInput,
@@ -616,12 +612,15 @@ export function makeCallDelegation(
     )
       return Option.none<QuickAnswerRequest>();
     return Option.some<QuickAnswerRequest>({
+      callId: input.sessionId,
+      requestId: input.delegationId,
       speaksFor: session.threadId,
       speakerName: session.agentName,
       transcript: input.context,
-      working: Option.isSome(shell) && runningTurnOf(shell.value) !== null,
       canWorkAlongside: true,
-      latestUpdate: yield* latestChatUpdate(session.threadId),
+      authority:
+        Option.isSome(shell) && shell.value.runtimeMode === "full-access" ? "full" : "read-only",
+      confirmStops: true,
     });
   });
 

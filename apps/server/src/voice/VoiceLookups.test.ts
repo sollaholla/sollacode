@@ -1,21 +1,10 @@
-import { describe, expect, it } from "vite-plus/test";
-
+import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-import { FetchHttpClient } from "effect/unstable/http";
+import { TestClock } from "effect/testing";
 
-import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
-import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
-import { ThreadHistoryQuery } from "../mcp/toolkits/history/ThreadHistoryQuery.ts";
-import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
-import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
-import { RelayedEnvironments } from "../relay/RelayedEnvironments.ts";
 import {
   consultInputFor,
   makeVoiceLookups,
@@ -24,10 +13,18 @@ import {
   type QuickAnswerRequest,
   speakable,
 } from "./VoiceLookups.ts";
-
-const decodeBody = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
-);
+import {
+  at,
+  calls,
+  request,
+  running,
+  says,
+  SCOUT,
+  thread as threadShell,
+  TILES,
+  told,
+  voiceWorld,
+} from "./voiceWorld.test-fixture.ts";
 
 const thread = (title: string, lastActivityAt: string, computer?: string) => ({
   threadId: ThreadId.make(title),
@@ -120,117 +117,211 @@ describe("speakable", () => {
 });
 
 describe("quickAnswer", () => {
-  const speak: QuickAnswerRequest = {
-    speaksFor: ThreadId.make("thread-agent"),
-    speakerName: "Scout",
-    transcript: "user [0-900ms]: What is the weather?",
-    working: false,
-    canWorkAlongside: true,
-    latestUpdate: null,
+  type Voice = Effect.Success<typeof makeVoiceLookups>;
+  const onCall = <A, E>(
+    run: (
+      quick: Voice["quickAnswer"],
+      world: ReturnType<typeof voiceWorld>["world"],
+      voice: Voice,
+    ) => Effect.Effect<A, E>,
+  ) => {
+    const { world, layer } = voiceWorld();
+    return makeVoiceLookups.pipe(
+      Effect.flatMap((voice) => run(voice.quickAnswer, world, voice)),
+      Effect.provide(layer),
+    );
   };
-  const message = (text: string) => ({
-    type: "message",
-    content: [{ type: "output_text", text }],
-  });
-  const call = (name: string) => ({
-    type: "function_call",
-    call_id: `call-${name}`,
-    name,
-    arguments: "{}",
-  });
-  const respondWith = (...turns: ReadonlyArray<ReadonlyArray<unknown> | Response>) => {
-    const bodies: Array<Record<string, unknown>> = [];
-    const fetch = (async (_url: unknown, init?: RequestInit) => {
-      bodies.push(decodeBody(new TextDecoder().decode(init?.body as Uint8Array)));
-      const turn = turns[bodies.length - 1] ?? [];
-      return turn instanceof Response ? turn : Response.json({ output: turn });
-    }) as typeof globalThis.fetch;
-    return { bodies, fetch };
-  };
-  const chatTakesIt = { kind: "work", alongside: false };
-  const quick = (
-    fetch: typeof globalThis.fetch,
-    key: Option.Option<string> = Option.some("k"),
-    request: Partial<QuickAnswerRequest> = {},
-  ) =>
-    Effect.gen(function* () {
-      const lookups = yield* makeVoiceLookups;
-      return yield* lookups.quickAnswer({ ...speak, ...request });
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          FetchHttpClient.layer,
-          Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.die("not reached") }),
-          Layer.mock(ServerSecretStore)({
-            get: () => Effect.succeed(Option.map(key, (value) => new TextEncoder().encode(value))),
-          }),
-          Layer.mock(VmAgentStore)({}),
-          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-          Layer.mock(ProjectionSnapshotQuery)({}),
-          Layer.mock(OrchestrationEngineService)({}),
-          Layer.mock(RelayedEnvironments)({}),
-          Layer.mock(ThreadHistoryQuery)({}),
-          Layer.succeed(Crypto.Crypto, {} as never),
-        ),
-      ),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-      Effect.runPromise,
+  const chatTakesIt = { kind: "work", alongside: false, alreadyDone: [] };
+  const toolNames = (body: Record<string, unknown> | undefined) =>
+    ((body?.tools ?? []) as ReadonlyArray<{ type: string; name?: string }>).map(
+      (tool) => tool.name ?? tool.type,
     );
 
-  it("speaks what the model answered", async () => {
-    const { fetch } = respondWith([message("It is sunny.")]);
-    expect(await quick(fetch)).toEqual({ kind: "answer", text: "It is sunny." });
-  });
-
-  it("hands anything needing work to the chat", async () => {
-    const { fetch } = respondWith([call("start_work")]);
-    expect(await quick(fetch)).toEqual(chatTakesIt);
-  });
-
-  it("feeds a lookup's result back and answers from it", async () => {
-    const { bodies, fetch } = respondWith([call("no_such_lookup")], [message("Nothing there.")]);
-    expect(await quick(fetch)).toEqual({ kind: "answer", text: "Nothing there." });
-    expect(JSON.stringify(bodies[1]?.input)).toContain("function_call_output");
-    expect(JSON.stringify(bodies[1]?.input)).toContain("There is no lookup called no_such_lookup");
-  });
-
-  it("gives the fast model only reading tools", async () => {
-    const { bodies, fetch } = respondWith([message("Fine.")]);
-    await quick(fetch);
-    const tools = bodies[0]?.tools as ReadonlyArray<{ type: string; name?: string }>;
-    expect(tools.map((tool) => tool.name ?? tool.type)).toEqual([
-      "web_search",
-      "list_threads",
-      "read_thread",
-      "search_threads",
-      "start_work",
-    ]);
-  });
-
-  it("starts a new job alongside a busy chat, and tells the model what the chat is doing", async () => {
-    const { bodies, fetch } = respondWith([call("start_separate_work")]);
-    expect(
-      await quick(fetch, Option.some("k"), {
-        working: true,
-        latestUpdate: "Checking the first-launch picker.",
+  it.effect("speaks what the model answered", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        world.model.push([says("It is sunny.")]);
+        expect(yield* quick(request("r1"))).toEqual({ kind: "answer", text: "It is sunny." });
       }),
-    ).toEqual({ kind: "work", alongside: true });
-    expect(bodies[0]?.instructions).toContain("Checking the first-launch picker.");
-    expect(bodies[0]?.instructions).toContain("Never say you have to finish something first.");
-    expect(JSON.stringify(bodies[0]?.tools)).toContain("start_separate_work");
-  });
+    ),
+  );
 
-  it("offers no separate job when the chat is free", async () => {
-    const { bodies, fetch } = respondWith([message("Fine.")]);
-    await quick(fetch);
-    expect(JSON.stringify(bodies[0]?.tools)).not.toContain("start_separate_work");
-  });
+  it.effect("hands anything needing work to the chat", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        world.model.push([calls("start_work", { reason: "It changes a file." })]);
+        expect(yield* quick(request("r1"))).toEqual(chatTakesIt);
+      }),
+    ),
+  );
 
-  it("falls back to the chat when OpenAI refuses or no key is saved", async () => {
-    const refused = respondWith(new Response("nope", { status: 500 }));
-    expect(await quick(refused.fetch)).toEqual(chatTakesIt);
-    const unused = respondWith([message("Never asked.")]);
-    expect(await quick(unused.fetch, Option.none())).toEqual(chatTakesIt);
-    expect(unused.bodies).toHaveLength(0);
-  });
+  it.effect("feeds a lookup's result back and answers from it", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        world.model.push([calls("list_threads", { query: "racer" })], [says("One is working.")]);
+        expect(yield* quick(request("r1"))).toEqual({ kind: "answer", text: "One is working." });
+        expect(told(world.asked[1])).toContain("function_call_output");
+        expect(told(world.asked[1])).toContain("Terrain tiles");
+        expect(told(world.asked[1])).not.toContain("Pricing page");
+      }),
+    ),
+  );
+
+  it.effect("is told what its chat is doing, so a status question needs no lookup", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(at(12)));
+        world.threads[0] = threadShell(SCOUT, "Scout", {
+          projectId: "solla-agents",
+          ...running(10),
+        });
+        world.activities = [
+          {
+            kind: "tool.started",
+            turnId: "turn-1",
+            createdAt: at(11),
+            payload: {
+              itemType: "command_execution",
+              title: "Bash",
+              detail: "npm run build",
+              data: { input: { command: "npm run build", description: "Build the models" } },
+            },
+          },
+        ];
+        world.tasks = [{ detail: "Render the trailer", startedAt: at(4) }];
+        world.messages = [
+          { role: "assistant", text: "It's in its own project folder.", updatedAt: at(10) },
+        ];
+        world.model.push([says("I'm building the models.")]);
+        yield* quick(request("r1", { transcript: "user [0-900ms]: What's taking so long?" }));
+        const facts = told(world.asked[0]);
+        expect(facts).toContain("Build the models, for 1 minute");
+        expect(facts).toContain("Render the trailer, for 8 minutes");
+        expect(facts).toContain("It's in its own project folder.");
+        expect(facts).toContain("Terrain tiles");
+        expect(facts).toContain("What's taking so long?");
+        // Rules and what chats wrote never share a message.
+        expect(world.asked[0]?.instructions).not.toContain("own project folder");
+      }),
+    ),
+  );
+
+  it.effect(
+    "offers what the person's settings let it do, and nothing that approves or deletes",
+    () =>
+      onCall((quick, world) =>
+        Effect.gen(function* () {
+          const offered = (authority: QuickAnswerRequest["authority"]) =>
+            Effect.gen(function* () {
+              world.model.push([says("Fine.")]);
+              yield* quick(request(authority, { authority, canWorkAlongside: false }));
+              return toolNames(world.asked.at(-1));
+            });
+          const reads = [
+            "web_search",
+            "list_threads",
+            "read_thread",
+            "search_threads",
+            "list_projects",
+            "read_board",
+          ];
+          const sends = ["message_chat", "start_chat", "file_ticket"];
+          expect(yield* offered("read-only")).toEqual([...reads, "start_work"]);
+          expect(yield* offered("send")).toEqual([...reads, ...sends, "start_work"]);
+          expect(yield* offered("full")).toEqual([
+            ...reads,
+            ...sends,
+            "set_board",
+            "stop_chat",
+            "set_chat_model",
+            "start_work",
+          ]);
+        }),
+      ),
+  );
+
+  it.effect("starts a new job beside a busy chat, and offers that only when it is busy", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        world.model.push([says("Fine.")]);
+        yield* quick(request("free"));
+        expect(toolNames(world.asked[0])).not.toContain("start_separate_work");
+
+        world.threads[0] = threadShell(SCOUT, "Scout", {
+          projectId: "solla-agents",
+          ...running(0),
+        });
+        world.model.push([calls("start_separate_work", { reason: "A new job." })]);
+        expect(yield* quick(request("busy"))).toEqual({ ...chatTakesIt, alongside: true });
+        expect(toolNames(world.asked[1])).toContain("start_separate_work");
+      }),
+    ),
+  );
+
+  it.effect("the chat takes it when OpenAI refuses, never answers, or no key is saved", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        world.model.push(new Response("nope", { status: 500 }));
+        expect(yield* quick(request("refused"))).toEqual(chatTakesIt);
+
+        world.model.push("never answers");
+        const waiting = yield* Effect.forkChild(quick(request("silent")));
+        yield* TestClock.adjust("12 seconds");
+        expect(yield* Fiber.join(waiting)).toEqual(chatTakesIt);
+
+        world.key = Option.none();
+        const askedBefore = world.asked.length;
+        expect(yield* quick(request("no key"))).toEqual(chatTakesIt);
+        expect(world.asked).toHaveLength(askedBefore);
+      }),
+    ),
+  );
+
+  it.effect("a device's lookup only ever reads", () =>
+    onCall((_quick, world, voice) =>
+      Effect.gen(function* () {
+        for (const name of [
+          "message_chat",
+          "start_chat",
+          "file_ticket",
+          "set_board",
+          "stop_chat",
+          "set_chat_model",
+          "start_work",
+          "ask",
+        ])
+          expect(
+            yield* voice.lookup(SCOUT, name, {
+              chat: "Terrain tiles",
+              project: "Acme Racer",
+              status: "paused",
+            }),
+          ).toContain(`There is no lookup called ${name}.`);
+        expect(world.commands).toEqual([]);
+        expect(world.boardCalls).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("reads a chat by what the person called it", () =>
+    onCall((_quick, world, voice) =>
+      Effect.gen(function* () {
+        world.messages = [
+          {
+            id: "m1",
+            role: "assistant",
+            text: "Half the tiles are in.",
+            createdAt: at(1),
+            updatedAt: at(1),
+          },
+        ];
+        const read = yield* voice.lookup(SCOUT, "read_thread", { name: "the terrain one" });
+        expect(read).toContain('"title":"Terrain tiles"');
+        expect(read).toContain(TILES);
+        expect(yield* voice.lookup(SCOUT, "read_thread", { name: "payroll" })).toContain(
+          'No chat is called \\"payroll\\".',
+        );
+      }),
+    ),
+  );
 });

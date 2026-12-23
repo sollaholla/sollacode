@@ -492,6 +492,48 @@ it.effect("ignores an older delegation arriving after a newer voice request", ()
   }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
 });
 
+it.effect("the voice acts within the tighter of the settings now and when the call began", () => {
+  const f = fixture();
+  return Effect.gen(function* () {
+    const service = yield* makeOrchestratorLive;
+    const authorityFor = (delegationId: string, sequence: number) =>
+      service
+        .quickRequest({
+          sessionId: "live-opaque",
+          delegationId,
+          sequence,
+          context: "user: Pause the board.",
+        })
+        .pipe(Effect.map(Option.map((quick) => quick.authority)));
+    f.sendOnly();
+    yield* service.start({ sdp: "offer", history: [] });
+    expect(yield* authorityFor("d1", 1)).toEqual(Option.some("send"));
+    f.readonly();
+    expect(yield* authorityFor("d2", 2)).toEqual(Option.some("read-only"));
+  }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
+});
+
+it.effect(
+  "tells the chat what the voice already did, in new work and in a correction to it",
+  () => {
+    const f = fixture();
+    return Effect.gen(function* () {
+      const service = yield* makeOrchestratorLive;
+      yield* service.start({ sdp: "offer", history: [] });
+      const ask = (delegationId: string, sequence: number, done: ReadonlyArray<string>) =>
+        service.delegate(
+          { sessionId: "live-opaque", delegationId, sequence, context: "user: And fix the timer." },
+          done,
+        );
+      yield* ask("d1", 1, ["Paused the Acme board."]);
+      yield* ask("d2", 2, ['Told "Checkout page": hold on.']);
+      expect(f.requestsSent[0]).toContain("don't do it again:\n- Paused the Acme board.");
+      expect(f.correctionsSent[0]).toContain('- Told "Checkout page": hold on.');
+      expect(f.correctionsSent[0]).not.toContain("Paused the Acme board.");
+    }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
+  },
+);
+
 it("preserves session ownership across authenticated HTTP requests and closes the result stream", async () => {
   const f = fixture();
   const dependencies = Layer.mergeAll(
@@ -511,7 +553,7 @@ it("preserves session ownership across authenticated HTTP requests and closes th
       HttpRouter.provideRequest(OrchestratorLiveLayer.pipe(Layer.provide(dependencies))),
       HttpRouter.provideRequest(
         Layer.mock(VoiceLookups)({
-          quickAnswer: () => Effect.succeed({ kind: "work", alongside: false }),
+          quickAnswer: () => Effect.succeed({ kind: "work", alongside: false, alreadyDone: [] }),
         }),
       ),
       HttpRouter.provideRequest(dependencies),
@@ -585,7 +627,8 @@ it.effect(
           HttpRouter.provideRequest(OrchestratorLiveLayer.pipe(Layer.provide(dependencies))),
           HttpRouter.provideRequest(
             Layer.mock(VoiceLookups)({
-              quickAnswer: () => Effect.succeed({ kind: "work", alongside: false }),
+              quickAnswer: () =>
+                Effect.succeed({ kind: "work", alongside: false, alreadyDone: [] }),
             }),
           ),
           HttpRouter.provideRequest(dependencies),

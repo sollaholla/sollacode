@@ -79,7 +79,7 @@ const readVoiceJson = <A, I>(
 /** What the fast path made of a voice request; with none to try, the chat takes it. */
 const quickWork = (request: Option.Option<QuickAnswerRequest>) =>
   Option.match(request, {
-    onNone: () => Effect.succeed<QuickOutcome>({ kind: "work", alongside: false }),
+    onNone: () => Effect.succeed<QuickOutcome>({ kind: "work", alongside: false, alreadyDone: [] }),
     onSome: (quick) => VoiceLookups.pipe(Effect.flatMap((voice) => voice.quickAnswer(quick))),
   });
 
@@ -151,7 +151,7 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         const outcome = yield* quickWork(yield* service.quickRequest(input));
         if (outcome.kind === "answer")
           return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
-        const id = yield* service.delegate(input);
+        const id = yield* service.delegate(input, outcome.alreadyDone);
         return liveWorkResponse(service.watch(id, input), attach);
       }),
     ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
@@ -270,7 +270,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
         if (outcome.kind === "answer")
           return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
         return liveWorkResponse(
-          yield* service.delegate(outcome.alongside ? { ...input, alongside: true } : input),
+          yield* service.delegate(
+            outcome.alongside ? { ...input, alongside: true } : input,
+            outcome.alreadyDone,
+          ),
           attach,
         );
       }),

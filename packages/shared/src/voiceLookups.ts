@@ -1,7 +1,8 @@
 /**
  * Read-only lookups a live voice can run itself, without waiting on a chat
  * turn. The host runs them (`apps/server/src/voice/VoiceLookups.ts`), so they
- * see every thread on this computer and on the computers connected to it.
+ * see every thread on this computer and on the computers connected to it. What
+ * a voice may change is kept apart, in `apps/server/src/voice/voiceActions.ts`.
  */
 
 /** The function tool the Grok engine and the host's fast path both understand. */
@@ -48,16 +49,19 @@ export const VOICE_LOOKUP_TOOLS: ReadonlyArray<VoiceLookupTool> = [
     type: "function",
     name: "read_thread",
     description:
-      "Read one thread's messages, newest first, a page at a time. Pass query to find text inside it. Follow nextCursor for older messages.",
+      "Read one thread's messages, newest first, a page at a time. Name it with threadId, or with name when you only know what the person called it. Pass query to find text inside it. Follow nextCursor for older messages.",
     parameters: {
       type: "object",
       properties: {
         threadId: { type: "string", description: "The thread's id from list_threads." },
+        name: {
+          type: "string",
+          description: "What the person called the thread, its project or its agent.",
+        },
         ...ENVIRONMENT_PARAMETER,
         query: { type: "string", description: "Only messages containing this text." },
         ...CURSOR_PARAMETER,
       },
-      required: ["threadId"],
       additionalProperties: false,
     },
   },
@@ -74,6 +78,37 @@ export const VOICE_LOOKUP_TOOLS: ReadonlyArray<VoiceLookupTool> = [
         ...CURSOR_PARAMETER,
       },
       required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "list_projects",
+    description:
+      "List the person's projects on this computer and on connected computers. Projects on this computer that have a Vibe board come with its state and how many tickets are at each stage.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Only projects whose name or computer contains this text.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "read_board",
+    description:
+      "Read a project's Vibe board on this computer: whether it runs, and each ticket's stage and what it waits for. Pass ticket to read one ticket in full with its latest notes.",
+    parameters: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "The project's name, as the person said it." },
+        ticket: { type: "string", description: "The ticket's title, or words from it." },
+      },
+      required: ["project"],
       additionalProperties: false,
     },
   },
