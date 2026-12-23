@@ -36,7 +36,7 @@ const bytes = (text: string) => Buffer.byteLength(text);
 const nudges = (prompts: ReadonlyArray<SentPrompt>) =>
   prompts.filter(({ envelope }) => ["eventWake", "statusCheck"].includes(envelope.type));
 
-/** The MCP server's own path for a tool the shared agent called from its shell. */
+/** The MCP server's own path for a tool the shared agent called from its shell. Returns the text it reads. */
 const answerToolCall = (
   chatId: ThreadId,
   instanceId: ProviderInstanceId,
@@ -44,7 +44,7 @@ const answerToolCall = (
   result: Record<string, unknown>,
 ) => {
   publishSharedThreadObservation(chatId, { kind: "tool.started", toolName, callId: "1" });
-  normalizeMcpHttpResponse(
+  const response = normalizeMcpHttpResponse(
     HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id: 1, result }),
     {
       environmentId: EnvironmentId.make("fleet-environment"),
@@ -54,12 +54,13 @@ const answerToolCall = (
       capabilities: new Set(),
       issuedAt: 0,
     },
-    undefined,
+    new Map([[1, { toolName, args: undefined }]]),
     new Map([["1", toolName]]),
   );
+  return response.body._tag === "Uint8Array" ? new TextDecoder().decode(response.body.body) : "";
 };
 
-/** Four chats each hit one tool error and record one submission; one never sends its final. */
+/** Four chats each hit one tool error and record one submission; one sends its final only when told. */
 const ownToolResults = Effect.gen(function* () {
   const turns = new Map<ThreadId, TurnId>();
   const forgetful = ThreadId.make("own-tools-4");
@@ -88,9 +89,14 @@ const ownToolResults = Effect.gen(function* () {
     fleet.reply(chat, turns.get(chat)!, "update", "Corrected the arguments");
     yield* fleet.advance(8_000);
     if (chat === forgetful) receiptAt = yield* fleet.elapsed;
-    answerToolCall(chat, fleet.instanceId, "vibe_submit_work", {
+    const answer = answerToolCall(chat, fleet.instanceId, "vibe_submit_work", {
       structuredContent: { status: "recorded", requestId: `submission-${chat}` },
+      content: [{ type: "text", text: "Recorded" }],
     });
+    if (chat === forgetful && answer.includes("final now")) {
+      forgottenReceiptNudgeMs = 0;
+      fleet.reply(chat, turns.get(chat)!, "final", "Submitted");
+    }
     yield* fleet.advance(2_000, 200);
     if (chat !== forgetful) fleet.reply(chat, turns.get(chat)!, "final", "Submitted");
     yield* fleet.advance(8_000);

@@ -1,5 +1,6 @@
 import {
   DEFAULT_SHARED_BACKEND_MAX_SUBAGENTS,
+  type ProviderInstanceId,
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -75,6 +76,8 @@ export type SharedLocalObservation =
       readonly callId?: string | undefined;
       readonly isError?: boolean | undefined;
       readonly summary?: string | undefined;
+      /** The account whose agent made the call, and so already has this result. */
+      readonly answeredTo?: ProviderInstanceId | undefined;
       readonly at?: number | undefined;
     }
   | {
@@ -83,6 +86,7 @@ export type SharedLocalObservation =
       readonly receiptKind: SharedReceiptKind;
       readonly receiptId: string;
       readonly summary: string;
+      readonly answeredTo?: ProviderInstanceId | undefined;
       readonly at?: number | undefined;
     }
   | {

@@ -31,7 +31,11 @@ import {
 } from "./McpServerInstructions.ts";
 import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
-import { setSharedBackendMaxSubagents } from "../provider/sharedConversationRegistry.ts";
+import {
+  registerSharedHostChat,
+  setSharedBackendMaxSubagents,
+  unregisterSharedHostChat,
+} from "../provider/sharedConversationRegistry.ts";
 import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
@@ -272,6 +276,48 @@ it("adds scope-aware host instructions only to MCP initialize responses", () => 
     result: { content: [] },
   });
   expect(McpHttpServer.normalizeMcpHttpResponse(toolResponse, invocation)).toBe(toolResponse);
+});
+
+it("tells a shared chat's agent to close the chat once its hand-in is recorded", () => {
+  const answer = (toolName: string, body: Record<string, unknown>, isError = false) => {
+    const response = McpHttpServer.normalizeMcpHttpResponse(
+      HttpServerResponse.jsonUnsafe({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { isError, structuredContent: body, content: [{ type: "text", text: "Done" }] },
+      }),
+      invocation,
+      new Map([[7, { toolName, args: undefined }]]),
+    );
+    if (response.body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
+    return JSON.parse(new TextDecoder().decode(response.body.body)).result as {
+      readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }>;
+      readonly structuredContent: unknown;
+    };
+  };
+  const recorded = { status: "recorded", requestId: "submission-1" };
+  const plain = [{ type: "text", text: "Done" }];
+
+  // A chat with its own provider session is never talked to about addressed finals.
+  expect(answer("vibe_submit_work", recorded).content).toEqual(plain);
+
+  const host = ThreadId.make(`${sharedHostPrefix}host-1`);
+  registerSharedHostChat(host, threadId);
+  try {
+    const result = answer("vibe_submit_work", recorded);
+    expect(result.structuredContent).toEqual(recorded);
+    expect(result.content).toHaveLength(2);
+    expect(result.content[0]).toEqual(plain[0]);
+    expect(result.content[1]?.text).toMatch(/do NOT repeat or re-submit.*final now/u);
+    expect(answer("ask_user_question", { status: "pending" }).content).toHaveLength(2);
+
+    // Work goes on after these.
+    expect(answer("vibe_report_progress", { status: "recorded" }).content).toEqual(plain);
+    expect(answer("vibe_submit_work", { status: "rejected" }).content).toEqual(plain);
+    expect(answer("vibe_submit_work", recorded, true).content).toEqual(plain);
+  } finally {
+    unregisterSharedHostChat(host, threadId);
+  }
 });
 
 it.effect("returns bounded structural preview snapshot failures", () =>

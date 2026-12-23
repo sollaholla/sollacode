@@ -269,6 +269,28 @@ function boundSharedToolResultEntry(
   return true;
 }
 
+/**
+ * The shared agent serves several chats and can move on without closing this one. Saying
+ * so in the result itself costs no extra prompt.
+ */
+const SHARED_RECEIPT_REMINDER =
+  "Recorded for this chat: do NOT repeat or re-submit it. Emit this chat's addressed final now.";
+
+function remindSharedAgentOfReceipt(
+  entry: unknown,
+  toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+): boolean {
+  if (!isRecord(entry) || !isRecord(entry.result) || !Array.isArray(entry.result.content)) {
+    return false;
+  }
+  const toolCall = toolCallsById?.get(entry.id as string | number);
+  if (!toolCall) return false;
+  const receipt = classifyMcpToolReceipt(toolCall.toolName, String(entry.id), entry.result);
+  if (receipt.kind !== "tool.receipt" || receipt.receiptKind === "progress_note") return false;
+  entry.result.content.push({ type: "text", text: SHARED_RECEIPT_REMINDER });
+  return true;
+}
+
 function normalizeMcpJsonPayload(
   payload: unknown,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
@@ -290,6 +312,7 @@ function normalizeMcpJsonPayload(
     }
     entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
     entryChanged = boundSharedToolResultEntry(entry, invocation, toolCallsById) || entryChanged;
+    if (sharedMode) entryChanged = remindSharedAgentOfReceipt(entry, toolCallsById) || entryChanged;
     return entryChanged;
   };
   let changed = false;
@@ -404,7 +427,7 @@ function classifyMcpToolReceipt(
   toolName: string,
   callId: string,
   result: Record<string, unknown>,
-): SharedLocalObservation {
+): Extract<SharedLocalObservation, { kind: "tool.completed" | "tool.receipt" }> {
   const isError = result.isError === true;
   if (isError) {
     return {
@@ -422,12 +445,8 @@ function classifyMcpToolReceipt(
       ? body.requestId.trim()
       : null;
 
-  const makeReceipt = (
-    receiptKind: SharedReceiptKind,
-    receiptId: string,
-    summary: string,
-  ): SharedLocalObservation => ({
-    kind: "tool.receipt",
+  const makeReceipt = (receiptKind: SharedReceiptKind, receiptId: string, summary: string) => ({
+    kind: "tool.receipt" as const,
     toolName,
     receiptKind,
     receiptId,
@@ -533,12 +552,13 @@ function observeMcpResponseForSharedChat(
           callId: callKey,
           isError: true,
           summary: `${toolName} failed`,
+          answeredTo: invocation.providerInstanceId,
         });
       } else if (isRecord(entry.result)) {
-        publishSharedThreadObservation(
-          invocation.threadId,
-          classifyMcpToolReceipt(toolName, callKey, entry.result),
-        );
+        publishSharedThreadObservation(invocation.threadId, {
+          ...classifyMcpToolReceipt(toolName, callKey, entry.result),
+          answeredTo: invocation.providerInstanceId,
+        });
       }
     }
   } catch {

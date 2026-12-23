@@ -48,6 +48,7 @@ import {
   unregisterSharedHostChat,
   type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
+import { chatsWorkedOn } from "../sharedHostActivity.ts";
 import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
   canRemind,
@@ -98,6 +99,8 @@ export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
 export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
+/** How long the shared agent gets to act on the result of its own tool call. */
+const OWN_RESULT_GRACE_MS = 30_000;
 
 export interface SharedConversationOptions {
   readonly policy?: Partial<SharedMonitorPolicy> | undefined;
@@ -259,7 +262,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   }
   const usageLedger = options?.usageLedger ?? getSharedUsageLedger();
   const compactedItemIds = new Set<string>();
-  const inFlightHostTools = new Set<string>();
+  /** Native tool calls still running, with the chats they are known to be for. */
+  const inFlightHostTools = new Map<
+    string,
+    { readonly startedAt: number; readonly chats: ReadonlyArray<ThreadId> }
+  >();
   let completedToolsInTurn = 0;
   const lock = yield* Semaphore.make(1);
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
@@ -798,14 +805,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const flushCoalescedWakeups = Effect.gen(function* () {
     if (!host || !canSteer() || usageHold) return;
     if (!nativeTurn && !pending.size) return;
-    const rawEntries = monitor.drainCoalescedWakeups();
-    const entries = rawEntries.filter((entry) => pending.get(entry.chatId) === entry.requestId);
+    const time = yield* Clock.currentTimeMillis;
+    const entries = monitor
+      .drainCoalescedWakeups(time)
+      .filter((entry) => pending.get(entry.chatId) === entry.requestId);
     if (entries.length === 0) return;
 
     const allPureStallProbes = entries.every((entry) =>
       entry.events.every((event) => event.kind === "stall_probe"),
     );
-    const time = yield* Clock.currentTimeMillis;
     const reminders = allPureStallProbes
       ? takeVisualReminders(new Map(entries.map((e) => [e.chatId, e.requestId])), time)
       : undefined;
@@ -904,7 +912,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const info = reports.get(chatId);
             if (info) info.terminalReceipt = true;
           }
-          const outcome = monitor.observe(chatId, observation, time);
+          // The running turn already has the result of a call it made itself.
+          const seen =
+            nativeTurn !== undefined &&
+            "answeredTo" in observation &&
+            observation.answeredTo === instanceId;
+          const outcome = monitor.observe(
+            chatId,
+            observation,
+            time,
+            seen ? OWN_RESULT_GRACE_MS : undefined,
+          );
           if (outcome.localActivity) {
             const info = reports.get(chatId);
             if (info) {
@@ -970,6 +988,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         monitor.recordHostActivity(soleChatId, time);
       }
     }
+    for (const { startedAt, chats } of inFlightHostTools.values()) {
+      if (time - startedAt >= monitor.policy.quietBuildMaxMs) continue;
+      for (const chatId of chats) monitor.recordHostActivity(chatId, time);
+    }
 
     const evaluation = monitor.evaluateStalls(time);
     for (const { chatId, reason } of evaluation.timedOut) {
@@ -987,7 +1009,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       return;
     }
     tryParkLongWaitingRequests(time, false);
-    if (canSteer() && (evaluation.wakeQueued || monitor.hasPendingWakeups())) {
+    if (canSteer() && (evaluation.wakeQueued || monitor.hasPendingWakeups(time))) {
       yield* flushCoalescedWakeups;
     }
   });
@@ -1221,14 +1243,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       event.itemId &&
       TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
     ) {
-      inFlightHostTools.add(event.itemId);
+      const startedAt = yield* Clock.currentTimeMillis;
+      const directories = new Map(
+        [...pending.keys()].map((chatId) => [chatId, sessions.get(chatId)?.cwd ?? root] as const),
+      );
+      const chats =
+        pending.size === 1 ? [...pending.keys()] : chatsWorkedOn(event.payload, directories);
+      inFlightHostTools.set(event.itemId, { startedAt, chats });
       providerAnswered();
-      if (pending.size === 1) {
-        const soleChatId = pending.keys().next().value;
-        if (soleChatId !== undefined) {
-          monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
-        }
-      }
+      for (const chatId of chats) monitor.recordHostActivity(chatId, startedAt);
     } else if (
       event.type === "item.updated" &&
       TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
@@ -1240,15 +1263,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
       }
     } else if (event.type === "item.completed") {
-      const tracked = event.itemId ? inFlightHostTools.delete(event.itemId) : false;
+      const tracked = event.itemId ? inFlightHostTools.get(event.itemId) : undefined;
+      if (event.itemId) inFlightHostTools.delete(event.itemId);
       if (tracked || TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)) {
         completedToolsInTurn += 1;
-        if (pending.size === 1) {
-          const soleChatId = pending.keys().next().value;
-          if (soleChatId !== undefined) {
-            monitor.recordHostActivity(soleChatId, yield* Clock.currentTimeMillis);
-          }
-        }
+        const completedAt = yield* Clock.currentTimeMillis;
+        const chats = pending.size === 1 ? pending.keys() : (tracked?.chats ?? []);
+        for (const chatId of chats) monitor.recordHostActivity(chatId, completedAt);
       }
     } else if (
       event.type === "content.delta" &&
