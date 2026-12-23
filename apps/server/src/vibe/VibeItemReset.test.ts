@@ -809,6 +809,9 @@ describe("Vibe item reset", () => {
           assert.ok(started.worktreePath);
           assert.notStrictEqual(started.worktreePath, queued.worktreePath);
           assert.isTrue(NodeFS.existsSync(queued.worktreePath));
+          const prompt = host.commands.findLast((command) => command.type === "thread.turn.start");
+          assert.strictEqual(prompt?.threadId, started.workerThreadId);
+          assert.isNotNull(started.promptMessageId);
 
           yield* boards.retireDoneWorktrees();
           assert.isTrue(isArchived(host, queued.workerThreadId));
@@ -819,6 +822,54 @@ describe("Vibe item reset", () => {
           const [ref] = savedRefs(host);
           assert.ok(ref);
           assert.strictEqual(git(host.repo, "show", `${ref}:app.txt`), "edited");
+        }),
+      );
+    }),
+  );
+
+  hostTest("a retry opens another chat when the one a reset chose is rejected", (host, running) =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<void>();
+      const itemId = yield* running(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const { itemId } = yield* queuedWithWorktree();
+          host.onCommand = (command) =>
+            command.type === "thread.create"
+              ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void;
+          yield* boards.resetItem(itemId).pipe(Effect.forkChild);
+          yield* Deferred.await(reached);
+          return itemId;
+        }),
+      );
+      yield* running(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const rejected = (yield* loadItem(itemId)).workerThreadId;
+          assert.isNotNull(rejected);
+          // Like the real engine, a rejected command stays rejected.
+          host.onCommand = (command) =>
+            command.type === "thread.create" && command.threadId === rejected
+              ? Effect.fail(new PersistenceSqlError({ operation: "test rejection" }))
+              : Effect.void;
+          yield* boards.startItem(itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const stopped = yield* loadItem(itemId);
+          assert.strictEqual(stopped.attention?.kind, "setup-failed");
+
+          yield* boards.retryItem(itemId, "front");
+          yield* boards.startItem(itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const started = yield* loadItem(itemId);
+          assert.strictEqual(started.status, "working");
+          assert.notStrictEqual(started.workerThreadId, rejected);
+          assert.strictEqual(started.worktreePath, stopped.worktreePath);
+          const prompt = host.commands.findLast((command) => command.type === "thread.turn.start");
+          assert.strictEqual(prompt?.threadId, started.workerThreadId);
         }),
       );
     }),

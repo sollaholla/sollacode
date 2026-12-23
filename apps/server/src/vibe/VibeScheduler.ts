@@ -3088,6 +3088,19 @@ export const make = Effect.gen(function* () {
     yield* boards.reconcileResourceLeases();
   });
 
+  /**
+   * A chat whose creation was rejected can never be opened under the same ID. Lets a reset
+   * item go of it, so a retry opens another one.
+   */
+  const releaseUnopenedResetChat = (item: VibeItemRecord) =>
+    awaitsFirstPromptAfterReset(item)
+      ? patchItem(item, (latest, now) =>
+          latest.workerThreadId === item.workerThreadId && latest.promptMessageId === null
+            ? { ...latest, workerThreadId: null, updatedAt: now }
+            : null,
+        ).pipe(Effect.map((saved) => saved ?? item))
+      : Effect.succeed(item);
+
   /** Gives a freshly claimed item its worktree and chat. */
   const setUpWorker = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
@@ -3397,7 +3410,7 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.result);
       if (chatCreated._tag === "Failure") {
         yield* needsYou(
-          saved,
+          yield* releaseUnopenedResetChat(saved),
           "setup-failed",
           `Could not open the item's chat: ${chatCreated.failure.message}`,
         );
@@ -5033,7 +5046,7 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.result);
             if (created._tag === "Failure") {
               yield* needsYou(
-                item,
+                yield* releaseUnopenedResetChat(item),
                 "setup-failed",
                 item.promptSeq > 0
                   ? "Could not open the fresh builder chat. Check the selected model and host connection, then retry the item."

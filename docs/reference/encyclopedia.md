@@ -629,6 +629,10 @@ The owner's choice on a deploy-recovery or merge-priority item that holds a Vibe
 
 Why a Vibe item, or its review, has not started: its new worktree does not fit on the target drive, or the project's own worktree folder is missing (`VibeItem.spaceWait`: message, `neededBytes`, `freeBytes`). It is live state the scheduler sets, not a status, so the item stays queued or in review and starts by itself. The project's folder and extra reserve are `worktreesDir` and `worktreeReserveBytes` on the board. Sizing and folder checks live in [vibeStorage.ts](../../apps/server/src/vibe/vibeStorage.ts). See [vibe.md](../user/vibe.md).
 
+#### Vibe item reset
+
+The owner's choice to throw away a queued item's worktree, branch and chats and start over from the target branch, keeping its brief, notes, settings and queue position. `resetItem` in [VibeBoards.ts](../../apps/server/src/vibe/VibeBoards.ts) saves the work, releases the item in one transaction, and only then archives the old chats and removes the checkout through the normal worktree cleanup, so an interrupted reset is finished by maintenance. The unmerged commits and uncommitted files go into a hidden ref, `refs/vibe/reset/<item>/<attempt>`, written by [vibeSavedWork.ts](../../apps/server/src/vibe/vibeSavedWork.ts), recorded in `vibe_item_saved_work`, and dropped when the item is Done or deleted. See [vibe.md](../user/vibe.md#reset-a-queued-item).
+
 ## Practical Shortcuts
 
 - If you see `requested`, think "intent recorded".
