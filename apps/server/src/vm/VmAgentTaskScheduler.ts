@@ -102,7 +102,8 @@ export const MAX_RUN_START_RETRIES = 2;
  * still queued after it is waiting on something that is not going to change.
  *
  * The same limit covers a run whose prompt was posted but is still held for a
- * provider slot or behind another turn, counted from the same moment.
+ * provider slot, behind another turn or for a retry of its delivery, counted
+ * from the same moment.
  *
  * Giving up is not the same as dropping the work: a one-time task goes back on
  * the clock a few minutes later, and a recurring one already has its next
@@ -221,6 +222,9 @@ const elapsedMs = (from: string | null, to: string): number | null => {
  * - `none`: no row, so nothing is left that could start it.
  * - `held`: waiting for a provider slot. Healthy, only bounded.
  * - `behind-turn`: waiting for another turn in the same chat. Also healthy.
+ * - `retrying`: an attempt did not send it and the next one is booked. That
+ *   attempt gave its slot back, so once due it can wait for a slot again, and
+ *   such a row never carries the capacity mark. Healthy for the same reason.
  * - `in-flight`: being handed to the provider right now.
  * - `delivered`: the provider has it.
  * - `withdrawn`: taken back for good; it can never start.
@@ -230,6 +234,7 @@ type RunDeliveryPhase =
   | "none"
   | "held"
   | "behind-turn"
+  | "retrying"
   | "in-flight"
   | "delivered"
   | "withdrawn"
@@ -248,6 +253,8 @@ const runDeliveryPhase = (row: ThreadWorkObligation | null): RunDeliveryPhase =>
       return row.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON
         ? "behind-turn"
         : "in-flight";
+    case "sleeping":
+      return "retrying";
     case "pending":
       return row.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON ? "held" : "queued";
     case "cancelled":
@@ -257,10 +264,18 @@ const runDeliveryPhase = (row: ThreadWorkObligation | null): RunDeliveryPhase =>
   }
 };
 
+/** Why a run that waited out `RUN_DISPATCH_DEADLINE_MS` is given up on. */
 const NEVER_BECAME_FREE_DETAIL =
   "The agent never became free to run this, so the occurrence was skipped. Its conversation was busy, or the agent was under manual control, for the whole hour it waited.";
 const NO_PROVIDER_SLOT_DETAIL =
   "No provider slot came free within an hour of this task coming due, so this occurrence was skipped.";
+const STILL_RETRYING_DETAIL =
+  "Its message was still being retried an hour after this task came due, so this occurrence was skipped.";
+const WAITED_OUT_DETAIL = {
+  held: NO_PROVIDER_SLOT_DETAIL,
+  "behind-turn": NEVER_BECAME_FREE_DETAIL,
+  retrying: STILL_RETRYING_DETAIL,
+} as const;
 
 const errorText = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).slice(0, 4_000);
@@ -298,13 +313,15 @@ export const make = Effect.gen(function* () {
    */
   const runStartAttempts = new Map<string, number>();
   /**
-   * When each unstarted run was last seen making progress: held for a slot,
+   * When each unstarted run was last seen making progress: in a healthy wait,
    * being handed to the provider, or first seen by this process. The stall
    * window counts from here when it is later than `startedAt`. Otherwise a run
    * held for ten minutes would read as stalled the moment its slot came free,
    * and so would one whose delivery a restart had only just handed back.
    */
   const runProgressAt = new Map<string, string>();
+  /** Runs already logged as overdue while being handed to the provider. */
+  const overdueInFlight = new Set<string>();
 
   const wake: VmAgentTaskSchedulerShape["wake"] = () =>
     Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
@@ -943,7 +960,7 @@ export const make = Effect.gen(function* () {
 
     const observations = yield* store.listRunObservations();
     const liveRunIds = new Set<string>(observations.map(({ run }) => run.runId));
-    for (const tracked of [runStartAttempts, runProgressAt]) {
+    for (const tracked of [runStartAttempts, runProgressAt, overdueInFlight]) {
       for (const runId of tracked.keys()) if (!liveRunIds.has(runId)) tracked.delete(runId);
     }
     for (const observation of observations) {
@@ -972,8 +989,20 @@ export const make = Effect.gen(function* () {
         // Unknown is not "nothing queued". Look again on the next drain.
         if (delivery === null) continue;
         const { delegation, phase } = delivery;
+        const waitingMs = elapsedMs(run.createdAt, now);
+        const waitedOut = waitingMs !== null && waitingMs >= RUN_DISPATCH_DEADLINE_MS;
         if (phase === "in-flight") {
           runProgressAt.set(run.runId, now);
+          // It may be running, so it cannot be reported or taken back. Say so
+          // once, or a hand-over that never ends would leave no trace.
+          if (waitedOut && !overdueInFlight.has(run.runId)) {
+            overdueInFlight.add(run.runId);
+            yield* Effect.logWarning("vm-agent-task.scheduler.delivery-overdue", {
+              runId: run.runId,
+              vmAgentId: run.vmAgentId,
+              waitingMs,
+            });
+          }
           continue;
         }
         const usageLimitDetail = yield* readUsageLimitPauseDetail(run, delegation, {
@@ -1008,18 +1037,15 @@ export const make = Effect.gen(function* () {
           );
           continue;
         }
-        if (phase === "held" || phase === "behind-turn") {
+        if (phase === "held" || phase === "behind-turn" || phase === "retrying") {
           // Waiting its turn is healthy, so it spends no retry, but it is still
           // bounded. From creation: a retry rewrites `startedAt`.
           runProgressAt.set(run.runId, now);
-          const waitingMs = elapsedMs(run.createdAt, now);
-          if (waitingMs !== null && waitingMs >= RUN_DISPATCH_DEADLINE_MS) {
+          if (waitedOut) {
             const task = yield* getTask(run);
-            yield* failRun(
-              task,
-              run,
-              new Error(phase === "held" ? NO_PROVIDER_SLOT_DETAIL : NEVER_BECAME_FREE_DETAIL),
-            ).pipe(Effect.ignoreCause({ log: true }));
+            yield* failRun(task, run, new Error(WAITED_OUT_DETAIL[phase])).pipe(
+              Effect.ignoreCause({ log: true }),
+            );
           }
           continue;
         }

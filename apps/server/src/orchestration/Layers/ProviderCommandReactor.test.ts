@@ -4664,6 +4664,7 @@ describe("ProviderCommandReactor", () => {
     { state: "cancelled", reason: STOPPED_BEFORE_SEND_REASON, canCancel: true },
     { state: "cancelled", reason: "turn-start was superseded", canCancel: true },
     { state: "executing", reason: ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON, canCancel: true },
+    { state: "sleeping", reason: "waiting to retry the delivery", canCancel: true },
     { state: "blocked-authentication", reason: "Authentication required", canCancel: true },
     { state: "executing", reason: null, canCancel: false },
   ] as const)(

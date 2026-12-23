@@ -1673,6 +1673,11 @@ const BEHIND_TURN: DeliveryRow = {
   state: "executing",
   blockedReason: ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
 };
+/** What a delivery that found another turn in its chat becomes when that turn ends. */
+const RETRYING: DeliveryRow = {
+  state: "sleeping",
+  blockedReason: "waiting for the active turn to finish before delivering the queued message",
+};
 const SENDING: DeliveryRow = { state: "executing", blockedReason: null };
 const WITHDRAWN: DeliveryRow = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
 
@@ -1836,6 +1841,10 @@ it.effect("runs a task normally after its prompt waited for a provider slot", ()
       // handed over by a provider that is slow to start.
       state.row = BEHIND_TURN;
       yield* pass("5 minutes");
+      // That turn ended, but its slot went to other work before the retry.
+      state.row = RETRYING;
+      yield* pass("5 minutes");
+      assert.deepStrictEqual(log, []);
       state.row = SENDING;
       yield* pass("3 minutes");
       state.turn = { turnId: "turn-late", state: "running" };
@@ -1855,6 +1864,7 @@ it.effect("runs a task normally after its prompt waited for a provider slot", ()
 for (const { wait, row, detail } of [
   { wait: "a provider slot", row: HELD, detail: "No provider slot came free" },
   { wait: "another turn in its chat", row: BEHIND_TURN, detail: "never became free" },
+  { wait: "its delivery to be retried", row: RETRYING, detail: "still being retried" },
 ]) {
   it.effect(`withdraws a prompt that waited an hour for ${wait} before reporting it`, () =>
     Effect.gen(function* () {
