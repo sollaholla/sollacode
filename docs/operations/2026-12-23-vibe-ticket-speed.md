@@ -100,7 +100,7 @@ Not covered: 3 of 90 `list` calls also took over 60 seconds and are still droppe
 
 "After" is a calculation from recorded run times, not a live measurement. Each call saved is also one less model turn, so this lowers usage.
 
-One-off test through Solla's real endpoint and link: checks taking 70 and 235 seconds came back in one call. A tool that had not asked to wait was still stopped at 60.
+One-off test through Solla's real endpoint and link: checks taking 70 and 235 seconds came back in one call. A tool that is not one of the two was still stopped at 60, even though it asked for longer.
 
 ### 2. Each check runs once per revision
 
