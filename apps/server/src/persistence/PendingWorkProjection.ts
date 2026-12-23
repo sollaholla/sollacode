@@ -16,9 +16,13 @@ import { WAITING_FOR_PROVIDER_CAPACITY_REASON } from "./Services/ThreadWorkOblig
  * turn itself. Ties break by the scheduler's kind priority, then age.
  *
  * A `pending` pick held back for provider capacity also projects
- * `pending_work_waiting_for`, so clients can say why the work has not started.
- * Deliveries exempt from that limit go ahead of held work, so it is only picked
- * when no other delivery is queued and nothing in the thread is running.
+ * `pending_work_waiting_for`, so clients can say why the work has not started,
+ * and `pending_work_slot_wait_json`, which limit it is and which chats fill it.
+ * Deliveries exempt from that limit go ahead of held work, and so does anything
+ * the thread has already begun, so held work is only picked when no other
+ * delivery is queued and nothing in the thread is running, sleeping before a
+ * retry, or waiting for a sign-in, an approval, or an answer: a free slot would
+ * not start it then.
  *
  * Called from every obligation mutation in ThreadWorkObligationRepository and
  * from the projection pipeline's thread shell summary refresh; both keep the
@@ -28,7 +32,7 @@ export const refreshProjectionThreadPendingWork = (sql: SqlClient.SqlClient, thr
   sql`
     WITH live AS (
       SELECT
-        kind, state, created_at, obligation_id,
+        kind, state, created_at, obligation_id, slot_wait_json,
         state = 'pending'
           AND blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON} AS held_for_capacity
       FROM thread_work_obligations
@@ -36,13 +40,13 @@ export const refreshProjectionThreadPendingWork = (sql: SqlClient.SqlClient, thr
         AND state NOT IN ('completed', 'cancelled')
     ),
     pick AS (
-      SELECT kind, state, created_at, held_for_capacity
+      SELECT kind, state, created_at, held_for_capacity, slot_wait_json
       FROM live
       ORDER BY
         held_for_capacity AND EXISTS (
           SELECT 1
           FROM live AS ahead
-          WHERE ahead.state IN ('claimed', 'executing')
+          WHERE ahead.state <> 'pending'
             OR (ahead.kind = 'active-turn-recovery' AND NOT ahead.held_for_capacity)
         ) ASC,
         CASE WHEN state IN ('claimed', 'executing') THEN 1 ELSE 0 END ASC,
@@ -65,6 +69,11 @@ export const refreshProjectionThreadPendingWork = (sql: SqlClient.SqlClient, thr
       pending_work_since = (SELECT created_at FROM pick),
       pending_work_waiting_for = (
         SELECT ${PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY}
+        FROM pick
+        WHERE held_for_capacity
+      ),
+      pending_work_slot_wait_json = (
+        SELECT slot_wait_json
         FROM pick
         WHERE held_for_capacity
       )

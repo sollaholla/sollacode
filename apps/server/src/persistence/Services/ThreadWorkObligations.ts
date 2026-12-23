@@ -117,6 +117,13 @@ export const ThreadWorkObligation = Schema.Struct({
   claimedAt: Schema.NullOr(IsoDateTime),
   leaseExpiresAt: Schema.NullOr(IsoDateTime),
   blockedReason: Schema.NullOr(Schema.String),
+  /**
+   * What the capacity marker waits for, as JSON (`OrchestrationThreadSlotWait`).
+   * Only `listSchedulable` reads it, for the scheduler to tell whether it
+   * changed, and only `markProviderCapacityWait` writes it. It means nothing on
+   * a row without the marker.
+   */
+  slotWaitJson: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -221,6 +228,8 @@ export const MarkProviderCapacityWaitInput = Schema.Struct({
   obligationId: TrimmedNonEmptyString,
   expectedAttempt: NonNegativeInt,
   waiting: Schema.Boolean,
+  /** See `ThreadWorkObligation.slotWaitJson`; dropped when `waiting` is false. */
+  slotWaitJson: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type MarkProviderCapacityWaitInput = typeof MarkProviderCapacityWaitInput.Type;
 
@@ -440,8 +449,10 @@ export interface ThreadWorkObligationRepositoryShape {
    * Set (`waiting: true`) or clear the WAITING_FOR_PROVIDER_CAPACITY_REASON
    * marker on this attempt's `pending` row. Setting it replaces no reason or a
    * note about how the row became pending again (RECOVERED_AFTER_RESTART_REASON,
-   * RUNTIME_LEASE_BUSY_REASON), never another reason. `updated_at` stays as it
-   * is: the row's state did not change. False when there was nothing to change.
+   * RUNTIME_LEASE_BUSY_REASON), never another reason. On a row that already
+   * carries it, only a different `slotWaitJson` is a change. `updated_at` stays
+   * as it is: the row's state did not change. False when there was nothing to
+   * change.
    */
   readonly markProviderCapacityWait: (
     input: MarkProviderCapacityWaitInput,

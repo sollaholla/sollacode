@@ -47,6 +47,7 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         claimed_at = ${isoOrNull(now)},
         lease_expires_at = ${isoOrNull(leaseExpiresAt)},
         blocked_reason = NULL,
+        slot_wait_json = NULL,
         updated_at = ${iso(now)}
       WHERE obligation_id = ${obligationId}
         AND (
@@ -366,7 +367,9 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
     Result: ReturnedThreadRef,
     execute: (input) => sql`
       UPDATE thread_work_obligations
-      SET blocked_reason = ${input.waiting ? WAITING_FOR_PROVIDER_CAPACITY_REASON : null}
+      SET
+        blocked_reason = ${input.waiting ? WAITING_FOR_PROVIDER_CAPACITY_REASON : null},
+        slot_wait_json = ${input.waiting ? (input.slotWaitJson ?? null) : null}
       WHERE obligation_id = ${input.obligationId}
         AND state = 'pending'
         AND attempt = ${input.expectedAttempt}
@@ -377,6 +380,10 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                 OR blocked_reason IN (
                   ${RECOVERED_AFTER_RESTART_REASON},
                   ${RUNTIME_LEASE_BUSY_REASON}
+                )
+                OR (
+                  blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}
+                  AND slot_wait_json IS NOT ${input.slotWaitJson ?? null}
                 )
               )`
             : sql`blocked_reason IS ${WAITING_FOR_PROVIDER_CAPACITY_REASON}`
@@ -750,6 +757,8 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
           THEN blocked_reason
           ELSE NULL
         END,
+        -- It named the old provider's limit.
+        slot_wait_json = NULL,
         updated_at = ${iso(input.updatedAt)}
       WHERE thread_id = ${input.threadId}
         AND provider_instance_id <> ${input.nextProviderInstanceId}

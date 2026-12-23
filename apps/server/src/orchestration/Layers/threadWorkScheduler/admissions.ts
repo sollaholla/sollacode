@@ -1,4 +1,10 @@
-import { ProviderInstanceId, ThreadId, type TurnId } from "@t3tools/contracts";
+import {
+  type OrchestrationThreadSlotWait,
+  ProviderInstanceId,
+  SLOT_WAIT_MAX_HOLDERS,
+  ThreadId,
+  type TurnId,
+} from "@t3tools/contracts";
 import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
@@ -142,19 +148,56 @@ export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   );
 };
 
+interface AdmissionCaps {
+  readonly maxGlobal: number;
+  readonly maxPerProvider: number;
+}
+
 /**
- * Whether the provider or global concurrency cap, and only that, keeps this
- * obligation from being admitted. Explicit deliveries are never capped.
+ * The concurrency cap that keeps this obligation from being admitted, or null
+ * when neither does. Explicit deliveries are never capped. With both reached it
+ * is the provider's: a slot freed on another provider would not help.
  */
-export const exceedsCapacity = (
+const reachedCap = (
   state: AdmissionState,
   obligation: ThreadWorkObligation,
-  caps: { readonly maxGlobal: number; readonly maxPerProvider: number },
-): boolean =>
-  !isUserDelivery(obligation) &&
-  (state.activeGlobal >= caps.maxGlobal ||
-    (state.activeByProvider.get(String(obligation.providerInstanceId)) ?? 0) >=
-      caps.maxPerProvider);
+  caps: AdmissionCaps,
+): "provider" | "global" | null => {
+  if (isUserDelivery(obligation)) return null;
+  const activeForProvider = state.activeByProvider.get(String(obligation.providerInstanceId)) ?? 0;
+  if (activeForProvider >= caps.maxPerProvider) return "provider";
+  return state.activeGlobal >= caps.maxGlobal ? "global" : null;
+};
+
+/**
+ * Which cap refuses this obligation and the chats filling it, for the person
+ * to read; null when neither does. Admission asks the same {@link reachedCap}, so
+ * the two cannot disagree. Chats parked on a question gave their slot back, so
+ * they are not among the holders.
+ */
+export const describeSlotWait = (
+  state: AdmissionState,
+  obligation: ThreadWorkObligation,
+  caps: AdmissionCaps,
+): OrchestrationThreadSlotWait | null => {
+  const scope = reachedCap(state, obligation, caps);
+  if (scope === null) return null;
+  const providerKey = String(obligation.providerInstanceId);
+  const holders: Array<ThreadId> = [];
+  for (const [threadKey, admission] of state.activeAdmissions) {
+    if (state.parkedThreads.has(threadKey)) continue;
+    if (threadKey === String(obligation.threadId)) continue;
+    if (scope === "provider" && admission.providerKey !== providerKey) continue;
+    holders.push(ThreadId.make(threadKey));
+  }
+  return {
+    scope,
+    limit: scope === "provider" ? caps.maxPerProvider : caps.maxGlobal,
+    holderCount: holders.length,
+    providerInstanceId: scope === "provider" ? obligation.providerInstanceId : null,
+    holderThreadIds: holders.slice(0, SLOT_WAIT_MAX_HOLDERS),
+  };
+};
 
 export const runtimePhase = (kind: ThreadWorkKind) =>
   kind === "provider-retry" ? ("provider-retrying" as const) : ("provider-running" as const);
@@ -237,7 +280,7 @@ export function makeAdmissionController(deps: {
       const activeRecoveryForProvider = current.activeRecoveryByProvider.get(providerKey) ?? 0;
       const recovery = recoveryKind(obligation.kind);
       if (
-        exceedsCapacity(current, obligation, { maxGlobal, maxPerProvider }) ||
+        reachedCap(current, obligation, { maxGlobal, maxPerProvider }) !== null ||
         (recovery && activeRecoveryForProvider >= maxRecoveryPerProvider) ||
         current.activeThreads.has(obligation.threadId)
       ) {

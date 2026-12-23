@@ -12394,7 +12394,15 @@ describe("ProviderCommandReactor", () => {
     await waitFor(
       async () => (await work(chat, task))?.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON,
     );
-    expect((await chatShell()).pendingWork?.waitingFor).toBe("provider-capacity");
+    expect((await chatShell()).pendingWork).toMatchObject({
+      waitingFor: "provider-capacity",
+      slotWait: {
+        scope: "provider",
+        limit: 1,
+        providerInstanceId: codex,
+        holderThreadIds: [busyChat],
+      },
+    });
 
     // The first typed message starts at once and owns the turn it started.
     await send(chat, typed[0], 4);

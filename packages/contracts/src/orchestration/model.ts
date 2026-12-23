@@ -416,6 +416,29 @@ export const OrchestrationLatestTurn = Schema.Struct({
 });
 export type OrchestrationLatestTurn = typeof OrchestrationLatestTurn.Type;
 
+/** Most chats {@link OrchestrationThreadSlotWait} names; `holderCount` covers the rest. */
+export const SLOT_WAIT_MAX_HOLDERS = 12;
+
+/**
+ * The concurrency limit that holds a chat's pending work, and the chats whose
+ * turns fill it. Ids only: clients already hold the titles, and a rename then
+ * needs no resend.
+ *
+ * `scope` is "provider" (the turns one provider runs at once, named by
+ * `providerInstanceId`) or "global" (the turns of all providers together).
+ * Open string for the same reason as `kind`. `holderCount` may be above `limit`:
+ * messages a person sends start regardless of the limit but still count.
+ */
+export const OrchestrationThreadSlotWait = Schema.Struct({
+  scope: TrimmedNonEmptyString,
+  limit: NonNegativeInt,
+  holderCount: NonNegativeInt,
+  providerInstanceId: Schema.NullOr(ProviderInstanceId),
+  /** Longest-running first, at most {@link SLOT_WAIT_MAX_HOLDERS}. */
+  holderThreadIds: Schema.Array(ThreadId),
+});
+export type OrchestrationThreadSlotWait = typeof OrchestrationThreadSlotWait.Type;
+
 /**
  * The thread's most relevant queued server-side work obligation, exposed so
  * clients can render "auto-resuming" affordances from durable server state
@@ -435,12 +458,16 @@ export type OrchestrationLatestTurn = typeof OrchestrationLatestTurn.Type;
  * server knows and it is not simply about to start. Open string for the same
  * reason as `kind`; the known value is
  * {@link PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY}. Absent from older servers.
+ *
+ * `slotWait` says which limit that is and who fills it. Only sent with that
+ * `waitingFor`, and absent when the server does not know.
  */
 export const OrchestrationThreadPendingWork = Schema.Struct({
   kind: TrimmedNonEmptyString,
   state: TrimmedNonEmptyString,
   since: IsoDateTime,
   waitingFor: Schema.optional(TrimmedNonEmptyString),
+  slotWait: Schema.optional(OrchestrationThreadSlotWait),
 });
 
 /**

@@ -16,6 +16,7 @@ import {
   OrchestrationThread,
   type OrchestrationThreadBackgroundTasks,
   type OrchestrationThreadPendingWork,
+  OrchestrationThreadSlotWait,
   ProjectScript,
   TurnId,
   VmAgentDelegationId,
@@ -48,6 +49,7 @@ import {
   STOPPED_BEFORE_SEND_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
@@ -597,18 +599,29 @@ export function buildLatestToolSummaryByThread(
   return byThread;
 }
 
+const decodeSlotWait = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationThreadSlotWait),
+);
+
+/** The slot wait is extra detail, so one that does not decode is left out. */
 export function mapPendingWork(row: {
   readonly pendingWorkKind?: string | null;
   readonly pendingWorkState?: string | null;
   readonly pendingWorkSince?: string | null;
   readonly pendingWorkWaitingFor?: string | null;
+  readonly pendingWorkSlotWaitJson?: string | null;
 }): OrchestrationThreadPendingWork | null {
+  const slotWait =
+    row.pendingWorkWaitingFor != null && row.pendingWorkSlotWaitJson != null
+      ? Option.getOrUndefined(decodeSlotWait(row.pendingWorkSlotWaitJson))
+      : undefined;
   return row.pendingWorkKind != null && row.pendingWorkState != null && row.pendingWorkSince != null
     ? {
         kind: row.pendingWorkKind,
         state: row.pendingWorkState,
         since: row.pendingWorkSince,
         ...(row.pendingWorkWaitingFor != null ? { waitingFor: row.pendingWorkWaitingFor } : {}),
+        ...(slotWait !== undefined ? { slotWait } : {}),
       }
     : null;
 }

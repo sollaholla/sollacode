@@ -1,4 +1,4 @@
-import { ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { OrchestrationThreadSlotWait, ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 
 import { metricAttributes, threadWorkRecoveredTotal } from "../../observability/Metrics.ts";
 import {
@@ -35,8 +36,8 @@ import {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_WINDOW_SIZE,
   TERMINAL_RETENTION_DAYS,
+  describeSlotWait,
   emptyAdmissionState,
-  exceedsCapacity,
   isUserDelivery,
   makeAdmissionController,
   type ActiveRuntimeObservation,
@@ -47,6 +48,8 @@ import { makeObligationRunner } from "./threadWorkScheduler/execution.ts";
 import { makeSchedulerMetricsRefresher } from "./threadWorkScheduler/metrics.ts";
 
 export type { ThreadWorkSchedulerLiveOptions } from "./threadWorkScheduler/admissions.ts";
+
+const encodeSlotWait = Schema.encodeSync(Schema.fromJsonString(OrchestrationThreadSlotWait));
 
 const make = (options?: ThreadWorkSchedulerLiveOptions) =>
   Effect.gen(function* () {
@@ -164,30 +167,39 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
       yield* Ref.set(lastPrunedAt, nowMs);
     });
 
-    // Records that a delivery waits for the provider or global limit, and drops
-    // the mark once it waits for something else; the claim clears it on
+    // Records which limit a delivery waits for and which chats fill it, and
+    // drops the mark once it waits for something else; the claim clears it on
     // admission. The chat says why the work has not started, and deliveries
     // exempt from the limits may pass it: a new mark wakes the scheduler to
-    // offer them. Succeeds with whether the row now carries the mark. A failed
-    // write must not end the drain that admits everything else.
-    const noteCapacityWait = (candidate: ThreadWorkObligation) =>
-      Effect.gen(function* () {
+    // offer them. The drain runs every second, so it writes only what changed.
+    // Succeeds with whether the row now carries the mark. A failed write must
+    // not end the drain that admits everything else.
+    const noteCapacityWait = (candidate: ThreadWorkObligation) => {
+      const marked =
+        candidate.state === "pending" &&
+        candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON;
+      return Effect.gen(function* () {
         if (candidate.kind !== "active-turn-recovery" || candidate.state !== "pending") {
           return false;
         }
-        const waiting = exceedsCapacity(yield* Ref.get(admissions), candidate, {
+        const slotWait = describeSlotWait(yield* Ref.get(admissions), candidate, {
           maxGlobal,
           maxPerProvider,
         });
-        if (waiting === (candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON)) {
+        const waiting = slotWait !== null;
+        const slotWaitJson = waiting ? encodeSlotWait(slotWait) : null;
+        if (waiting === marked && (!waiting || slotWaitJson === (candidate.slotWaitJson ?? null))) {
           return waiting;
         }
         const changed = yield* obligations.markProviderCapacityWait({
           obligationId: candidate.obligationId,
           expectedAttempt: candidate.attempt,
           waiting,
+          slotWaitJson,
         });
-        if (!waiting || !changed) return false;
+        if (!waiting) return false;
+        if (marked) return true;
+        if (!changed) return false;
         yield* wake(candidate.providerInstanceId);
         return true;
       }).pipe(
@@ -196,9 +208,10 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
           return Effect.logWarning("thread-work.scheduler.capacity-note-failed", {
             obligationId: candidate.obligationId,
             cause: Cause.pretty(cause),
-          }).pipe(Effect.as(false));
+          }).pipe(Effect.as(marked));
         }),
       );
+    };
 
     const drain = Effect.gen(function* () {
       yield* maybePruneTerminal;

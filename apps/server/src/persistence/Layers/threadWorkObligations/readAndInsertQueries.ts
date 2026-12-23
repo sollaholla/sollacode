@@ -52,6 +52,7 @@ export const schedulableWorkQuery = (
         claimed_at AS "claimedAt",
         lease_expires_at AS "leaseExpiresAt",
         blocked_reason AS "blockedReason",
+        slot_wait_json AS "slotWaitJson",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
       FROM (

@@ -3374,6 +3374,106 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
     }),
   );
 
+  const readProjectedWork = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{
+        readonly kind: string | null;
+        readonly state: string | null;
+        readonly waitingFor: string | null;
+        readonly slotWaitJson: string | null;
+      }>`
+        SELECT pending_work_kind AS "kind", pending_work_state AS "state",
+          pending_work_waiting_for AS "waitingFor",
+          pending_work_slot_wait_json AS "slotWaitJson"
+        FROM projection_threads WHERE thread_id = ${threadId}
+      `;
+      return rows[0]!;
+    });
+
+  it.effect("projects which limit holds a task and drops it with the mark", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const threadId = ThreadId.make("thread-slot-wait-detail");
+      yield* insertThread(threadId);
+      yield* insertQueue(threadId, providerInstanceId, [{ obligationId: "detail-task" }]);
+      const note = (waiting: boolean, slotWaitJson: string | null) =>
+        repository.markProviderCapacityWait({
+          obligationId: "detail-task",
+          expectedAttempt: 0,
+          waiting,
+          slotWaitJson,
+        });
+      const projected = readProjectedWork(threadId).pipe(
+        Effect.map(({ waitingFor, slotWaitJson }) => ({ waitingFor, slotWaitJson })),
+      );
+      const waitingFor = PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY;
+
+      assert.isTrue(yield* note(true, '{"holders":1}'));
+      assert.deepEqual(yield* projected, { waitingFor, slotWaitJson: '{"holders":1}' });
+      // Only a different detail is a change.
+      assert.isFalse(yield* note(true, '{"holders":1}'));
+      assert.isTrue(yield* note(true, '{"holders":2}'));
+      assert.deepEqual(yield* projected, { waitingFor, slotWaitJson: '{"holders":2}' });
+
+      // Another account has limits of its own.
+      const nextProviderInstanceId = ProviderInstanceId.make("codex-work");
+      yield* repository.reconcileProviderSwitch!({
+        threadId,
+        nextProviderInstanceId,
+        updatedAt: later,
+      });
+      assert.deepEqual(yield* projected, { waitingFor: null, slotWaitJson: null });
+
+      assert.isTrue(yield* note(true, '{"holders":3}'));
+      assert.isTrue(yield* note(false, null));
+      assert.deepEqual(yield* projected, { waitingFor: null, slotWaitJson: null });
+
+      assert.isTrue(yield* note(true, '{"holders":4}'));
+      yield* repository.claim({
+        obligationId: "detail-task",
+        now: later,
+        leaseExpiresAt: "2026-08-04T12:02:00.000Z",
+      });
+      assert.deepEqual(yield* projected, { waitingFor: null, slotWaitJson: null });
+      // Released to pending, it must not wear the old wait.
+      yield* repository.recoverOrphanedClaims({ updatedAt: later, limit: 256 });
+      assert.deepEqual(yield* projected, { waitingFor: null, slotWaitJson: null });
+    }),
+  );
+
+  it.effect.each([
+    ["a sleeping retry", "provider-retry", "sleeping"],
+    ["a sleeping continuation", "agent-continuation", "sleeping"],
+    ["a sign-in", "authentication-resume", "blocked-authentication"],
+    ["an approval", "agent-continuation", "waiting-approval"],
+    ["a question", "agent-continuation", "waiting-user-input"],
+    ["a running turn", "agent-continuation", "executing"],
+  ] as const)("does not blame the slots while the chat waits for %s", ([, kind, state]) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make(`thread-slot-wait-beside-${kind}-${state}`);
+      yield* insertThread(threadId);
+      yield* insertQueue(threadId, providerInstanceId, [
+        { obligationId: `beside-${kind}-${state}-task`, ...heldForSlot },
+        {
+          obligationId: `beside-${kind}-${state}-work`,
+          kind,
+          state,
+          ...(state === "sleeping" ? { nextAttemptAt: "2099-01-01T00:00:00.000Z" } : {}),
+          ...(state === "executing"
+            ? { attempt: 1, claimedAt: now, leaseExpiresAt: "2099-01-01T00:00:00.000Z" }
+            : {}),
+        },
+      ]);
+      assert.deepEqual(yield* readProjectedWork(threadId), {
+        kind,
+        state,
+        waitingFor: null,
+        slotWaitJson: null,
+      });
+    }),
+  );
+
   it.effect("keeps a held task marked while a message that passed it is being delivered", () =>
     Effect.gen(function* () {
       const repository = yield* ThreadWorkObligationRepository;
