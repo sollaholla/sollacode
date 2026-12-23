@@ -894,7 +894,7 @@ describe("deriveWorkLogEntries", () => {
     ]);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
-      label: "Answered by Agent mode",
+      label: "Answered automatically",
       detail: "Keep existing settings",
     });
   });

@@ -16,6 +16,7 @@ import { prioritizeNotificationRequest } from "@t3tools/client-runtime/state/thr
 import { isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
 import { callReplyDraft } from "@t3tools/shared/agentCallReply";
 import { isResponseApprovalQuestion } from "@t3tools/shared/responseApprovalPrompt";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { buildAgentAnswers, isAgentMode } from "../../agentMode";
@@ -409,6 +410,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
       return;
     }
     if (activePendingUserInput.credentialRequest || activePendingUserInput.responseApproval) return;
+    if (isPersonOnlyQuestionRequestId(activePendingUserInput.requestId)) return;
     if (activeEnvironmentConnectionPhase !== "connected") return;
     const requestId = String(activePendingUserInput.requestId);
     if (agentAnsweredRequestIdRef.current === requestId) return;

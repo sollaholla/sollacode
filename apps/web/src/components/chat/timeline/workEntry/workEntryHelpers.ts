@@ -213,8 +213,7 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
   }
   if (
     workEntry.sourceActivityKind === "user-input.requested" ||
-    workEntry.sourceActivityKind === "user-input.resolved" ||
-    workEntry.sourceActivityKind === "user-input.auto-answered"
+    workEntry.sourceActivityKind === "user-input.resolved"
   ) {
     return "message-circle";
   }

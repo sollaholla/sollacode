@@ -18,13 +18,11 @@ import {
   type VibeQuestionOwnerReason,
 } from "@t3tools/contracts";
 import { MessageCircleQuestionIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import {
   buildPendingUserInputAnswers,
-  setPendingUserInputCustomAnswer,
-  togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
 import { threadEnvironment } from "../../state/threads";
@@ -34,11 +32,9 @@ import {
   useAgentModeAutoAnswer,
   useAgentModeAutoAnswerHold,
 } from "../chat/AgentModeAutoAnswerCountdown";
-import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { QuestionAnswerFields } from "../chat/QuestionAnswerFields";
 import { Button } from "../ui/button";
-import { Textarea } from "../ui/textarea";
 import { VIBE_CARD_TAG_PILL_CLASS } from "./vibeCardControls";
-import { VIBE_TEXTAREA_CLASS } from "./vibeFieldStyles";
 
 const ROLE_LABELS = { builder: "Builder", reviewer: "Reviewer", advisor: "Advisor" } as const;
 
@@ -134,7 +130,6 @@ function VibeItemQuestionCard({
   readonly question: VibeItemQuestion;
 }) {
   const role = ROLE_LABELS[question.role];
-  const optionGroupId = useId();
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   // `sent` keeps the form shut until the board push removes the answered card.
@@ -241,91 +236,16 @@ function VibeItemQuestionCard({
             void submit();
           }}
         >
-          {question.questions.map((prompt) => {
-            const draft = drafts[prompt.id];
-            const selected = new Set(draft?.selectedOptionLabels ?? []);
-            const custom = draft?.customAnswer ?? "";
-            return (
-              <fieldset
-                key={prompt.id}
-                className="flex min-w-0 flex-col gap-1.5"
-                disabled={sending}
-              >
-                <legend className="mb-1 text-xs font-medium text-muted-foreground">
-                  <RedactedInlineText text={prompt.header} />
-                </legend>
-                <p className="whitespace-pre-wrap wrap-anywhere text-foreground">
-                  <RedactedInlineText text={prompt.question} />
-                </p>
-                {canAnswer && prompt.options.length > 0 ? (
-                  <div className="flex flex-col gap-1">
-                    {prompt.options.map((option) => (
-                      <label
-                        key={option.label}
-                        className={cn(
-                          "flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-1.5",
-                          selected.has(option.label)
-                            ? "border-primary/50 bg-primary/8"
-                            : "border-border/70 hover:bg-muted/50",
-                        )}
-                      >
-                        <input
-                          type={prompt.multiSelect ? "checkbox" : "radio"}
-                          name={`${optionGroupId}-${prompt.id}`}
-                          className="mt-0.5 shrink-0 accent-primary"
-                          checked={selected.has(option.label) && custom.trim().length === 0}
-                          onChange={() =>
-                            setDrafts((current) => ({
-                              ...current,
-                              [prompt.id]: togglePendingUserInputOptionSelection(
-                                prompt,
-                                current[prompt.id],
-                                option.label,
-                              ),
-                            }))
-                          }
-                        />
-                        <span className="flex min-w-0 flex-col">
-                          <span className="wrap-anywhere text-foreground">
-                            <RedactedInlineText text={option.label} />
-                          </span>
-                          {option.description ? (
-                            <span className="wrap-anywhere text-xs text-muted-foreground">
-                              <RedactedInlineText text={option.description} />
-                            </span>
-                          ) : null}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                ) : null}
-                {canAnswer ? (
-                  <Textarea
-                    size="sm"
-                    rows={2}
-                    value={custom}
-                    aria-label={
-                      prompt.options.length > 0
-                        ? `Or type an answer to: ${prompt.header}`
-                        : `Answer to: ${prompt.header}`
-                    }
-                    placeholder={
-                      prompt.options.length > 0 ? "Or type your own answer…" : "Your answer…"
-                    }
-                    textareaClassName={VIBE_TEXTAREA_CLASS}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      hold.markActive();
-                      setDrafts((current) => ({
-                        ...current,
-                        [prompt.id]: setPendingUserInputCustomAnswer(current[prompt.id], value),
-                      }));
-                    }}
-                  />
-                ) : null}
-              </fieldset>
-            );
-          })}
+          <QuestionAnswerFields
+            questions={question.questions}
+            drafts={drafts}
+            disabled={sending}
+            readOnly={!canAnswer}
+            onDraftChange={(questionId, draft) => {
+              hold.markActive();
+              setDrafts((current) => ({ ...current, [questionId]: draft }));
+            }}
+          />
           {canAnswer ? (
             <div className="flex flex-wrap items-center justify-end gap-2">
               {autoAnswer && !sending ? (

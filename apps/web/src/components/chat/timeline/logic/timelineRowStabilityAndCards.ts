@@ -80,6 +80,10 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
+    // Only `changed` can differ: the record of an answer is never rewritten.
+    case "automatic-answer":
+      return a.answer.changed === (b as typeof a).answer.changed;
+
     case "conversation-boundary":
       return a.createdAt === (b as typeof a).createdAt;
 
@@ -140,6 +144,7 @@ export function isWorkCardRow(row: MessagesTimelineRow): boolean {
     case "work-toggle":
     case "working":
     case "thought":
+    case "automatic-answer":
       return true;
     case "message":
       return row.message.role === "assistant";

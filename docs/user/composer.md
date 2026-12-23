@@ -215,6 +215,17 @@ this holds even when other work started before you answered. That covers one
 re-request: doing the same thing a second time (another identical email or purchase) asks you
 again. New work asks again, as does a repeat after Solla Code restarts.
 
+The agent is told when an answer was automatic: nobody replied, and it is not approval for anything
+that can't be undone. In the chat the card shows **Answered automatically** with the question and
+what was chosen. Select **Change answer** to send your own choice instead; it reaches the agent as a
+new message, even while it is still working, and with several questions you only answer the ones you
+want to change. You can change an answer more than once. Answers given before this existed show
+without the button.
+
+An agent can also mark a question as one only you may answer, for something that can't be undone, for
+example. Such a card says so, has no countdown, can't be answered by another chat, and stays in your
+waiting-on-you list until you answer it.
+
 ## Browser download approval
 
 When a preview browser tries to save a file from a site that is not yet trusted, Solla Code holds

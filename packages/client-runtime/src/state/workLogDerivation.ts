@@ -22,6 +22,12 @@ import { extractToolChangeDiff } from "@t3tools/shared/toolChangeDiff";
 import { TURN_USAGE_ACTIVITY_KIND } from "@t3tools/shared/turnUsage";
 
 import {
+  ANSWER_CHANGED_ACTIVITY_KIND,
+  AUTOMATIC_ANSWER_LABEL,
+  changedAnswerRequestIds,
+  parseAutomaticAnswer,
+} from "./automaticAnswers.ts";
+import {
   compareActivitiesByOrder,
   isPausedProviderFailureActivity,
   isProviderInterruptionErrorActivity,
@@ -112,8 +118,12 @@ export function deriveWorkLogEntries(
       return toDerivedWorkLogEntry(activity);
     }),
   );
-  if (handoffByTurn.size === 0) return entries;
+  const changedAnswers = changedAnswerRequestIds(activities);
+  if (handoffByTurn.size === 0 && changedAnswers.size === 0) return entries;
   return entries.map((entry) => {
+    if (entry.automaticAnswer && changedAnswers.has(entry.automaticAnswer.requestId)) {
+      return { ...entry, automaticAnswer: { ...entry.automaticAnswer, changed: true } };
+    }
     if (entry.toolLifecycleStatus !== "stopped" || !entry.turnId) return entry;
     const handoffAt = handoffByTurn.get(entry.turnId);
     return handoffAt !== undefined && entry.createdAt >= handoffAt
@@ -144,6 +154,8 @@ function isWorkLogActivity(activity: OrchestrationThreadActivity): boolean {
   if (activity.kind === TURN_USAGE_ACTIVITY_KIND) return false;
   if (activity.kind === MESSAGE_ERASED_ACTIVITY_KIND) return false;
   if (activity.kind === SHIP_IT_CTA_ACTIVITY_KIND) return false;
+  // Shown on the automatic answer it changed, and as the person's message.
+  if (activity.kind === ANSWER_CHANGED_ACTIVITY_KIND) return false;
   if (
     activity.kind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
     parseSollaToolUpdateActivity(activity) === null
@@ -273,6 +285,11 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     if (sollaToolUpdate !== null) {
       entry.sollaToolUpdate = sollaToolUpdate;
     }
+  }
+  const automaticAnswer = parseAutomaticAnswer(activity);
+  if (automaticAnswer !== null) {
+    entry.label = AUTOMATIC_ANSWER_LABEL;
+    entry.automaticAnswer = automaticAnswer;
   }
   if (activity.kind === "token-optimizer.applied" && payload) {
     const compressedChars = asNumber(payload.compressedChars);

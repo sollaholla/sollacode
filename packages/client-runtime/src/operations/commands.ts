@@ -362,11 +362,18 @@ export const respondToThreadApproval: (input: RespondToThreadApprovalInput) => C
     });
   });
 
+/**
+ * Answers a question card. An open card takes one answer, so its command id is
+ * fixed and a second send is ignored. With `changesAutomaticAnswer` the card is
+ * closed already and each send is a new answer, with an id of its own.
+ */
 export const respondToThreadUserInput: (input: RespondToThreadUserInputInput) => CommandEffect =
   Effect.fn("EnvironmentCommands.respondToThreadUserInput")(function* (input) {
     const metadata = yield* timestampedCommandMetadata({
       ...input,
-      commandId: requestResponseCommandId("thread.user-input.respond", input),
+      commandId: input.changesAutomaticAnswer
+        ? CommandId.make(`thread.user-input.respond:change:${yield* commandId(input)}`)
+        : requestResponseCommandId("thread.user-input.respond", input),
     });
     return yield* dispatch({
       ...input,

@@ -926,7 +926,8 @@ export function requestKindFromRequestType(
   }
 }
 
-function parseUserInputQuestions(
+/** The questions a request or a saved answer carries, or null when it has none. */
+export function parseUserInputQuestions(
   payload: Record<string, unknown> | null,
 ): ReadonlyArray<UserInputQuestion> | null {
   const questions = payload?.questions;

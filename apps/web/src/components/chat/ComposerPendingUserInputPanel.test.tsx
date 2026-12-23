@@ -1,4 +1,5 @@
 import { ApprovalRequestId, EnvironmentId } from "@t3tools/contracts";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -37,6 +38,41 @@ describe("ComposerPendingUserInputPanel", () => {
     expect(markup).toContain('aria-label="Ask fewer questions"');
     expect(markup).toContain('aria-describedby="pending-user-input-ask-fewer-hint"');
     expect(markup).toContain("Required approvals still apply");
+  });
+
+  it("says when a question is for the person only", () => {
+    const markupFor = (requestId: string) =>
+      renderToStaticMarkup(
+        <ComposerPendingUserInputPanel
+          pendingUserInputs={[
+            {
+              requestId: ApprovalRequestId.make(requestId),
+              createdAt: "2026-08-21T22:45:52.000Z",
+              turnId: null,
+              questions: [
+                {
+                  id: "delete",
+                  header: "Delete",
+                  question: "Delete the old database?",
+                  options: [],
+                  multiSelect: false,
+                },
+              ],
+            },
+          ]}
+          respondingRequestIds={[]}
+          answers={{}}
+          questionIndex={0}
+          onToggleOption={vi.fn()}
+          onAdvance={vi.fn()}
+          environmentId={EnvironmentId.make("environment-1")}
+          onRespond={vi.fn()}
+        />,
+      );
+    expect(markupFor(`${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`)).toContain(
+      "Only you can answer this.",
+    );
+    expect(markupFor("user-question:1")).not.toContain("Only you can answer this.");
   });
 
   it("renders the action approval as a phone-safe in-chat button", () => {

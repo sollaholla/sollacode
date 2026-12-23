@@ -6,6 +6,7 @@ import {
   isResponseApprovalQuestion,
   responseApprovalTitle,
 } from "@t3tools/shared/responseApprovalPrompt";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import { type PendingUserInput } from "../../session-logic";
 import {
@@ -416,6 +417,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         </div>
       ) : null}
       {autoAnswer && !isResponding ? <AgentModeAutoAnswerCountdown countdown={autoAnswer} /> : null}
+      {isPersonOnlyQuestionRequestId(prompt.requestId) ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Only you can answer this. Agent mode won't answer it for you.
+        </p>
+      ) : null}
       {!askFewerQuestionsAvailable ||
       isActionApproval ||
       isResponseApproval ||

@@ -335,6 +335,10 @@
       "types": "./src/state/threadProvenance.ts",
       "default": "./src/state/threadProvenance.ts"
     },
+    "./state/automatic-answers": {
+      "types": "./src/state/automaticAnswers.ts",
+      "default": "./src/state/automaticAnswers.ts"
+    },
     "./state/settings-updates": {
       "types": "./src/state/settingsUpdates.ts",
       "default": "./src/state/settingsUpdates.ts"

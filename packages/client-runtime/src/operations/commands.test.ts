@@ -418,6 +418,37 @@ describe("environment commands", () => {
     }).pipe(Effect.provide(TEST_COMMAND_LAYER)),
   );
 
+  it.effect("sends every change to an automatic answer as an answer of its own", () =>
+    Effect.gen(function* () {
+      let draws = 0;
+      const crypto = Crypto.make({
+        randomBytes: (size) => new Uint8Array(size).fill(++draws),
+        digest: (_algorithm, data) => Effect.succeed(data),
+      });
+      const dispatched: ClientOrchestrationCommand[] = [];
+      const supervisor = yield* makeSupervisor(dispatched);
+      const change = respondToThreadUserInput({
+        threadId: ThreadId.make("thread-1"),
+        requestId: ApprovalRequestId.make("user-input-request-1"),
+        answers: { target: "Production" },
+        changesAutomaticAnswer: true,
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(Crypto.Crypto, crypto),
+      );
+      yield* change;
+      yield* change;
+
+      expect(dispatched).toMatchObject([
+        { type: "thread.user-input.respond", changesAutomaticAnswer: true },
+        { type: "thread.user-input.respond", changesAutomaticAnswer: true },
+      ]);
+      const ids = dispatched.map(({ commandId }) => commandId);
+      expect(new Set(ids).size).toBe(2);
+      for (const id of ids) expect(id).toMatch(/^thread\.user-input\.respond:change:/);
+    }).pipe(Effect.provide(TEST_COMMAND_LAYER)),
+  );
+
   it.effect("does not add timestamps to commands without createdAt", () =>
     Effect.gen(function* () {
       const dispatched: ClientOrchestrationCommand[] = [];

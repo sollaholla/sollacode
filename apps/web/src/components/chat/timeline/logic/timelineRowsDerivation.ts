@@ -19,6 +19,7 @@ import {
   deriveTerminalAssistantMessageIds,
   deriveTurnFolds,
   deriveUnsettledTurnId,
+  isAutomaticAnswerWorkEntry,
   isProviderTransitionWorkEntry,
   isSollaToolUpdateWorkEntry,
   isWorkLogMarkerActivityKind,
@@ -190,6 +191,15 @@ export function deriveMessagesTimelineRows(input: {
         });
         continue;
       }
+      if (isAutomaticAnswerWorkEntry(timelineEntry.entry)) {
+        nextRows.push({
+          kind: "automatic-answer",
+          id: timelineEntry.id,
+          createdAt: timelineEntry.createdAt,
+          answer: timelineEntry.entry.automaticAnswer!,
+        });
+        continue;
+      }
       const thoughtText = workLogEntryThoughtText(timelineEntry.entry);
       if (thoughtText !== null) {
         const folded = timelineEntry.entry.folded === true;
@@ -218,6 +228,7 @@ export function deriveMessagesTimelineRows(input: {
           nextEntry.kind !== "work" ||
           isProviderTransitionWorkEntry(nextEntry.entry) ||
           isSollaToolUpdateWorkEntry(nextEntry.entry) ||
+          isAutomaticAnswerWorkEntry(nextEntry.entry) ||
           workLogEntryIsThought(nextEntry.entry) ||
           collapsedEntryIds.has(nextEntry.id) ||
           foldsByAnchorEntryId.has(nextEntry.id)

@@ -1,3 +1,4 @@
+import { type AutomaticAnswer } from "@t3tools/client-runtime/state/automatic-answers";
 import {
   MAX_VISIBLE_WORK_LOG_ENTRIES,
   type TimelineLatestTurn,
@@ -160,6 +161,13 @@ type MessagesTimelineRowContent =
       label: string;
       toolNames: ReadonlyArray<string>;
       prompt: string;
+    }
+  /** A question card Agent mode answered by itself, with a way to change the answer. */
+  | {
+      kind: "automatic-answer";
+      id: string;
+      createdAt: string;
+      answer: AutomaticAnswer;
     }
   /**
    * A long silence, then the user came back. Drawn like a provider transition

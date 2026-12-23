@@ -1870,6 +1870,55 @@ describe("deriveMessagesTimelineRows", () => {
   });
 });
 
+describe("automatic answer rows", () => {
+  const input = (changed: boolean) => ({
+    timelineEntries: deriveTimelineEntries(
+      [],
+      [],
+      deriveWorkLogEntries(
+        (
+          [
+            ["before", "tool.completed", { itemType: "command_execution", detail: "ls" }],
+            ["answer", "user-input.auto-answered", { requestId: "request-1", detail: "Staging" }],
+            ["after", "tool.completed", { itemType: "command_execution", detail: "pwd" }],
+            ...(changed
+              ? [["change", "user-input.answer-changed", { requestId: "request-1" }] as const]
+              : []),
+          ] as const
+        ).map(([id, kind, payload], index) => ({
+          id: EventId.make(id),
+          tone: "tool" as const,
+          kind,
+          summary: "Ran command",
+          payload,
+          turnId: null,
+          createdAt: `2026-04-01T00:00:0${index}.000Z`,
+        })),
+      ),
+    ),
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaryByAssistantMessageId: new Map(),
+    revertTurnCountByUserMessageId: new Map(),
+  });
+
+  it("draws the answer between the calls around it and updates it once changed", () => {
+    const first = computeStableMessagesTimelineRows(deriveMessagesTimelineRows(input(false)), {
+      byId: new Map(),
+      result: [],
+    });
+    expect(first.result.map(({ kind }) => kind)).toEqual(["work", "automatic-answer", "work"]);
+    expect(isWorkCardRow(first.result[1]!)).toBe(true);
+    const same = computeStableMessagesTimelineRows(deriveMessagesTimelineRows(input(false)), first);
+    expect(same.result[1]).toBe(first.result[1]);
+    const changed = computeStableMessagesTimelineRows(
+      deriveMessagesTimelineRows(input(true)),
+      first,
+    );
+    expect(changed.result[1]).toMatchObject({ id: "answer", answer: { changed: true } });
+  });
+});
+
 describe("computeStableMessagesTimelineRows", () => {
   it("returns the previous result when row order and content are unchanged", () => {
     const firstUserMessage = {

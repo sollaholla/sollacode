@@ -37,6 +37,10 @@ export function isSollaToolUpdateWorkEntry(entry: WorkLogEntry): boolean {
   );
 }
 
+export function isAutomaticAnswerWorkEntry(entry: WorkLogEntry): boolean {
+  return entry.automaticAnswer !== undefined;
+}
+
 export interface TimelineMessageLike {
   readonly id: string;
   readonly role: "user" | "assistant" | "system";

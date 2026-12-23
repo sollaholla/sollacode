@@ -123,6 +123,19 @@ export function buildPendingUserInputAnswers(
   return answers;
 }
 
+/** The answers given so far, for changing some of a card's answers and leaving the rest. */
+export function answeredPendingUserInputs(
+  questions: ReadonlyArray<UserInputQuestion>,
+  draftAnswers: Readonly<Record<string, PendingUserInputDraftAnswer>>,
+): Record<string, string | string[]> {
+  const answers: Record<string, string | string[]> = {};
+  for (const question of questions) {
+    const answer = resolvePendingUserInputAnswer(question, draftAnswers[question.id]);
+    if (answer) answers[question.id] = answer;
+  }
+  return answers;
+}
+
 export { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
 
 /**

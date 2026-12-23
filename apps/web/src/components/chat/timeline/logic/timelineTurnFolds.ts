@@ -1,6 +1,7 @@
 import {
   deriveTurnFolds as deriveSharedTurnFolds,
   deriveUnsettledTurnId,
+  isAutomaticAnswerWorkEntry,
   isProviderTransitionWorkEntry,
   isSollaToolUpdateWorkEntry,
   isWorkLogMarkerActivityKind,
@@ -14,6 +15,7 @@ import { type MessagesTimelineRow, type TimelineLatestTurn } from "./timelineTyp
 
 export {
   deriveUnsettledTurnId,
+  isAutomaticAnswerWorkEntry,
   isProviderTransitionWorkEntry,
   isSollaToolUpdateWorkEntry,
   isWorkLogMarkerActivityKind,

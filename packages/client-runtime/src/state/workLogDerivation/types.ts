@@ -7,6 +7,7 @@ import { type SollaToolCall, type SollaToolSentMessage } from "@t3tools/shared/s
 import { type ParsedSollaToolUpdate } from "@t3tools/shared/sollaToolUpdate";
 import { type ToolChangeDiffSummary } from "@t3tools/shared/toolChangeDiff";
 
+import { type AutomaticAnswer } from "../automaticAnswers.ts";
 import { type PendingApproval } from "../threadActivity.ts";
 
 export const MESSAGE_DELIVERED_ACTIVITY_KIND = "message.delivered";
@@ -83,6 +84,8 @@ export interface WorkLogEntry {
   folded?: boolean;
   /** Parsed Solla MCP tool delta notice delivered to the provider session. */
   sollaToolUpdate?: ParsedSollaToolUpdate;
+  /** A question card Agent mode answered by itself. */
+  automaticAnswer?: AutomaticAnswer;
   /** A call to one of Solla's own MCP tools, drawn with its own icon and sentence. */
   sollaTool?: SollaToolCall;
   /** Structured message/task sent to another chat, rendered cleanly with a navigation button. */

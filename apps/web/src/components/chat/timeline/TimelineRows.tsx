@@ -65,6 +65,7 @@ import {
   TimelineRowCtx,
   type TimelineRow,
 } from "./timelineContexts";
+import { AutomaticAnswerTimelineRow } from "./AutomaticAnswerTimelineRow";
 import { AssistantMessageImageBubbles } from "./AssistantMessageImageBubbles";
 import { DeleteMessageButton, ReplyToMessageButton, UserTimelineRow } from "./TimelineUserRow";
 import { CollapsibleUserMessageBody } from "./TimelineUserMessageParts";
@@ -90,6 +91,7 @@ export const TimelineRowContent = memo(function TimelineRowContent({ row }: { ro
                 !row.showAssistantMeta) ||
               row.kind === "work" ||
               row.kind === "thought" ||
+              row.kind === "automatic-answer" ||
               row.kind === "work-toggle"
             ? "pb-1.5 sm:pb-2"
             : "pb-2 sm:pb-4",
@@ -121,6 +123,7 @@ export const TimelineRowContent = memo(function TimelineRowContent({ row }: { ro
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow row={row} /> : null}
       {row.kind === "provider-transition" ? <ProviderTransitionTimelineRow row={row} /> : null}
       {row.kind === "solla-tool-update" ? <SollaToolUpdateTimelineRow row={row} /> : null}
+      {row.kind === "automatic-answer" ? <AutomaticAnswerTimelineRow row={row} /> : null}
       {row.kind === "conversation-boundary" ? <ConversationBoundaryTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
