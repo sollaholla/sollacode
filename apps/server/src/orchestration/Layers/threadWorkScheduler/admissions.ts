@@ -65,6 +65,8 @@ export interface ParkedAdmission {
   readonly reservationAttempt: number;
   readonly providerKey: string;
   readonly recovery: boolean;
+  /** Whether it takes up a place under the concurrency caps. See {@link isCapacityExempt}. */
+  readonly capped: boolean;
 }
 
 export interface AdmissionState {
@@ -119,14 +121,13 @@ export const emptyAdmissionState = (): AdmissionState => ({
 // storm without doing useful work. Startup resumes are full agent turns: if
 // they occupy this two-slot throttle for their whole lifetime, every later
 // thread remains stuck on "Auto-resuming thread..." until one long task ends.
-// They still obey the normal global and per-provider concurrency caps.
+// Work that was already running before the restart is not capped either: see
+// `isCapacityExempt`.
 export const recoveryKind = (kind: ThreadWorkKind): boolean => kind === "authentication-resume";
 
 // Explicit sends, Vibe board prompts, and immediate post-turn follow-ups
 // (user-card nudges and browser-tab cleanup) must not wait for unrelated,
-// potentially hours-long turns. They still own a per-thread lease and count
-// toward capacity, so automatic background work cannot expand while the
-// provider is already busy.
+// potentially hours-long turns. They still own a per-thread lease.
 //
 // Vibe prompts (`vibe:`) have their own bound: Builder, Reviewer, Advisor and
 // Release chats only run while their item holds one of its board's Max
@@ -154,19 +155,41 @@ interface AdmissionCaps {
 }
 
 /**
+ * Work the concurrency caps never hold back. Besides explicit deliveries, that
+ * is every turn a restart cut off: they all ran side by side before it, and
+ * held to the caps the last ones waited behind hours-long turns (2026-12-22: a
+ * chat resumed more than two hours after an update).
+ *
+ * It takes up no place under the caps either. When it did, a few long Vibe and
+ * resumed turns filled every place, and scheduled tasks waited for a "slot" on
+ * an account that had plenty of room.
+ */
+export const isCapacityExempt = (obligation: ThreadWorkObligation): boolean =>
+  obligation.kind === "startup-resume" || isUserDelivery(obligation);
+
+/** The admissions taking up a place under the caps. Chats parked on a question gave theirs back. */
+function* cappedAdmissions(state: AdmissionState) {
+  for (const entry of state.activeAdmissions) {
+    if (entry[1].capped && !state.parkedThreads.has(entry[0])) yield entry;
+  }
+}
+
+/**
  * The concurrency cap that keeps this obligation from being admitted, or null
- * when neither does. Explicit deliveries are never capped. With both reached it
- * is the provider's: a slot freed on another provider would not help.
+ * when neither does. With both reached it is the provider's: a slot freed on
+ * another provider would not help.
  */
 const reachedCap = (
   state: AdmissionState,
   obligation: ThreadWorkObligation,
   caps: AdmissionCaps,
 ): "provider" | "global" | null => {
-  if (isUserDelivery(obligation)) return null;
-  const activeForProvider = state.activeByProvider.get(String(obligation.providerInstanceId)) ?? 0;
-  if (activeForProvider >= caps.maxPerProvider) return "provider";
-  return state.activeGlobal >= caps.maxGlobal ? "global" : null;
+  if (isCapacityExempt(obligation)) return null;
+  const holders = [...cappedAdmissions(state)];
+  const providerKey = String(obligation.providerInstanceId);
+  const heldOnProvider = holders.filter(([, admission]) => admission.providerKey === providerKey);
+  if (heldOnProvider.length >= caps.maxPerProvider) return "provider";
+  return holders.length >= caps.maxGlobal ? "global" : null;
 };
 
 /**
@@ -184,8 +207,7 @@ export const describeSlotWait = (
   if (scope === null) return null;
   const providerKey = String(obligation.providerInstanceId);
   const holders: Array<ThreadId> = [];
-  for (const [threadKey, admission] of state.activeAdmissions) {
-    if (state.parkedThreads.has(threadKey)) continue;
+  for (const [threadKey, admission] of cappedAdmissions(state)) {
     if (threadKey === String(obligation.threadId)) continue;
     if (scope === "provider" && admission.providerKey !== providerKey) continue;
     holders.push(ThreadId.make(threadKey));
@@ -301,6 +323,7 @@ export function makeAdmissionController(deps: {
         reservationAttempt: obligation.attempt,
         providerKey,
         recovery,
+        capped: !isCapacityExempt(obligation),
       });
       return [
         Option.some({

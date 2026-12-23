@@ -25,6 +25,7 @@ import { ThreadWorkScheduler } from "../Services/ThreadWorkScheduler.ts";
 import { ThreadSubscriptionRegistry } from "../Services/ThreadSubscriptionRegistry.ts";
 import { ThreadSubscriptionRegistryLive } from "./ThreadSubscriptionRegistry.ts";
 import { makeThreadWorkSchedulerLive } from "./ThreadWorkScheduler.ts";
+import { DEFAULT_MAX_GLOBAL } from "./threadWorkScheduler/admissions.ts";
 
 const persistenceLayer = ThreadWorkObligationRepositoryLive.pipe(
   Layer.provideMerge(SqlitePersistenceMemory),
@@ -425,6 +426,61 @@ layer("ThreadWorkScheduler", (it) => {
           runtimeLeases.getLive(threadId).pipe(Effect.map(Option.isNone)),
           "retained active turn lease to release",
         );
+      }),
+    ),
+  );
+
+  it.effect("resumes every turn a restart cut off, whatever the caps", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const scheduler = yield* ThreadWorkScheduler;
+        const release = yield* Deferred.make<void>();
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const providerInstanceId = ProviderInstanceId.make("startup-uncapped-provider");
+        const interrupted = DEFAULT_MAX_GLOBAL + 2;
+        yield* scheduler.registerHandler("startup-resume", () =>
+          Deferred.await(release).pipe(Effect.as({ state: "completed" as const })),
+        );
+        yield* scheduler.registerHandler("agent-continuation", () =>
+          Deferred.await(release).pipe(Effect.as({ state: "completed" as const })),
+        );
+        const insert = (kind: "startup-resume" | "agent-continuation", index: number) =>
+          repository.insert({
+            obligationId: `uncapped-${kind}-${index}`,
+            threadId: ThreadId.make(`uncapped-${kind}-thread-${index}`),
+            sourceTurnId: TurnId.make(`uncapped-${kind}-turn-${index}`),
+            kind,
+            state: "pending",
+            providerInstanceId,
+            attempt: 0,
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        for (let index = 0; index < interrupted; index += 1) yield* insert("startup-resume", index);
+
+        yield* scheduler.start();
+        yield* scheduler.wake();
+        yield* waitUntil(
+          scheduler.snapshot.pipe(Effect.map(({ activeGlobal }) => activeGlobal === interrupted)),
+          "every interrupted turn to resume",
+        );
+
+        // They take no place under the caps either, so other automatic work still starts.
+        yield* insert("agent-continuation", 0);
+        yield* scheduler.wake();
+        yield* waitUntil(
+          scheduler.snapshot.pipe(
+            Effect.map(({ activeGlobal }) => activeGlobal === interrupted + 1),
+          ),
+          "automatic work to start beside them",
+        );
+
+        yield* Deferred.succeed(release, undefined);
       }),
     ),
   );
@@ -1330,10 +1386,13 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
         });
       };
       /** Queues a message in the chat; its turn runs until `finish(id)`. */
-      const queue = (id: string, messageId: string) =>
+      const queue = (id: string, messageId: string, inThread = threadId) =>
         Effect.gen(function* () {
           releases.set(`${name}:${id}`, yield* Deferred.make<void>());
-          yield* insert(id, { sourceTurnId: activeTurnWorkSourceId(MessageId.make(messageId)) });
+          yield* insert(id, {
+            threadId: inThread,
+            sourceTurnId: activeTurnWorkSourceId(MessageId.make(messageId)),
+          });
         });
       const read = (id: string) =>
         repository.getById(`${name}:${id}`).pipe(Effect.map(Option.getOrThrow));
@@ -1466,6 +1525,24 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
           assert.strictEqual(yield* chat.mostAtOnce, 1);
         }),
       ),
+  );
+
+  it.effect("starts a scheduled task beside Vibe turns that would fill every place", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chat = yield* makeFullProvider("vibe-holds-no-place");
+        yield* chat.freeSlot;
+        yield* chat.queue("vibe", "vibe:item-1:1");
+        yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("vibe");
+        yield* chat.queue("task", "vm-task:hourly", ThreadId.make("vibe-holds-no-place-agent"));
+        yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("task");
+        assert.strictEqual((yield* chat.read("vibe")).state, "executing");
+        yield* chat.finish("task");
+        yield* chat.finish("vibe");
+      }),
+    ),
   );
 
   it.effect("lets a typed message pass a scheduled task held by the limit across providers", () =>
@@ -1715,15 +1792,11 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
         yield* passes;
         assert.strictEqual(yield* writes, 0);
 
-        // A typed message takes a slot past the limit: one write, then quiet.
+        // A typed message takes up no place, so it is never named as filling one.
         yield* chats.start("typed", codex, "typed-codex");
         yield* passes;
-        assert.deepEqual(yield* chats.slotWait("held"), {
-          ...full,
-          holderCount: 3,
-          holderThreadIds: [idOf("first"), idOf("second"), idOf("typed")],
-        });
-        assert.strictEqual(yield* writes, 1);
+        assert.deepEqual(yield* chats.slotWait("held"), full);
+        assert.strictEqual(yield* writes, 0);
         yield* chats.finish("typed");
 
         yield* chats.finish("first");
