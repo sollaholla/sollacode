@@ -333,7 +333,7 @@ describe("the goal a request is judged by", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("R18: an account switch keeps them too, and never revives older work", () =>
+  it.effect("R18, R19: an account switch keeps them too, and never revives older work", () =>
     Effect.gen(function* () {
       const options = { workMemory: new SharedWorkMemory() };
       const one = yield* makeSharedConversationHarness({ instanceId: "account-one", options });
@@ -555,6 +555,31 @@ describe("a replaced conversation", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("what the old conversation still says never reaches a chat in the new one", () =>
+    Effect.gen(function* () {
+      const h = yield* makeSharedConversationHarness();
+      const id = chat("retired-host");
+      yield* h.start(id);
+      yield* h.send(id, "Explain the cache");
+      const from = h.hostId()!;
+      yield* h.emitHostEvent("session.exited", { reason: "restarted", exitKind: "error" });
+      yield* h.start(id);
+      const { turnId } = yield* h.send(id, "Explain the queue");
+      assert.notEqual(h.hostId(), from);
+      const ended = h.completed(id);
+
+      yield* h.emitText(h.frame(id, turnId, "final", "Old news."), { from });
+      yield* h.emitHostEvent("turn.completed", { state: "failed" }, { from });
+      yield* h.emitHostEvent("session.exited", { reason: "late", exitKind: "error" }, { from });
+      assert.deepEqual(h.shown(id), []);
+      assert.deepEqual(h.completed(id), ended);
+
+      yield* h.reply(id, turnId, "final", "It is a queue.");
+      assert.deepEqual(h.shown(id), ["It is a queue."]);
+      assert.deepEqual(h.completed(id), [...ended, "completed"]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("R8: a chat with its own session still goes straight to the provider", () =>
     Effect.gen(function* () {
       const h = yield* makeSharedConversationHarness();
@@ -596,7 +621,7 @@ describe("delivery", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("R6b: one chat's result survives while another chat is being retried", () =>
+  it.effect("R6: one chat's result survives while another chat is being retried", () =>
     Effect.gen(function* () {
       const h = yield* makeSharedConversationHarness({ options: { wakeCoalesceMs: 600_000 } });
       const ids = ["r6-a", "r6-b", "r6-c"].map(chat);

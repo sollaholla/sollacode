@@ -158,7 +158,7 @@ export const makeSharedConversationHarness = (
     const emitHostEvent = (
       type: ProviderRuntimeEvent["type"],
       payload: Record<string, unknown>,
-      extra?: Partial<Record<"itemId" | "createdAt", string>>,
+      extra?: Partial<Record<"itemId" | "createdAt", string>> & { readonly from?: ThreadId },
     ) =>
       Effect.gen(function* () {
         if (!hostId) throw new Error("No shared host session is open");
@@ -167,7 +167,7 @@ export const makeSharedConversationHarness = (
           eventId: EventId.make(`host-event-${sequence}`),
           provider,
           providerInstanceId: instanceId,
-          threadId: hostId,
+          threadId: extra?.from ?? hostId,
           ...(activeTurn ? { turnId: activeTurn } : {}),
           createdAt: extra?.createdAt ?? "2026-12-19T00:00:00.000Z",
           type,
