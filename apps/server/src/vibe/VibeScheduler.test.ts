@@ -1756,6 +1756,28 @@ describe("interrupted reviewer", () => {
       yield* (yield* VibeBoards).startItem(itemId);
     });
 
+  type ActiveReview = {
+    readonly reviewerThreadId: ThreadId;
+    readonly promptMessageId: MessageId;
+  };
+
+  const activeReview = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const { activeReviewId } = yield* getItem(itemId);
+      assert.ok(activeReviewId);
+      return Option.getOrThrow(
+        yield* (yield* VibeStore).getReview(VibeReviewId.make(activeReviewId)),
+      );
+    });
+
+  const finishWithoutGrades = (world: World, review: ActiveReview) =>
+    settleTurn(world, {
+      threadId: review.reviewerThreadId,
+      messageId: review.promptMessageId,
+      state: "completed",
+      lastError: null,
+    });
+
   /** Every way an item leaves review, each returning how the owner starts it again. */
   const waysOutOfReview = {
     "a board pause": (_world: World, itemId: VibeItemId) =>
@@ -1820,6 +1842,25 @@ describe("interrupted reviewer", () => {
         yield* (yield* VibeBoards).retryItem(itemId, "front");
         return startAgain(itemId);
       }),
+    "a Reviewer that stops without grades": (
+      world: World,
+      itemId: VibeItemId,
+      review: ActiveReview,
+    ) =>
+      Effect.gen(function* () {
+        yield* finishWithoutGrades(world, review);
+        yield* drainSettled;
+        const reminded = yield* activeReview(itemId);
+        assert.isNotNull(reminded.nudgedAt);
+        yield* finishWithoutGrades(world, reminded);
+        yield* drainSettled;
+        const stopped = yield* getItem(itemId);
+        assert.strictEqual(stopped.status, "needs-you");
+        assert.include(stopped.attention?.message ?? "", "even after a reminder");
+        assert.isNull(stopped.activeReviewId);
+        yield* (yield* VibeBoards).retryItem(itemId, "front");
+        return startAgain(itemId);
+      }),
   };
 
   for (const [name, leave] of Object.entries(waysOutOfReview)) {
@@ -1876,6 +1917,64 @@ describe("interrupted reviewer", () => {
       ),
     );
   }
+
+  it.effect("waits for a Reviewer whose restarted session is still running", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { scheduler, itemId, review } = yield* startCancellable(world);
+        const starts = turnStarts(world).length;
+        const setSession = (status: "running" | "ready") => {
+          const shell = world.shells.get(review.reviewerThreadId)!;
+          assert.ok(shell.session);
+          world.shells.set(review.reviewerThreadId, {
+            ...shell,
+            session: { ...shell.session, status, activeTurnId: null },
+          });
+        };
+
+        // An account switch: the first turn closes at once, and the session works on
+        // with no turn of its own until its next output.
+        yield* finishWithoutGrades(world, review);
+        setSession("running");
+        yield* drainSettled;
+        yield* TestClock.adjust(Duration.minutes(2));
+        yield* scheduler.drain;
+        assert.isNull((yield* activeReview(itemId)).nudgedAt);
+        assert.strictEqual(turnStarts(world).length, starts);
+
+        // The settle period starts over once the session is really idle.
+        setSession("ready");
+        yield* scheduler.drain;
+        assert.strictEqual(turnStarts(world).length, starts);
+        yield* drainSettled;
+        assert.isNotNull((yield* activeReview(itemId)).nudgedAt);
+        assert.strictEqual(turnStarts(world).length, starts + 1);
+        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+      }),
+    ),
+  );
+
+  it.effect("reviews the same work in a new chat when the Reviewer's chat was deleted", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, review, workerThreadId } =
+          yield* startCancellable(world);
+        const builderPrompts = builderTurns(world, workerThreadId);
+        yield* deleteThread(world, review.reviewerThreadId);
+        yield* scheduler.drain;
+        const stopped = yield* getItem(itemId);
+        assert.include(stopped.attention?.message ?? "", "chat was deleted");
+        assert.strictEqual(stopped.resumeReviewId, review.reviewId);
+        yield* boards.retryItem(itemId, "front");
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        const next = yield* activeReview(itemId);
+        assert.strictEqual(next.round, 2);
+        assert.notStrictEqual(next.reviewerThreadId, review.reviewerThreadId);
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
+      }),
+    ),
+  );
 
   const changes = {
     "a file changed": ({ worktreePath }) =>
@@ -3315,6 +3414,7 @@ describe("VibeScheduler in a folder project", () => {
             threadId,
             messageId: recovered.promptMessageId,
             state: "completed",
+            lastError: null,
           });
           yield* drainSettled;
           yield* scheduler.drain;
@@ -12244,6 +12344,12 @@ describe("VibeBoards", () => {
         assert.deepStrictEqual(switchTurn.modelSelection, updatedBuilder);
         assert.include(switchTurn.message.text, "Settings updated: claude-sonnet-5-5");
 
+        // The switched turn ends, so its session goes idle.
+        const switchedShell = world.shells.get(item.workerThreadId)!;
+        world.shells.set(item.workerThreadId, {
+          ...switchedShell,
+          session: { ...switchedShell.session!, status: "ready", activeTurnId: null },
+        });
         // Hand in work and verify Reviewer also switches immediately mid-turn.
         const review = yield* handInAndOpenReview(world, item.itemId);
         const revShell = world.shells.get(review.reviewerThreadId)!;
