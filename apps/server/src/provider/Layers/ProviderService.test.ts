@@ -253,6 +253,7 @@ function makeFakeCodexAdapter(
       _threadId: ThreadId,
       _requestId: string,
       _answers: Record<string, unknown>,
+      _options?: { readonly automatic?: boolean | undefined },
     ): Effect.Effect<void, ProviderAdapterError> => Effect.void,
   );
 

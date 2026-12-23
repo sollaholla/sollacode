@@ -6799,10 +6799,12 @@ describe("ClaudeAdapterLive", () => {
           { signal, toolUseID: `tool-ask-${automatic}` },
         );
         yield* answer({ "Which framework?": label }, automatic);
-        const { updatedInput } = (yield* Effect.promise(() => result)) as {
-          updatedInput: { answers: Record<string, unknown> };
-        };
-        return updatedInput.answers["Which framework?"];
+        const permission = yield* Effect.promise(() => result);
+        if (permission?.behavior !== "allow") {
+          return assert.fail("Expected the question tool to be allowed");
+        }
+        const given = permission.updatedInput?.answers as Record<string, unknown> | undefined;
+        return given?.["Which framework?"];
       });
       assert.equal(yield* ask(false), label);
       const told = yield* ask(true);
