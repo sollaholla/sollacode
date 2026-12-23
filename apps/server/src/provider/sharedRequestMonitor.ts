@@ -300,6 +300,18 @@ export class SharedRequestMonitor {
     state.probeCount = 0;
   }
 
+  /** Starts the silence clock over after a wait that was not the chat's own doing. */
+  restartClock(chatId: ThreadId, nowMs: number): void {
+    const state = this.requests.get(chatId);
+    if (!state) return;
+    state.lastModelSignalAt = nowMs;
+    state.probeCount = 0;
+    state.probeAt = undefined;
+    for (const [key, event] of state.pendingWakeEvents) {
+      if (event.kind === "stall_probe") state.pendingWakeEvents.delete(key);
+    }
+  }
+
   /**
    * Refreshes local liveness for an unambiguously attributable host-side signal
    * (e.g. active reasoning deltas or native tool execution when only one chat
@@ -888,6 +900,15 @@ export class SharedRequestMonitor {
       });
     }
     return entries;
+  }
+
+  /** Puts drained events back when the prompt carrying them was refused. */
+  requeueWakeups(entries: ReadonlyArray<SharedCoalescedWakeEntry>): void {
+    for (const { chatId, requestId, events } of entries) {
+      const state = this.requests.get(chatId);
+      if (state?.requestId !== requestId) continue;
+      for (const event of events) state.pendingWakeEvents.set(event.key, event);
+    }
   }
 
   peekPendingWakeupsFor(chatId: ThreadId): ReadonlyArray<SharedWakeEvent> {

@@ -13,8 +13,10 @@ import {
   type ProviderSession,
   type ProviderSessionStartInput,
   type RuntimeTurnState,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
+import { isUsageLockedError } from "@t3tools/shared/threadPause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -61,6 +63,16 @@ import {
   type SharedProtocolInvalidationReason,
 } from "../sharedContextState.ts";
 import type { SharedConversationCheckpointStoreShape } from "../../persistence/Services/SharedConversationCheckpoints.ts";
+import {
+  reportedLimitResetAt,
+  SHARED_USAGE_HOLD_CHECK_MS,
+  snapshotLimitResetAt,
+  type SharedUsageHold,
+  usageCameBack,
+  usageHoldNotice,
+  usageHoldUntil,
+  usageLimitFailure,
+} from "../sharedUsageHold.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
   encodeSharedMessage,
@@ -75,6 +87,7 @@ import {
   sharedRequest,
   sharedStatusCheckMessage,
   sharedWaitMessage,
+  type SharedUnansweredMessage,
 } from "./sharedConversationProtocol.ts";
 
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
@@ -112,6 +125,8 @@ export interface SharedConversationOptions {
   readonly checkpointStore?: SharedConversationCheckpointStoreShape | undefined;
   /** Optional usage ledger instance; defaults to the server's shared usage ledger. */
   readonly usageLedger?: SharedUsageLedger | undefined;
+  /** The account's last cached status, read for when a usage limit resets. */
+  readonly accountSnapshot?: Effect.Effect<ServerProvider> | undefined;
 }
 
 export type SharedConversationMonitorOptions = SharedConversationOptions;
@@ -254,6 +269,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let hasOpenedHost = false;
   let nativeTurn: TurnId | undefined;
   let turnCompletedChat = false;
+  // While this is set no native turn runs and nothing is sent to the provider.
+  let usageHold: SharedUsageHold | undefined;
+  let usageHoldChanged = Deferred.makeUnsafe<void>();
+  let usageHoldAttempts = 0;
+  /** A hold ended and the provider has not answered yet, so only one prompt may be out. */
+  let testingUsage = false;
+  let limitResetAt: number | null = null;
+  /** What each chat asked that no reply has acknowledged, for the prompt that ends a hold. */
+  const unanswered = new Map<ThreadId, SharedUnansweredMessage[]>();
   const hostTurnDefaults = (turnOptions?: {
     readonly steer?: boolean;
     readonly messageText?: string | undefined;
@@ -309,6 +333,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     readonly nextBytes: number;
     ready: Deferred.Deferred<void>;
     urgent: boolean;
+    /** Why the provider will not take this turn, when waiting longer cannot help. */
+    refusal?: string;
     lastReported?: {
       readonly position: number;
       readonly total: number;
@@ -359,7 +385,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     return true;
   };
   const tryParkLongWaitingRequests = (nowMs: number, requireWaiters = false) => {
-    if (!canSteer()) return 0;
+    if (!canSteer() || usageHold) return 0;
     if (inFlightHostTools.size > 0) return 0;
     if (requireWaiters && waiting.length === 0) return 0;
     let parkedNow = 0;
@@ -412,13 +438,18 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   };
   const failure = (detail: string) =>
     new ProviderAdapterRequestError({ provider, method: "shared.conversation", detail });
-  const base = (threadId: ThreadId, turnId: TurnId, createdAt: string) => ({
+  const refusalDetail = (error: ProviderAdapterError) =>
+    "detail" in error && typeof error.detail === "string" ? error.detail : error.message;
+  const threadBase = (threadId: ThreadId, createdAt: string) => ({
     threadId,
-    turnId,
     provider,
     providerInstanceId: instanceId,
     createdAt,
     eventId: EventId.make(NodeCrypto.randomUUID()),
+  });
+  const base = (threadId: ThreadId, turnId: TurnId, createdAt: string) => ({
+    ...threadBase(threadId, createdAt),
+    turnId,
   });
   const emit = (event: ProviderRuntimeEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
 
@@ -433,6 +464,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     pending.delete(threadId);
     parked.delete(threadId);
     parkedSince.delete(threadId);
+    unanswered.delete(threadId);
     notifyWaiters();
     reports.delete(threadId);
     monitor.unregisterRequest(threadId, turnId);
@@ -473,6 +505,88 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     completedToolsInTurn = 0;
     reader.reset();
     notifyWaiters();
+  };
+  const changeUsageHold = (next: SharedUsageHold | undefined) => {
+    usageHold = next;
+    const changed = usageHoldChanged;
+    usageHoldChanged = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(changed, Effect.void);
+  };
+  const forgetUsageHold = () => {
+    usageHoldAttempts = 0;
+    testingUsage = false;
+    limitResetAt = null;
+    if (usageHold) changeUsageHold(undefined);
+    notifyWaiters();
+  };
+  const providerAnswered = () => {
+    usageHoldAttempts = 0;
+    if (!testingUsage) return;
+    testingUsage = false;
+    notifyWaiters();
+  };
+  /** Says once per hold, in the chat itself, what it is waiting for. */
+  const announceUsageHold = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (!usageHold || usageHold.told.has(threadId)) return;
+    usageHold.told.add(threadId);
+    const turnId = pending.get(threadId);
+    const ts = yield* now;
+    if (turnId) {
+      const info = reports.get(threadId);
+      if (info) info.state = "waiting";
+      yield* emit({
+        ...base(threadId, turnId, ts),
+        type: "session.state.changed",
+        payload: { state: "running", sharedState: "waiting" },
+      });
+    }
+    yield* emit({
+      ...threadBase(threadId, ts),
+      ...(turnId ? { turnId } : {}),
+      type: "runtime.warning",
+      payload: { message: usageHold.notice },
+    });
+  });
+  /** Holds every chat when the provider refused with a usage limit worth waiting out. */
+  const holdForUsageLimit = Effect.fnUntraced(function* (detail: string | undefined) {
+    if (usageHold) return true;
+    if (!detail || !isUsageLockedError(detail)) return false;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const model = host?.selection?.model;
+    let resetAt = limitResetAt !== null && limitResetAt > nowMs ? limitResetAt : null;
+    if (resetAt === null && options?.accountSnapshot) {
+      resetAt = snapshotLimitResetAt(yield* options.accountSnapshot, model, nowMs);
+    }
+    const resumeAt = usageHoldUntil({ detail, resetAt, attempts: usageHoldAttempts, nowMs });
+    if (resumeAt === null) return false;
+    changeUsageHold({
+      startedAt: nowMs,
+      resumeAt,
+      model,
+      notice: usageHoldNotice(resumeAt - nowMs, resetAt !== null),
+      told: new Set(),
+    });
+    contextState.invalidateProtocol("unconfirmed_delivery");
+    for (const threadId of [...pending.keys(), ...waiting.map((ticket) => ticket.threadId)]) {
+      yield* announceUsageHold(threadId);
+    }
+    return true;
+  });
+  /** Ends every chat's turn, and tells the queue too when it is the account that is spent. */
+  const failRefused = Effect.fnUntraced(function* (detail: string | undefined, fallback: string) {
+    if (!detail || !isUsageLockedError(detail)) return yield* failOutstanding(fallback);
+    const reason = usageLimitFailure(detail);
+    testingUsage = false;
+    usageHoldAttempts = 0;
+    for (const ticket of waiting.splice(0)) {
+      ticket.refusal = reason;
+      Deferred.doneUnsafe(ticket.ready, Effect.void);
+    }
+    yield* failOutstanding(reason);
+  });
+  /** Another model can have its own allowance, so a chat that moves to one may try it. */
+  const forgetUsageHoldForOtherModel = (selection: ModelSelection | undefined) => {
+    if (usageHold && selection && selection.model !== usageHold.model) forgetUsageHold();
   };
   const retire = Effect.fnUntraced(function* () {
     const previous = host;
@@ -519,6 +633,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       pending.clear();
       parked.clear();
       parkedSince.clear();
+      unanswered.clear();
+      forgetUsageHoldForOtherModel(input.modelSelection);
       sessionReason = "provider_or_model_switch";
       yield* retire();
     }
@@ -680,7 +796,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   };
 
   const flushCoalescedWakeups = Effect.gen(function* () {
-    if (!host || !canSteer()) return;
+    if (!host || !canSteer() || usageHold) return;
     if (!nativeTurn && !pending.size) return;
     const rawEntries = monitor.drainCoalescedWakeups();
     const entries = rawEntries.filter((entry) => pending.get(entry.chatId) === entry.requestId);
@@ -741,6 +857,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           if (info) info.probeAt ??= time;
         }
       }
+    } else if (!nativeTurn && (yield* holdForUsageLimit(refusalDetail(result.failure)))) {
+      monitor.requeueWakeups(entries);
     }
   });
 
@@ -841,7 +959,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         );
       }
     }
-    if (!host || (!nativeTurn && !pending.size)) return;
+    if (usageHold || !host || (!nativeTurn && !pending.size)) return;
 
     // When a single chat owns the host and a native tool call is actively in
     // flight, refresh its local liveness so long-running reads/tests/builds
@@ -884,8 +1002,162 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }
   }).pipe(Effect.forkScoped);
 
+  /**
+   * Opens a host turn that carries on with `requested` from compact local state. Returns
+   * the provider's reason when it would not take it.
+   */
+  const resumeRequests = Effect.fnUntraced(function* (
+    requested: ReadonlyMap<ThreadId, TurnId>,
+    resume: { readonly needsRecords: boolean; readonly resend?: boolean },
+  ) {
+    if (!host) return { detail: undefined };
+    const nowMs = yield* Clock.currentTimeMillis;
+    const legacy = options?.legacyFullProtocol === true;
+    const wakeups = monitor.drainCoalescedWakeups();
+    const localEventsByChat = new Map(
+      wakeups
+        .filter((entry) => requested.get(entry.chatId) === entry.requestId)
+        .map((entry) => [entry.chatId, entry.events] as const),
+    );
+    const protocol = resolveProtocolInstall(
+      Array.from(requested.keys()).some((id) => isVibeReviewThreadId(id)),
+    );
+    const visualReminders = takeVisualReminders(requested, nowMs);
+    const records = legacy ? undefined : contextState.buildRecoveryEntries(requested);
+    const needsRecords =
+      resume.needsRecords ||
+      protocol.reason === "compaction" ||
+      protocol.reason === "restart" ||
+      protocol.reason === "provider_or_model_switch" ||
+      records?.some(
+        (entry) =>
+          (entry.latestSteering?.length ?? 0) > 0 ||
+          (entry.decisions?.length ?? 0) > 0 ||
+          entry.visualProgress !== undefined ||
+          (entry.receipts?.length ?? 0) > 0 ||
+          (entry.images?.length ?? 0) > 0 ||
+          entry.reconcileBeforeRetry !== undefined,
+      );
+    const maxSubagents = currentMaxSubagents();
+    const input = requestMissingReplies(requested, {
+      visualReminders,
+      maxSubagents,
+      ...(resume.resend ? { unansweredByChat: unanswered } : {}),
+      ...(legacy
+        ? { localEventsByChat }
+        : {
+            policyVersion: protocol.policyVersion,
+            installBase: protocol.installBase,
+            installReview: protocol.installReview,
+            installReason: protocol.reason,
+            activeRecords: needsRecords ? records : undefined,
+            ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
+          }),
+    });
+    const sent = yield* native
+      .sendTurn({
+        threadId: host.id,
+        modelSelection: host.selection,
+        ...hostTurnDefaults({ messageText: AGENT_CONTINUE_PROMPT }),
+        input,
+      })
+      .pipe(Effect.result);
+    if (sent._tag === "Failure") {
+      monitor.requeueWakeups(wakeups);
+      contextState.invalidateProtocol("unconfirmed_delivery");
+      return { detail: refusalDetail(sent.failure) };
+    }
+    if (!legacy) {
+      contextState.markProtocolSent({
+        policyVersion: protocol.policyVersion,
+        includedBase: protocol.installBase,
+        includedReview: protocol.installReview,
+      });
+    }
+    usageLedger.recordModelCall({
+      instanceId,
+      provider,
+      nativeTurnId: sent.success.turnId,
+      callKind: "retry",
+      promptBytes: Buffer.byteLength(input),
+      model: host.selection?.model,
+      atMs: nowMs,
+    });
+    nativeTurn = sent.success.turnId;
+    return undefined;
+  });
+
+  /** Ends a hold with one prompt for every held chat. The queue follows once it is answered. */
+  const releaseUsageHold = Effect.gen(function* () {
+    changeUsageHold(undefined);
+    usageHoldAttempts += 1;
+    testingUsage = true;
+    limitResetAt = null;
+    if (host && pending.size) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const chatId of pending.keys()) {
+        unparkChat(chatId, nowMs);
+        monitor.restartClock(chatId, nowMs);
+        const info = reports.get(chatId);
+        if (info) {
+          info.last = nowMs;
+          delete info.probeAt;
+        }
+      }
+      const refused = yield* resumeRequests(new Map(pending), { needsRecords: true, resend: true });
+      if (refused && !(yield* holdForUsageLimit(refused.detail))) {
+        yield* failRefused(refused.detail, missingSharedReply);
+      }
+    }
+    notifyWaiters();
+  });
+  yield* Effect.gen(function* () {
+    while (true) {
+      const changed = usageHoldChanged;
+      if (!usageHold) {
+        yield* Deferred.await(changed);
+        continue;
+      }
+      const waitMs = usageHold.resumeAt - (yield* Clock.currentTimeMillis);
+      if (waitMs > 0) {
+        yield* Deferred.await(changed).pipe(
+          Effect.timeoutOption(`${Math.min(waitMs, SHARED_USAGE_HOLD_CHECK_MS)} millis`),
+        );
+      }
+      yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const hold = usageHold;
+          if (!hold || usageHoldChanged !== changed) return;
+          if (
+            hold.resumeAt <= (yield* Clock.currentTimeMillis) ||
+            (options?.accountSnapshot && usageCameBack(yield* options.accountSnapshot, hold))
+          ) {
+            return yield* releaseUsageHold;
+          }
+          // The server restarts a chat that shows no sign of life for 15 minutes.
+          for (const [threadId, turnId] of pending) {
+            yield* emit({
+              ...base(threadId, turnId, yield* now),
+              type: "session.state.changed",
+              payload: { state: "running" },
+            });
+          }
+        }),
+      );
+    }
+  }).pipe(Effect.forkScoped);
+
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
+    if (event.type === "account.rate-limits.updated") {
+      limitResetAt = reportedLimitResetAt(
+        provider,
+        event.payload.rateLimits,
+        host.selection?.model,
+        yield* Clock.currentTimeMillis,
+      );
+      return;
+    }
     if (
       (event.type === "thread.state.changed" && event.payload.state === "compacted") ||
       ((event.type === "item.started" || event.type === "item.completed") &&
@@ -934,7 +1206,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           eventNowMs,
         );
       }
-      yield* failOutstanding("Shared provider session closed. Send again to reconnect.");
+      // A process that closed on a limit takes the conversation with it. Its chats are sent
+      // again by the server, and those sends wait here until the limit clears.
+      const refusal = event.payload.reason;
+      const closed = "Shared provider session closed. Send again to reconnect.";
+      if (yield* holdForUsageLimit(refusal)) yield* failOutstanding(closed);
+      else yield* failRefused(refusal, closed);
       yield* retire();
       return;
     }
@@ -945,6 +1222,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)
     ) {
       inFlightHostTools.add(event.itemId);
+      providerAnswered();
       if (pending.size === 1) {
         const soleChatId = pending.keys().next().value;
         if (soleChatId !== undefined) {
@@ -1024,6 +1302,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
       }
       contextState.confirmHostSessionReply(host.id);
+      unanswered.delete(threadId);
+      providerAnswered();
       // Repeated progress must not hide a missing final or keep extending the silence timer.
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
@@ -1210,90 +1490,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         clearTurn();
         return;
       }
-      const drainedWakeups = monitor.drainCoalescedWakeups();
-      const localEventsByChat = new Map(
-        drainedWakeups
-          .filter((entry) => requested.get(entry.chatId) === entry.requestId)
-          .map((entry) => [entry.chatId, entry.events] as const),
-      );
-      const hasReviewInRecovery = Array.from(requested.keys()).some((id) =>
-        isVibeReviewThreadId(id),
-      );
-      const recoveryProtocol = resolveProtocolInstall(hasReviewInRecovery);
-      const visualReminders = takeVisualReminders(requested, turnNowMs);
-      const candidateRecords = options?.legacyFullProtocol
-        ? undefined
-        : contextState.buildRecoveryEntries(requested);
-      const needsCompactRecords =
-        !options?.legacyFullProtocol &&
-        (interruptedTools ||
-          recoveryProtocol.reason === "compaction" ||
-          recoveryProtocol.reason === "restart" ||
-          recoveryProtocol.reason === "provider_or_model_switch" ||
-          (candidateRecords?.some(
-            (entry) =>
-              (entry.latestSteering?.length ?? 0) > 0 ||
-              (entry.decisions?.length ?? 0) > 0 ||
-              entry.visualProgress !== undefined ||
-              (entry.receipts?.length ?? 0) > 0 ||
-              (entry.images?.length ?? 0) > 0 ||
-              entry.reconcileBeforeRetry !== undefined,
-          ) ??
-            false));
-      const activeRecords = needsCompactRecords ? candidateRecords : undefined;
-      const maxSubagents = currentMaxSubagents();
-      const recoveryInput = requestMissingReplies(
-        requested,
-        options?.legacyFullProtocol
-          ? { localEventsByChat, visualReminders, maxSubagents }
-          : {
-              visualReminders,
-              policyVersion: recoveryProtocol.policyVersion,
-              installBase: recoveryProtocol.installBase,
-              installReview: recoveryProtocol.installReview,
-              installReason: recoveryProtocol.reason,
-              maxSubagents,
-              activeRecords,
-              ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
-            },
-      );
-      const recovery = yield* native
-        .sendTurn({
-          threadId: host.id,
-          modelSelection: host.selection,
-          ...hostTurnDefaults({ messageText: AGENT_CONTINUE_PROMPT }),
-          input: recoveryInput,
-        })
-        .pipe(Effect.result);
-      if (recovery._tag === "Success") {
-        if (!options?.legacyFullProtocol) {
-          contextState.markProtocolSent({
-            policyVersion: recoveryProtocol.policyVersion,
-            includedBase: recoveryProtocol.installBase,
-            includedReview: recoveryProtocol.installReview,
-          });
-        }
-        usageLedger.recordModelCall({
-          instanceId,
-          provider,
-          nativeTurnId: recovery.success.turnId,
-          callKind: "retry",
-          promptBytes: Buffer.byteLength(recoveryInput),
-          model: host.selection?.model,
-          atMs: turnNowMs,
-        });
-        nativeTurn = recovery.success.turnId;
-        return;
-      }
-      contextState.invalidateProtocol("unconfirmed_delivery");
+      const refused = yield* resumeRequests(requested, { needsRecords: interruptedTools });
+      if (!refused) return;
+      if (yield* holdForUsageLimit(refused.detail)) return clearTurn();
+      clearTurn();
+      return yield* failRefused(refused.detail, missingSharedReply);
     }
+    const refusal = event.type === "turn.completed" ? event.payload.errorMessage : undefined;
+    const held = !completed && (yield* holdForUsageLimit(refusal));
     clearTurn();
-    if (pending.size)
-      yield* failOutstanding(
-        completed
-          ? missingSharedReply
-          : "The shared provider turn ended before this request finished.",
-      );
+    if (completed) return providerAnswered();
+    if (!held) {
+      yield* failRefused(refusal, "The shared provider turn ended before this request finished.");
+    }
   });
   // Native events carry account-wide context. Never project the raw host
   // output, credentials, tool arguments or native cursor onto a Solla chat.
@@ -1343,6 +1552,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         urgent: false,
       };
       const fits = () =>
+        !usageHold &&
+        (!testingUsage || (!nativeTurn && !pending.size)) &&
         activeSlotCount() < activeLimit &&
         (canSteer() || !nativeTurn) &&
         (!exhausted(ticket.nextBytes, ticket.urgent) || (!nativeTurn && !pending.size));
@@ -1355,7 +1566,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
       });
       return Effect.gen(function* () {
+        if (!pending.size) forgetUsageHoldForOtherModel(input.modelSelection);
         waiting.push(ticket);
+        yield* announceUsageHold(threadId);
         const enqueueNowMs = yield* Clock.currentTimeMillis;
         tryParkLongWaitingRequests(enqueueNowMs, false);
         notifyWaiters();
@@ -1394,6 +1607,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           yield* wait?.(null) ?? Effect.void;
           announced = false;
         }
+        if (ticket.refusal) return yield* failure(ticket.refusal);
         if (!waiting.includes(ticket) || sessions.get(threadId) !== session)
           return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
         return yield* send;
@@ -1416,6 +1630,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
       const ticket = waiting[index]!;
       ticket.urgent = true;
+      if (usageHold) {
+        // The person asked, so this try does not count towards giving up.
+        usageHoldAttempts = 0;
+        changeUsageHold({ ...usageHold, resumeAt: 0 });
+      }
       if (index === 0) {
         notifyWaiters();
         return {
@@ -1648,7 +1867,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   },
             );
             const isSteeringHost = Boolean(nativeTurn && canSteer());
-            const result = yield* native
+            // A held turn is taken in here and delivered by the prompt that ends the hold.
+            const takeIn = Effect.as(opts?.onNativeDispatch ?? Effect.void, undefined);
+            const send = native
               .sendTurn(
                 {
                   threadId: host.id,
@@ -1676,6 +1897,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 opts,
               )
               .pipe(
+                Effect.catch((error) =>
+                  isSteeringHost
+                    ? Effect.fail(error)
+                    : holdForUsageLimit(refusalDetail(error)).pipe(
+                        Effect.flatMap((held) => (held ? takeIn : Effect.fail(error))),
+                      ),
+                ),
                 Effect.tapError(() =>
                   Effect.sync(() => {
                     contextState.invalidateProtocol("unconfirmed_delivery");
@@ -1701,7 +1929,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                   }),
                 ),
               );
-            if (!options?.legacyFullProtocol) {
+            const result = yield* usageHold ? takeIn : send;
+            if (result && !options?.legacyFullProtocol) {
               contextState.markProtocolSent({
                 policyVersion: decision.policyVersion,
                 includedBase: decision.installBase,
@@ -1711,27 +1940,33 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (!previous) admitted++;
             const requestBytes = Buffer.byteLength(request);
             contextBytes += requestBytes;
-            nativeTurn = result.turnId;
+            if (result) nativeTurn = result.turnId;
+            unanswered.set(threadId, [
+              ...((previous && unanswered.get(threadId)) || []),
+              { messageId: input.messageId, message: input.input ?? "" },
+            ]);
             const ts = yield* now;
             const startedAt = yield* Clock.currentTimeMillis;
             pending.set(threadId, turnId);
             parked.delete(threadId);
             parkedSince.delete(threadId);
             notifyWaiters();
-            usageLedger.recordModelCall({
-              instanceId,
-              provider,
-              nativeTurnId: result.turnId,
-              callKind: previous ? "follow_up" : "request",
-              promptBytes: requestBytes,
-              model: host.selection?.model ?? session.model,
-              task: { chatId: threadId, requestId: turnId },
-              activeTasks: Array.from(pending.entries(), ([chatId, requestId]) => ({
-                chatId,
-                requestId,
-              })),
-              atMs: startedAt,
-            });
+            if (result) {
+              usageLedger.recordModelCall({
+                instanceId,
+                provider,
+                nativeTurnId: result.turnId,
+                callKind: previous ? "follow_up" : "request",
+                promptBytes: requestBytes,
+                model: host.selection?.model ?? session.model,
+                task: { chatId: threadId, requestId: turnId },
+                activeTasks: Array.from(pending.entries(), ([chatId, requestId]) => ({
+                  chatId,
+                  requestId,
+                })),
+                atMs: startedAt,
+              });
+            }
             const prior = previous ? reports.get(threadId) : undefined;
             reports.set(threadId, {
               startedAt: prior?.startedAt ?? startedAt,
@@ -1761,6 +1996,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 type: "message.delivered",
                 payload: { messageId: input.messageId },
               });
+            yield* announceUsageHold(threadId);
             return { threadId, turnId, resumeCursor: sharedCursor };
           }),
         );
@@ -1804,7 +2040,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         pending.clear();
         parked.clear();
         parkedSince.clear();
+        unanswered.clear();
         reports.clear();
+        forgetUsageHold();
         contextState.clearAllActive();
         contextState.invalidateProtocol("restart");
         host = undefined;
@@ -1819,7 +2057,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               if (!sessions.has(id)) return native.compactSessionHistory!(id);
               return lock.withPermits(1)(
                 Effect.gen(function* () {
-                  if (!host) return false;
+                  // Compacting is a request too, and a spent account refuses it.
+                  if (!host || usageHold) return false;
                   const compacted = yield* native.compactSessionHistory!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");
@@ -1843,7 +2082,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               if (!sessions.has(id)) return native.compactIdleSession!(id);
               return lock.withPermits(1)(
                 Effect.gen(function* () {
-                  if (!host) return false;
+                  // Compacting is a request too, and a spent account refuses it.
+                  if (!host || usageHold) return false;
                   const compacted = yield* native.compactIdleSession!(host.id);
                   if (compacted) {
                     contextState.invalidateProtocol("compaction");

@@ -187,6 +187,13 @@ export interface RequestMissingRepliesOptions {
   readonly localEventsByChat?:
     | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
     | undefined;
+  /** Messages the provider has not answered yet, in full, by chat. */
+  readonly unansweredByChat?: ReadonlyMap<ThreadId, ReadonlyArray<SharedUnansweredMessage>>;
+}
+
+export interface SharedUnansweredMessage {
+  readonly messageId?: string | undefined;
+  readonly message: string;
 }
 
 function isLocalEventsMap(
@@ -230,7 +237,13 @@ export function requestMissingReplies(
     (entry) => typeof entry.reconcileBeforeRetry === "string",
   );
   const hasReceipts = options?.activeRecords?.some((entry) => (entry.receipts?.length ?? 0) > 0);
+  const hasUnanswered = Array.from(pending.keys()).some(
+    (chatId) => (options?.unansweredByChat?.get(chatId)?.length ?? 0) > 0,
+  );
   const extraRules = [
+    ...(hasUnanswered
+      ? ["Requests listing messages may never have reached you: carry those messages out in full."]
+      : []),
     ...(hasReceipts
       ? ["Never replay or re-submit actions already listed in receipts; emit final instead."]
       : []),
@@ -261,10 +274,12 @@ export function requestMissingReplies(
     ].join(" "),
     pending: Array.from(pending, ([chatId, requestId]) => {
       const events = localEventsByChat?.get(chatId);
+      const messages = options?.unansweredByChat?.get(chatId);
       return {
         chatId,
         requestId,
         ...(options?.visualReminders?.has(chatId) ? { visualReminder } : {}),
+        ...(messages && messages.length > 0 ? { messages } : {}),
         ...(events && events.length > 0
           ? {
               events: events.map((event) => ({

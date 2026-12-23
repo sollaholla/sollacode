@@ -166,6 +166,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
               usageLedger,
               checkpointStore,
               getMaxSubagents: () => currentMaxSubagents,
+              accountSnapshot: instance.snapshot.getSnapshot,
             },
           );
           return { ...instance, adapter };
