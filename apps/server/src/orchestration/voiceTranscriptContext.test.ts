@@ -38,6 +38,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
         messages: [message({ role: "user", text: "spoken", voiceTranscript: true })],
         outgoingMessageId: undefined,
         outgoingText: "typed",
+        nowMs: Date.parse(NOW),
       }),
     ).toBeNull();
   });
@@ -52,6 +53,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
         ],
         outgoingMessageId: undefined,
         outgoingText: "another typed question",
+        nowMs: Date.parse(NOW),
       }),
     ).toBeNull();
   });
@@ -68,6 +70,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
       ],
       outgoingMessageId: outgoing.id,
       outgoingText: "typed follow-up",
+      nowMs: Date.parse(NOW),
     });
     expect(input).not.toBeNull();
     expect(input).toContain("User (spoken): how is rover?");
@@ -89,6 +92,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
       ],
       outgoingMessageId: undefined,
       outgoingText: "typed",
+      nowMs: Date.parse(NOW),
     });
     // "old spoken" was already digested into "typed prompt" when it went out;
     // repeating it every turn would grow without bound.
@@ -110,6 +114,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
       ],
       outgoingMessageId: undefined,
       outgoingText: "typed follow-up",
+      nowMs: Date.parse(NOW),
     });
     expect(input).toContain("spoken while spinning up");
   });
@@ -125,6 +130,7 @@ describe("buildVoiceTranscriptTurnInput", () => {
         messages: [message({ role: "user", text: "earlier typed message" }), outgoing],
         outgoingMessageId: outgoing.id,
         outgoingText: "typed",
+        nowMs: Date.parse(NOW),
       }),
     ).toBeNull();
   });
@@ -140,9 +146,40 @@ describe("buildVoiceTranscriptTurnInput", () => {
       ],
       outgoingMessageId: undefined,
       outgoingText: "typed",
+      nowMs: Date.parse(NOW),
     });
     expect(input).toContain("newest short reply");
     expect(input).not.toContain("oldest");
     expect(input).toContain("omitted");
+  });
+
+  it("leaves a live voice request alone: it carries its words itself", () => {
+    const outgoing = {
+      ...message({ role: "user", text: "Person: rename the board" }),
+      id: MessageId.make("voice-request:one"),
+    };
+    expect(
+      buildVoiceTranscriptTurnInput({
+        threadId: ORCHESTRATOR_THREAD_ID,
+        messages: [
+          message({ role: "user", text: "rename the board", voiceTranscript: true }),
+          outgoing,
+        ],
+        outgoingMessageId: outgoing.id,
+        outgoingText: outgoing.text,
+        nowMs: Date.parse(NOW),
+      }),
+    ).toBeNull();
+  });
+
+  it("says when old speech was, so it is not taken for a current request", () => {
+    const input = buildVoiceTranscriptTurnInput({
+      threadId: ORCHESTRATOR_THREAD_ID,
+      messages: [message({ role: "user", text: "stop every board", voiceTranscript: true })],
+      outgoingMessageId: undefined,
+      outgoingText: "good morning",
+      nowMs: Date.parse(NOW) + 24 * 60 * 60_000,
+    });
+    expect(input).toContain("nothing asked in it is a request now");
   });
 });

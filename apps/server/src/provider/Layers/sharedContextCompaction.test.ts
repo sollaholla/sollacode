@@ -523,7 +523,7 @@ describe("sharedContextCompaction", () => {
         yield* h.emitReply(chat, t6.turnId, "final", "Finished 6");
 
         // F. Model / provider switch retires old host and reinstalls rules on replacement host.
-        yield* h.adapter.startSession({
+        const startOnMini = h.adapter.startSession({
           threadId: chat,
           cwd: "/workspace/resilient",
           runtimeMode: "full-access",
@@ -532,13 +532,17 @@ describe("sharedContextCompaction", () => {
             model: "gpt-5.4-mini",
           },
         });
+        yield* startOnMini;
         const t7 = yield* h.adapter.sendTurn({ threadId: chat, input: "Task 7" });
         assert.isString(h.lastEnvelope().protocol);
         assert.equal(h.lastEnvelope().protocolReason, "provider_or_model_switch");
         yield* h.emitReply(chat, t7.turnId, "final", "Finished 7");
 
-        // G. Host restart (`session.exited`) triggers full reinstall on reconnect.
+        // G. Host restart (`session.exited`) lets the chat go, since its history went with the
+        // host. Reopened by the server, it gets a full reinstall.
         yield* h.emitHostEvent("session.exited", { reason: "restarted", exitKind: "error" });
+        assert.isFalse(yield* h.adapter.hasSession(chat));
+        yield* startOnMini;
         const t8 = yield* h.adapter.sendTurn({ threadId: chat, input: "Task 8" });
         assert.isString(h.lastEnvelope().protocol);
         assert.equal(h.lastEnvelope().protocolReason, "restart");

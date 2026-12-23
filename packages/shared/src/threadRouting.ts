@@ -1,5 +1,4 @@
-import type { ThreadSnapshot } from "./events";
-import { phoneticSimilarity, soundsLike } from "./phonetics";
+import { phoneticSimilarity, soundsLike } from "./phonetics.ts";
 
 /**
  * Resolving what the user *said* to the thread they *meant*.
@@ -21,6 +20,14 @@ import { phoneticSimilarity, soundsLike } from "./phonetics";
  * project, a project name used instead of a title, a name said with the wrong
  * punctuation — are cheap to pin down in tests.
  */
+
+/** What a thread is matched by. */
+export interface NamedThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectName: string;
+  readonly workspaceName: string;
+}
 
 /**
  * Words people say around a thread's name that carry no identity.
@@ -164,7 +171,7 @@ const CONFIDENT_TIERS: ReadonlySet<MatchTier> = new Set([
   "workspace",
 ]);
 
-function tierFor(query: string, thread: ThreadSnapshot): MatchTier | null {
+function tierFor(query: string, thread: NamedThread): MatchTier | null {
   const rawQuery = query.trim();
   if (rawQuery.length === 0) return null;
   if (rawQuery === thread.threadId) return "thread-id";
@@ -237,27 +244,30 @@ export function spokenSimilarity(left: string, right: string): number {
   return Math.max(similarity(left, right), phoneticSimilarity(left, right));
 }
 
-export interface ResolvedThreadMatch {
+export interface ResolvedThreadMatch<T extends NamedThread> {
   readonly kind: "resolved";
-  readonly thread: ThreadSnapshot;
+  readonly thread: T;
   readonly matchedOn: MatchTier;
   /** True when the tier is strong enough to act on without confirming. */
   readonly confident: boolean;
 }
 
-export interface AmbiguousThreadMatch {
+export interface AmbiguousThreadMatch<T extends NamedThread> {
   readonly kind: "ambiguous";
   readonly matchedOn: MatchTier;
-  readonly candidates: ReadonlyArray<ThreadSnapshot>;
+  readonly candidates: ReadonlyArray<T>;
 }
 
-export interface NoThreadMatch {
+export interface NoThreadMatch<T extends NamedThread> {
   readonly kind: "not-found";
   /** Closest few, so the orchestrator can offer them instead of just failing. */
-  readonly suggestions: ReadonlyArray<ThreadSnapshot>;
+  readonly suggestions: ReadonlyArray<T>;
 }
 
-export type ThreadResolution = ResolvedThreadMatch | AmbiguousThreadMatch | NoThreadMatch;
+export type ThreadResolution<T extends NamedThread> =
+  | ResolvedThreadMatch<T>
+  | AmbiguousThreadMatch<T>
+  | NoThreadMatch<T>;
 
 const MAX_SUGGESTIONS = 3;
 
@@ -269,17 +279,17 @@ const MAX_SUGGESTIONS = 3;
  * an otherwise ambiguous set — it can never turn no match into a match, so a
  * wrong hint degrades to asking rather than to routing somewhere wrong.
  */
-export function resolveThreadReference(
-  world: ReadonlyMap<string, ThreadSnapshot>,
+export function resolveThreadReference<T extends NamedThread>(
+  world: ReadonlyMap<string, T>,
   query: string,
   options: { readonly projectHint?: string } = {},
-): ThreadResolution {
+): ThreadResolution<T> {
   const threads = [...world.values()];
   if (query.trim().length === 0) {
     return { kind: "not-found", suggestions: threads.slice(0, MAX_SUGGESTIONS) };
   }
 
-  const byTier = new Map<MatchTier, Array<ThreadSnapshot>>();
+  const byTier = new Map<MatchTier, Array<T>>();
   for (const thread of threads) {
     const tier = tierFor(query, thread);
     if (tier === null) continue;
@@ -292,7 +302,7 @@ export function resolveThreadReference(
     const matched = byTier.get(tier);
     if (matched === undefined || matched.length === 0) continue;
 
-    let candidates: ReadonlyArray<ThreadSnapshot> = matched;
+    let candidates: ReadonlyArray<T> = matched;
     if (candidates.length > 1 && options.projectHint !== undefined) {
       const narrowed = narrowByProject(candidates, options.projectHint);
       if (narrowed.length > 0) candidates = narrowed;
@@ -327,10 +337,10 @@ export function resolveThreadReference(
   return { kind: "not-found", suggestions };
 }
 
-function narrowByProject(
-  candidates: ReadonlyArray<ThreadSnapshot>,
+function narrowByProject<T extends NamedThread>(
+  candidates: ReadonlyArray<T>,
   projectHint: string,
-): ReadonlyArray<ThreadSnapshot> {
+): ReadonlyArray<T> {
   const hintWords = contentTokens(projectHint);
   if (hintWords.length === 0) return [];
   return candidates.filter((thread) => {
@@ -348,7 +358,9 @@ function narrowByProject(
  * Several threads on one project is the case that made titles insufficient —
  * "Acme Medical" twice is unanswerable, "Acme Medical, working, on Opus" is not.
  */
-export function describeCandidate(thread: ThreadSnapshot): string {
+export function describeCandidate(
+  thread: NamedThread & { readonly isWorking: boolean; readonly model: string },
+): string {
   const parts = [`"${thread.title}"`];
   if (thread.projectName.length > 0 && thread.projectName !== thread.title) {
     parts.push(`in ${thread.projectName}`);

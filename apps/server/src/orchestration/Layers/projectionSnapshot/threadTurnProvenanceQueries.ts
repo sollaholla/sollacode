@@ -1,9 +1,11 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { ThreadId, TurnId } from "@t3tools/contracts";
+import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
 import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   isActionApprovalResponseMessageId,
 } from "@t3tools/shared/actionApproval";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
@@ -11,7 +13,10 @@ import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 
 import { toPersistenceSqlError } from "../../../persistence/Errors.ts";
-import { listOpenBackgroundTasksBefore } from "../../../persistence/BackgroundTaskProjection.ts";
+import {
+  listOpenBackgroundTasksBefore,
+  listRunningBackgroundTasks,
+} from "../../../persistence/BackgroundTaskProjection.ts";
 import {
   type ProjectionSnapshotQueryShape,
   type ProjectionProviderTurnForMessage,
@@ -62,6 +67,24 @@ export function makeThreadTurnProvenanceQueries(deps: {
       ),
       Effect.mapError(
         toPersistenceSqlError("ProjectionSnapshotQuery.listOpenBackgroundTasksBefore:query"),
+      ),
+    );
+
+  const listRunningBackgroundTasksQuery: NonNullable<
+    ProjectionSnapshotQueryShape["listRunningBackgroundTasks"]
+  > = (threadId, limit) =>
+    DateTime.now.pipe(
+      Effect.flatMap((now) =>
+        listRunningBackgroundTasks(sql, {
+          threadId,
+          freshSince: DateTime.formatIso(
+            DateTime.subtract(now, { milliseconds: BACKGROUND_TASK_STALE_AFTER_MS }),
+          ),
+          limit,
+        }),
+      ),
+      Effect.mapError(
+        toPersistenceSqlError("ProjectionSnapshotQuery.listRunningBackgroundTasks:query"),
       ),
     );
 
@@ -431,6 +454,7 @@ export function makeThreadTurnProvenanceQueries(deps: {
 
   return {
     listOpenBackgroundTasksBefore: listOpenBackgroundTasksBeforeQuery,
+    listRunningBackgroundTasks: listRunningBackgroundTasksQuery,
     isThreadStoppedByPerson,
     getThreadLatestTurnStartContext,
     getMessageDeliveryReceipt,

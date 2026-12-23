@@ -326,6 +326,22 @@ export async function handleHostLookup(
 
 // ── Self-report, runtime, usage & voice session tools ────────────
 
+export function handleSetOtherNews(
+  context: OrchestratorToolContext,
+  args: Record<string, unknown>,
+): ToolResult {
+  const wanted = args.wanted === true;
+  context.setOtherNews(wanted);
+  return {
+    value: {
+      otherNews: wanted ? "on" : "off",
+      say: "Say so in a few words, then answer whatever else the user just asked.",
+    },
+    outcome: "ok",
+    detail: `news of other chats ${wanted ? "on" : "off"} for this call`,
+  };
+}
+
 export function handleEndVoiceSession(
   context: OrchestratorToolContext,
   args: Record<string, unknown>,

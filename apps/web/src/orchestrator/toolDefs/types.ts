@@ -6,7 +6,7 @@ import type {
 
 import type { ThreadSnapshot } from "../events";
 import type { ThreadHistoryActivityInput, ThreadHistoryMessageInput } from "../threadHistory";
-import type { ProjectReference } from "../threadRouting";
+import type { ProjectReference } from "@t3tools/shared/threadRouting";
 import type { OrchestratorToolLogEntry } from "../toolRegistry";
 import type { OrchestratorTerminalRecord } from "../terminals";
 import type { ProposedPlanInput } from "../proposedPlan";
@@ -230,6 +230,8 @@ export interface OrchestratorToolContext {
    * answer.
    */
   readonly endVoiceSession: (mode: "stop" | "hush") => void;
+  /** Turns spoken news of other chats off or on until the call ends. */
+  readonly setOtherNews: (wanted: boolean) => void;
   /**
    * Persists a new voice. Takes effect on the next session, because the voice
    * is minted with the session token rather than being changeable in flight.

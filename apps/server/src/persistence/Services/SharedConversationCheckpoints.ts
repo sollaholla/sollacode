@@ -13,6 +13,7 @@ export interface SharedConversationCheckpointStoreShape {
     instanceId: ProviderInstanceId,
     record: ActiveSharedRequestRecord,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Without a request, forgets the chat on every account. */
   readonly deleteByChat: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly chatId: ThreadId;

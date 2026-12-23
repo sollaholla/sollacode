@@ -18,6 +18,7 @@ import {
   type OrchestratorWorld,
   type ProjectLookupEntry,
 } from "../events";
+import { type CallNews, isWorkOfCall } from "../callNews";
 import { buildCompletionAnnouncement, describeEventFallback } from "../completionSummary";
 import { buildWakeAnnouncement, decideWake, type AwaitedWorkState } from "../awaitedWork";
 import { shouldForgetAwaitedWorkOnEvent } from "../voiceSessionLifecycle";
@@ -171,6 +172,8 @@ export interface UseWorldAnnouncementsInput {
   readonly deliverAnnouncement: (targetSession: VoiceSession, text: string) => void;
   readonly deliverWakeLine: (line: string) => void;
   readonly recordToolCall: (entry: OrchestratorToolLogEntry) => void;
+  /** Decides when news of other chats may be spoken. */
+  readonly callNews: CallNews;
 }
 
 /**
@@ -195,6 +198,7 @@ export function useWorldAnnouncements(input: UseWorldAnnouncementsInput): void {
     deliverAnnouncement,
     deliverWakeLine,
     recordToolCall,
+    callNews,
   } = input;
 
   const worldRef = useRef<OrchestratorWorld>(new Map());
@@ -279,6 +283,27 @@ export function useWorldAnnouncements(input: UseWorldAnnouncementsInput): void {
         continue;
       }
       if (session !== null) {
+        const isCallWork =
+          sessionHooks.getAwaitedWork().items.some((work) => work.threadKey === event.threadKey) ||
+          isWorkOfCall(world, event.threadKey, callNews.startedAtMs());
+        /** Whether to say it now; otherwise it waits, or is left out of the call. */
+        const mayBeSaid = () => {
+          const verdict = callNews.take(event, isCallWork);
+          if (verdict === "say") return true;
+          recordToolCall({
+            name: `event:${event.kind}`,
+            reason: event.title,
+            outcome: "ok",
+            detail:
+              verdict === "hold"
+                ? `${event.title}: held until the conversation is quiet`
+                : `${event.title}: not said, other news is off for this call`,
+            durationMs: 0,
+            at: new Date().toISOString(),
+          });
+          return false;
+        };
+        if (!mayBeSaid()) continue;
         // A thread ending is the event worth real detail; the rest are one-liners
         // whose whole content is already in the transition itself.
         if (event.kind === "thread-finished" || event.kind === "thread-failed") {
@@ -292,6 +317,9 @@ export function useWorldAnnouncements(input: UseWorldAnnouncementsInput): void {
             at: new Date().toISOString(),
           });
           void announceCompletion(event, (text) => {
+            // The person may have asked something while this was being read.
+            if (!mayBeSaid()) return;
+            callNews.heard();
             // The summary fetch takes seconds, and the session can die inside
             // them — at which point announce() refuses the text. Marking it
             // delivered anyway was how "I'll let you know when it's done"
@@ -307,6 +335,7 @@ export function useWorldAnnouncements(input: UseWorldAnnouncementsInput): void {
           }
         } else {
           const delivered = session.announce(describeEventFallback(event));
+          if (delivered) callNews.heard();
           // Every event becomes speech, so every event is worth a log line —
           // an honest one. "Announced" for a session still connecting was a
           // lie the log told about exactly the deliveries that failed.
@@ -376,5 +405,5 @@ export function useWorldAnnouncements(input: UseWorldAnnouncementsInput): void {
         sessionHooksRef.current.deliverWakeLine(line);
       });
     }
-  }, [announceCompletion, recordToolCall, spokenEvents, world]);
+  }, [announceCompletion, callNews, recordToolCall, spokenEvents, world]);
 }

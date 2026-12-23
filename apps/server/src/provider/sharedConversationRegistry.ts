@@ -31,6 +31,15 @@ export type SharedReceiptKind =
   | "progress_note"
   | "tool_failed";
 
+/**
+ * The request that was running when a tool call began, read with {@link getLiveSharedTurn}. Null
+ * when none was, so the call counts for no request. Left out by callers that cannot tell, whose
+ * calls count for the chat's current request.
+ */
+interface SharedToolCallOwner {
+  readonly requestId?: TurnId | null | undefined;
+}
+
 export type SharedLocalObservation =
   | {
       readonly kind: "process.started";
@@ -64,13 +73,13 @@ export type SharedLocalObservation =
       readonly summary?: string | undefined;
       readonly at?: number | undefined;
     }
-  | {
+  | (SharedToolCallOwner & {
       readonly kind: "tool.started";
       readonly toolName: string;
       readonly callId?: string | undefined;
       readonly at?: number | undefined;
-    }
-  | {
+    })
+  | (SharedToolCallOwner & {
       readonly kind: "tool.completed";
       readonly toolName: string;
       readonly callId?: string | undefined;
@@ -79,8 +88,8 @@ export type SharedLocalObservation =
       /** The account whose agent made the call, and so already has this result. */
       readonly answeredTo?: ProviderInstanceId | undefined;
       readonly at?: number | undefined;
-    }
-  | {
+    })
+  | (SharedToolCallOwner & {
       readonly kind: "tool.receipt";
       readonly toolName: string;
       readonly receiptKind: SharedReceiptKind;
@@ -88,7 +97,7 @@ export type SharedLocalObservation =
       readonly summary: string;
       readonly answeredTo?: ProviderInstanceId | undefined;
       readonly at?: number | undefined;
-    }
+    })
   | {
       readonly kind: "session.reconnected";
       readonly reason?: string | undefined;

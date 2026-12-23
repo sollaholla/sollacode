@@ -24,6 +24,17 @@ const ReceiptArraySchema = Schema.Array(
     receiptId: Schema.String,
     summary: Schema.String,
     recordedAt: Schema.Number,
+    earlier: Schema.optional(Schema.Boolean),
+  }),
+);
+const ImageArraySchema = Schema.Array(
+  Schema.Struct({
+    position: Schema.Number,
+    attachmentId: Schema.String,
+    messageId: Schema.optional(Schema.String),
+    name: Schema.String,
+    mimeType: Schema.String,
+    path: Schema.String,
   }),
 );
 
@@ -50,6 +61,7 @@ interface CheckpointRow {
   readonly decisionsJson: string;
   readonly pendingWork: string | null;
   readonly receiptsJson: string;
+  readonly imagesJson: string;
   readonly parked: number;
   readonly waitSummary: string | null;
   readonly unknownOutcome: number;
@@ -76,7 +88,7 @@ function rowToRecord(row: CheckpointRow): ActiveSharedRequestRecord {
     decisions: decodeJsonOr(row.decisionsJson, StringArraySchema, []),
     pendingWork: row.pendingWork,
     receipts,
-    images: [],
+    images: decodeJsonOr(row.imagesJson, ImageArraySchema, []),
     parked: row.parked !== 0,
     waitSummary: row.waitSummary,
     unknownOutcome: row.unknownOutcome !== 0,
@@ -105,6 +117,7 @@ export function makeSharedConversationCheckpointStore(
           decisions_json AS "decisionsJson",
           pending_work AS "pendingWork",
           receipts_json AS "receiptsJson",
+          images_json AS "imagesJson",
           parked,
           wait_summary AS "waitSummary",
           unknown_outcome AS "unknownOutcome",
@@ -135,6 +148,7 @@ export function makeSharedConversationCheckpointStore(
           decisions_json,
           pending_work,
           receipts_json,
+          images_json,
           parked,
           wait_summary,
           unknown_outcome,
@@ -154,6 +168,7 @@ export function makeSharedConversationCheckpointStore(
           ${JSON.stringify(record.decisions)},
           ${record.pendingWork},
           ${JSON.stringify(record.receipts)},
+          ${JSON.stringify(record.images)},
           ${record.parked ? 1 : 0},
           ${record.waitSummary},
           ${record.unknownOutcome ? 1 : 0},
@@ -172,6 +187,7 @@ export function makeSharedConversationCheckpointStore(
           decisions_json = excluded.decisions_json,
           pending_work = excluded.pending_work,
           receipts_json = excluded.receipts_json,
+          images_json = excluded.images_json,
           parked = excluded.parked,
           wait_summary = excluded.wait_summary,
           unknown_outcome = excluded.unknown_outcome,
@@ -183,6 +199,16 @@ export function makeSharedConversationCheckpointStore(
             OR excluded.updated_at >= shared_conversation_checkpoints.updated_at)
         RETURNING chat_id AS "chatId"
       `.pipe(
+        // A chat works on one account at a time. What it left behind on another is out of date.
+        Effect.tap(
+          () =>
+            sql`
+            DELETE FROM shared_conversation_checkpoints
+            WHERE chat_id = ${record.chatId}
+              AND instance_id <> ${instanceId}
+              AND updated_at <= ${record.updatedAt}
+          `,
+        ),
         Effect.tap(
           () =>
             sql`
@@ -211,8 +237,7 @@ export function makeSharedConversationCheckpointStore(
           `
         : sql`
             DELETE FROM shared_conversation_checkpoints
-            WHERE instance_id = ${instanceId}
-              AND chat_id = ${chatId}
+            WHERE chat_id = ${chatId}
           `
       ).pipe(
         Effect.asVoid,

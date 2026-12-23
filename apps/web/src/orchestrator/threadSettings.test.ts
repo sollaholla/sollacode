@@ -17,6 +17,8 @@ const thread = (overrides: Partial<ThreadSnapshot> = {}): ThreadSnapshot => ({
   waitingOn: "nothing",
   isSideChat: false,
   sideChatParentThreadId: null,
+  startedByThreadId: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
   backgroundAgentName: null,
   hasError: false,
   environmentUnreachable: false,

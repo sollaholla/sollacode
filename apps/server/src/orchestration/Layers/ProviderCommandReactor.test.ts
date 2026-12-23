@@ -96,6 +96,7 @@ import {
   type ProviderRuntimeBinding,
 } from "../../provider/Services/ProviderSessionDirectory.ts";
 import { RuntimeLeaseRegistryLive } from "../../provider/Layers/RuntimeLeaseRegistry.ts";
+import { sharedCursor } from "../../provider/Layers/sharedConversationProtocol.ts";
 import { ThreadSubscriptionRegistryLive } from "./ThreadSubscriptionRegistry.ts";
 import {
   ProviderService,
@@ -129,6 +130,7 @@ import {
   PENDING_FORK_DELIVERY_REASON,
 } from "./ProviderCommandReactor.logic.ts";
 import { makeProviderCommandReactorLive } from "./ProviderCommandReactor.ts";
+import { providerHandoffTurnRequest } from "../ProviderHandoff.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProviderCommandReactor } from "../Services/ProviderCommandReactor.ts";
 import {
@@ -2110,6 +2112,57 @@ describe("ProviderCommandReactor", () => {
           },
         ]);
       }),
+  );
+
+  effectIt.effect("a chat the shared conversation let go brings its history back", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-1");
+      const shared = createModelSelection(ProviderInstanceId.make("codex"), "chosen");
+      const accepted = yield* Queue.unbounded<ProviderSendTurnInput>();
+      const harness = yield* Effect.promise(() =>
+        createHarness({
+          startSessionEffect: (session) =>
+            Effect.succeed({ ...session, resumeCursor: sharedCursor }),
+          sendTurnEffect: (request) =>
+            Queue.offer(accepted, request as ProviderSendTurnInput).pipe(
+              Effect.as({ threadId, turnId: asTurnId("shared-turn") }),
+            ),
+        }),
+      );
+      yield* harness.policySettings.updateSettings({
+        chatMode: "shared-backend",
+        sharedBackend: { providerSelections: { [ProviderDriverKind.make("codex")]: shared } },
+      });
+      const ask = Effect.fnUntraced(function* (text: string, second: number) {
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`ask-${second}`),
+          threadId,
+          message: {
+            messageId: asMessageId(`ask-${second}`),
+            role: "user",
+            text,
+            attachments: [],
+          },
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: `2026-01-01T00:00:0${second}.000Z`,
+        });
+        const { input } = yield* Queue.take(accepted);
+        yield* Effect.promise(harness.drain);
+        return input;
+      });
+
+      yield* ask("Explain the cache", 2);
+      // Still in the conversation, so the agent has the first message.
+      expect(yield* ask("And how big is it?", 3)).toBe("And how big is it?");
+
+      harness.runtimeSessions.splice(0);
+      const returning = yield* ask("And how old?", 4);
+      expect(providerHandoffTurnRequest(returning)).toBe("And how old?");
+      expect(returning).toContain("Explain the cache");
+      expect(returning).toContain("And how big is it?");
+    }),
   );
 
   for (const accountId of ["codex", "codex-work"]) {

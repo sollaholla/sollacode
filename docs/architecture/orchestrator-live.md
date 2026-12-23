@@ -13,13 +13,52 @@ are bounded. Transcript fragments alone do not start work: `session.delegation.c
 backend request and its opaque ID is retained for subsequent Live appends.
 
 `OrchestratorLive` puts each request into the orchestrator's own thread as a `thread.turn.start`
-message (`liveDelegationTask`), so no custom agent is involved. Its work id is `voice-turn:<message id>`;
+message whose id starts with `voice-request:`, so no custom agent is involved. Its work id is `voice-turn:<message id>`;
 `voiceWorkStatus` reads progress and completion from that thread's latest turn, the same reply rule
 `workspace_consult` uses. Per-session request
 IDs and ordered sequences suppress retries and stale corrections; a correction is another message,
 which steers into the running turn. NDJSON streams follow the thread's domain events and end at a
 terminal status. Disconnecting a reader never cancels the work. New voice sessions do not
 automatically reissue earlier requests.
+
+**What the fast path answers.** Before a request reaches the chat, `voice/VoiceLookups.ts` lets a
+small model try it, within 12 seconds. It starts with facts read on the host (`callFacts.ts`): what
+the chat is doing, which chats are at work, what this call already did. It can look things up
+(`packages/shared/src/voiceLookups.ts`) and do small jobs (`voiceActions.ts`): message, start or stop
+a chat, file a ticket, pause a board, change a model. Actions run through the handlers a chat's own
+tools use, within the tighter of the settings now and when the session started. Stopping another
+chat needs a yes, and after a lookup that returns text others wrote nothing can act any more. What
+it can't finish goes to the chat, with a note of what is already done. Agent calls use the same
+path, and act only when the agent's chat has full access.
+
+**What the chat is sent.** The device posts its whole transcript each time (`liveProtocol.ts`,
+bounded) and the host sends the chat only what it has not had, keyed by fragment as agent calls do
+(`extractCallDelta`), in whole lines and in the order it was said:
+
+- The first request of a session carries the rules (`voiceRequestRules`), repeated only if the
+  settings change, and `earlierSpeech`: lines recorded before the session that never reached the
+  chat, such as the end of a call that dropped. They are dated, and marked as over after a
+  30-minute gap (`pastConversationNote`). The chat's own history is never sent back to it.
+- Words count as sent once the message is accepted, so a refused one goes with the next.
+- `voice-request:` messages skip the spoken-transcript digest other prompts get
+  (`voiceTranscriptContext.ts`), or the chat would read every sentence twice.
+- A delegation whose words have not arrived ends quietly with empty text; the device asks again once
+  its transcript settles.
+
+GPT-Live delegates once, often mid-description. What the person adds while the chat works goes to
+`/api/orchestrator/live/speech` after a 4.5 s pause, or every 10 s while they keep talking, for up to
+a minute after the request once it has an answer. GPT-Live's own delegation follows words by up to
+four seconds and carries them instead. An addition starts nothing, asks for no reply, and is dropped
+when the work is over, or when the fast path answered the request itself; the next request carries it. Agent calls don't send any: there, words may be for someone else on the call
+or answer an approval.
+
+**Where the work stands.** `workProgress` (`voice/chatNow.ts`) sends the chat's real step, its
+background tasks and what holds it up, at most every 15 s, as silent progress for when the person
+asks. An approval or question of the orchestrator's own chat is said once, and answered on its card.
+
+**News of other chats** waits in the device (`callNews.ts`) until the person has heard back and the
+call is quiet, then is offered in one sentence. Work asked for on this call is never held. "No other
+updates" turns the rest off until the call ends (`otherNews` on a work event).
 
 **Saying what the chat writes.** `voice/callSpeech.ts`, shared with agent calls, decides what is read
 out and when, so an answer never waits for the turn to end:

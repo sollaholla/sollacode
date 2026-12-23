@@ -1,7 +1,7 @@
 import type { ProviderOptionSelection } from "@t3tools/contracts";
 
 import type { ThreadSnapshot } from "./events";
-import { soundsLike } from "./phonetics";
+import { soundsLike } from "@t3tools/shared/phonetics";
 import {
   raisesPermissions,
   type ThreadSettingsChange,

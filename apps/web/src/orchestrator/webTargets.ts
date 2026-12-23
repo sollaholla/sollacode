@@ -21,8 +21,8 @@
  * person means by "look up" anyway.
  */
 
-import { soundsLike } from "./phonetics";
-import { normalizeReference } from "./threadRouting";
+import { soundsLike } from "@t3tools/shared/phonetics";
+import { normalizeReference } from "@t3tools/shared/threadRouting";
 
 export interface WebTarget {
   readonly id: string;

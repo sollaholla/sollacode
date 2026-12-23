@@ -213,6 +213,10 @@ export interface VoiceSessionCallbacks {
    * microphone through this entire window.
    */
   readonly onWorkingChange?: (working: boolean) => void;
+  /** GPT-Live: the person asked something, or has now heard the first thing back. */
+  readonly onAwaitingAnswer?: (awaiting: boolean) => void;
+  /** GPT-Live: whether the person wants news of other chats on this call. */
+  readonly onOtherNews?: (wanted: boolean) => void;
   /** The session closed itself after the configured silence. */
   readonly onIdleTimeout?: () => void;
   /**
@@ -315,6 +319,12 @@ export interface LiveSessionRoutes {
   readonly releasePath: string;
   /** Client delegations; answers with an NDJSON stream of work events. */
   readonly delegationPath: string;
+  /**
+   * Takes what the person adds to a delegation still being worked on; body
+   * `{ sessionId, delegationId, context }`. Omitted for agent calls, where words
+   * may be for someone else on the call or answer an approval.
+   */
+  readonly speechPath?: string;
   /** Host lookups a Grok call's tools run; body `{ sessionId, name, args }`. */
   readonly lookupPath?: string;
   /**

@@ -24,6 +24,8 @@ import {
   isValidGeneratedProviderHandoffPrompt,
   PROVIDER_HANDOFF_MAX_SERIALIZED_CHARS,
   PROVIDER_HANDOFF_TURN_MAX_SERIALIZED_CHARS,
+  providerHandoffTurnRequest,
+  shortenProviderHandoffTurn,
 } from "./ProviderHandoff.ts";
 import { DEEPCODE_PROGRESS_TIMEOUT_MESSAGE } from "../provider/deepcodeProtocol.ts";
 
@@ -518,6 +520,68 @@ function makeProviderSnapshot(overrides?: Partial<ServerProvider>): ServerProvid
     ...overrides,
   };
 }
+
+describe("shortenProviderHandoffTurn", () => {
+  const codex = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+  };
+  const handoff = (messages: ReadonlyArray<OrchestrationMessage>) =>
+    buildProviderHandoffTurnInput({
+      summary: buildProviderHandoffSummary({
+        threadId: ThreadId.make("thread-short"),
+        threadTitle: "Export page",
+        messages,
+        from: codex,
+        to: { ...codex, modelSelection: { instanceId: codex.instanceId, model: "model" } },
+        reason: "manual_model_switch",
+        generatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      currentRequest: "Now make it blue",
+    });
+  const long = Array.from({ length: 40 }, (_, index) =>
+    message(index, `Message ${index}. ${"detail ".repeat(200)}`),
+  );
+
+  it("keeps the opening request, the newest messages and a count of the rest", () => {
+    const full = handoff(long);
+    const short = shortenProviderHandoffTurn(full);
+    expect(full.length).toBeGreaterThan(20_000);
+    expect(short.length).toBeLessThan(4_000);
+    expect(providerHandoffTurnRequest(short)).toBe("Now make it blue");
+
+    const { context } = JSON.parse(short);
+    expect(context.openingRequest.text).toMatch(/^Message 0\./u);
+    expect(context.history.messages.at(-1).text).toMatch(/^Message 39\./u);
+    expect(context.history.messages.at(-1).truncated).toBe(true);
+    expect(context.history.omittedMessages + context.history.messages.length).toBe(long.length);
+    expect(context.instruction).toContain("thread_history_query");
+  });
+
+  it("keeps a short thread whole, and leaves other text as it is", () => {
+    const { context } = JSON.parse(
+      shortenProviderHandoffTurn(
+        handoff([message(0, "Build the export page"), message(1, "Built.")]),
+      ),
+    );
+    expect(context.openingRequest).toBeUndefined();
+    expect(context.history).toEqual({
+      omittedMessages: 0,
+      messages: [
+        { role: "user", text: "Build the export page" },
+        { role: "assistant", text: "Built." },
+      ],
+    });
+
+    const full = handoff(long);
+    expect(shortenProviderHandoffTurn(`Before\n\n${full}\n\nAfter`)).toBe(
+      `Before\n\n${shortenProviderHandoffTurn(full)}\n\nAfter`,
+    );
+    for (const text of ["Now make it blue", '{"version":1}', full.slice(0, -1)]) {
+      expect(shortenProviderHandoffTurn(text)).toBe(text);
+    }
+  });
+});
 
 describe("canOutgoingProviderGenerateHandoff", () => {
   const nowEpochMs = Date.parse("2026-01-01T12:00:00.000Z");

@@ -19,6 +19,8 @@ const snapshot = (overrides: Partial<ThreadSnapshot> = {}): ThreadSnapshot => ({
   waitingOn: "nothing",
   isSideChat: false,
   sideChatParentThreadId: null,
+  startedByThreadId: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
   backgroundAgentName: null,
   hasError: false,
   environmentUnreachable: false,
@@ -60,6 +62,7 @@ const makeContext = (
   const readTerminal = vi.fn(async () => ({ history: "", status: "running", label: "Terminal 1" }));
   const writeTerminal = vi.fn(async () => {});
   const endVoiceSession = vi.fn();
+  const setOtherNews = vi.fn();
   const setOrchestratorVoice = vi.fn(async () => {});
   return {
     world: new Map([["env-1:thread-a", snapshot()]]),
@@ -76,6 +79,7 @@ const makeContext = (
     lookup: vi.fn(async () => "{}"),
     inspectProject,
     endVoiceSession,
+    setOtherNews,
     setOrchestratorVoice,
     listProjects: () => [
       {
@@ -2288,6 +2292,16 @@ describe("ending the session by voice", () => {
       args: { mode: "pause" },
     });
     expect(endVoiceSession).toHaveBeenCalledWith("stop");
+  });
+
+  it("turns news of other chats off and on again", async () => {
+    const setOtherNews = vi.fn();
+    const context = makeContext({ authority: "read-only", setOtherNews });
+    const set = (wanted: boolean) =>
+      executeOrchestratorTool(context, { name: "set_other_news", args: { wanted } });
+    expect(await set(false)).toMatchObject({ otherNews: "off" });
+    expect(await set(true)).toMatchObject({ otherNews: "on" });
+    expect(setOtherNews.mock.calls).toEqual([[false], [true]]);
   });
 
   it("is reachable at every authority, since it only ever does less", () => {

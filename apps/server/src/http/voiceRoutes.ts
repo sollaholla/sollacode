@@ -13,11 +13,13 @@ import {
   AuthVmOperateScope,
   ORCHESTRATOR_LIVE_DELEGATION_PATH,
   ORCHESTRATOR_LIVE_SESSION_PATH,
+  ORCHESTRATOR_LIVE_SPEECH_PATH,
   ORCHESTRATOR_LOOKUP_PATH,
   ORCHESTRATOR_REALTIME_TOKEN_PATH,
   ORCHESTRATOR_RUN_COMMAND_PATH,
   ORCHESTRATOR_THREAD_ID,
   OrchestratorLiveDelegationInput,
+  OrchestratorLiveSpeechInput,
   OrchestratorLiveStartInput,
   OrchestratorLookupInput,
   type OrchestratorLiveWorkEvent,
@@ -79,7 +81,7 @@ const readVoiceJson = <A, I>(
 /** What the fast path made of a voice request; with none to try, the chat takes it. */
 const quickWork = (request: Option.Option<QuickAnswerRequest>) =>
   Option.match(request, {
-    onNone: () => Effect.succeed<QuickOutcome>({ kind: "work", alongside: false }),
+    onNone: () => Effect.succeed<QuickOutcome>({ kind: "work", alongside: false, alreadyDone: [] }),
     onSome: (quick) => VoiceLookups.pipe(Effect.flatMap((voice) => voice.quickAnswer(quick))),
   });
 
@@ -149,12 +151,42 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         const attach = <E>(stream: Stream.Stream<Uint8Array, E>) =>
           revocation.attachToStream(session.sessionId, stream);
         const outcome = yield* quickWork(yield* service.quickRequest(input));
+        const { otherNews } = outcome;
+        const respond = (events: Stream.Stream<OrchestratorLiveWorkEvent>) =>
+          liveWorkResponse(
+            otherNews === undefined
+              ? events
+              : events.pipe(Stream.map((event) => ({ ...event, otherNews }))),
+            attach,
+          );
         if (outcome.kind === "answer")
-          return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
-        const id = yield* service.delegate(input);
-        return liveWorkResponse(service.watch(id, input), attach);
+          return respond(yield* service.spokenBeside(input, outcome.text));
+        const id = yield* service.delegate(input, outcome.alreadyDone);
+        return respond(
+          id === null
+            ? Stream.make({ delegationId: input.delegationId, status: "completed", text: "" })
+            : service.watch(id, input),
+        );
       }),
     ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    ORCHESTRATOR_LIVE_SPEECH_PATH,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
+      const service = yield* OrchestratorLive;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const input = yield* readVoiceJson(
+        request,
+        OrchestratorLiveSpeechInput,
+        "What the person said is required.",
+      );
+      yield* service.hear(input);
+      return HttpServerResponse.empty({ status: 204 });
+    }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),
   HttpRouter.add(
     "POST",
@@ -270,7 +302,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
         if (outcome.kind === "answer")
           return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
         return liveWorkResponse(
-          yield* service.delegate(outcome.alongside ? { ...input, alongside: true } : input),
+          yield* service.delegate(
+            outcome.alongside ? { ...input, alongside: true } : input,
+            outcome.alreadyDone,
+          ),
           attach,
         );
       }),

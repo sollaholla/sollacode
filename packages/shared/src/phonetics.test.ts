@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { phoneticKey, phoneticPhrase, phoneticSimilarity, soundsLike } from "./phonetics";
+import { phoneticKey, phoneticPhrase, phoneticSimilarity, soundsLike } from "./phonetics.ts";
 
 describe("phoneticKey", () => {
   it("gives the same key to spellings of the same sound", () => {

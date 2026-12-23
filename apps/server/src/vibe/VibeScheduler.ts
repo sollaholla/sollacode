@@ -146,7 +146,11 @@ import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
-import { missingSharedReply } from "../provider/Errors.ts";
+import {
+  builderInterruptedLead,
+  missingSharedReply,
+  sharedReplyMissingLead,
+} from "../provider/Errors.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
@@ -476,9 +480,11 @@ const SHARED_RECOVERY_WINDOW_MS = 60 * 60_000;
 // Recognize the original marker across upgrades to avoid continuing a recovery twice.
 const LEGACY_SHARED_RECOVERY = "The shared provider ended during startup recovery.";
 const SHARED_RECOVERY =
-  "The shared provider ended without an addressed reply. Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
+  sharedReplyMissingLead +
+  " Continue this item in the existing checkout. Check persisted history, tool receipts and live state first. Never repeat a recorded action or hand-in. Finish the remaining work and follow the original submission instructions.";
 const INTERRUPTED_BUILDER_RECOVERY =
-  "The resumed builder turn was interrupted before completing. Continue this item in the existing checkout. Check persisted history, tool receipts, and live worktree state first without repeating already-recorded actions or submissions, finish the remaining work, and follow the original submission instructions.";
+  builderInterruptedLead +
+  " Continue this item in the existing checkout. Check persisted history, tool receipts, and live worktree state first without repeating already-recorded actions or submissions, finish the remaining work, and follow the original submission instructions.";
 const INTERRUPTED_BUILDER_EXHAUSTED_MARKER = "Automatic recovery stopped after";
 const SHARED_RECOVERY_ATTEMPT_RE = /\(Recovery follow-up (\d+)(?: of \d+)?\.\)\s*$/u;
 const INTERRUPTED_BUILDER_RECOVERY_ATTEMPT_RE =
@@ -519,10 +525,12 @@ const parsePrefixedSharedRecoveryAttempt = (
 const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY =
-  "The shared provider ended without an addressed reply. Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+  sharedReplyMissingLead +
+  " Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
 const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
 const VIBE_RELEASE_SHARED_RECOVERY =
-  "The shared provider ended without an addressed reply. Continue your release audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
+  sharedReplyMissingLead +
+  " Continue your release audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -6967,7 +6975,8 @@ export const make = Effect.gen(function* () {
                 : { kind: "nudge", review },
               text:
                 (failedTurn
-                  ? "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n"
+                  ? sharedReplyMissingLead +
+                    " Continue the same review. Check existing evidence and never repeat a recorded submission.\n"
                   : "") +
                 vibeReviewerNudgePrompt() +
                 "\n\n" +
@@ -7033,7 +7042,8 @@ export const make = Effect.gen(function* () {
                     messageId: recoveryMsgId,
                     reviewerFollowUp: { kind: "shared-reply", review, turnId },
                     text:
-                      "The shared provider ended without an addressed reply. Continue the same review. Check existing evidence and never repeat a recorded submission.\n" +
+                      sharedReplyMissingLead +
+                      " Continue the same review. Check existing evidence and never repeat a recorded submission.\n" +
                       vibeReviewerNudgePrompt() +
                       "\n\n" +
                       reviewInstructions(item, review),

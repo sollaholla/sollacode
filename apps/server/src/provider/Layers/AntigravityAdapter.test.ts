@@ -31,7 +31,9 @@ import {
   antigravityAuthExhaustedMessage,
 } from "../antigravityAcp.ts";
 import { PROVIDER_OVERLOAD_RETRY_REASON_PREFIX } from "../providerOverloadRetry.ts";
+import { publishSharedThreadObservation } from "../sharedConversationRegistry.ts";
 import { makeAntigravityAdapter } from "./AntigravityAdapter.ts";
+import { makeSharedConversation } from "./sharedConversation.ts";
 
 const threadId = ThreadId.make("agy-test-thread");
 const instanceId = ProviderInstanceId.make("agy-test-instance");
@@ -89,6 +91,38 @@ const state = {
   activeTimer: null,
   pendingPermissionCallback: null,
 };
+
+// Mode 'scripted': each line of script.jsonl is { text } or { end: <prompt number> }. Lines
+// written together leave in one write, and the end of a prompt waits for that prompt.
+const scriptedPrompts = [];
+let scriptedLines = 0;
+function playScript() {
+  let script = '';
+  try { script = fs.readFileSync(path.join(dir, 'script.jsonl'), 'utf8'); } catch { return; }
+  const lines = script.split('\\n').slice(0, -1);
+  let out = '';
+  while (scriptedLines < lines.length) {
+    const step = JSON.parse(lines[scriptedLines]);
+    if (step.end > scriptedPrompts.length) break;
+    scriptedLines += 1;
+    out += JSON.stringify({
+      jsonrpc: '2.0',
+      ...(step.end
+        ? { id: scriptedPrompts[step.end - 1], result: { stopReason: 'end_turn' } }
+        : {
+            method: 'session/update',
+            params: {
+              sessionId: state.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: step.text },
+              },
+            },
+          }),
+    }) + '\\n';
+  }
+  if (out) process.stdout.write(out);
+}
 
 function configOptions() {
   return [
@@ -873,6 +907,13 @@ rl.on('line', (line) => {
       }
       update(state.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'WARM_AFTER_CANCEL' } });
       send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 500, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 510 } } });
+      return;
+    }
+
+    if (mode === 'scripted') {
+      // The test decides what is written and when each prompt ends: see scriptAgy.
+      scriptedPrompts.push(msg.id);
+      if (scriptedPrompts.length === 1) setInterval(playScript, 5);
       return;
     }
 
@@ -3183,6 +3224,38 @@ async function readRpcLog(dir: string): Promise<Array<{ method: string; params?:
     .map((line) => JSON.parse(line) as { method: string; params?: unknown });
 }
 
+/** Everything an adapter says, with a way to wait for one particular event. */
+const follow = Effect.fn("AntigravityTest.follow")(function* (adapter: {
+  readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;
+}) {
+  const events: ProviderRuntimeEvent[] = [];
+  const waiting = new Set<{
+    readonly seen: (event: ProviderRuntimeEvent) => boolean;
+    readonly done: Deferred.Deferred<void>;
+  }>();
+  yield* adapter.streamEvents.pipe(
+    Stream.runForEach((event) =>
+      Effect.sync(() => {
+        events.push(event);
+        for (const wait of waiting) {
+          if (wait.seen(event)) Deferred.doneUnsafe(wait.done, Effect.void);
+        }
+      }),
+    ),
+    Effect.forkScoped,
+  );
+  return {
+    events,
+    until: (seen: (event: ProviderRuntimeEvent) => boolean) =>
+      Effect.gen(function* () {
+        const wait = { seen, done: yield* Deferred.make<void>() };
+        waiting.add(wait);
+        if (!events.some(seen)) yield* Deferred.await(wait.done);
+        waiting.delete(wait);
+      }),
+  };
+});
+
 describe("Antigravity live command output", () => {
   it.live("shows a running command's output on its own row until the command ends", () =>
     Effect.gen(function* () {
@@ -3376,6 +3449,148 @@ describe("Antigravity ACP adapter lifecycle", () => {
         });
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  describe("follow-ups in a shared conversation", () => {
+    const chatA = ThreadId.make("chat-a");
+    const chatB = ThreadId.make("chat-b");
+
+    /** Two chats in one shared conversation over a fake agy that says what the test scripts. */
+    const sharedChats = Effect.fn("AntigravityTest.sharedChats")(function* () {
+      const { adapter, dir } = yield* setup("scripted");
+      const shared = yield* makeSharedConversation(adapter, instanceId, dir, Effect.succeed(true));
+      const agy = yield* follow(adapter);
+      const chats = yield* follow(shared);
+      for (const chat of [chatA, chatB]) {
+        yield* shared.startSession({ threadId: chat, cwd: dir, runtimeMode: "full-access" });
+      }
+      const a = yield* shared.sendTurn({ threadId: chatA, input: "List the open tasks" });
+      const requests = { [chatA]: a.turnId };
+      const frame = (chat: ThreadId, type: string, text: string) =>
+        `{"chatId":"${chat}","requestId":"${requests[chat]}","type":"${type}","text":"${text}"}`;
+      return {
+        shared,
+        requests,
+        frame,
+        /** Has agy write text, or end one of its prompts, in this order. */
+        scriptAgy: (...steps: ReadonlyArray<{ text: string } | { end: number }>) =>
+          Effect.promise(() =>
+            NodeFSP.appendFile(
+              NodePath.join(dir, "script.jsonl"),
+              steps.map((step) => `${JSON.stringify(step)}\n`).join(""),
+            ),
+          ),
+        /** Waits until Solla has read this much of what agy wrote. */
+        heard: (text: string) =>
+          agy.until((event) => event.type === "content.delta" && event.payload.delta === text),
+        followUp: () =>
+          shared.sendTurn({
+            threadId: chatA,
+            input: "Only the ones due today",
+            liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: a.turnId },
+          }),
+        shown: (chat: ThreadId) =>
+          chats.events.flatMap((event) =>
+            event.threadId === chat && event.type === "content.delta" ? [event.payload.delta] : [],
+          ),
+        untilShown: (chat: ThreadId, text: string) =>
+          chats.until(
+            (event) =>
+              event.threadId === chat &&
+              event.type === "content.delta" &&
+              event.payload.delta === text,
+          ),
+        untilFinished: (chat: ThreadId) =>
+          chats.until((event) => event.threadId === chat && event.type === "turn.completed"),
+        finished: (chat: ThreadId) =>
+          chats.events.some((event) => event.threadId === chat && event.type === "turn.completed"),
+        agyFinished: agy.until((event) => event.type === "turn.completed"),
+        prompts: Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8"),
+        ).pipe(Effect.map((log) => log.split('"method":"session/prompt"').length - 1)),
+      };
+    });
+
+    it.live("an answer without a tool call closes the request, once", () =>
+      Effect.gen(function* () {
+        const h = yield* sharedChats();
+        yield* h.scriptAgy({ text: h.frame(chatA, "update", "Reading the list") });
+        yield* h.untilShown(chatA, "Reading the list");
+        yield* h.followUp();
+        yield* h.scriptAgy(
+          { end: 1 },
+          { text: h.frame(chatA, "final", "Two are due today") },
+          { end: 2 },
+        );
+        yield* h.untilFinished(chatA);
+
+        expect(h.shown(chatA)).toEqual(["Reading the list", "Two are due today"]);
+        expect(yield* h.prompts).toBe(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("an answer the first prompt still writes is not the follow-up's", () =>
+      Effect.gen(function* () {
+        const h = yield* sharedChats();
+        yield* h.scriptAgy({ text: h.frame(chatA, "update", "Reading the list") });
+        yield* h.untilShown(chatA, "Reading the list");
+        yield* h.followUp();
+        yield* h.scriptAgy({ text: h.frame(chatA, "final", "Nine are open") });
+        yield* h.untilShown(chatA, "Nine are open");
+        expect(h.finished(chatA)).toBe(false);
+
+        yield* h.scriptAgy({ end: 1 }, { text: h.frame(chatA, "final", "Two are due today") });
+        yield* h.untilFinished(chatA);
+        expect(h.shown(chatA)).toEqual(["Reading the list", "Nine are open", "Two are due today"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("an answer closes the request in a turn agy started by itself", () =>
+      Effect.gen(function* () {
+        const h = yield* sharedChats();
+        // A running build keeps the request open, so Solla sends nothing when the prompt ends.
+        publishSharedThreadObservation(chatA, {
+          kind: "process.started",
+          processId: "build",
+          label: "Build",
+        });
+        yield* h.scriptAgy({ text: h.frame(chatA, "waiting", "The build is running") }, { end: 1 });
+        yield* h.agyFinished;
+        const wokeUp = h.frame(chatA, "working", "The build is done");
+        yield* h.scriptAgy({ text: wokeUp });
+        yield* h.heard(wokeUp);
+        yield* h.followUp();
+        yield* h.scriptAgy({ text: h.frame(chatA, "final", "Two are due today") });
+        yield* h.untilFinished(chatA);
+
+        expect(h.shown(chatA)).toEqual(["The build is running", "Two are due today"]);
+        expect(yield* h.prompts).toBe(2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    for (const [when, steps] of [
+      ["before", (rest: string) => [{ text: rest }, { end: 1 }]],
+      ["after", (rest: string) => [{ end: 1 }, { text: rest }]],
+    ] as const) {
+      it.live(
+        `another chat's half-written answer survives, finished ${when} the first prompt`,
+        () =>
+          Effect.gen(function* () {
+            const h = yield* sharedChats();
+            const b = yield* h.shared.sendTurn({ threadId: chatB, input: "Name the release" });
+            h.requests[chatB] = b.turnId;
+            const answer = h.frame(chatB, "final", "It is called Harbor");
+            yield* h.scriptAgy({ text: answer.slice(0, -12) });
+            yield* h.heard(answer.slice(0, -12));
+            yield* h.followUp();
+            yield* h.scriptAgy(...steps(answer.slice(-12)));
+            yield* h.untilFinished(chatB);
+
+            expect(h.shown(chatB)).toEqual(["It is called Harbor"]);
+            expect(yield* h.prompts).toBe(3);
+          }).pipe(Effect.provide(NodeServices.layer)),
+      );
+    }
+  });
 
   it.live("fails closed when liveSteerTarget no longer matches the active turn", () =>
     Effect.gen(function* () {

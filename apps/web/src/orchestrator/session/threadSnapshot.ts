@@ -1,4 +1,5 @@
 import { ORCHESTRATOR_THREAD_ID, type OrchestratorVoiceProvider } from "@t3tools/contracts";
+import { isVoiceRequestMessageId } from "@t3tools/shared/orchestratorIds";
 
 import { entriesSinceLastBoundary } from "../conversationBoundary";
 import type { ProposedPlanInput } from "../proposedPlan";
@@ -146,6 +147,7 @@ export async function fetchThreadContents(
       const turnId =
         "turnId" in message && typeof message.turnId === "string" ? message.turnId : null;
       messages.push({
+        id: readString(message, "id"),
         role: readString(message, "role"),
         text: readString(message, "text"),
         turnId,
@@ -214,6 +216,8 @@ export async function fetchRecentThreadHistory(
     for (const message of messages) {
       if (message.role !== "user" && message.role !== "assistant") continue;
       if (message.streaming || message.text.trim().length === 0) continue;
+      // A call's own requests repeat what its spoken lines already say.
+      if (isVoiceRequestMessageId(message.id ?? "")) continue;
       entries.push({ role: message.role, text: message.text, createdAt: message.createdAt });
     }
     // Only the conversation in progress. The orchestrator has one permanent
@@ -226,7 +230,7 @@ export async function fetchRecentThreadHistory(
     const current = entriesSinceLastBoundary(entries, {
       opensConversation: (entry) => entry.role === "user",
     });
-    return current.slice(-MAX_RECENT_HISTORY_ENTRIES).map(({ role, text }) => ({ role, text }));
+    return current.slice(-MAX_RECENT_HISTORY_ENTRIES);
   } catch {
     // Opening context is best-effort: a session without it still works.
     return [];

@@ -1582,7 +1582,10 @@ it.effect("clears only active routes on disconnect and reconnects once", () =>
     emit("session.exited", { exitKind: "error" });
     assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
     assert.deepInclude((yield* next("turn.completed")).payload, { state: "failed" });
-    assert.isTrue((yield* adapter.listSessions()).every((s) => s.status === "ready"));
+    // Their history went with the host, so the server reopens both with their own.
+    assert.deepEqual(yield* adapter.listSessions(), []);
+    yield* start(a);
+    yield* start(b);
     yield* send(a);
     yield* send(b);
     assert.equal(fake.startSession.mock.calls.length, 2);

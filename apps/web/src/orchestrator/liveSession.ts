@@ -1,6 +1,7 @@
 import {
   ORCHESTRATOR_LIVE_SESSION_PATH,
   ORCHESTRATOR_LIVE_DELEGATION_PATH,
+  ORCHESTRATOR_LIVE_SPEECH_PATH,
   OrchestratorLiveStartResult,
   OrchestratorLiveWorkEvent,
 } from "@t3tools/contracts";
@@ -39,11 +40,22 @@ const terminalWork = new Set(["completed", "failed", "cancelled", "expired"]);
 const MAX_WIRE_EVENT_CHARS = 100_000;
 /** Longest wait for trailing speech before re-asking a delegation that found nothing new. */
 const TRAILING_TRANSCRIPT_MS = 1_500;
+/**
+ * What the person adds to a request goes to its chat after a pause this long.
+ * GPT-Live delegates words up to four seconds after they were said; those go
+ * with its delegation instead.
+ */
+export const ADDITION_PAUSE_MS = 4_500;
+/** Someone who keeps talking is passed on this often, without waiting for a pause. */
+export const ADDITION_LONGEST_WAIT_MS = 10_000;
+/** How long after a request the person may still be describing it, once it has an answer. */
+export const STILL_DESCRIBING_MS = 60_000;
 
 const ORCHESTRATOR_LIVE_ROUTES: LiveSessionRoutes = {
   sessionPath: ORCHESTRATOR_LIVE_SESSION_PATH,
   releasePath: `${ORCHESTRATOR_LIVE_SESSION_PATH}/release`,
   delegationPath: ORCHESTRATOR_LIVE_DELEGATION_PATH,
+  speechPath: ORCHESTRATOR_LIVE_SPEECH_PATH,
 };
 
 /** GPT-Live has its own full-duplex protocol. Realtime response/VAD commands
@@ -112,6 +124,11 @@ export function createLiveVoiceSession(
   /** Called when the user's transcript goes quiet (its caption flushes). */
   const userTranscriptSettled = new Set<() => void>();
   const context = createLiveTranscriptContext(options.recentHistory);
+  /** The request the person may still be adding to, once the host has it. */
+  let describing: { delegationId: string; since: number; answered: boolean } | null = null;
+  let additionTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the oldest words not passed on yet were heard. */
+  let additionSince: number | null = null;
   const transcripts: Record<
     "user" | "assistant",
     { text: string; timer: ReturnType<typeof setTimeout> | null }
@@ -212,6 +229,7 @@ export function createLiveVoiceSession(
     navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
     heartbeatWatch?.stop();
     heartbeatWatch = null;
+    stopDescribing();
     if (meter) clearInterval(meter);
     if (closeTimer) clearTimeout(closeTimer);
     if (unstableTimer) clearTimeout(unstableTimer);
@@ -246,6 +264,7 @@ export function createLiveVoiceSession(
     reportUsage();
     releaseSession();
     setWorking(false);
+    callbacks.onAwaitingAnswer?.(false);
     callbacks.onLevels?.({ mic: 0, assistant: 0 });
     setState("idle");
   };
@@ -328,6 +347,44 @@ export function createLiveVoiceSession(
       onLost: lost,
     });
   };
+  const stopDescribing = () => {
+    describing = null;
+    if (additionTimer) clearTimeout(additionTimer);
+    additionTimer = null;
+    additionSince = null;
+  };
+  /**
+   * The person said more after a request the host took. GPT-Live delegates once,
+   * often mid-description, so the words go to the same work when they pause;
+   * the host drops them if that work is over, and the next request carries them.
+   */
+  const passOnAddition = () => {
+    if (!describing || !routes.speechPath) return;
+    const now = Date.now();
+    if (describing.answered && now - describing.since > STILL_DESCRIBING_MS) {
+      stopDescribing();
+      return;
+    }
+    additionSince ??= now;
+    if (additionTimer) clearTimeout(additionTimer);
+    const { speechPath } = routes;
+    const { delegationId } = describing;
+    additionTimer = setTimeout(
+      () => {
+        additionTimer = null;
+        additionSince = null;
+        if (stopped || closing || latestDelegationId !== delegationId) return;
+        // Words that don't make it go with the next request.
+        void fetch(url(speechPath), {
+          method: "POST",
+          headers,
+          credentials,
+          body: JSON.stringify({ sessionId, delegationId, context: context.context() }),
+        }).catch(() => undefined);
+      },
+      Math.max(0, Math.min(ADDITION_PAUSE_MS, additionSince + ADDITION_LONGEST_WAIT_MS - now)),
+    );
+  };
   /**
    * Asks again, once, for a delegation the host answered with nothing new:
    * the person's words can trail GPT-Live's delegation. Waits for the user
@@ -370,6 +427,7 @@ export function createLiveVoiceSession(
     const abort = new AbortController();
     workStreams.add(abort);
     setWorking(true);
+    callbacks.onAwaitingAnswer?.(true);
     let terminal = false;
     const heard = userFragments;
     try {
@@ -398,6 +456,8 @@ export function createLiveVoiceSession(
       // Live delegation receives subsequent commentary; cancelling a reader
       // does not cancel the durable task.
       for (const previous of workStreams) if (previous !== abort) previous.abort();
+      describing = { delegationId, since: Date.now(), answered: false };
+      if (userFragments > heard) passOnAddition();
       if (!response.body) throw new Error("No task update stream was returned.");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -419,6 +479,7 @@ export function createLiveVoiceSession(
             if (!line.trim()) continue;
             const event = decodeWork(JSON.parse(line));
             terminal = terminalWork.has(event.status);
+            if (event.otherNews !== undefined) callbacks.onOtherNews?.(event.otherNews);
             setWorking(
               !terminal && event.status !== "waiting-input" && event.status !== "pending-approval",
             );
@@ -432,6 +493,14 @@ export function createLiveVoiceSession(
               );
               lastText = event.text;
               if (event.text.trim()) spoke = true;
+              if (audible && event.text.trim()) {
+                callbacks.onAwaitingAnswer?.(false);
+                if (describing) describing.answered = true;
+              }
+            }
+            if (terminal) {
+              callbacks.onAwaitingAnswer?.(false);
+              stopDescribing();
             }
           }
           if (chunk.done || terminal) break;
@@ -472,6 +541,7 @@ export function createLiveVoiceSession(
             ? cause.message
             : "Delegated work could not be confirmed. Check agent activity.";
         setWorking(false);
+        callbacks.onAwaitingAnswer?.(false);
         callbacks.onError?.(message);
         append("session.commentary.append", message, delegationId);
       }
@@ -560,7 +630,10 @@ export function createLiveVoiceSession(
     if (fragment) {
       context.append(fragment);
       lastActivity = Date.now();
-      if (fragment.role === "user") userFragments += 1;
+      if (fragment.role === "user") {
+        userFragments += 1;
+        passOnAddition();
+      }
       const pending = transcripts[fragment.role];
       pending.text += fragment.text;
       if (pending.timer) clearTimeout(pending.timer);
@@ -592,6 +665,8 @@ export function createLiveVoiceSession(
       }
       handledDelegations.add(id);
       latestDelegationId = id;
+      // This request carries whatever has not been passed on.
+      stopDescribing();
       const sequence = handledDelegations.size;
       // Transcripts can trail delegation metadata. Give in-flight fragments a
       // short arrival window, then send bounded conversation context once.

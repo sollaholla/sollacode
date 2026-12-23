@@ -90,6 +90,9 @@ export interface ThreadSnapshot {
   readonly isSideChat: boolean;
   /** The conversation this side chat was forked from; null for a normal thread. */
   readonly sideChatParentThreadId: string | null;
+  /** The chat that started this one; null when the person did. */
+  readonly startedByThreadId: string | null;
+  readonly createdAt: string;
   /**
    * Name of the named background agent whose chat this thread is — "Scout" —
    * or null for an ordinary conversation. Interaction mode
@@ -288,6 +291,8 @@ export function buildWorld(
       latestTurnState: turnState,
       isSideChat: shell.isSideChat === true,
       sideChatParentThreadId: shell.sideChatParentThreadId ?? null,
+      startedByThreadId: shell.createdByThreadId ?? null,
+      createdAt: shell.createdAt,
       backgroundAgentName: backgroundAgentNames.get(threadSnapshotKey(shell)) ?? null,
       projectId: shell.projectId,
       projectName: project?.title ?? "",

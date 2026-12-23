@@ -2,6 +2,7 @@ import { visualPolicy, visualReminder } from "../sharedVisualProgress.ts";
 import { buildSharedChatPolicy } from "../sharedChatPolicy.ts";
 import {
   computeSharedPolicyVersion,
+  isSettlingReceipt,
   type CompactRecoveryRequestEntry,
 } from "../sharedContextState.ts";
 import * as Schema from "effect/Schema";
@@ -64,6 +65,47 @@ export function sharedProtocolPolicyVersion(extraDigest = "", maxSubagents?: num
   ]);
 }
 
+/** Requests that were stopped while the host could not be told. */
+export type SharedStoppedRequests = ReadonlyArray<{
+  readonly chatId: ThreadId;
+  readonly requestId: TurnId;
+}>;
+
+const stoppedField = (requests: SharedStoppedRequests | undefined) =>
+  requests?.length ? { stopped: { message: "Stopped. Do no more work on these.", requests } } : {};
+
+/** Tells the agent that a chat it now hears from said things before that it cannot see. */
+export const sharedHistoryNote =
+  "Earlier messages of this chat are not in this conversation. Read them with thread_history_query before relying on anything said before.";
+
+/** What a wake, status check or stop carries for a host that lost its rules or a chat's record. */
+export interface SharedPromptRestore {
+  readonly policyVersion: string;
+  readonly installBase: boolean;
+  readonly installReview: boolean;
+  readonly installReason?: string | null | undefined;
+  readonly maxSubagents?: number | undefined;
+  readonly activeRecords: ReadonlyArray<CompactRecoveryRequestEntry>;
+  readonly stopped: SharedStoppedRequests;
+}
+
+/** Empty when nothing was lost, so an ordinary wake costs no more than its events. */
+export function sharedRestoreFields(restore: SharedPromptRestore): Record<string, unknown> {
+  const base = restore.installBase
+    ? {
+        protocol: buildSharedConversationInstructions(restore.maxSubagents),
+        policyVersion: restore.policyVersion,
+        ...(restore.installReason ? { protocolReason: restore.installReason } : {}),
+      }
+    : {};
+  return {
+    ...base,
+    ...(restore.installReview ? { reviewProtocol: reviewInstructions } : {}),
+    ...stoppedField(restore.stopped),
+    ...(restore.activeRecords.length > 0 ? { activeRecords: restore.activeRecords } : {}),
+  };
+}
+
 export interface SharedRequestProtocolOptions {
   readonly policyVersion: string;
   readonly installBase: boolean;
@@ -72,6 +114,9 @@ export interface SharedRequestProtocolOptions {
   readonly activeRecord?: CompactRecoveryRequestEntry | undefined;
   readonly maxSubagents?: number | undefined;
   readonly activeRequestCount?: number | undefined;
+  readonly stopped?: SharedStoppedRequests | undefined;
+  /** The chat's earlier messages went with a replaced conversation and none came with this one. */
+  readonly missingHistory?: boolean | undefined;
 }
 
 export function sharedRequest(
@@ -120,6 +165,8 @@ export function sharedRequest(
     ...(protocolOptions?.activeRequestCount !== undefined
       ? { activeRequests: protocolOptions.activeRequestCount }
       : {}),
+    ...stoppedField(protocolOptions?.stopped),
+    ...(protocolOptions?.missingHistory ? { historyNote: sharedHistoryNote } : {}),
     message: input.input ?? "",
     messageId: input.messageId,
     ...(protocolOptions?.activeRecord ? { activeContext: protocolOptions.activeRecord } : {}),
@@ -138,7 +185,10 @@ export function sharedRequest(
   });
 }
 
-export function sharedEventWake(entries: ReadonlyArray<SharedCoalescedWakeEntry>) {
+export function sharedEventWake(
+  entries: ReadonlyArray<SharedCoalescedWakeEntry>,
+  restored: Record<string, unknown> = {},
+) {
   const hasRecordedReceipt = entries.some((entry) =>
     entry.events.some(
       (event) =>
@@ -157,6 +207,7 @@ export function sharedEventWake(entries: ReadonlyArray<SharedCoalescedWakeEntry>
   }
   messageParts.push(completionHint);
   return encodeSharedMessage({
+    ...restored,
     type: "eventWake",
     message: messageParts.join(" "),
     pending: entries.map((entry) => ({
@@ -183,6 +234,7 @@ export interface RequestMissingRepliesOptions {
   readonly installReason?: string | null | undefined;
   readonly maxSubagents?: number | undefined;
   readonly activeRecords?: ReadonlyArray<CompactRecoveryRequestEntry> | undefined;
+  readonly stopped?: SharedStoppedRequests | undefined;
   readonly visualReminders?: ReadonlySet<ThreadId>;
   readonly localEventsByChat?:
     | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
@@ -194,6 +246,7 @@ export interface RequestMissingRepliesOptions {
 export interface SharedUnansweredMessage {
   readonly messageId?: string | undefined;
   readonly message: string;
+  readonly historyNote?: string | undefined;
 }
 
 function isLocalEventsMap(
@@ -236,7 +289,10 @@ export function requestMissingReplies(
   const hasUnknownOutcome = options?.activeRecords?.some(
     (entry) => typeof entry.reconcileBeforeRetry === "string",
   );
-  const hasReceipts = options?.activeRecords?.some((entry) => (entry.receipts?.length ?? 0) > 0);
+  const hasReceipts = options?.activeRecords?.some((entry) =>
+    entry.receipts?.some(isSettlingReceipt),
+  );
+  const hasEarlierReceipts = options?.activeRecords?.some((entry) => entry.earlierReceipts);
   const hasUnanswered = Array.from(pending.keys()).some(
     (chatId) => (options?.unansweredByChat?.get(chatId)?.length ?? 0) > 0,
   );
@@ -246,6 +302,9 @@ export function requestMissingReplies(
       : []),
     ...(hasReceipts
       ? ["Never replay or re-submit actions already listed in receipts; emit final instead."]
+      : []),
+    ...(hasEarlierReceipts
+      ? ["earlierReceipts belong to the chat's earlier requests and do not complete this one."]
       : []),
     ...(hasUnknownOutcome
       ? [
@@ -265,6 +324,7 @@ export function requestMissingReplies(
 
   return encodeSharedMessage({
     ...protocolFields,
+    ...stoppedField(options?.stopped),
     type: "missingReplies",
     message: [
       "Continue only the listed active requests using the compact state below. Completed chats are excluded.",
@@ -375,25 +435,39 @@ function scanJsonObjects(text: string): {
   };
 }
 
+/** When a message began: its place in line, and the provider's time for it. */
+export interface SharedMessageStart {
+  readonly order: number;
+  readonly at: number;
+}
+
 /** The native stream may split a frame anywhere or repeat its deltas as
- * item detail. Never use unaddressed prose as a fallback. */
+ * item detail. Never use unaddressed prose as a fallback.
+ *
+ * Pass when the event's message began; each reply comes back with when its own did. The two
+ * differ when a follow-up ends a message halfway through a reply that the next one completes. */
 export function sharedReplyReader() {
   let remainder = "";
   let multiline = "";
   let dropping = false;
   let streamed = false;
+  /** Set while `remainder` opens with a reply from a message that has already ended. */
+  let cut: { readonly began: SharedMessageStart | undefined } | undefined;
   function reset() {
     remainder = "";
     multiline = "";
     dropping = false;
     streamed = false;
+    cut = undefined;
   }
-  function read(event: ProviderRuntimeEvent) {
-    const frames: SharedReply[] = [];
-    const emitDecoded = (candidate: string) => {
-      const frame = decode(candidate);
-      if (frame) frames.push(frame);
+  function read(event: ProviderRuntimeEvent, messageBegan?: SharedMessageStart) {
+    const frames: Array<SharedReply & { readonly began?: SharedMessageStart }> = [];
+    const emit = (frame: SharedReply | undefined) => {
+      const began = cut ? cut.began : messageBegan;
+      cut = undefined;
+      if (frame) frames.push(began ? { ...frame, began } : frame);
     };
+    const emitDecoded = (candidate: string) => emit(decode(candidate));
     const consume = (line: string) => {
       if (dropping) {
         dropping = false;
@@ -422,7 +496,7 @@ export function sharedReplyReader() {
       }
       const direct = decode(trimmed);
       if (direct) {
-        frames.push(direct);
+        emit(direct);
         return;
       }
       if (trimmed.startsWith("{")) {
@@ -464,8 +538,13 @@ export function sharedReplyReader() {
       }
     };
     if (event.type === "content.delta" && event.payload.streamKind === "assistant_text") {
-      streamed = true;
       const chunk = event.payload.delta;
+      if (cut && !streamed && chunk.trimStart().startsWith("{")) {
+        // This message starts a reply of its own, so nothing will complete the earlier one.
+        remainder = "";
+        cut = undefined;
+      }
+      streamed ||= chunk.trim().length > 0;
       let start = 0;
       for (
         let newline = chunk.indexOf("\n");
@@ -473,6 +552,11 @@ export function sharedReplyReader() {
         newline = chunk.indexOf("\n", start)
       ) {
         consume(remainder + chunk.slice(start, newline));
+        if (cut) {
+          // The line did not complete it either. Later lines stand on their own.
+          multiline = "";
+          cut = undefined;
+        }
         remainder = "";
         start = newline + 1;
       }
@@ -488,7 +572,12 @@ export function sharedReplyReader() {
         }
       }
     } else if (event.type === "item.completed" && event.payload.itemType === "assistant_message") {
+      const began = cut ? cut.began : messageBegan;
+      const unfinished = streamed
+        ? scanJsonObjects(multiline ? `${multiline}\n${remainder}` : remainder).incomplete
+        : null;
       if (!streamed && event.payload.detail && event.payload.detail.length <= MAX_FRAME_CHARS) {
+        cut = undefined;
         for (const line of event.payload.detail.split("\n")) consume(line);
         if (multiline) {
           const scanned = scanJsonObjects(multiline);
@@ -496,6 +585,10 @@ export function sharedReplyReader() {
         }
       } else flushAll();
       reset();
+      if (unfinished) {
+        remainder = unfinished;
+        cut = { began };
+      }
     } else if (event.type === "turn.completed") {
       flushAll();
       reset();

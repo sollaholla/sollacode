@@ -12,6 +12,7 @@ export interface SharedWakeEvent {
     | "decision_needed"
     | "user_input_needed"
     | "tool_failed"
+    | "unverified_claim"
     | "stall_probe";
   readonly key: string;
   readonly summary: string;
@@ -913,12 +914,16 @@ export class SharedRequestMonitor {
 
   /**
    * Drains coalesced wakeup events across active requests, preserving every request ID
-   * and event so one model prompt carries the entire batch. With `dueBy`, events that are
-   * not yet worth a prompt stay queued.
+   * and event so one model prompt carries the entire batch. Events that are not yet worth a
+   * prompt at `dueBy`, or belong to a request not in `only`, stay queued.
    */
-  drainCoalescedWakeups(dueBy = Number.POSITIVE_INFINITY): ReadonlyArray<SharedCoalescedWakeEntry> {
+  drainCoalescedWakeups(
+    dueBy = Number.POSITIVE_INFINITY,
+    only?: ReadonlyMap<ThreadId, TurnId>,
+  ): ReadonlyArray<SharedCoalescedWakeEntry> {
     const entries: Array<SharedCoalescedWakeEntry> = [];
     for (const state of this.requests.values()) {
+      if (only && only.get(state.chatId) !== state.requestId) continue;
       const events = [...state.pendingWakeEvents.values()]
         .filter((event) => (event.dueAt ?? 0) <= dueBy)
         .sort((a, b) => a.at - b.at);
@@ -933,12 +938,18 @@ export class SharedRequestMonitor {
     return entries;
   }
 
-  /** Puts drained events back when the prompt carrying them was refused. */
+  /**
+   * Puts events back for a later prompt because the provider refused the one that carried
+   * them. Events of a request that has ended since are left out.
+   */
   requeueWakeups(entries: ReadonlyArray<SharedCoalescedWakeEntry>): void {
     for (const { chatId, requestId, events } of entries) {
       const state = this.requests.get(chatId);
       if (state?.requestId !== requestId) continue;
-      for (const event of events) state.pendingWakeEvents.set(event.key, event);
+      for (const event of events) {
+        // A newer event under the same key already says more.
+        if (!state.pendingWakeEvents.has(event.key)) state.pendingWakeEvents.set(event.key, event);
+      }
     }
   }
 

@@ -540,6 +540,11 @@ Where your words go:
   also takes sentences that use that word: a chat called "Deploy" gets "deploy it now". Remove it
   from the call if that gets in the way.
 
+With only the agent on the call, it answers quick questions itself, usually within a few seconds,
+even while its chat is busy: how its work is going, what another chat last said, what is on a Vibe
+board. If its chat has full access it can also message, start or stop a chat, file a ticket, pause a
+board or change a chat's model. Stopping another chat needs your yes. Everything else goes to its chat.
+
 Each chat gets your words as a message from you, starting with "From our voice call" and with a
 line saying who else is on the call, so its usual tools, rules and approval policy apply as for a
 message you typed there. A chat only gets what was said since the last words went out, and only

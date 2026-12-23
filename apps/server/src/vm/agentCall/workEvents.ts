@@ -15,6 +15,7 @@ import {
   type CallSpeech,
   type SpeechListener,
 } from "../../voice/callSpeech.ts";
+import type { ChatWork } from "../../voice/chatNow.ts";
 import {
   framedRequest,
   FULL_REPLY_IN_CHAT,
@@ -115,6 +116,8 @@ export interface ChatSpeech {
 
 export interface AgentCallThreadView {
   readonly thread: Pick<OrchestrationThread, "messages" | "activities" | "latestTurn" | "session">;
+  /** What the chat is doing. */
+  readonly work: ChatWork;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   /**
@@ -307,16 +310,20 @@ export function agentCallWorkEvent(input: AgentCallWorkInput): OrchestratorLiveW
   if (inBusyTurn && view.delivery === "pending") return event("queued", "");
   // An unconfirmed steer is already in the running turn's hands, even when that
   // turn looks finished before the provider's acceptance lands.
-  return event("running", working || view.delivery === "unconfirmed" ? "Working on it." : "On it.");
+  return event("running", "");
 }
 
 /**
  * The events one read of the chat gives a call: what it wrote that is worth
  * saying now (see `callSpeech`), then where its work stands. `step` is whether
- * the chat started or finished a step of work since the last read.
+ * the chat started or finished a step of work since the last read; `progress`
+ * words what it is doing, after the note it left on that.
  */
 export function agentCallWorkEvents(
-  input: AgentCallWorkInput & { readonly step: boolean },
+  input: AgentCallWorkInput & {
+    readonly step: boolean;
+    readonly progress: (note: string) => string;
+  },
 ): ReadonlyArray<ChatWorkEvent> {
   const event = agentCallWorkEvent(input);
   const { delegationId, target, view, speech, listener, step } = input;
@@ -329,10 +336,9 @@ export function agentCallWorkEvents(
     step,
     asking: event.status === "waiting-input" || event.status === "pending-approval",
   });
-  const { note } = speech.heard;
   return [
     ...(text ? [saidOnTheWay(delegationId, text)] : []),
-    event.status === "running" && note ? { ...event, text: note } : event,
+    event.status === "running" ? { ...event, text: input.progress(speech.heard.note) } : event,
   ];
 }
 
@@ -480,11 +486,11 @@ export function mergeCallWorkEvents(input: {
             progressStatus,
             targets
               .map(({ name, event: current }) =>
-                current === null
-                  ? `${name}: On it.`
-                  : done(current)
-                    ? `${name} is done.`
-                    : `${name}: ${current.text}`,
+                current !== null && done(current)
+                  ? `${name} is done.`
+                  : current?.text
+                    ? `${name}: ${current.text}`
+                    : `${name} is not done yet.`,
               )
               .join("\n"),
           ),
