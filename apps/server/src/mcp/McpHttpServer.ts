@@ -816,7 +816,7 @@ export const ThreadCollaborationToolkitRegistrationLive =
 
 export const AppUpdateToolkitRegistrationLive = McpServer.toolkit(AppUpdateToolkit).pipe(
   Layer.provide(AppUpdateToolkitHandlersLive),
-  Layer.provide(DesktopAppUpdateConfirmation.layer),
+  Layer.provide(DesktopAppUpdateConfirmation.layer.pipe(Layer.provide(ActionApprovalPrompt.layer))),
 );
 
 export const ActionApprovalToolkitRegistrationLive = McpServer.toolkit(ActionApprovalToolkit).pipe(

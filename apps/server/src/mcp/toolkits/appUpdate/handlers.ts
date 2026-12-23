@@ -18,20 +18,27 @@ export const handleAppUpdate = Effect.fn("AppUpdate.handle")(function* (
   const updater = yield* DesktopAppUpdater.DesktopAppUpdater;
   const confirmation = yield* DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmation;
   const inspection = yield* updater.inspect(input.path);
-  const outcome = yield* confirmation.confirm(inspection);
+  const outcome = yield* confirmation.confirm(inspection, invocation.threadId);
   if (outcome !== "confirmed") {
-    return {
-      status: "cancelled" as const,
+    const artifact = {
       platform: inspection.platform,
       artifactPath: inspection.artifactPath,
       targetPath: inspection.targetPath,
       artifactKind: inspection.artifactKind,
       version: inspection.version,
-      reason:
-        outcome === "unsupported"
-          ? ("confirmation_unsupported" as const)
-          : ("user_declined" as const),
     };
+    return outcome === "pending"
+      ? {
+          status: "pending" as const,
+          ...artifact,
+          message:
+            "The user has an approval card for this install. Nothing was installed. Do not retry or install it another way. End the turn now; in Agent mode emit AGENT_STOP. Once they approve, call app_update again with the same path.",
+        }
+      : {
+          status: "cancelled" as const,
+          ...artifact,
+          reason: "confirmation_unavailable" as const,
+        };
   }
 
   // Recorded before scheduling: the restart can come at any moment after.

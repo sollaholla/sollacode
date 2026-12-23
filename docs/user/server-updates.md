@@ -50,16 +50,18 @@ The X on the notice hides that version until a newer one is published. **Setting
 ## Updating the Desktop App Through an Agent
 
 Agents running inside Solla Code Desktop can use the built-in `app_update` MCP tool with an
-absolute installer path on the same machine. Solla Code verifies the artifact before presenting a
-Yes/No confirmation. Choosing Yes schedules a guarded installer that closes the app, installs the
-verified artifact, and relaunches **that installed app path** with `--auto-resume` so interrupted
-agent work can continue. It does not look the app up by bundle id or by a PID from before the
+absolute installer path on the same machine. Solla Code verifies the artifact, then shows an
+approval card in that chat with the version, the file and when it was built. The card works with every
+provider, on your phone too, and it appears even in a chat with Full access. If you let Agent mode
+answer for you in Settings, it answers this card like any other approval card, except in Vibe Builder,
+Reviewer and Advisor chats. Choosing **Approve** lets the agent start a guarded installer that closes
+the app, installs the verified artifact, and relaunches **that installed app path** with
+`--auto-resume` so interrupted agent work can continue. The approval covers one install of that exact
+file: if it is rebuilt first, you are asked again. It does not look the app up by bundle id or by a PID from before the
 swap - those change across the install and would restart the wrong process.
 
 - macOS accepts a Solla Code `.app`, `.dmg`, or `.zip` containing the app.
 - Windows accepts a Solla Code NSIS `.exe` installer.
-- `force: true` skips the confirmation. It is intended only when the user has already explicitly
-  authorized that exact artifact and restart.
 
 The tool is available only from a desktop-managed server on macOS or Windows. Verification or
 installer-launch failures leave the running installation unchanged. On macOS, if the new app's

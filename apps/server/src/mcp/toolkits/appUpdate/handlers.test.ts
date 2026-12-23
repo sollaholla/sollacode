@@ -5,7 +5,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema } from "effect/unstable/ai";
 
 import { ServerConfig } from "../../../config.ts";
 
@@ -28,16 +27,6 @@ const inspection: DesktopAppUpdater.DesktopAppUpdateInspection = {
   logPath: "/tmp/desktop-app-update.log",
 };
 
-const client = McpSchema.McpServerClient.of({
-  clientId: 1,
-  initializePayload: {
-    protocolVersion: "2025-03-26",
-    capabilities: { elicitation: {} },
-    clientInfo: { name: "app-update-test", version: "1.0.0" },
-  },
-  getClient: Effect.die("unused by mocked confirmation"),
-});
-
 const configLayer = () =>
   ServerConfig.layerTest(process.cwd(), { prefix: "t3code-app-update-test-" }).pipe(
     Layer.provideMerge(NodeServices.layer),
@@ -56,19 +45,13 @@ const invocation = (capabilities: ReadonlySet<McpInvocationContext.McpCapability
 const run = (
   input: { readonly path: string },
   options: {
-    readonly confirmed?: boolean;
     readonly outcome?: DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmationOutcome;
     readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   } = {},
 ) => {
   const inspect = vi.fn(() => Effect.succeed(inspection));
   const schedule = vi.fn(() => Effect.void);
-  const confirm = vi.fn(() =>
-    Effect.succeed(
-      options.outcome ??
-        ((options.confirmed ?? true) ? ("confirmed" as const) : ("declined" as const)),
-    ),
-  );
+  const confirm = vi.fn(() => Effect.succeed(options.outcome ?? ("confirmed" as const)));
   const effect = handleAppUpdate(input).pipe(
     Effect.provideService(
       McpInvocationContext.McpInvocationContext,
@@ -82,7 +65,6 @@ const run = (
       DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmation,
       DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmation.of({ confirm }),
     ),
-    Effect.provideService(McpSchema.McpServerClient, client),
   );
   return {
     effect: effect.pipe(Effect.provide(configLayer())),
@@ -109,32 +91,27 @@ it.effect("verifies, confirms, and schedules an app update", () => {
       confirmation: "confirmed",
     });
     expect(harness.inspect).toHaveBeenCalledWith(inspection.artifactPath);
-    expect(harness.confirm).toHaveBeenCalledWith(inspection);
+    expect(harness.confirm).toHaveBeenCalledWith(inspection, "thread-app-update");
     expect(harness.schedule).toHaveBeenCalledWith(inspection);
   });
 });
 
-it.effect("returns a cancellation without starting the installer when the user says no", () => {
-  const harness = run({ path: inspection.artifactPath }, { confirmed: false });
+it.effect("waits for the approval card without starting the installer", () => {
+  const harness = run({ path: inspection.artifactPath }, { outcome: "pending" });
   return Effect.gen(function* () {
-    expect(yield* harness.effect).toMatchObject({
-      status: "cancelled",
-      reason: "user_declined",
-      version: "0.1.96",
-    });
+    const result = yield* harness.effect;
+    expect(result).toMatchObject({ status: "pending", version: "0.1.96" });
+    expect("message" in result && result.message).toContain("call app_update again");
     expect(harness.schedule).not.toHaveBeenCalled();
   });
 });
 
-it.effect("reports a client that cannot be asked instead of hanging on it", () => {
-  // The elicitation goes to the calling MCP client, not to a window the user
-  // can see. A client without the capability never answers, so the call used to
-  // sit until it timed out with nothing shown anywhere.
-  const harness = run({ path: inspection.artifactPath }, { outcome: "unsupported" });
+it.effect("installs nothing when the approval card could not be shown", () => {
+  const harness = run({ path: inspection.artifactPath }, { outcome: "unavailable" });
   return Effect.gen(function* () {
     expect(yield* harness.effect).toMatchObject({
       status: "cancelled",
-      reason: "confirmation_unsupported",
+      reason: "confirmation_unavailable",
       version: "0.1.96",
     });
     expect(harness.schedule).not.toHaveBeenCalled();
@@ -144,13 +121,10 @@ it.effect("reports a client that cannot be asked instead of hanging on it", () =
 it.effect("never bypasses confirmation even if a caller passes extra force fields", () => {
   const harness = run(
     { path: inspection.artifactPath, force: true } as unknown as { readonly path: string },
-    { confirmed: false },
+    { outcome: "pending" },
   );
   return Effect.gen(function* () {
-    expect(yield* harness.effect).toMatchObject({
-      status: "cancelled",
-      reason: "user_declined",
-    });
+    expect(yield* harness.effect).toMatchObject({ status: "pending" });
     expect(harness.inspect).toHaveBeenCalledOnce();
     expect(harness.confirm).toHaveBeenCalledOnce();
     expect(harness.schedule).not.toHaveBeenCalled();
