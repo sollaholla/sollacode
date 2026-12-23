@@ -14,7 +14,7 @@ import {
   type ProviderSessionStartInput,
   type RuntimeTurnState,
 } from "@t3tools/contracts";
-import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
+import { AGENT_CONTINUE_PROMPT, stripAgentStopToken } from "@t3tools/shared/agentMode";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -22,7 +22,10 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
-import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
+import {
+  isProviderHandoffTurnInput,
+  providerHandoffTurnRequest,
+} from "../../orchestration/ProviderHandoff.ts";
 import * as Equal from "effect/Equal";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
@@ -31,6 +34,7 @@ import {
   missingSharedReply,
   ProviderAdapterRequestError,
   ProviderAdapterSessionClosedError,
+  ProviderAdapterSessionNotFoundError,
   type ProviderAdapterError,
 } from "../Errors.ts";
 import type {
@@ -46,6 +50,9 @@ import {
   unregisterSharedHostChat,
   type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
+import { unrecordedSubmission, unrecordedSubmissionNote } from "../sharedClaimCheck.ts";
+import { readSharedMessage } from "../sharedRequestGoal.ts";
+import type { SharedWorkMemory } from "../sharedWorkMemory.ts";
 import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
   canRemind,
@@ -55,6 +62,7 @@ import {
   reportsUnavailable,
 } from "../sharedVisualProgress.ts";
 import {
+  isSettlingReceipt,
   SharedContextState,
   type ActiveSharedRequestRecord,
   type SharedContextCheckpointEvent,
@@ -73,6 +81,7 @@ import {
   sharedProtocolPolicyVersion,
   sharedReplyReader,
   sharedRequest,
+  sharedRestoreFields,
   sharedStatusCheckMessage,
   sharedWaitMessage,
 } from "./sharedConversationProtocol.ts";
@@ -85,6 +94,8 @@ export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
 export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
+const MAX_CHATS_WITHOUT_HISTORY = 256;
+const MAX_MISSED_STOPS = 32;
 
 export interface SharedConversationOptions {
   readonly policy?: Partial<SharedMonitorPolicy> | undefined;
@@ -112,12 +123,24 @@ export interface SharedConversationOptions {
   readonly checkpointStore?: SharedConversationCheckpointStoreShape | undefined;
   /** Optional usage ledger instance; defaults to the server's shared usage ledger. */
   readonly usageLedger?: SharedUsageLedger | undefined;
+  /** Shared by every account's adapter, so a chat keeps its work when it changes account. */
+  readonly workMemory?: SharedWorkMemory | undefined;
 }
 
 export type SharedConversationMonitorOptions = SharedConversationOptions;
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 const now = Effect.map(DateTime.now, DateTime.formatIso);
+
+/** The assistant message an event writes to, when the provider names it. */
+const assistantMessageId = (event: ProviderRuntimeEvent) =>
+  (event.type === "content.delta" && event.payload.streamKind === "assistant_text") ||
+  ((event.type === "item.started" ||
+    event.type === "item.updated" ||
+    event.type === "item.completed") &&
+    event.payload.itemType === "assistant_message")
+    ? event.itemId
+    : undefined;
 
 /** One native conversation per selected provider account. The sessions
  * exposed to orchestration are local transcript routes, never CLI chats. */
@@ -134,6 +157,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const pending = new Map<ThreadId, TurnId>();
   const parked = new Set<ThreadId>();
   const parkedSince = new Map<ThreadId, number>();
+  /** Chats that have talked to the current host, and chats whose talk went with a past one. */
+  const hostChats = new Set<ThreadId>();
+  const withoutHistory = new Set<ThreadId>();
+  /** Stopped requests the host still believes in, until its next prompt says otherwise. */
+  const missedStops = new Map<TurnId, ThreadId>();
+  /** When each assistant message still being written began. */
+  const openMessages = new Map<string, { readonly order: number; readonly at: number }>();
+  let order = 0;
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const monitor = new SharedRequestMonitor(options?.policy);
   const wakeCoalesceMs = Math.max(0, options?.wakeCoalesceMs ?? 200);
@@ -152,7 +183,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       probeAt?: number;
       statusOnly?: boolean;
       lastUpdate?: string;
-      terminalReceipt?: boolean;
+      /** A reply begun before this was written without seeing the newest message. */
+      followedUp?: { readonly order: number; readonly at: number };
+      claimChecked?: boolean;
       continuations?: number;
       toolContinuations?: number;
       repair?: "batch" | "queued" | "deferred" | "focused" | "answered";
@@ -214,8 +247,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     Queue.offerUnsafe(pendingCheckpointWrites, { kind: "flush", done });
     return Deferred.await(done);
   });
-  const contextState = new SharedContextState(
-    pendingCheckpointWrites
+  const contextState = new SharedContextState({
+    workMemory: options?.workMemory,
+    ...(pendingCheckpointWrites
       ? {
           onCheckpointChange: (event) => {
             if (!checkpointQueueClosed) {
@@ -223,8 +257,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             }
           },
         }
-      : undefined,
-  );
+      : {}),
+  });
   if (checkpointStore) {
     const persistedCheckpoints = yield* checkpointStore
       .listByInstance(instanceId)
@@ -247,6 +281,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const inFlightHostTools = new Set<string>();
   let completedToolsInTurn = 0;
   const lock = yield* Semaphore.make(1);
+  const clock = yield* Clock.Clock;
   const canSteer = () => native.capabilities.liveSteering !== "unsupported";
   let host: { id: ThreadId; selection: ModelSelection | undefined } | undefined;
   let hostAutoCompactionThresholdPercentage: number | undefined;
@@ -422,6 +457,76 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   });
   const emit = (event: ProviderRuntimeEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
 
+  const stopsToRepeat = (except?: TurnId) =>
+    Array.from(missedStops, ([requestId, chatId]) => ({ chatId, requestId })).filter(
+      ({ requestId }) => requestId !== except,
+    );
+  const rememberMissedStop = (chatId: ThreadId, requestId: TurnId) => {
+    missedStops.set(requestId, chatId);
+    if (missedStops.size > MAX_MISSED_STOPS) {
+      const oldest = missedStops.keys().next();
+      if (!oldest.done) missedStops.delete(oldest.value);
+    }
+  };
+  /**
+   * What a wake, status check or stop has to give back to a host that was compacted: the rules,
+   * and the records of the listed chats only. `accepted` runs once the provider took the prompt.
+   */
+  const restoreFor = (chats: ReadonlyMap<ThreadId, TurnId>) => {
+    const lost = !options?.legacyFullProtocol && contextState.hasLostProtocol();
+    const hasReview = Array.from(chats.keys()).some((id) => isVibeReviewThreadId(id));
+    const protocol = resolveProtocolInstall(hasReview);
+    const forgotten = new Map(
+      options?.legacyFullProtocol
+        ? []
+        : Array.from(chats).filter(([id]) => contextState.owesRecord(id)),
+    );
+    const includedReview =
+      hasReview && (lost || !contextState.getProtocolState().reviewRulesInstalled);
+    return {
+      fields: sharedRestoreFields({
+        policyVersion: protocol.policyVersion,
+        installBase: lost,
+        installReview: !options?.legacyFullProtocol && includedReview,
+        installReason: protocol.reason,
+        maxSubagents: currentMaxSubagents(),
+        activeRecords: contextState.buildRecoveryEntries(forgotten),
+        stopped: stopsToRepeat(),
+      }),
+      accepted: () => {
+        if (!options?.legacyFullProtocol) {
+          contextState.markProtocolSent({
+            policyVersion: protocol.policyVersion,
+            includedBase: lost,
+            includedReview,
+          });
+        }
+        contextState.markRecordsSent(forgotten.keys());
+        missedStops.clear();
+      },
+    };
+  };
+
+  /** A saved image that can still be read, straight from the attachments folder. */
+  const readSavedImage = Effect.fnUntraced(
+    function* (file: string) {
+      if (!storage) return undefined;
+      const { attachmentsDir, fileSystem, path } = storage;
+      const [baseDir, real, stat] = yield* Effect.all([
+        fileSystem.realPath(attachmentsDir),
+        fileSystem.realPath(file),
+        fileSystem.stat(file),
+      ]);
+      return path.dirname(real) === baseDir &&
+        path.basename(real) === path.basename(file) &&
+        stat.type === "File" &&
+        stat.size > 0n
+        ? { path: real, size: stat.size }
+        : undefined;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
   const finish = Effect.fnUntraced(function* (
     threadId: ThreadId,
     state: RuntimeTurnState,
@@ -445,7 +550,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         finishNowMs,
       );
     } else {
-      contextState.recordCompletedRequest(threadId, turnId);
+      contextState.recordCompletedRequest(
+        threadId,
+        turnId,
+        state === "completed" ? "finished" : "stopped",
+      );
     }
     usageLedger.recordTaskTerminal({
       instanceId,
@@ -472,10 +581,34 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     inFlightHostTools.clear();
     completedToolsInTurn = 0;
     reader.reset();
+    openMessages.clear();
     notifyWaiters();
   };
-  const retire = Effect.fnUntraced(function* () {
+  /**
+   * Closes the native conversation. Everything chats said there goes with it, so idle chats are
+   * let go too: their next message then starts a session that carries their history. A chat
+   * already on its way in (`sender`, or waiting for a slot) keeps its session and is told.
+   */
+  const retire = Effect.fnUntraced(function* (sender?: ThreadId) {
     const previous = host;
+    for (const id of hostChats) {
+      withoutHistory.delete(id);
+      withoutHistory.add(id);
+      if (
+        id !== sender &&
+        sessions.get(id)?.activeTurnId === undefined &&
+        !waiting.some((ticket) => ticket.threadId === id)
+      ) {
+        sessions.delete(id);
+      }
+    }
+    while (withoutHistory.size > MAX_CHATS_WITHOUT_HISTORY) {
+      const oldest = withoutHistory.values().next();
+      if (oldest.done) break;
+      withoutHistory.delete(oldest.value);
+    }
+    hostChats.clear();
+    missedStops.clear();
     host = undefined;
     unsubscribeObservations?.();
     unsubscribeObservations = undefined;
@@ -567,6 +700,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     unsubscribeObservations?.();
     unsubscribeObservations = subscribeSharedHostObservations(id, (chatId, observation) => {
       if (legacyPollingOnly) return;
+      // Written here, not by the fiber below, so a final that arrives right behind its receipt
+      // is judged with the receipt in place.
+      if (observation.kind === "tool.receipt" && observation.receiptKind !== "tool_failed") {
+        contextState.recordToolReceipt(chatId, observation.requestId, {
+          kind: observation.receiptKind,
+          toolName: observation.toolName,
+          receiptId: observation.receiptId,
+          summary: observation.summary,
+          recordedAt: observation.at ?? clock.currentTimeMillisUnsafe(),
+        });
+      }
       Queue.offerUnsafe(localObservations, { chatId, observation });
     });
   });
@@ -575,13 +719,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (!requestId || (expected && expected !== requestId)) return;
     const attached = pending.has(threadId);
     yield* finish(threadId, "interrupted");
-    if (!attached || !host || !nativeTurn) return;
+    if (!attached || !host) return;
+    if (!nativeTurn || !pending.size || !canSteer()) rememberMissedStop(threadId, requestId);
+    if (!nativeTurn) return;
     if (!pending.size) {
       const turn = nativeTurn;
       clearTurn();
       yield* native.interruptTurn(host.id, turn).pipe(Effect.catch(() => retire()));
     } else if (canSteer()) {
+      const restore = restoreFor(new Map());
       const cancelInput = encodeSharedMessage({
+        ...restore.fields,
         type: "cancel",
         chatId: threadId,
         requestId,
@@ -596,7 +744,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: nativeTurn },
         })
         .pipe(Effect.result);
-      if (cancelResult._tag === "Success") {
+      if (cancelResult._tag === "Failure") rememberMissedStop(threadId, requestId);
+      else {
+        restore.accepted();
         usageLedger.recordModelCall({
           instanceId,
           provider,
@@ -671,7 +821,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const reminders = new Set<ThreadId>();
     for (const [chatId, requestId] of pendingTurns) {
       const record = contextState.getActiveRecord(chatId, requestId);
-      if (record && canRemind(record) && !reports.get(chatId)?.terminalReceipt) {
+      if (record && canRemind(record)) {
         noteVisualProgress(chatId, requestId, "reminded", time);
         reminders.add(chatId);
       }
@@ -690,11 +840,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       entry.events.every((event) => event.kind === "stall_probe"),
     );
     const time = yield* Clock.currentTimeMillis;
-    const reminders = allPureStallProbes
-      ? takeVisualReminders(new Map(entries.map((e) => [e.chatId, e.requestId])), time)
-      : undefined;
+    const listed = new Map(entries.map((entry) => [entry.chatId, entry.requestId] as const));
+    const reminders = allPureStallProbes ? takeVisualReminders(listed, time) : undefined;
+    const restore = restoreFor(listed);
     const inputPayload = allPureStallProbes
       ? encodeSharedMessage({
+          ...restore.fields,
           type: "statusCheck",
           pending: entries.map(({ chatId, requestId }) => ({
             chatId,
@@ -703,7 +854,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           })),
           message: sharedStatusCheckMessage,
         })
-      : sharedEventWake(entries);
+      : sharedEventWake(entries, restore.fields);
 
     for (const entry of entries) {
       unparkChat(entry.chatId, time);
@@ -722,7 +873,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         input: inputPayload,
       })
       .pipe(Effect.result);
-    if (result._tag === "Success") {
+    if (result._tag === "Failure") {
+      // The next progress check sends them again.
+      monitor.requeueWakeups(entries);
+    } else {
+      restore.accepted();
       if (!nativeTurn) {
         nativeTurn = result.success.turnId;
       }
@@ -748,6 +903,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (wakeFlushScheduled) return;
     wakeFlushScheduled = true;
     Deferred.doneUnsafe(wakeFlushSignal, Effect.void);
+  };
+
+  /** Has the agent look before a hand-in it reported, but has no receipt for, counts as done. */
+  const askToCheckClaim = (chatId: ThreadId, requestId: TurnId, tool: string, at: number) => {
+    const summary = unrecordedSubmissionNote(tool);
+    contextState.markUnknownOutcome(chatId, requestId, summary, at);
+    monitor.requeueWakeups([
+      {
+        chatId,
+        requestId,
+        events: [{ kind: "unverified_claim", key: `claim:${tool}`, summary, at }],
+      },
+    ]);
+    scheduleWakeFlush();
   };
 
   // Dedicated coalescing fiber: collects bursts of process exits / durable receipts
@@ -777,15 +946,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         Effect.gen(function* () {
           const turnId = pending.get(chatId);
           if (!turnId) return;
-          const time = yield* Clock.currentTimeMillis;
+          // A stopped request's tool can still answer. It is not this request's news.
           if (
-            observation.kind === "tool.receipt" &&
-            (observation.receiptKind === "recorded_submission" ||
-              observation.receiptKind.startsWith("pending_"))
-          ) {
-            const info = reports.get(chatId);
-            if (info) info.terminalReceipt = true;
-          }
+            "requestId" in observation &&
+            !contextState.ownsToolCall(chatId, observation.requestId)
+          )
+            return;
+          const time = yield* Clock.currentTimeMillis;
           const outcome = monitor.observe(chatId, observation, time);
           if (outcome.localActivity) {
             const info = reports.get(chatId);
@@ -1008,10 +1175,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       yield* retire();
       return;
     }
-    for (const frame of reader.read(event)) {
+    const messageId = assistantMessageId(event);
+    if (messageId !== undefined && !openMessages.has(messageId)) {
+      openMessages.set(messageId, { order: ++order, at: Date.parse(event.createdAt) });
+    }
+    const written = messageId === undefined ? undefined : openMessages.get(messageId);
+    for (const received of reader.read(event)) {
+      let frame = received;
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
+      const frameNowMs = yield* Clock.currentTimeMillis;
       if (frame.text) {
         const replyBytes = Buffer.byteLength(frame.text);
         contextBytes += replyBytes;
@@ -1028,11 +1202,30 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       // A follow-up replaces this report, and a final with the same text always gets through.
       const info = reports.get(threadId);
       if (info?.repair === "batch") info.repair = "answered";
+      if (info && frame.type === "final" && frame.text) {
+        const { followedUp } = info;
+        const missedFollowUp =
+          written !== undefined &&
+          followedUp !== undefined &&
+          (written.order < followedUp.order || written.at < followedUp.at);
+        const record = contextState.getActiveRecord(threadId, turnId);
+        const claimed =
+          record && !missedFollowUp && !info.claimChecked
+            ? unrecordedSubmission(record, frame.text)
+            : undefined;
+        if (claimed) {
+          info.claimChecked = true;
+          askToCheckClaim(threadId, turnId, claimed, frameNowMs);
+        }
+        // Shown, but the request stays open until a reply that settles it.
+        if (missedFollowUp || claimed) {
+          frame = { ...frame, type: "update", text: stripAgentStopToken(frame.text).trim() };
+        }
+      }
       if (info && frame.type === "working") {
         info.resumed = true;
         info.toolContinuations = 0;
       }
-      const frameNowMs = yield* Clock.currentTimeMillis;
       if (frame.text && (frame.type === "update" || frame.type === "final")) {
         const record = contextState.getActiveRecord(threadId, turnId);
         if (record && visualEvidence(record, frame.text))
@@ -1076,7 +1269,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (
         frame.type === "final" &&
         info &&
-        !info.terminalReceipt &&
         !reportsUnavailable(frame.text) &&
         !frame.text.includes("AGENT_STOP") &&
         (info.continuations ?? 0) < 4 &&
@@ -1109,7 +1301,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         yield* finish(threadId, "completed");
       }
     }
+    if (messageId !== undefined && event.type === "item.completed") openMessages.delete(messageId);
     if (event.type !== "turn.completed" && event.type !== "turn.aborted") return;
+    openMessages.clear();
     if (event.type === "turn.completed") {
       usageLedger.recordProviderEvent({
         instanceId,
@@ -1211,6 +1405,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         return;
       }
       const drainedWakeups = monitor.drainCoalescedWakeups();
+      // This prompt is about the requested chats only. The others hear theirs later.
+      monitor.requeueWakeups(
+        drainedWakeups.filter((entry) => requested.get(entry.chatId) !== entry.requestId),
+      );
       const localEventsByChat = new Map(
         drainedWakeups
           .filter((entry) => requested.get(entry.chatId) === entry.requestId)
@@ -1232,10 +1430,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           recoveryProtocol.reason === "provider_or_model_switch" ||
           (candidateRecords?.some(
             (entry) =>
+              contextState.owesRecord(entry.chatId) ||
               (entry.latestSteering?.length ?? 0) > 0 ||
               (entry.decisions?.length ?? 0) > 0 ||
               entry.visualProgress !== undefined ||
-              (entry.receipts?.length ?? 0) > 0 ||
+              entry.receipts?.some(isSettlingReceipt) ||
+              entry.earlierReceipts !== undefined ||
               (entry.images?.length ?? 0) > 0 ||
               entry.reconcileBeforeRetry !== undefined,
           ) ??
@@ -1254,6 +1454,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               installReason: recoveryProtocol.reason,
               maxSubagents,
               activeRecords,
+              stopped: stopsToRepeat(),
               ...(localEventsByChat.size > 0 ? { localEventsByChat } : {}),
             },
       );
@@ -1272,6 +1473,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             includedBase: recoveryProtocol.installBase,
             includedReview: recoveryProtocol.installReview,
           });
+          if (activeRecords) contextState.markRecordsSent(requested.keys());
+          missedStops.clear();
         }
         usageLedger.recordModelCall({
           instanceId,
@@ -1294,6 +1497,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           ? missingSharedReply
           : "The shared provider turn ended before this request finished.",
       );
+    // Replace a full conversation while nobody is using it. Chats then start over with their
+    // history, which a message already on its way could no longer pick up.
+    if (host && !pending.size && !waiting.length && shouldRotateWhenIdle(0)) yield* retire();
   });
   // Native events carry account-wide context. Never project the raw host
   // output, credentials, tool arguments or native cursor onto a Solla chat.
@@ -1446,6 +1652,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         if (isSharedHost(threadId)) return yield* failure("Reserved provider session identifier.");
         if (!(yield* enabled)) {
           if (sessions.has(threadId)) yield* lock.withPermits(1)(detach(threadId));
+          contextState.forgetChat(threadId);
+          withoutHistory.delete(threadId);
           return yield* native.startSession(
             isSharedCursor(input.resumeCursor) ? { ...input, resumeCursor: undefined } : input,
           );
@@ -1479,11 +1687,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     sendTurn: (input, opts) =>
       Effect.suspend(() => {
         const { threadId } = input;
-        if (!sessions.has(threadId)) return native.sendTurn(input, opts);
+        const notFound = () => new ProviderAdapterSessionNotFoundError({ provider, threadId });
+        if (!sessions.has(threadId)) {
+          return withoutHistory.has(threadId)
+            ? Effect.fail(notFound())
+            : native.sendTurn(input, opts);
+        }
         return lock.withPermits(1)(
           Effect.gen(function* () {
             const session = sessions.get(threadId);
             const previous = pending.get(threadId);
+            // Let go with the old conversation while this message waited for the lock.
+            if (!session && !input.liveSteerTarget && withoutHistory.has(threadId))
+              return yield* notFound();
             if (
               !session ||
               (!!session.activeTurnId && !previous) ||
@@ -1514,12 +1730,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (
               !previous &&
               host &&
-              (selectionChangedWhileIdle ||
-                shouldRotateWhenIdle(Buffer.byteLength(input.input ?? ""))) &&
+              (selectionChangedWhileIdle || exhausted(Buffer.byteLength(input.input ?? ""))) &&
               !pending.size &&
               !nativeTurn
             ) {
-              yield* retire();
+              yield* retire(threadId);
             }
             if (!host)
               yield* open({
@@ -1549,23 +1764,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     "The saved image is missing or unreadable. Attach it again before sending.",
                   );
                 if (!storage || attachment.type !== "image") return yield* missing();
-                const { attachmentsDir, fileSystem, path } = storage;
-                const file = resolveAttachmentPath({ attachmentsDir, attachment });
-                if (!file) return yield* missing();
-                const [baseDir, real, stat] = yield* Effect.all([
-                  fileSystem.realPath(attachmentsDir),
-                  fileSystem.realPath(file),
-                  fileSystem.stat(file),
-                ]).pipe(Effect.mapError(missing));
-                if (
-                  path.dirname(real) !== baseDir ||
-                  path.basename(real) !== path.basename(file) ||
-                  stat.type !== "File" ||
-                  stat.size <= 0n ||
-                  stat.size !== BigInt(attachment.sizeBytes)
-                )
-                  return yield* missing();
-                return { ...attachment, path: real };
+                const file = resolveAttachmentPath({
+                  attachmentsDir: storage.attachmentsDir,
+                  attachment,
+                });
+                const saved = file ? yield* readSavedImage(file) : undefined;
+                if (saved?.size !== BigInt(attachment.sizeBytes)) return yield* missing();
+                return { ...attachment, path: saved.path };
               }),
             );
             const nowMs = yield* Clock.currentTimeMillis;
@@ -1573,24 +1778,31 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (input.compactBeforeSend) {
               contextState.invalidateProtocol("compaction");
             }
-            if (isProviderHandoffTurnInput(input.input)) {
+            // A chat this adapter let go brings its history back to a host that has the rules.
+            if (!withoutHistory.has(threadId) && isProviderHandoffTurnInput(input.input)) {
               contextState.invalidateProtocol("provider_or_model_switch");
             }
-            const hadDisconnectedCheckpoint =
-              !previous && contextState.getDisconnectedCheckpoint(threadId) !== undefined;
+            const prior = previous ? undefined : contextState.priorWork(threadId);
+            const priorUnfinished = prior?.ending === "unfinished";
+            const carriedImages = yield* Effect.filter(prior?.record.images ?? [], (image) =>
+              readSavedImage(image.path).pipe(Effect.map((saved) => saved !== undefined)),
+            );
             const liveTrackedCommandAtReconnect =
-              hadDisconnectedCheckpoint && checkpointStore
+              priorUnfinished && checkpointStore
                 ? yield* checkpointStore
                     .hasLiveTrackedCommand(threadId)
                     .pipe(Effect.orElseSucceed(() => false))
                 : false;
-            contextState.upsertRequest({
+            const written = readSharedMessage(input);
+            const record = contextState.upsertRequest({
               chatId: threadId,
               requestId: turnId,
               workingDirectory: cwd,
               mode: input.interactionMode ?? "default",
-              message: input.input ?? "",
+              message: written.text,
+              role: written.role,
               followUp: !!previous,
+              carriedImages,
               images: images.map((image, index) => ({
                 position: index + 1,
                 attachmentId: image.id,
@@ -1615,7 +1827,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             const includeActiveContext =
               !options?.legacyFullProtocol &&
               (!!previous ||
-                hadDisconnectedCheckpoint ||
+                priorUnfinished ||
+                // The host still has the rest of this chat, unless it was compacted or stopped.
+                (record.continues !== undefined &&
+                  (contextState.owesRecord(threadId) || prior?.ending === "stopped")) ||
                 (decision.installBase &&
                   decision.reason !== "fresh_session" &&
                   decision.reason !== null));
@@ -1623,6 +1838,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]))[0]
               : undefined;
             const maxSubagents = currentMaxSubagents();
+            const stopped = stopsToRepeat(record.continues);
+            const missingHistory =
+              !previous &&
+              withoutHistory.has(threadId) &&
+              providerHandoffTurnRequest(input.input) === undefined;
             const activeRequestCount = pending.has(threadId) ? pending.size : pending.size + 1;
             const request = sharedRequest(
               input,
@@ -1645,6 +1865,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     maxSubagents,
                     activeRequestCount,
                     activeRecord,
+                    stopped,
+                    missingHistory,
                   },
             );
             const isSteeringHost = Boolean(nativeTurn && canSteer());
@@ -1686,17 +1908,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                         "Follow-up delivery failed before host confirmation; reconcile current state before retrying.",
                         nowMs,
                       );
-                    } else if (hadDisconnectedCheckpoint) {
-                      // This was an attempt to resume existing work. Keep the
-                      // receipts and wait state for the next reconnect.
-                      contextState.recordDisconnectedCheckpoint(
-                        threadId,
-                        turnId,
-                        "Reconnect failed before confirmation. Reconcile pending work and receipts before retrying. Never repeat an external action, grant approval, or mark parked work complete.",
-                        nowMs,
-                      );
                     } else {
-                      contextState.recordCompletedRequest(threadId, turnId);
+                      contextState.dropRefusedRequest(threadId, turnId, prior);
                     }
                   }),
                 ),
@@ -1707,7 +1920,11 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 includedBase: decision.installBase,
                 includedReview: decision.installReview,
               });
+              missedStops.clear();
             }
+            contextState.markRecordsSent([threadId]);
+            hostChats.add(threadId);
+            withoutHistory.delete(threadId);
             if (!previous) admitted++;
             const requestBytes = Buffer.byteLength(request);
             contextBytes += requestBytes;
@@ -1732,14 +1949,15 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               })),
               atMs: startedAt,
             });
-            const prior = previous ? reports.get(threadId) : undefined;
+            const report = previous ? reports.get(threadId) : undefined;
             reports.set(threadId, {
-              startedAt: prior?.startedAt ?? startedAt,
+              startedAt: report?.startedAt ?? startedAt,
               last: startedAt,
               hints: 0,
-              ...(prior?.workerActivityAt !== undefined
-                ? { workerActivityAt: prior.workerActivityAt }
+              ...(report?.workerActivityAt !== undefined
+                ? { workerActivityAt: report.workerActivityAt }
                 : {}),
+              ...(previous ? { followedUp: { order: ++order, at: startedAt } } : {}),
             });
             monitor.registerRequest(threadId, turnId, startedAt);
             Deferred.doneUnsafe(wake, Effect.void);

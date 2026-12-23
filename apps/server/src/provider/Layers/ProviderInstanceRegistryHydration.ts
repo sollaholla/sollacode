@@ -63,6 +63,7 @@ import * as FileSystem from "effect/FileSystem";
 import { ServerConfig } from "../../config.ts";
 import { configureSharedUsageLedger } from "../sharedUsageLedger.ts";
 import { setSharedBackendMaxSubagents } from "../sharedConversationRegistry.ts";
+import { SharedWorkMemory } from "../sharedWorkMemory.ts";
 import { makeSharedConversation } from "./sharedConversation.ts";
 import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
 
@@ -147,6 +148,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
       persistPath: path.join(serverConfig.stateDir, "shared-usage-ledger.json"),
       getBudgetConfig: () => currentUsageBudget,
     });
+    const workMemory = new SharedWorkMemory();
     const enabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.chatMode === "shared-backend"),
       Effect.orElseSucceed(() => false),
@@ -165,6 +167,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
             {
               usageLedger,
               checkpointStore,
+              workMemory,
               getMaxSubagents: () => currentMaxSubagents,
             },
           );

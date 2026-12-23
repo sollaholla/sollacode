@@ -2,6 +2,7 @@ import { visualPolicy, visualReminder } from "../sharedVisualProgress.ts";
 import { buildSharedChatPolicy } from "../sharedChatPolicy.ts";
 import {
   computeSharedPolicyVersion,
+  isSettlingReceipt,
   type CompactRecoveryRequestEntry,
 } from "../sharedContextState.ts";
 import * as Schema from "effect/Schema";
@@ -64,6 +65,46 @@ export function sharedProtocolPolicyVersion(extraDigest = "", maxSubagents?: num
   ]);
 }
 
+/** Requests that were stopped while the host could not be told. */
+export type SharedStoppedRequests = ReadonlyArray<{
+  readonly chatId: ThreadId;
+  readonly requestId: TurnId;
+}>;
+
+const stoppedField = (requests: SharedStoppedRequests | undefined) =>
+  requests?.length ? { stopped: { message: "Stopped. Do no more work on these.", requests } } : {};
+
+const historyNote =
+  "Earlier messages of this chat are not in this conversation. Read them with thread_history_query before relying on anything said before.";
+
+/** What a wake, status check or stop carries for a host that lost its rules or a chat's record. */
+export interface SharedPromptRestore {
+  readonly policyVersion: string;
+  readonly installBase: boolean;
+  readonly installReview: boolean;
+  readonly installReason?: string | null | undefined;
+  readonly maxSubagents?: number | undefined;
+  readonly activeRecords: ReadonlyArray<CompactRecoveryRequestEntry>;
+  readonly stopped: SharedStoppedRequests;
+}
+
+/** Empty when nothing was lost, so an ordinary wake costs no more than its events. */
+export function sharedRestoreFields(restore: SharedPromptRestore): Record<string, unknown> {
+  const base = restore.installBase
+    ? {
+        protocol: buildSharedConversationInstructions(restore.maxSubagents),
+        policyVersion: restore.policyVersion,
+        ...(restore.installReason ? { protocolReason: restore.installReason } : {}),
+      }
+    : {};
+  return {
+    ...base,
+    ...(restore.installReview ? { reviewProtocol: reviewInstructions } : {}),
+    ...stoppedField(restore.stopped),
+    ...(restore.activeRecords.length > 0 ? { activeRecords: restore.activeRecords } : {}),
+  };
+}
+
 export interface SharedRequestProtocolOptions {
   readonly policyVersion: string;
   readonly installBase: boolean;
@@ -72,6 +113,9 @@ export interface SharedRequestProtocolOptions {
   readonly activeRecord?: CompactRecoveryRequestEntry | undefined;
   readonly maxSubagents?: number | undefined;
   readonly activeRequestCount?: number | undefined;
+  readonly stopped?: SharedStoppedRequests | undefined;
+  /** The chat's earlier messages went with a replaced conversation and none came with this one. */
+  readonly missingHistory?: boolean | undefined;
 }
 
 export function sharedRequest(
@@ -120,6 +164,8 @@ export function sharedRequest(
     ...(protocolOptions?.activeRequestCount !== undefined
       ? { activeRequests: protocolOptions.activeRequestCount }
       : {}),
+    ...stoppedField(protocolOptions?.stopped),
+    ...(protocolOptions?.missingHistory ? { historyNote } : {}),
     message: input.input ?? "",
     messageId: input.messageId,
     ...(protocolOptions?.activeRecord ? { activeContext: protocolOptions.activeRecord } : {}),
@@ -138,7 +184,10 @@ export function sharedRequest(
   });
 }
 
-export function sharedEventWake(entries: ReadonlyArray<SharedCoalescedWakeEntry>) {
+export function sharedEventWake(
+  entries: ReadonlyArray<SharedCoalescedWakeEntry>,
+  restored: Record<string, unknown> = {},
+) {
   const hasRecordedReceipt = entries.some((entry) =>
     entry.events.some(
       (event) =>
@@ -157,6 +206,7 @@ export function sharedEventWake(entries: ReadonlyArray<SharedCoalescedWakeEntry>
   }
   messageParts.push(completionHint);
   return encodeSharedMessage({
+    ...restored,
     type: "eventWake",
     message: messageParts.join(" "),
     pending: entries.map((entry) => ({
@@ -183,6 +233,7 @@ export interface RequestMissingRepliesOptions {
   readonly installReason?: string | null | undefined;
   readonly maxSubagents?: number | undefined;
   readonly activeRecords?: ReadonlyArray<CompactRecoveryRequestEntry> | undefined;
+  readonly stopped?: SharedStoppedRequests | undefined;
   readonly visualReminders?: ReadonlySet<ThreadId>;
   readonly localEventsByChat?:
     | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
@@ -229,10 +280,16 @@ export function requestMissingReplies(
   const hasUnknownOutcome = options?.activeRecords?.some(
     (entry) => typeof entry.reconcileBeforeRetry === "string",
   );
-  const hasReceipts = options?.activeRecords?.some((entry) => (entry.receipts?.length ?? 0) > 0);
+  const hasReceipts = options?.activeRecords?.some((entry) =>
+    entry.receipts?.some(isSettlingReceipt),
+  );
+  const hasEarlierReceipts = options?.activeRecords?.some((entry) => entry.earlierReceipts);
   const extraRules = [
     ...(hasReceipts
       ? ["Never replay or re-submit actions already listed in receipts; emit final instead."]
+      : []),
+    ...(hasEarlierReceipts
+      ? ["earlierReceipts belong to the chat's earlier requests and do not complete this one."]
       : []),
     ...(hasUnknownOutcome
       ? [
@@ -252,6 +309,7 @@ export function requestMissingReplies(
 
   return encodeSharedMessage({
     ...protocolFields,
+    ...stoppedField(options?.stopped),
     type: "missingReplies",
     message: [
       "Continue only the listed active requests using the compact state below. Completed chats are excluded.",

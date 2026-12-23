@@ -840,6 +840,26 @@ export function isProviderHandoffTurnInput(text: string | undefined): boolean {
   }
 }
 
+/** How every envelope from {@link buildProviderHandoffTurnInput} starts. */
+const PROVIDER_HANDOFF_TURN_START = '{"version":1,"kind":"t3.provider-handoff-turn",';
+
+/**
+ * The request inside a handoff envelope, also when more context was wrapped around the envelope
+ * on its way to the provider. Undefined for any other text.
+ */
+export function providerHandoffTurnRequest(text: string | undefined): string | undefined {
+  const start = text?.indexOf(PROVIDER_HANDOFF_TURN_START) ?? -1;
+  if (text === undefined || start === -1) return undefined;
+  // The envelope is written without line breaks, so it ends where its line does.
+  const end = text.indexOf("\n", start);
+  try {
+    const parsed = asRecord(JSON.parse(text.slice(start, end === -1 ? undefined : end)) as unknown);
+    return typeof parsed?.currentRequest === "string" ? parsed.currentRequest : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Wraps a bounded handoff digest and the user's next request in one valid JSON
  * document. The persisted user message remains unchanged; only the replacement

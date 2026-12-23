@@ -2,6 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 import { isVibeReviewThreadId, type ThreadId, type TurnId } from "@t3tools/contracts";
 
+import type { SharedMessageRole } from "./sharedRequestGoal.ts";
+import { SharedWorkMemory, type SharedWork, type SharedWorkEnding } from "./sharedWorkMemory.ts";
+
 export interface SharedRequestImageRef {
   readonly position: number;
   readonly attachmentId: string;
@@ -17,11 +20,15 @@ export interface SharedRequestReceiptRef {
   readonly receiptId: string;
   readonly summary: string;
   readonly recordedAt: number;
+  /** Earned by an earlier request of this chat, so it says nothing about the current one. */
+  readonly earlier?: boolean | undefined;
 }
 
 export interface ActiveSharedRequestRecord {
   readonly chatId: ThreadId;
   readonly requestId: TurnId;
+  /** The request whose unfinished work this one took over. Its late receipts still count. */
+  readonly continues?: TurnId | undefined;
   readonly workingDirectory: string;
   readonly mode: string;
   readonly isReview: boolean;
@@ -57,6 +64,14 @@ export interface CompactRecoveryRequestEntry {
   readonly receipts?:
     | ReadonlyArray<{
         readonly kind: string;
+        readonly toolName: string;
+        readonly receiptId: string;
+        readonly summary: string;
+      }>
+    | undefined;
+  /** Submissions an earlier request of this chat made. They never complete this one. */
+  readonly earlierReceipts?:
+    | ReadonlyArray<{
         readonly toolName: string;
         readonly receiptId: string;
         readonly summary: string;
@@ -102,6 +117,72 @@ const MAX_CONSTRAINTS = 8;
 const MAX_DECISIONS = 6;
 const MAX_ITEM_CHARS = 240;
 const MAX_RECEIPTS = 8;
+const MAX_IMAGES = 32;
+
+const STOPPED_REASON =
+  "This work was stopped before it finished. Check what already happened before continuing.";
+
+/** A receipt that settles its own request: the work was handed in, or a person has to answer. */
+export function isSettlingReceipt(
+  receipt: Pick<SharedRequestReceiptRef, "kind" | "earlier">,
+): boolean {
+  return (
+    !receipt.earlier &&
+    (receipt.kind === "recorded_submission" || receipt.kind.startsWith("pending_"))
+  );
+}
+
+function hasOwnSubmission(record: ActiveSharedRequestRecord): boolean {
+  return record.receipts.some(
+    (receipt) => receipt.kind === "recorded_submission" && !receipt.earlier,
+  );
+}
+
+/** Submissions stay useful as history. Everything else about a past request is noise. */
+function asEarlierReceipts(
+  receipts: ReadonlyArray<SharedRequestReceiptRef>,
+): ReadonlyArray<SharedRequestReceiptRef> {
+  return receipts
+    .filter((receipt) => receipt.kind === "recorded_submission")
+    .map((receipt) => ({ ...receipt, earlier: true }));
+}
+
+/** Keeps the newest note and image status, so neither can push out an action's receipt. */
+function withReceipt(
+  receipts: ReadonlyArray<SharedRequestReceiptRef>,
+  incoming: SharedRequestReceiptRef,
+): ReadonlyArray<SharedRequestReceiptRef> {
+  if (
+    receipts.some(
+      (receipt) =>
+        !receipt.earlier &&
+        receipt.receiptId === incoming.receiptId &&
+        receipt.toolName === incoming.toolName,
+    )
+  ) {
+    return receipts;
+  }
+  const all = [...receipts, incoming];
+  const newest = (kind: string) => all.filter((receipt) => receipt.kind === kind).slice(-1);
+  return [
+    ...all
+      .filter(({ kind }) => kind !== "visual_progress" && kind !== "progress_note")
+      .slice(-MAX_RECEIPTS),
+    ...newest("progress_note"),
+    ...newest("visual_progress"),
+  ];
+}
+
+/** Adds images after the ones already there, keeping each one's position. */
+function withImages(
+  images: ReadonlyArray<SharedRequestImageRef>,
+  incoming: ReadonlyArray<SharedRequestImageRef>,
+): ReadonlyArray<SharedRequestImageRef> {
+  let position = images.at(-1)?.position ?? 0;
+  return [...images, ...incoming.map((image) => ({ ...image, position: ++position }))].slice(
+    -MAX_IMAGES,
+  );
+}
 
 function clipCompact(text: string, maxChars: number): string {
   const normalized = text.replaceAll(/\s+/g, " ").trim();
@@ -173,6 +254,39 @@ export function computeSharedPolicyVersion(parts: ReadonlyArray<string>): string
   return hash.digest("hex").slice(0, 12);
 }
 
+/**
+ * What a chat's new request takes from the one before it.
+ *
+ * - A message that carries on, or the same goal sent again after a failure, takes everything.
+ *   Its predecessor's submissions stay its own unless that request had already finished.
+ * - A new goal takes nothing from finished or stopped work. After a failure it keeps the limits
+ *   the person set and what is unknown, and sees earlier submissions as earlier.
+ */
+function carryOver(
+  prior: SharedWork | undefined,
+  role: SharedMessageRole,
+  intent: string,
+): Partial<ActiveSharedRequestRecord> | undefined {
+  if (!prior) return undefined;
+  const { ending, record } = prior;
+  const unfinished = ending === "unfinished";
+  if (role !== "goal" || (unfinished && intent === record.originalIntent)) {
+    const sameRequest = role === "continue" || ending !== "finished";
+    return {
+      ...record,
+      continues: record.requestId,
+      receipts: sameRequest ? record.receipts : asEarlierReceipts(record.receipts),
+    };
+  }
+  if (!unfinished) return undefined;
+  return {
+    constraints: record.constraints,
+    receipts: asEarlierReceipts(record.receipts),
+    unknownOutcome: record.unknownOutcome,
+    unknownOutcomeReason: record.unknownOutcomeReason,
+  };
+}
+
 export type SharedContextCheckpointEvent =
   | {
       readonly kind: "upsert";
@@ -193,10 +307,15 @@ export type SharedContextCheckpointEvent =
 export class SharedContextState {
   private readonly onCheckpointChange?: ((event: SharedContextCheckpointEvent) => void) | undefined;
 
+  /** Each chat's last request once it is no longer active. */
+  private readonly workMemory: SharedWorkMemory;
+
   constructor(options?: {
     readonly onCheckpointChange?: ((event: SharedContextCheckpointEvent) => void) | undefined;
+    readonly workMemory?: SharedWorkMemory | undefined;
   }) {
     this.onCheckpointChange = options?.onCheckpointChange;
+    this.workMemory = options?.workMemory ?? new SharedWorkMemory();
   }
   private hostSessionId: ThreadId | null = null;
   private generation = 0;
@@ -208,8 +327,8 @@ export class SharedContextState {
 
   /** Active records strictly keyed by exact `chatId`, verified against exact `requestId`. */
   private readonly activeRecords = new Map<ThreadId, ActiveSharedRequestRecord>();
-  /** Compact disconnected/interrupted checkpoints retained per chat for safe reconnect recovery. */
-  private readonly disconnectedCheckpoints = new Map<ThreadId, ActiveSharedRequestRecord>();
+  /** Chats whose latest request the host still has word for word. */
+  private readonly heldByHost = new Set<ThreadId>();
   /** Monotonic per-chat snapshot seq to reject stale/out-of-order summary or recovery updates. */
   private readonly chatSeq = new Map<ThreadId, number>();
 
@@ -250,7 +369,23 @@ export class SharedContextState {
     this.reviewRulesConfirmed = false;
     this.confirmedByHostReply = false;
     this.invalidatedReason = reason;
+    this.heldByHost.clear();
     return this.generation;
+  }
+
+  /** The host may have forgotten this chat's request, or never heard what it has to check. */
+  owesRecord(chatId: ThreadId): boolean {
+    return !this.heldByHost.has(chatId);
+  }
+
+  /** The host took a prompt that carries these chats' records or their whole request. */
+  markRecordsSent(chatIds: Iterable<ThreadId>): void {
+    for (const chatId of chatIds) this.heldByHost.add(chatId);
+  }
+
+  /** The host has none of the rules any more, as opposed to not having confirmed them. */
+  hasLostProtocol(): boolean {
+    return this.installedPolicyVersion === null;
   }
 
   invalidateProtocol(reason: SharedProtocolInvalidationReason): void {
@@ -266,6 +401,7 @@ export class SharedContextState {
       this.installedPolicyVersion = null;
       this.reviewRulesInstalled = false;
     }
+    if (reason === "restart" || reason === "compaction") this.heldByHost.clear();
   }
 
   needsProtocolInstall(input: {
@@ -334,98 +470,113 @@ export class SharedContextState {
     return true;
   }
 
+  /** The work a new message from this chat would pick up. Undefined while a request is active. */
+  priorWork(chatId: ThreadId): SharedWork | undefined {
+    return this.activeRecords.has(chatId) ? undefined : this.workMemory.recall(chatId);
+  }
+
+  /**
+   * Records a chat's new request, or a follow-up to its active one. A message that only carries
+   * on ("continue", an answer) keeps the goal of the work before it; see {@link carryOver}.
+   */
   upsertRequest(input: {
     readonly chatId: ThreadId;
     readonly requestId: TurnId;
     readonly workingDirectory: string;
     readonly mode: string;
     readonly message: string;
+    /** What the message means for the work before it. Without one it is a new goal. */
+    readonly role?: SharedMessageRole | undefined;
     readonly followUp: boolean;
     readonly images?: ReadonlyArray<SharedRequestImageRef> | undefined;
+    /** Images of the work before this request that can still be read. Defaults to all of them. */
+    readonly carriedImages?: ReadonlyArray<SharedRequestImageRef> | undefined;
     readonly timestamp: number;
     readonly summarizer?: ((text: string) => string) | undefined;
   }): ActiveSharedRequestRecord {
-    const existing = this.activeRecords.get(input.chatId);
-    const priorCheckpoint =
-      input.followUp && existing && existing.requestId === input.requestId
-        ? undefined
-        : this.disconnectedCheckpoints.get(input.chatId);
-    const nextSeq = Math.max(this.chatSeq.get(input.chatId) ?? 0, priorCheckpoint?.seq ?? 0) + 1;
-    this.chatSeq.set(input.chatId, nextSeq);
+    const { chatId, message, role = "goal" } = input;
+    const active = this.activeRecords.get(chatId);
+    const existing = input.followUp && active?.requestId === input.requestId ? active : undefined;
+    const prior = existing ? undefined : this.workMemory.recall(chatId);
+    const nextSeq = Math.max(this.chatSeq.get(chatId) ?? 0, prior?.record.seq ?? 0) + 1;
+    this.chatSeq.set(chatId, nextSeq);
 
-    const extractedConstraints = extractConstraintsFromText(input.message);
-    const incomingImages = input.images ?? [];
-
-    if (input.followUp && existing && existing.requestId === input.requestId) {
-      const steer = extractCompactSummaryLines(
-        input.message,
-        MAX_STEERING_ITEM_CHARS,
-        input.summarizer,
-      );
-      const nextSteering = steer.summary
-        ? [...existing.latestSteering, steer.summary].slice(-MAX_STEERING_ITEMS)
-        : existing.latestSteering;
-      // Preserve existing image ordering and append new follow-up images with monotonic 1-based positions.
-      const mergedImages: SharedRequestImageRef[] = [...existing.images];
-      for (const img of incomingImages) {
-        mergedImages.push({ ...img, position: mergedImages.length + 1 });
-      }
-      const updated: ActiveSharedRequestRecord = {
-        ...existing,
-        workingDirectory: input.workingDirectory,
-        mode: input.mode,
-        seq: nextSeq,
-        latestSteering: nextSteering,
-        constraints: appendBoundedUnique(
-          existing.constraints,
-          extractedConstraints,
-          MAX_CONSTRAINTS,
-        ),
-        images: mergedImages,
-        summaryFailed: existing.summaryFailed || steer.failed,
-        updatedAt: input.timestamp,
-      };
-      this.activeRecords.set(input.chatId, updated);
-      this.onCheckpointChange?.({ kind: "upsert", record: updated });
-      return updated;
-    }
-
-    if (priorCheckpoint) {
-      this.disconnectedCheckpoints.delete(input.chatId);
-    }
-    const intent = extractCompactSummaryLines(input.message, MAX_INTENT_CHARS, input.summarizer);
-    const normalizedImages: SharedRequestImageRef[] = incomingImages.map((img, index) => ({
-      ...img,
-      position: index + 1,
-    }));
-    const created: ActiveSharedRequestRecord = {
-      chatId: input.chatId,
+    const summarized = extractCompactSummaryLines(
+      message,
+      existing ? MAX_STEERING_ITEM_CHARS : MAX_INTENT_CHARS,
+      input.summarizer,
+    );
+    const carried = existing ?? carryOver(prior, role, summarized.summary);
+    const keepsGoal = existing !== undefined || carried?.continues !== undefined;
+    // The same goal sent again after a failure is not steering.
+    const steer =
+      keepsGoal && role !== "continue" && summarized.summary !== carried?.originalIntent
+        ? clipCompact(summarized.summary, MAX_STEERING_ITEM_CHARS)
+        : "";
+    const steering = carried?.latestSteering ?? [];
+    const record: ActiveSharedRequestRecord = {
+      chatId,
       requestId: input.requestId,
+      ...(carried?.continues ? { continues: carried.continues } : {}),
       workingDirectory: input.workingDirectory,
       mode: input.mode,
-      isReview: isVibeReviewThreadId(input.chatId),
+      isReview: isVibeReviewThreadId(chatId),
       seq: nextSeq,
-      originalIntent: intent.summary || priorCheckpoint?.originalIntent || "",
-      latestSteering: priorCheckpoint ? priorCheckpoint.latestSteering : [],
+      originalIntent: (keepsGoal && carried?.originalIntent) || summarized.summary,
+      latestSteering: steer ? [...steering, steer].slice(-MAX_STEERING_ITEMS) : steering,
       constraints: appendBoundedUnique(
-        priorCheckpoint?.constraints ?? [],
-        extractedConstraints,
+        carried?.constraints ?? [],
+        role === "continue" ? [] : extractConstraintsFromText(message),
         MAX_CONSTRAINTS,
       ),
-      decisions: priorCheckpoint ? priorCheckpoint.decisions : [],
-      pendingWork: priorCheckpoint?.pendingWork ?? null,
-      receipts: priorCheckpoint ? priorCheckpoint.receipts : [],
-      images: normalizedImages,
-      parked: false,
-      waitSummary: priorCheckpoint?.waitSummary ?? null,
-      unknownOutcome: priorCheckpoint?.unknownOutcome ?? false,
-      unknownOutcomeReason: priorCheckpoint?.unknownOutcomeReason ?? null,
-      summaryFailed: intent.failed,
+      decisions: carried?.decisions ?? [],
+      pendingWork: carried?.pendingWork ?? null,
+      // Whatever the chat was waiting for, the person has now written back.
+      receipts: (carried?.receipts ?? []).filter(
+        ({ kind }) => role === "continue" || !kind.startsWith("pending_"),
+      ),
+      images: withImages(
+        carried?.images ? (existing?.images ?? input.carriedImages ?? carried.images) : [],
+        input.images ?? [],
+      ),
+      parked: existing?.parked ?? false,
+      waitSummary: carried?.waitSummary ?? null,
+      unknownOutcome: carried?.unknownOutcome ?? false,
+      unknownOutcomeReason: carried?.unknownOutcomeReason ?? null,
+      summaryFailed: (existing?.summaryFailed ?? false) || summarized.failed,
       updatedAt: input.timestamp,
     };
-    this.activeRecords.set(input.chatId, created);
-    this.onCheckpointChange?.({ kind: "upsert", record: created });
-    return created;
+    this.workMemory.forget(chatId);
+    this.activeRecords.set(chatId, record);
+    this.onCheckpointChange?.({ kind: "upsert", record });
+    return record;
+  }
+
+  /**
+   * Undoes {@link upsertRequest} for a request the provider refused, so the next attempt finds
+   * the chat's work as it was.
+   */
+  dropRefusedRequest(chatId: ThreadId, requestId: TurnId, prior: SharedWork | undefined): void {
+    const refused = this.activeRecords.get(chatId);
+    if (refused?.requestId !== requestId) return;
+    this.activeRecords.delete(chatId);
+    if (prior?.ending !== "unfinished") {
+      if (prior) this.workMemory.remember(prior);
+      this.onCheckpointChange?.({ kind: "delete", chatId, requestId });
+      return;
+    }
+    const seq = refused.seq + 1;
+    this.chatSeq.set(chatId, seq);
+    const record = { ...prior.record, seq, updatedAt: refused.updatedAt };
+    this.workMemory.remember({ ending: "unfinished", record });
+    this.onCheckpointChange?.({ kind: "upsert", record });
+  }
+
+  /** Forgets a chat that left shared mode, so its old work cannot come back later. */
+  forgetChat(chatId: ThreadId): void {
+    this.activeRecords.delete(chatId);
+    this.workMemory.forget(chatId);
+    this.onCheckpointChange?.({ kind: "delete", chatId });
   }
 
   /** Updates safe long-wait parking state for an active request. */
@@ -470,16 +621,15 @@ export class SharedContextState {
     for (const record of records) {
       if (this.activeRecords.has(record.chatId)) continue;
       const existingSeq = this.chatSeq.get(record.chatId) ?? 0;
-      const existingCheckpoint = this.disconnectedCheckpoints.get(record.chatId);
+      // The chat may have worked on another account since this row was written.
+      const remembered = this.workMemory.recall(record.chatId);
       if (
         existingSeq > record.seq ||
-        (existingCheckpoint && existingCheckpoint.seq >= record.seq)
+        (remembered && remembered.record.updatedAt >= record.updatedAt)
       ) {
         continue;
       }
-      const hasRecordedSubmission = record.receipts.some(
-        (receipt) => receipt.kind === "recorded_submission",
-      );
+      const hasRecordedSubmission = hasOwnSubmission(record);
       const hasLiveCommand = options?.liveCommandChats?.has(record.chatId) === true;
       const reconcileReason = hasRecordedSubmission
         ? record.unknownOutcomeReason
@@ -499,7 +649,7 @@ export class SharedContextState {
             ),
       };
       this.chatSeq.set(record.chatId, Math.max(existingSeq, checkpoint.seq));
-      this.disconnectedCheckpoints.set(record.chatId, checkpoint);
+      this.workMemory.remember({ ending: "unfinished", record: checkpoint });
       hydrated += 1;
     }
     return hydrated;
@@ -518,9 +668,7 @@ export class SharedContextState {
   ): boolean {
     const current = this.activeRecords.get(chatId);
     if (!current || current.requestId !== requestId) return false;
-    const hasRecordedSubmission = current.receipts.some(
-      (receipt) => receipt.kind === "recorded_submission",
-    );
+    const hasRecordedSubmission = hasOwnSubmission(current);
     const nextSeq = Math.max(this.chatSeq.get(chatId) ?? 0, current.seq) + 1;
     this.chatSeq.set(chatId, nextSeq);
     const checkpoint: ActiveSharedRequestRecord = {
@@ -534,20 +682,9 @@ export class SharedContextState {
       updatedAt: timestamp,
     };
     this.activeRecords.delete(chatId);
-    this.disconnectedCheckpoints.delete(chatId);
-    this.disconnectedCheckpoints.set(chatId, checkpoint);
-    if (this.disconnectedCheckpoints.size > 64) {
-      const oldestKey = this.disconnectedCheckpoints.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.disconnectedCheckpoints.delete(oldestKey);
-      }
-    }
+    this.workMemory.remember({ ending: "unfinished", record: checkpoint });
     this.onCheckpointChange?.({ kind: "upsert", record: checkpoint });
     return true;
-  }
-
-  getDisconnectedCheckpoint(chatId: ThreadId): ActiveSharedRequestRecord | undefined {
-    return this.disconnectedCheckpoints.get(chatId);
   }
 
   /**
@@ -576,24 +713,8 @@ export class SharedContextState {
     const nextSeq = current.seq + 1;
     this.chatSeq.set(input.chatId, nextSeq);
 
-    let nextReceipts = current.receipts;
-    if (input.receipt) {
-      const exists = current.receipts.some(
-        (entry) =>
-          entry.receiptId === input.receipt!.receiptId &&
-          entry.toolName === input.receipt!.toolName,
-      );
-      if (!exists) {
-        // Visual bookkeeping must neither evict an action receipt nor disappear
-        // during a long run of unrelated tools.
-        const all = [...current.receipts, input.receipt];
-        nextReceipts = [
-          ...all.filter((r) => r.kind !== "visual_progress").slice(-MAX_RECEIPTS),
-          ...all.filter((r) => r.kind === "visual_progress").slice(-1),
-        ];
-      }
-    }
-
+    // A recorded hand-in answers whatever was left open about how the request ended.
+    const settled = input.receipt?.kind === "recorded_submission";
     const updated: ActiveSharedRequestRecord = {
       ...current,
       seq: nextSeq,
@@ -611,11 +732,11 @@ export class SharedContextState {
             ? null
             : clipCompact(input.pendingWork, MAX_ITEM_CHARS)
           : current.pendingWork,
-      receipts: nextReceipts,
-      unknownOutcome:
-        input.unknownOutcome !== undefined ? input.unknownOutcome : current.unknownOutcome,
-      unknownOutcomeReason:
-        input.unknownOutcomeReason !== undefined
+      receipts: input.receipt ? withReceipt(current.receipts, input.receipt) : current.receipts,
+      unknownOutcome: settled ? false : (input.unknownOutcome ?? current.unknownOutcome),
+      unknownOutcomeReason: settled
+        ? null
+        : input.unknownOutcomeReason !== undefined
           ? input.unknownOutcomeReason === null
             ? null
             : clipCompact(input.unknownOutcomeReason, MAX_ITEM_CHARS)
@@ -624,6 +745,51 @@ export class SharedContextState {
     };
     this.activeRecords.set(input.chatId, updated);
     this.onCheckpointChange?.({ kind: "upsert", record: updated });
+    return true;
+  }
+
+  /**
+   * Whether a tool call belongs to the chat's active request: the request that made it, or the
+   * one that took over its work. Undefined means the caller cannot tell, null that nothing was
+   * running when the call began.
+   */
+  ownsToolCall(chatId: ThreadId, requestId: TurnId | null | undefined): boolean {
+    const record = this.activeRecords.get(chatId);
+    if (!record || requestId === null) return false;
+    return (
+      requestId === undefined || requestId === record.requestId || requestId === record.continues
+    );
+  }
+
+  /** Credits a tool's receipt to the request that made the call, even if it just ended. */
+  recordToolReceipt(
+    chatId: ThreadId,
+    requestId: TurnId | null | undefined,
+    receipt: SharedRequestReceiptRef,
+  ): boolean {
+    const active = this.activeRecords.get(chatId);
+    if (active && this.ownsToolCall(chatId, requestId)) {
+      return this.applyCompactUpdate({
+        chatId,
+        requestId: active.requestId,
+        receipt,
+        timestamp: receipt.recordedAt,
+      });
+    }
+    const past = active ? undefined : this.workMemory.recall(chatId);
+    if (!requestId || past?.record.requestId !== requestId) return false;
+    const seq = past.record.seq + 1;
+    this.chatSeq.set(chatId, Math.max(this.chatSeq.get(chatId) ?? 0, seq));
+    const settled = receipt.kind === "recorded_submission";
+    const record: ActiveSharedRequestRecord = {
+      ...past.record,
+      seq,
+      receipts: withReceipt(past.record.receipts, receipt),
+      ...(settled ? { unknownOutcome: false, unknownOutcomeReason: null } : {}),
+      updatedAt: receipt.recordedAt,
+    };
+    this.workMemory.remember({ ending: past.ending, record });
+    if (past.ending === "unfinished") this.onCheckpointChange?.({ kind: "upsert", record });
     return true;
   }
 
@@ -641,10 +807,9 @@ export class SharedContextState {
     const current = this.activeRecords.get(chatId);
     if (!current || current.requestId !== requestId) return false;
     // If a terminal submission receipt is already recorded, outcome is KNOWN, not unknown.
-    const hasRecordedSubmission = current.receipts.some(
-      (receipt) => receipt.kind === "recorded_submission",
-    );
-    if (hasRecordedSubmission) return false;
+    if (hasOwnSubmission(current)) return false;
+    // The host does not know this about itself, so its next prompt has to say it.
+    this.heldByHost.delete(chatId);
     return this.applyCompactUpdate({
       chatId,
       requestId,
@@ -654,20 +819,30 @@ export class SharedContextState {
     });
   }
 
-  /** Removes a completed or cancelled request's active context from all future model inputs. */
-  recordCompletedRequest(chatId: ThreadId, requestId?: TurnId): boolean {
-    const disconnected = this.disconnectedCheckpoints.get(chatId);
-    if (disconnected && requestId !== undefined && disconnected.requestId !== requestId)
-      return false;
-    this.disconnectedCheckpoints.delete(chatId);
-    const existing = this.activeRecords.get(chatId);
-    if (!existing) {
-      this.onCheckpointChange?.({ kind: "delete", chatId, requestId });
-      return false;
-    }
-    if (requestId !== undefined && existing.requestId !== requestId) return false;
+  /**
+   * Takes a finished or stopped request out of every future prompt. Only this chat saying to
+   * carry on brings it back.
+   */
+  recordCompletedRequest(
+    chatId: ThreadId,
+    requestId?: TurnId,
+    ending: Exclude<SharedWorkEnding, "unfinished"> = "finished",
+  ): boolean {
+    const record = this.activeRecords.get(chatId);
+    if (!record || (requestId !== undefined && record.requestId !== requestId)) return false;
     this.activeRecords.delete(chatId);
-    this.onCheckpointChange?.({ kind: "delete", chatId, requestId: existing.requestId });
+    const unknown = ending === "stopped" && !hasOwnSubmission(record);
+    this.workMemory.remember({
+      ending,
+      record: {
+        ...record,
+        parked: false,
+        ...(ending === "finished" ? { pendingWork: null, waitSummary: null } : {}),
+        unknownOutcome: unknown,
+        unknownOutcomeReason: unknown ? STOPPED_REASON : null,
+      },
+    });
+    this.onCheckpointChange?.({ kind: "delete", chatId, requestId: record.requestId });
     return true;
   }
 
@@ -682,8 +857,8 @@ export class SharedContextState {
     const preserved: ActiveSharedRequestRecord[] = [];
     for (const [chatId, record] of Array.from(this.activeRecords.entries())) {
       if (this.recordDisconnectedCheckpoint(chatId, record.requestId, reason, timestamp)) {
-        const saved = this.disconnectedCheckpoints.get(chatId);
-        if (saved) preserved.push(saved);
+        const saved = this.workMemory.recall(chatId);
+        if (saved) preserved.push(saved.record);
       }
     }
     return preserved;
@@ -691,7 +866,7 @@ export class SharedContextState {
 
   clearAllActive(): void {
     this.activeRecords.clear();
-    this.disconnectedCheckpoints.clear();
+    this.heldByHost.clear();
   }
 
   buildRecoveryEntries(
@@ -712,7 +887,8 @@ export class SharedContextState {
         });
         continue;
       }
-      const actions = record.receipts.filter((r) => r.kind !== "visual_progress");
+      const actions = record.receipts.filter((r) => r.kind !== "visual_progress" && !r.earlier);
+      const earlier = record.receipts.filter((r) => r.earlier);
       const visual = record.receipts.find((r) => r.kind === "visual_progress");
       entries.push({
         ...(visual ? { visualProgress: visual.summary } : {}),
@@ -731,6 +907,15 @@ export class SharedContextState {
           ? {
               receipts: actions.map(({ kind, toolName, receiptId, summary }) => ({
                 kind,
+                toolName,
+                receiptId,
+                summary,
+              })),
+            }
+          : {}),
+        ...(earlier.length > 0
+          ? {
+              earlierReceipts: earlier.map(({ toolName, receiptId, summary }) => ({
                 toolName,
                 receiptId,
                 summary,

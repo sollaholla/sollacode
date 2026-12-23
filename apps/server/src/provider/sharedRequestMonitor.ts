@@ -12,6 +12,7 @@ export interface SharedWakeEvent {
     | "decision_needed"
     | "user_input_needed"
     | "tool_failed"
+    | "unverified_claim"
     | "stall_probe";
   readonly key: string;
   readonly summary: string;
@@ -888,6 +889,21 @@ export class SharedRequestMonitor {
       });
     }
     return entries;
+  }
+
+  /**
+   * Puts events back for a later prompt: the provider refused the one that carried them, or it
+   * was about other chats. Events of a request that has ended since are left out.
+   */
+  requeueWakeups(entries: ReadonlyArray<SharedCoalescedWakeEntry>): void {
+    for (const { chatId, requestId, events } of entries) {
+      const state = this.requests.get(chatId);
+      if (state?.requestId !== requestId) continue;
+      for (const event of events) {
+        // A newer event under the same key already says more.
+        if (!state.pendingWakeEvents.has(event.key)) state.pendingWakeEvents.set(event.key, event);
+      }
+    }
   }
 
   peekPendingWakeupsFor(chatId: ThreadId): ReadonlyArray<SharedWakeEvent> {

@@ -30,6 +30,15 @@ export type SharedReceiptKind =
   | "progress_note"
   | "tool_failed";
 
+/**
+ * The request that was running when a tool call began, read with {@link getLiveSharedTurn}. Null
+ * when none was, so the call counts for no request. Left out by callers that cannot tell, whose
+ * calls count for the chat's current request.
+ */
+interface SharedToolCallOwner {
+  readonly requestId?: TurnId | null | undefined;
+}
+
 export type SharedLocalObservation =
   | {
       readonly kind: "process.started";
@@ -63,28 +72,28 @@ export type SharedLocalObservation =
       readonly summary?: string | undefined;
       readonly at?: number | undefined;
     }
-  | {
+  | (SharedToolCallOwner & {
       readonly kind: "tool.started";
       readonly toolName: string;
       readonly callId?: string | undefined;
       readonly at?: number | undefined;
-    }
-  | {
+    })
+  | (SharedToolCallOwner & {
       readonly kind: "tool.completed";
       readonly toolName: string;
       readonly callId?: string | undefined;
       readonly isError?: boolean | undefined;
       readonly summary?: string | undefined;
       readonly at?: number | undefined;
-    }
-  | {
+    })
+  | (SharedToolCallOwner & {
       readonly kind: "tool.receipt";
       readonly toolName: string;
       readonly receiptKind: SharedReceiptKind;
       readonly receiptId: string;
       readonly summary: string;
       readonly at?: number | undefined;
-    }
+    })
   | {
       readonly kind: "session.reconnected";
       readonly reason?: string | undefined;

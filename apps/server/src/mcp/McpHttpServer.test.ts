@@ -8,7 +8,9 @@ import {
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -24,6 +26,7 @@ import {
 } from "../provider/workspaceStoragePolicy.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import {
   SOLLA_MCP_SERVER_INSTRUCTIONS,
   SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS,
@@ -31,7 +34,15 @@ import {
 } from "./McpServerInstructions.ts";
 import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
-import { setSharedBackendMaxSubagents } from "../provider/sharedConversationRegistry.ts";
+import { SharedContextState } from "../provider/sharedContextState.ts";
+import {
+  clearSharedHost,
+  registerSharedHostChat,
+  registerSharedHostContext,
+  setSharedBackendMaxSubagents,
+  subscribeSharedHostObservations,
+  type SharedLocalObservation,
+} from "../provider/sharedConversationRegistry.ts";
 import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
@@ -424,6 +435,98 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
         ),
       });
       expect(reusedSessionResponse.status).toBe(404);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("credits a shared chat's tool call to the request that made it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const host = ThreadId.make(`${sharedHostPrefix}mcp-test`);
+      const [first, second] = [TurnId.make("request-1"), TurnId.make("request-2")];
+      let running: TurnId | undefined = first;
+      const observed: SharedLocalObservation[] = [];
+      registerSharedHostChat(host, threadId);
+      registerSharedHostContext(host, new SharedContextState(), () =>
+        running
+          ? { turnId: running, state: "active", startedAt: 0, workerActivityAt: undefined }
+          : undefined,
+      );
+      subscribeSharedHostObservations(host, (_chat, observation) => observed.push(observation));
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearSharedHost(host)));
+
+      const submitTool = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          yield* server.addTool({
+            tool: new McpSchema.Tool({
+              name: "vibe_submit_work",
+              inputSchema: { type: "object", properties: {} },
+            }),
+            annotations: Context.empty(),
+            handle: () =>
+              Effect.sync(() => {
+                // The person stops this request and sends another before the tool answers.
+                running = second;
+                return new McpSchema.CallToolResult({
+                  content: [
+                    { type: "text", text: '{"status":"recorded","requestId":"hand-in-1"}' },
+                  ],
+                });
+              }),
+          });
+        }),
+      );
+      const registry = Layer.succeed(
+        McpSessionRegistry.McpSessionRegistry,
+        McpSessionRegistry.McpSessionRegistry.of({
+          resolve: () => Effect.succeed(invocation),
+        } as never),
+      );
+      yield* HttpRouter.serve(
+        submitTool.pipe(
+          Layer.provideMerge(McpHttpServer.McpTransportLive),
+          Layer.provide(registry),
+        ),
+        { disableListenLog: true, disableLogger: true },
+      ).pipe(Layer.build);
+      const httpClient = yield* HttpClient.HttpClient;
+      const post = (body: string, sessionId?: string) =>
+        httpClient.post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer test",
+            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          },
+          body: HttpBody.text(body, "application/json"),
+        });
+      const opened = yield* post(
+        `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-test","version":"1.0.0"}}}`,
+      );
+      const submit = (id: number) =>
+        post(
+          `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"vibe_submit_work","arguments":{}}}`,
+          opened.headers["mcp-session-id"],
+        );
+
+      expect((yield* submit(2)).status).toBe(200);
+      expect(observed).toMatchObject([
+        { kind: "tool.started", requestId: first },
+        {
+          kind: "tool.receipt",
+          receiptKind: "recorded_submission",
+          receiptId: "hand-in-1",
+          requestId: first,
+        },
+      ]);
+
+      // Between requests a call belongs to nobody, which is not the same as not knowing.
+      running = undefined;
+      yield* submit(3);
+      expect(observed.slice(2)).toMatchObject([
+        { kind: "tool.started", requestId: null },
+        { kind: "tool.receipt", requestId: null },
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

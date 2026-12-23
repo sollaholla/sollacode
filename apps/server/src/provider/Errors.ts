@@ -5,6 +5,10 @@ import type { CheckpointServiceError } from "../checkpointing/Errors.ts";
 export const missingSharedReply =
   "The provider did not return an addressed JSON reply. No other chat’s response was used.";
 
+/** First sentences of the prompts Vibe sends to restart work that was cut short. */
+export const sharedReplyMissingLead = "The shared provider ended without an addressed reply.";
+export const builderInterruptedLead = "The resumed builder turn was interrupted before completing.";
+
 /**
  * ProviderAdapterValidationError - Invalid adapter API input.
  */
