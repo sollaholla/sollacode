@@ -197,6 +197,8 @@ The Builder gets the item first when something changed after it handed the work 
 
 It also goes to the Builder when Vibe cannot compare the files, such as in a folder without Git. The item's notes say why. If the cancelled Reviewer has not stopped five minutes after the item starts, the item moves to **Needs you**. Stop that chat and choose **Retry now** to carry on with the review.
 
+The same applies when a Reviewer finishes without submitting grades even after a reminder, or its chat is archived or deleted during the review. The item moves to **Needs you**, and **Retry now** reviews the same work again. The Builder only gets it first when something changed. Switching the Reviewer's model or account restarts its chat, and Vibe waits for that chat to carry on instead of counting the pause as finished.
+
 An item that had not been handed in yet carries on with its Builder, as before.
 
 ## Curated agent tags

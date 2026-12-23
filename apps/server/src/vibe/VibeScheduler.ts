@@ -2339,6 +2339,9 @@ export const make = Effect.gen(function* () {
       const waiting =
         latest === null ||
         !TERMINAL_TURN_STATES.has(latest.state) ||
+        // A restarted session can close its first turn at once and work on for
+        // seconds before the next one opens. Only the session shows that.
+        (latest.state === "completed" && vibeThreadHasActiveTurn(chat)) ||
         // A completed steer uses the host turn, which can predate the prompt.
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
@@ -5468,6 +5471,19 @@ export const make = Effect.gen(function* () {
   // Reviewing
   // -------------------------------------------------------------------------
 
+  /**
+   * What an item keeps when its review ended without a verdict: Retry resumes that
+   * review, or goes to the Builder when the brief changed since the hand-in.
+   */
+  const unfinishedReview = (
+    item: VibeItemRecord,
+    reviewId: VibeReviewId,
+  ): Partial<VibeItemRecord> => ({
+    ...(item.briefChangedAt == null ? { resumeReviewId: reviewId } : builderGoesFirst()),
+    activeReviewId: null,
+    reviewRoundLimit: limitWithoutCancelledRound(item, true),
+  });
+
   const invalidateVerdict = Effect.fn("VibeScheduler.invalidateVerdict")(function* (
     item: VibeItemRecord,
     review: VibeReviewRecord,
@@ -5506,12 +5522,7 @@ export const make = Effect.gen(function* () {
               reviewAcknowledgment: null,
               activeReviewId: null,
               ...(action === "interrupted"
-                ? {
-                    ...(current.briefChangedAt == null
-                      ? { resumeReviewId: review.reviewId }
-                      : builderGoesFirst()),
-                    reviewRoundLimit: limitWithoutCancelledRound(current, true),
-                  }
+                ? unfinishedReview(current, review.reviewId)
                 : { submittedAt: now }),
               updatedAt: now,
             };
@@ -6381,6 +6392,8 @@ export const make = Effect.gen(function* () {
     readonly bumpReviewRoundLimit?: boolean;
     readonly requireUngraded?: boolean;
     readonly resumeStatus?: "queued" | "reviewing" | "merging";
+    /** The reviewer failed, not the work: Retry reviews it again if nothing changed. */
+    readonly keepResumable?: boolean;
   }) {
     const saved = yield* boards
       .withLock(
@@ -6410,6 +6423,7 @@ export const make = Effect.gen(function* () {
               ...(input.bumpReviewRoundLimit && current.reviewRoundLimit > 0
                 ? { reviewRoundLimit: current.reviewRoundLimit + 1 }
                 : {}),
+              ...(input.keepResumable ? unfinishedReview(current, input.review.reviewId) : {}),
               attention: {
                 kind: input.kind,
                 message: input.message,
@@ -6740,6 +6754,7 @@ export const make = Effect.gen(function* () {
               reviewerState === "archived"
                 ? "The reviewer's chat was archived before it submitted grades."
                 : "The reviewer's chat was deleted before it submitted grades.",
+            keepResumable: true,
           });
           return;
         }
@@ -7031,6 +7046,7 @@ export const make = Effect.gen(function* () {
             kind: "review-not-submitted",
             message: "The reviewer stopped without submitting grades, even after a reminder.",
             requireUngraded: true,
+            keepResumable: true,
           });
           return;
         }
