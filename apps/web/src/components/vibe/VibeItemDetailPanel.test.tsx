@@ -5,6 +5,7 @@ if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !==
   Element.prototype.getAnimations = () => [];
 }
 
+import { VIBE_COMPUTER_BUSY_PREFIX } from "@t3tools/shared/vibe";
 import { VibeInvalidRequestError, VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
@@ -3289,6 +3290,29 @@ describe("VibeItemDetailPanel review cards", () => {
       expect(buttons.some((btn) => btn.textContent?.includes("Accept as Staged"))).toBe(true);
     } finally {
       await retestPanel.unmount();
+    }
+  });
+
+  it("offers Retry now but no queue move while an item waits for a busy computer", async () => {
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "scheduler-timeout",
+          message: `${VIBE_COMPUTER_BUSY_PREFIX} to finish checking this item.`,
+          at: "2026-12-11T10:00:00.000Z",
+          resumeStatus: "merging",
+        },
+      }),
+    });
+    try {
+      const labels = Array.from(panel.container.querySelectorAll("button")).map(
+        (button) => button.textContent ?? "",
+      );
+      expect(labels.some((label) => label.includes("Retry now"))).toBe(true);
+      expect(labels.some((label) => label.includes("Move to end of queue"))).toBe(false);
+    } finally {
+      await panel.unmount();
     }
   });
 
