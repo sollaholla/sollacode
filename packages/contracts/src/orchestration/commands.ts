@@ -404,6 +404,11 @@ const ThreadUserInputRespondCommand = Schema.Struct({
   threadId: ThreadId,
   requestId: ApprovalRequestId,
   answers: ProviderUserInputAnswers,
+  /**
+   * The person replaces an answer Agent mode already gave. The card is closed,
+   * so the answers reach the agent as a new message instead of a tool result.
+   */
+  changesAutomaticAnswer: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 

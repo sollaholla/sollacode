@@ -289,6 +289,7 @@ const ThreadUserInputResponseRequestedPayload = Schema.Struct({
   threadId: ThreadId,
   requestId: ApprovalRequestId,
   answers: ProviderUserInputAnswers,
+  changesAutomaticAnswer: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 

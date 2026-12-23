@@ -42,6 +42,9 @@ export function splitQuestionPreference(answer: unknown): {
 }
 
 export const USER_INPUT_RESPONSE_PREFIX = "Answering the question you asked:\n\n";
+/** Opens the message that replaces an answer Agent mode gave by itself. */
+export const CHANGED_ANSWER_PREFIX =
+  "My own answer to the question you asked. It replaces the one Agent mode gave automatically, so correct anything you did because of that one:\n\n";
 export const USER_INPUT_RESPONSE_ID_PREFIX = "user-input-response:";
 const USER_INPUT_QUESTION_PREFIX = "> Question:\n";
 
@@ -61,13 +64,12 @@ export function visibleAttachmentMessageText(text: string, hasImage: boolean): s
 
 /** Recognize the fallback transcript stored when a provider can no longer accept a structured answer. */
 export function parseUserInputResponseMessage(messageId: string, text: string) {
-  if (
-    !messageId.startsWith(USER_INPUT_RESPONSE_ID_PREFIX) ||
-    !text.startsWith(USER_INPUT_RESPONSE_PREFIX)
-  ) {
-    return null;
-  }
-  const body = text.slice(USER_INPUT_RESPONSE_PREFIX.length).trim();
+  if (!messageId.startsWith(USER_INPUT_RESPONSE_ID_PREFIX)) return null;
+  const prefix = [USER_INPUT_RESPONSE_PREFIX, CHANGED_ANSWER_PREFIX].find((candidate) =>
+    text.startsWith(candidate),
+  );
+  if (prefix === undefined) return null;
+  const body = text.slice(prefix.length).trim();
   const preferenceFooter = QUESTION_PREFERENCE_NOTES.map((note) => `\n\n${note}`).find((footer) =>
     body.endsWith(footer),
   );

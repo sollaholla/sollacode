@@ -1,7 +1,11 @@
 import { ACTION_APPROVAL_CHOICE, isActionApprovalQuestion } from "./actionApproval.ts";
+import { AGENT_FALLBACK_ANSWER } from "./agentModeAnswer.ts";
 import { parseContactChangeRequest } from "./contactChangeRequest.ts";
 import { parseCredentialRequest } from "./credentialRequest.ts";
 import { parseResponseApprovalPrompt } from "./responseApprovalPrompt.ts";
+import { isPersonOnlyQuestionRequestId } from "./userQuestionPrompt.ts";
+
+export { AGENT_FALLBACK_ANSWER };
 
 /** Shared Agent-mode protocol used by both the server owner and clients. */
 
@@ -31,6 +35,7 @@ export const AGENT_MODE_RULES = [
   "Before using it, re-read the user's full request and your plan or checklist, and verify that every requested deliverable and acceptance criterion is actually complete. A finished sweep, phase or milestone, diminishing returns, wanting feedback, or an inconvenient context, time or token budget are not reasons to stop. If any requested work, known defect, failed check, unverified claim, or planned step remains, take the next concrete action, and do not stop to ask questions you can resolve yourself.",
   "Stop only when all requested work is finished and verified; when a concrete blocker truly requires user input after you have exhausted safe alternatives; or when every remaining item belongs to an active scheduled task that will start a fresh turn on its own and nothing useful remains before it runs, in which case say what is scheduled and when instead of sending repeated waiting updates. The person taking over a browser tab you are working in is not a reason to stop: wait for them to hand it back and carry on there. Before stopping, summarize the final state.",
   `When you stop on a blocker, raise it before \`${AGENT_STOP_TOKEN}\`: ask with your question tool (or \`ask_user_question\`), naming the one thing the user must do, or use \`report_blocker\` if you are a custom agent. A blocker stated only in prose never reaches their waiting-on-you list.`,
+  "Agent mode may answer a question card by itself after a while. Such an answer says so and is not the person's decision. When only the person may decide, above all for anything that can't be undone, ask with `ask_user_question` and `personOnly: true`, even if you have a native question tool: that card waits for them.",
   "</solla_agent_mode>",
 ].join("\n");
 
@@ -586,8 +591,6 @@ export function selectRecommendedOption<T extends { readonly label: string }>(
   return options.find((option) => RECOMMENDED_MARKER.test(option.label)) ?? null;
 }
 
-export const AGENT_FALLBACK_ANSWER = "Use the recommended answer";
-
 /**
  * The answer Agent mode gives on the user's behalf: the recommended option when
  * one is marked, otherwise free text asking for the recommended answer.
@@ -637,7 +640,8 @@ export function buildAgentAnswers(
 
 /**
  * What Agent mode answers to a `user-input.requested` payload, or null when
- * only the person can: a sign-in request, or a payload with no questions.
+ * only the person can: a sign-in request, a question its agent marked for the
+ * person only, or a payload with no questions.
  */
 export function agentModeAnswersForRequest(payload: unknown): {
   readonly requestId: string;
@@ -649,6 +653,7 @@ export function agentModeAnswersForRequest(payload: unknown): {
   if (parseResponseApprovalPrompt(payload) !== null) return null;
   const { requestId, questions } = payload as Record<string, unknown>;
   if (typeof requestId !== "string" || !Array.isArray(questions)) return null;
+  if (isPersonOnlyQuestionRequestId(requestId)) return null;
   const parsed = questions.flatMap((entry) => {
     if (typeof entry !== "object" || entry === null) return [];
     const { id, options, multiSelect } = entry as Record<string, unknown>;

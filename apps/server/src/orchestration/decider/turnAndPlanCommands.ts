@@ -568,6 +568,7 @@ export const decideTurnAndPlanCommand = Effect.fn("decideTurnAndPlanCommand")(fu
           threadId: command.threadId,
           requestId: command.requestId,
           answers: command.answers,
+          ...(command.changesAutomaticAnswer ? { changesAutomaticAnswer: true } : {}),
           createdAt: command.createdAt,
         },
       };

@@ -198,6 +198,8 @@ export const ProviderRespondToUserInputInput = Schema.Struct({
   threadId: ThreadId,
   requestId: ApprovalRequestId,
   answers: ProviderUserInputAnswers,
+  /** True when Agent mode chose these answers because nobody answered in time. */
+  automatic: Schema.optional(Schema.Boolean),
 });
 export type ProviderRespondToUserInputInput = typeof ProviderRespondToUserInputInput.Type;
 

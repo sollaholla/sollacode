@@ -1,4 +1,5 @@
 import type { UserInputQuestion } from "@t3tools/contracts";
+import { AUTOMATIC_ANSWER_MESSAGE_HEADER, automaticAnswerLine } from "./agentModeAnswer.ts";
 
 export {
   isStaleUserInputFailureDetail,
@@ -16,11 +17,22 @@ export function isUserQuestionRequestId(requestId: string): boolean {
   return requestId.startsWith(USER_QUESTION_REQUEST_ID_PREFIX);
 }
 
+/**
+ * A question card only the person may answer: Agent mode, other chats and
+ * newer turns all leave it open. The mark lives in the id so every place that
+ * sees a request, including a database query, can tell without its payload.
+ */
+export const PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX = `${USER_QUESTION_REQUEST_ID_PREFIX}person-only:`;
+
+export function isPersonOnlyQuestionRequestId(requestId: string): boolean {
+  return requestId.startsWith(PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX);
+}
+
 export function isUserQuestionResponseMessageId(messageId: string): boolean {
   return messageId.startsWith(USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX);
 }
 
-function formatAnswerValue(value: unknown): string {
+export function formatAnswerValue(value: unknown): string {
   if (typeof value === "string") {
     return value.trim();
   }
@@ -45,12 +57,16 @@ function formatAnswerValue(value: unknown): string {
 
 /**
  * Formats the user's answers to an `ask_user_question` card into the follow-up
- * turn message delivered back to the agent.
+ * turn message delivered back to the agent. `automatic` answers came from Agent
+ * mode, and the message says so instead of crediting the person.
  */
 export function formatUserQuestionContinuationMessage(input: {
   readonly questions: ReadonlyArray<UserInputQuestion> | null;
   readonly answers: Readonly<Record<string, unknown>>;
+  readonly automatic?: boolean;
 }): string {
+  const answerLine = (answer: string) =>
+    input.automatic ? automaticAnswerLine(answer) : `Answer: ${answer}`;
   const rendered: string[] = [];
   const usedKeys = new Set<string>();
 
@@ -60,7 +76,7 @@ export function formatUserQuestionContinuationMessage(input: {
       const formatted = formatAnswerValue(input.answers[question.id]);
       if (formatted.length === 0) continue;
       const prompt = question.question.trim();
-      rendered.push(prompt.length > 0 ? `${prompt}\nAnswer: ${formatted}` : formatted);
+      rendered.push(prompt.length > 0 ? `${prompt}\n${answerLine(formatted)}` : formatted);
     }
   }
 
@@ -69,9 +85,12 @@ export function formatUserQuestionContinuationMessage(input: {
     const formatted = formatAnswerValue(value);
     if (formatted.length === 0) continue;
     const label = key.trim();
-    rendered.push(label.length > 0 ? `${label}\nAnswer: ${formatted}` : formatted);
+    rendered.push(label.length > 0 ? `${label}\n${answerLine(formatted)}` : formatted);
   }
 
   const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";
-  return `The user answered your question card:\n\n${body}`;
+  const header = input.automatic
+    ? AUTOMATIC_ANSWER_MESSAGE_HEADER
+    : "The user answered your question card:";
+  return `${header}\n\n${body}`;
 }

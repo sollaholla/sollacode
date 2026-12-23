@@ -107,6 +107,10 @@
       "types": "./src/agentMode.ts",
       "import": "./src/agentMode.ts"
     },
+    "./agentModeAnswer": {
+      "types": "./src/agentModeAnswer.ts",
+      "import": "./src/agentModeAnswer.ts"
+    },
     "./autoEffort": {
       "types": "./src/autoEffort.ts",
       "import": "./src/autoEffort.ts"

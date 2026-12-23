@@ -1,5 +1,6 @@
 import { ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX } from "./actionApproval.ts";
 import { isAgentContinuePrompt } from "./agentMode.ts";
+import { AUTOMATIC_ANSWER_MESSAGE_HEADER } from "./agentModeAnswer.ts";
 import { parseArtifactRequestPrompt } from "./artifactRequestPrompt.ts";
 import { isBrowserTabCleanupMessageId } from "./browserTabCleanup.ts";
 import { isCredentialRequestId } from "./credentialRequest.ts";
@@ -15,6 +16,7 @@ import {
   SOLLA_TOOL_UPDATE_MESSAGE_ID_PREFIX,
 } from "./sollaToolUpdate.ts";
 import { parseSpawnedChatNoticeMessageId, spawnedChatNoticeLabel } from "./spawnedChats.ts";
+import { USER_INPUT_RESPONSE_ID_PREFIX } from "./userMessagePresentation.ts";
 import { isUserQuestionResponseMessageId } from "./userQuestionPrompt.ts";
 
 /** Message-id prefix of a custom agent's scheduled task run. */
@@ -141,6 +143,13 @@ export function automaticMessageChip(message: {
   }
   if (message.id.startsWith(BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX)) {
     return { kind: "blocker-resolved", label: "Request answered" };
+  }
+  if (
+    (isUserQuestionResponseMessageId(message.id) ||
+      message.id.startsWith(USER_INPUT_RESPONSE_ID_PREFIX)) &&
+    message.text.startsWith(AUTOMATIC_ANSWER_MESSAGE_HEADER)
+  ) {
+    return { kind: "question-answer", label: "Answered automatically" };
   }
   if (isUserQuestionResponseMessageId(message.id)) {
     return { kind: "question-answer", label: "Question answered" };
