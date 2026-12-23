@@ -7,7 +7,7 @@ import {
   type ThreadId,
   type VibeAutoIntakeRun,
 } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   AlertCircleIcon,
@@ -21,6 +21,7 @@ import {
 
 import { VibeActionIcon } from "./VibeActionIcon";
 import { cn } from "../../lib/utils";
+import { useThreadShell } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
@@ -353,6 +354,18 @@ export function VibeAutoIntakeCard({
       ) : null}
     </div>
   );
+}
+
+/** A `VibeAutoIntakeCard` that follows its chat, so the board around it doesn't have to. */
+export function VibeLiveAutoIntakeCard({
+  environmentId,
+  threadId,
+  ...props
+}: Omit<ComponentProps<typeof VibeAutoIntakeCard>, "thread"> & { readonly threadId: ThreadId }) {
+  const thread = useThreadShell(scopeThreadRef(environmentId, threadId));
+  return thread ? (
+    <VibeAutoIntakeCard {...props} environmentId={environmentId} thread={thread} />
+  ) : null;
 }
 
 /**

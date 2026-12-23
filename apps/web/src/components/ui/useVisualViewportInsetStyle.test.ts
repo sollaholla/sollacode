@@ -1,7 +1,11 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   computeVisualViewportOverlayStyle,
   isCoarsePointerDevice,
+  useVisualViewportOverlayStyle,
 } from "./useVisualViewportInsetStyle";
 
 describe("computeVisualViewportOverlayStyle", () => {
@@ -76,6 +80,45 @@ describe("computeVisualViewportOverlayStyle", () => {
         innerHeight: 844,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("useVisualViewportOverlayStyle", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("turns a burst of keyboard events into one update, and repeats of the same size into none", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const viewport = Object.assign(new EventTarget(), { height: 812, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerHeight", 812);
+    const seen: Array<unknown> = [];
+    const Overlay = () => {
+      seen.push(useVisualViewportOverlayStyle().style?.height);
+      return null;
+    };
+    const root = createRoot(document.createElement("div"));
+    const burst = () =>
+      act(async () => {
+        for (let event = 0; event < 20; event += 1) {
+          viewport.dispatchEvent(new Event(event % 2 === 0 ? "resize" : "scroll"));
+        }
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    try {
+      await act(async () => root.render(createElement(Overlay)));
+      await burst();
+      expect(seen).toEqual([undefined]);
+      viewport.height = 512;
+      await burst();
+      expect(seen).toEqual([undefined, "512px"]);
+      for (let repeat = 0; repeat < 5; repeat += 1) await burst();
+      expect(seen.length).toBeLessThanOrEqual(3); // React may check once more before it settles.
+      expect(new Set(seen)).toEqual(new Set([undefined, "512px"]));
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });
 

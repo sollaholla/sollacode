@@ -38,7 +38,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { AsyncResult, type Atom } from "effect/unstable/reactivity";
-import { act, Profiler, StrictMode, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
@@ -57,6 +57,7 @@ type FixtureSettings = Pick<
 
 const fixture = vi.hoisted(() => ({
   redrawnCards: [] as Array<VibeItemId>,
+  boardRedraws: 0,
   settingsByEnvironment: new Map<EnvironmentId, FixtureSettings>(),
   noKeyAccounts: {} as ServerSettings["providerApiKeyAccounts"],
   configsAtom: { _tag: "configs" },
@@ -343,8 +344,11 @@ vi.mock("../../hooks/useSettings", async (importOriginal) => ({
 vi.mock("../../state/entities", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/entities")>()),
   useProject: () => null,
-  useProjects: () => fixture.projects,
-  useThreadShell: () => null,
+  // The board reads its projects once per redraw, so this counts redraws of the whole page.
+  useProjects: () => {
+    fixture.boardRedraws += 1;
+    return fixture.projects;
+  },
   useThreadShells: () => [],
 }));
 
@@ -801,7 +805,7 @@ function makeSnapshot(overrides: {
   };
 }
 
-function renderBoard(container: HTMLDivElement, onRedraw: () => void = () => {}) {
+function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
   return {
     root,
@@ -812,9 +816,7 @@ function renderBoard(container: HTMLDivElement, onRedraw: () => void = () => {})
           <AppAtomRegistryProvider>
             <TooltipProvider>
               <SidebarProvider className="h-full">
-                <Profiler id="board" onRender={onRedraw}>
-                  <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
-                </Profiler>
+                <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
               </SidebarProvider>
             </TooltipProvider>
           </AppAtomRegistryProvider>,
@@ -8988,7 +8990,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("does not redraw the board for other chats or for a steering run's tool calls, only when the run ends", async () => {
+  it("does not redraw the board for any chat's tool calls, only its own card, and still ends and stops runs", async () => {
     const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
     const startedAt = "2026-12-10T11:59:00.000Z";
     const running = (id: string, latestToolSummary: string) => ({
@@ -9002,7 +9004,10 @@ describe("VibeBoardPage", () => {
       backgroundTasks: null,
       latestToolSummary,
     });
-    fixture.projectThreads = [running("worker-1", "Reading"), running(steerThreadId, "Reading")];
+    const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}` as ThreadId;
+    const chats = (toolSummary: string) =>
+      ["worker-1", steerThreadId, intakeThreadId].map((id) => running(id, toolSummary));
+    fixture.projectThreads = chats("Reading");
     fixture.boardResult = AsyncResult.success(
       makeSnapshot({
         items: Array.from({ length: 20 }, (_, index) => makeItem(`queued-${index}`, "queued")),
@@ -9016,8 +9021,8 @@ describe("VibeBoardPage", () => {
     );
     const container = document.createElement("div");
     document.body.append(container);
-    const onRedraw = vi.fn();
-    const board = renderBoard(container, onRedraw);
+    const card = () => container.querySelector('[data-slot="vibe-auto-intake-card"]');
+    const board = renderBoard(container);
     const publish = (threads: typeof fixture.projectThreads) =>
       act(async () => {
         fixture.projectThreads = threads;
@@ -9027,14 +9032,29 @@ describe("VibeBoardPage", () => {
     try {
       await board.render();
       expect(strip()).not.toBeNull();
-      onRedraw.mockClear();
-      for (let call = 0; call < 20; call += 1) {
-        await publish([
-          running("worker-1", `Tool call ${call}`),
-          running(steerThreadId, `Tool call ${call}`),
-        ]);
-      }
-      expect(onRedraw).toHaveBeenCalledTimes(0);
+      fixture.boardRedraws = 0;
+      for (let call = 0; call < 20; call += 1) await publish(chats(`Tool call ${call}`));
+      expect(fixture.boardRedraws).toBe(0);
+      expect(card()?.textContent).toContain("Tool call 19");
+
+      const buttonIn = (parent: ParentNode, text: string) =>
+        [...parent.querySelectorAll("button")].find((el) => el.textContent?.trim() === text)!;
+      await act(async () => buttonIn(strip()!, "Stop").click());
+      await act(async () =>
+        buttonIn(
+          document.querySelector('[data-testid="vibe-board-steering-stop-confirm-dialog"]')!,
+          "Stop steering",
+        ).click(),
+      );
+      expect(fixture.interruptTurn).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: steerThreadId, turnId: `turn-${steerThreadId}` },
+      });
+      await act(async () => buttonIn(card()!, "Cancel").click());
+      expect(fixture.interruptTurn).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: intakeThreadId, turnId: `turn-${intakeThreadId}` },
+      });
 
       await publish([
         running("worker-1", "Reading"),
@@ -9050,6 +9070,7 @@ describe("VibeBoardPage", () => {
         },
       ]);
       expect(strip()).toBeNull();
+      expect(card()).toBeNull();
     } finally {
       await board.unmount();
       container.remove();

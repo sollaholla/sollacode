@@ -553,6 +553,16 @@ describe("VibeBoardSteerDialog", () => {
         expect(container!.inert).toBe(true);
         expect(container!.getAttribute("aria-hidden")).toBe("true");
 
+        // Each modal pass starts by looking for dialogs, so this counts passes.
+        const query = vi.spyOn(document, "querySelectorAll");
+        const modalPasses = () =>
+          query.mock.calls.filter(([selector]) => selector.startsWith('[role="dialog"]')).length;
+        const field = document.querySelector("textarea")!;
+        for (const text of ["T", "Ti", "Tidy"])
+          await act(async () => setTextareaValue(field, text));
+        await settle();
+        expect(modalPasses()).toBe(0);
+
         await act(async () => button("Merge duplicate tickets and refine briefs").click());
         if (finish === "submit") {
           await act(async () => button("Start steering").click());
@@ -562,6 +572,8 @@ describe("VibeBoardSteerDialog", () => {
           await act(async () => button("Cancel").click());
         }
         await settle();
+        await settle();
+        expect(modalPasses()).toBeLessThanOrEqual(6);
 
         expect(document.querySelector("textarea")).toBeNull();
         expect(fieldFocus).not.toHaveBeenCalled();

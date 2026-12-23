@@ -7,7 +7,6 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { isVibeIntakeThreadId } from "@t3tools/contracts";
 import { serializeComposerReferenceLink } from "@t3tools/shared/composerTrigger";
 import { Atom, type AtomRegistry } from "effect/unstable/reactivity";
 
@@ -185,19 +184,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-thread-shells-for-projects:${key}`));
   });
 
-  // The project's Vibe Auto-route chats alone: a board lists these, and must not
-  // re-render on every activity of every other chat in the project.
-  const vibeIntakeThreadShellsAtomFamily = Atom.family((key: string) => {
-    let previous: ReadonlyArray<EnvironmentThreadShell> = [];
-    return Atom.make((get) => {
-      const next = get(threadShellsForProjectRefsAtomFamily(key)).filter((thread) =>
-        isVibeIntakeThreadId(thread.id),
-      );
-      if (!arrayElementsEqual(previous, next)) previous = next;
-      return previous;
-    }).pipe(Atom.withLabel(`environment-thread-shells-vibe-intake:${key}`));
-  });
-
   let previousThreadRefs: ReadonlyArray<ScopedThreadRef> = [];
   const threadRefsAtom = Atom.make((get) => {
     const refs: ScopedThreadRef[] = [];
@@ -276,8 +262,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     threadShellsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
-    vibeIntakeThreadShellsAtom: (ref: ScopedProjectRef) =>
-      vibeIntakeThreadShellsAtomFamily(projectRefCollectionKey([ref])),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
     threadTitleAtom: (ref: ScopedThreadRef) => threadTitleAtomFamily(threadKey(ref)),
   };

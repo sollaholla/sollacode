@@ -3,7 +3,6 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
-  VIBE_INTAKE_THREAD_ID_PREFIX,
   type OrchestrationShellSnapshot,
   type OrchestrationThread,
 } from "@t3tools/contracts";
@@ -303,38 +302,6 @@ describe("environment entity projections", () => {
     expect(harness.registry.get(projectsAtom)).toBe(projects);
     expect(harness.registry.get(projectAtom)).toBe(project);
     expect(harness.registry.get(threadAtom)).toBe(thread);
-  });
-
-  it("follows a project's Vibe Auto-route chats and ignores its other chats", () => {
-    const harness = makeHarness();
-    const projectRef = { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID };
-    const intakeId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}project-1`);
-    const intake = { ...THREAD_SHELL, id: intakeId, title: "Auto-route chat" };
-    const publish = (threads: OrchestrationShellSnapshot["threads"]) =>
-      harness.registry.set(
-        harness.shellStateAtom,
-        AsyncResult.success(shellState({ ...SNAPSHOT, threads })),
-      );
-    const intakeAtom = harness.threadShells.vibeIntakeThreadShellsAtom(projectRef);
-    publish([THREAD_SHELL, intake]);
-    const before = harness.registry.get(intakeAtom);
-    let notified = 0;
-    const stop = harness.registry.subscribe(intakeAtom, () => {
-      notified += 1;
-    });
-    expect(before.map((thread) => thread.id)).toEqual([intakeId]);
-
-    publish([{ ...THREAD_SHELL, title: "Busy worker" }, intake]);
-    expect(harness.registry.get(intakeAtom)).toBe(before);
-    expect(notified).toBe(0);
-
-    publish([THREAD_SHELL, { ...intake, title: "Auto-route chat, busy" }]);
-    expect(harness.registry.get(intakeAtom)[0]?.title).toBe("Auto-route chat, busy");
-    expect(notified).toBe(1);
-
-    publish([THREAD_SHELL]);
-    expect(harness.registry.get(intakeAtom)).toEqual([]);
-    stop();
   });
 
   it("preserves project-scoped thread collections across unrelated project updates", () => {

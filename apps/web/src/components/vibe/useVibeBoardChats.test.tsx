@@ -19,7 +19,7 @@ vi.mock("../../state/threads", () => ({
   environmentThreadShells: { threadShellAtom: () => shellAtom.current },
 }));
 
-import { useBoardSteeringActive } from "./useBoardSteeringActive";
+import { useBoardSteeringActive } from "./useVibeBoardChats";
 
 const NOW = Date.parse("2026-12-15T10:00:30.000Z");
 const STARTED_AT = "2026-12-15T10:00:00.000Z";
