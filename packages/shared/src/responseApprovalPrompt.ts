@@ -7,7 +7,7 @@ import { AGENT_STOP_TOKEN, stripAgentStopToken } from "./agentMode.ts";
  * that asks a user-directed question or explicitly waits for their input.
  *
  * Carried on a durable `user-input.requested` activity so desktop, web,
- * Spark, and push notifications surface the full preceding context
+ * and push notifications surface the full preceding context
  * automatically without requiring an explicit approval tool call.
  */
 export const RESPONSE_APPROVAL_QUESTION_ID = "t3_response_approval";

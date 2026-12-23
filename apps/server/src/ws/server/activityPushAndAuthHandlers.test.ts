@@ -21,7 +21,6 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { WebPush } from "../../notifications/WebPush.ts";
 import { RelayedEnvironments } from "../../relay/RelayedEnvironments.ts";
 import * as ServerLifecycleEvents from "../../serverLifecycleEvents.ts";
-import { SparkPush } from "../../spark/SparkPush.ts";
 import type { WsRpcSessionContext } from "../shared.ts";
 import { makeActivityPushAndAuthServerHandlers } from "./activityPushAndAuthHandlers.ts";
 
@@ -84,7 +83,6 @@ describe("activityPushAndAuthHandlers subscribe-before-snapshot guarantees", () 
 
         const depsLayer = Layer.mergeAll(
           Layer.mock(WebPush)({}),
-          Layer.mock(SparkPush)({}),
           Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
           Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
           Layer.mock(PairingGrantStore.PairingGrantStore)({}),
@@ -125,7 +123,6 @@ describe("activityPushAndAuthHandlers subscribe-before-snapshot guarantees", () 
 
         const depsLayer = Layer.mergeAll(
           Layer.mock(WebPush)({}),
-          Layer.mock(SparkPush)({}),
           Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
           Layer.mock(RelayedEnvironments)({}),
           Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),

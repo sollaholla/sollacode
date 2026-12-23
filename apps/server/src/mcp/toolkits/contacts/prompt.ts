@@ -111,7 +111,7 @@ export const makeLayer = () =>
           .pipe(Effect.orDie);
 
         // Stop the active turn once the card exists so the agent waits cleanly
-        // until the user approves or declines from desktop, web, or Spark.
+        // until the user approves or declines on any device.
         if (scope.turnId !== null) {
           yield* orchestrationEngine
             .dispatch({

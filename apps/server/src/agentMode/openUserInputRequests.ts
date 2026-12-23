@@ -1,8 +1,8 @@
 /**
  * Every question still waiting on the person across the host, read from the
- * projection. Agent mode uses it at startup to restart countdowns; Spark's
- * "Waiting on you" lists it. Bounded: only chats the projection flags as
- * waiting are scanned, and only their newest question activity.
+ * projection. Agent mode uses it at startup to restart countdowns. Bounded:
+ * only chats the projection flags as waiting are scanned, and only their
+ * newest question activity.
  */
 import { isActionApprovalRequestId } from "@t3tools/shared/actionApproval";
 import { isContactChangeRequestId } from "@t3tools/shared/contactChangeRequest";
@@ -38,8 +38,8 @@ const parse = (json: string): unknown => {
 export const loadOpenUserInputRequestsForThread = (threadId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    // Share the exact same open-request predicate as ProjectionPipeline so Spark,
-    // Agent mode, Vibe, and the chat UI never disagree on superseded pre-restart prompts.
+    // Share the exact same open-request predicate as ProjectionPipeline so Agent
+    // mode, Vibe, and the chat UI never disagree on superseded pre-restart prompts.
     const rows = yield* sql<{ payload: string; createdAt: string }>`
       SELECT payload_json AS payload, created_at AS "createdAt"
       FROM projection_thread_activities

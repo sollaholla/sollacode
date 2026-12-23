@@ -144,6 +144,28 @@ it.layer(NodeSqliteClient.layerMemory())("MessageErasure", (it) => {
   );
 });
 
+it.layer(NodeSqliteClient.layerMemory())("MessageErasure of an old Spark summary", (it) => {
+  it.effect("removes the erased message's summary and leaves the others", () =>
+    Effect.gen(function* () {
+      yield* runMigrations();
+      yield* seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO spark_message_summaries (message_id, thread_id, summary, created_at)
+        VALUES
+          (${MESSAGE}, ${THREAD}, ${`The password is ${SECRET}.`}, '2026-11-19T12:00:04.000Z'),
+          ('other-1', ${THREAD}, 'Tests pass.', '2026-11-19T12:00:05.000Z')
+      `;
+      const target = { threadId: THREAD, messageId: MESSAGE };
+      yield* blankErasedMessage(target, yield* readErasedMessageContent(target));
+      const left = yield* sql<{ readonly id: string; readonly summary: string }>`
+        SELECT message_id AS "id", summary FROM spark_message_summaries
+      `;
+      assert.deepStrictEqual(left, [{ id: "other-1", summary: "Tests pass." }]);
+    }),
+  );
+});
+
 it.layer(NodeSqliteClient.layerMemory())("MessageErasure of a Vibe answer", (it) => {
   it.effect("removes the owner decision a message carried, and its note", () =>
     Effect.gen(function* () {

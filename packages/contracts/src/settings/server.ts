@@ -11,7 +11,6 @@ import {
   ProviderInstanceId,
 } from "../providerInstance.ts";
 import { SharedUsageBudgetConfig, SharedUsageBudgetConfigPatch } from "../sharedUsage.ts";
-import { DEFAULT_SPARK_SUMMARY_CHARS, SparkSummaryChars } from "../spark.ts";
 import { OrchestratorSettings, OrchestratorSettingsPatch } from "./orchestrator.ts";
 import {
   AntigravitySettings,
@@ -350,22 +349,6 @@ export const ServerSettings = Schema.Struct({
   sourceControlWritingStyle: SourceControlWritingStyleSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  /**
-   * Spark shows long agent updates that were not replies to the person as a
-   * short summary, written once per message by a fast model.
-   */
-  sparkSummariesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /**
-   * The model that writes Spark summaries. Null picks a fast model from the
-   * agent's own provider (Claude or OpenAI).
-   */
-  sparkSummaryModelSelection: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  /** The longest a Spark summary should be, in characters. */
-  sparkSummaryMaxChars: SparkSummaryChars.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPARK_SUMMARY_CHARS)),
-  ),
   sourceControlWriterModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -503,9 +486,6 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  sparkSummariesEnabled: Schema.optionalKey(Schema.Boolean),
-  sparkSummaryModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  sparkSummaryMaxChars: Schema.optionalKey(SparkSummaryChars),
   observability: Schema.optionalKey(
     Schema.Struct({
       otlpTracesUrl: Schema.optionalKey(TrimmedString),

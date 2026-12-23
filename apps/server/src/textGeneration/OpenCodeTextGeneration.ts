@@ -21,7 +21,6 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import {
   buildBranchNamePrompt,
   buildFollowUpSuggestionPrompt,
-  buildMessageSummaryPrompt,
   buildProviderHandoffPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
@@ -37,7 +36,6 @@ import {
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
   sanitizeFollowUpSuggestion,
-  sanitizeMessageSummary,
   sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
 } from "./TextGenerationUtils.ts";
@@ -54,7 +52,6 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "correctVoiceTranscript",
   "generateVmAgentTaskPrompt",
   "generateFollowUpSuggestion",
-  "generateMessageSummary",
   "generateProviderHandoff",
 ]);
 
@@ -688,19 +685,6 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
     });
 
-  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
-    Effect.fn("OpenCodeTextGeneration.generateMessageSummary")(function* (input) {
-      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
-      const generated = yield* runOpenCodeJson({
-        operation: "generateMessageSummary",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-      return { summary: sanitizeMessageSummary(generated.summary) };
-    });
-
   const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
     Effect.fn("OpenCodeTextGeneration.generateProviderHandoff")(function* (input) {
       const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
@@ -723,7 +707,6 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
     generateFollowUpSuggestion,
-    generateMessageSummary,
     generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

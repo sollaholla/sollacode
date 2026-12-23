@@ -42,7 +42,6 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildFollowUpSuggestionPrompt,
-  buildMessageSummaryPrompt,
   buildPlanRefreshPrompt,
   buildPrContentPrompt,
   buildProviderHandoffPrompt,
@@ -55,7 +54,6 @@ import {
   sanitizeCommitSubject,
   sanitizeCorrectedVoiceTranscript,
   sanitizeFollowUpSuggestion,
-  sanitizeMessageSummary,
   sanitizePlanRefreshSteps,
   sanitizePrTitle,
   sanitizeProviderHandoffPrompt,
@@ -81,7 +79,6 @@ type AntigravityTextGenerationOp =
   | "correctVoiceTranscript"
   | "generateVmAgentTaskPrompt"
   | "generateFollowUpSuggestion"
-  | "generateMessageSummary"
   | "generateProviderHandoff";
 
 /**
@@ -514,19 +511,6 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
       return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
     });
 
-  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
-    Effect.fn("AntigravityTextGeneration.generateMessageSummary")(function* (input) {
-      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
-      const generated = yield* runAntigravityJson({
-        operation: "generateMessageSummary",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-      return { summary: sanitizeMessageSummary(generated.summary) };
-    });
-
   const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
     Effect.fn("AntigravityTextGeneration.generateProviderHandoff")(function* (input) {
       const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
@@ -549,7 +533,6 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
     correctVoiceTranscript,
     generateVmAgentTaskPrompt,
     generateFollowUpSuggestion,
-    generateMessageSummary,
     generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

@@ -1,11 +1,5 @@
 import { WebPushLive, WebPushTransport } from "./notifications/WebPush.ts";
 import { WebPushReactorLive } from "./notifications/WebPushReactor.ts";
-import { SparkPushLive } from "./spark/SparkPush.ts";
-import { SparkReplyReactorLive } from "./spark/SparkReplyReactor.ts";
-import { sparkRouteLayer } from "./spark/SparkRoutes.ts";
-import { SparkServiceLive } from "./spark/SparkService.ts";
-import { SparkInboxLive } from "./spark/SparkInbox.ts";
-import { SparkSummariesLive } from "./spark/SparkSummaries.ts";
 import { FollowUpSuggestionsLive } from "./composer/FollowUpSuggestions.ts";
 import * as PreviewControlNotices from "./preview/ControlNotices.ts";
 import * as SpawnedChatNotices from "./spawnedChats/SpawnedChatNotices.ts";
@@ -615,13 +609,10 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(Layer.merge(ServerSecretStore.layer, AgentContacts.layer)),
 );
 
-// Spark phones: device registry and notification hook for paired phones.
-const SparkPushLayerLive = SparkPushLive.pipe(Layer.provide(PersistenceLayerLive));
 const WebPushLayerLive = WebPushLive.pipe(
   Layer.provide(WebPushTransport.layer),
   Layer.provide(PersistenceLayerLive),
   Layer.provide(ServerSecretStore.layer),
-  Layer.provideMerge(SparkPushLayerLive),
 );
 const WebPushRuntimeLive = WebPushReactorLive.pipe(
   Layer.provideMerge(RuntimeCoreDependenciesLive),
@@ -645,7 +636,6 @@ const AgentMessagesLayerLive = AgentMessages.layer.pipe(
 const AgentCallRuntimeLive = Layer.mergeAll(
   AgentCallReactorLive,
   AppUpdateResumeLive,
-  SparkReplyReactorLive,
   // A stopped chat lets go of its browser tabs (needs projections and tabs),
   // except a tab whose agent waits to be told the person handed it back.
   PreviewControlRelease.layer.pipe(Layer.provide(PreviewControlNotices.layer)),
@@ -659,10 +649,7 @@ const AgentCallRuntimeLive = Layer.mergeAll(
   // A chat started with project_chat reports back to the chat that started it.
   SpawnedChatNotices.layer,
 ).pipe(
-  Layer.provideMerge(SparkSummariesLive),
-  Layer.provideMerge(SparkInboxLive),
-  Layer.provideMerge(SparkServiceLive),
-  // Agent mode's question countdowns; Spark and the WebSocket read them.
+  // Agent mode's question countdowns; the WebSocket reads them.
   Layer.provideMerge(AgentModeAutoAnswersLive),
   Layer.provideMerge(FollowUpSuggestionsLive),
   Layer.provideMerge(AgentCallsLayerLive),
@@ -723,7 +710,6 @@ export const makeRoutesLayer = Layer.mergeAll(
       HttpRouter.provideRequest(remoteMessagesHistoryLayer),
     ),
     usageResetNoticeRouteLayer,
-    sparkRouteLayer,
     HostApprovalAskpass.hostApprovalAskpassRouteLayer,
   ),
   McpHttpServer.layer.pipe(

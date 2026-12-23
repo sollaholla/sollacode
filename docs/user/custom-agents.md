@@ -657,9 +657,6 @@ The page walks you through setup and checks each step for you:
    chat just like a direct conversation. Tap a person to add a note on how to handle them. One
    person belongs to one agent.
 
-   While [Spark](./spark.md) is on your iPhone and getting its notifications, it takes over the
-   note-to-self chat: agents answer you in Spark instead, until the phone is removed.
-
 **Send test** texts your note-to-self chat from the agent, to see the whole loop work. **Rules** has
 common rules to switch on with a tap, plus your own, one per line. The panel at the top shows the
 latest texts your agents heard and sent. Changes save as you make them. You can also turn Messages
@@ -702,11 +699,10 @@ Configure how suggestions are handled in **Settings › Messages (Mac) › Conta
 - **Always ask first**: every contact suggestion waits for your explicit approval.
 - **Off**: agents cannot suggest or modify Contacts.
 
-When approval is required, a contact card appears in the chat composer, as a dialog on desktop and
-remote web clients, phones included, and in Spark's **Waiting on you** inbox. Only the contact's name
-and short reason are shown upfront; all personal details (phone numbers, email, date of birth, age,
-address, notes) stay blurred by default and require a single click followed by **Reveal** (or
-**Cancel** to keep them hidden).
+When approval is required, a contact card appears in the chat composer, and as a dialog on desktop
+and remote web clients, phones included. Only the contact's name and short reason are shown upfront;
+all personal details (phone numbers, email, date of birth, age, address, notes) stay blurred by
+default and require a single click followed by **Reveal** (or **Cancel** to keep them hidden).
 
 A text reaches its agent a few seconds after it lands on the Mac. Texts from one
 chat that arrive close together reach the agent as one message, once the chat

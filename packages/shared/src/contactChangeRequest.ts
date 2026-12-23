@@ -5,8 +5,8 @@ import type { UserInputQuestion } from "@t3tools/contracts";
  * An agent's recommendation to add a new contact or update an existing contact
  * in macOS Contacts.
  *
- * Carried on a durable `user-input.requested` activity so desktop, web, remote
- * browsers, and Spark all mirror the approval securely. Name fields are
+ * Carried on a durable `user-input.requested` activity so desktop, web, and
+ * remote browsers all mirror the approval securely. Name fields are
  * shown immediately; all other personal details (phone, email, birthday, age,
  * address, company, notes) are marked `sensitive: true` and blurred by default
  * until the user explicitly clicks Reveal.
@@ -152,7 +152,7 @@ function formatLabeledValues(values: ReadonlyArray<ContactLabeledValue> | undefi
 }
 
 /**
- * Ordered field list for approval UIs on desktop, web, and Spark.
+ * Ordered field list for approval UIs on desktop and web.
  * Only name fields have `sensitive: false`; every personal detail (phone,
  * email, birthday, age, address, organization, role, relationship, notes) is
  * `sensitive: true` and blurred by default until explicitly revealed.

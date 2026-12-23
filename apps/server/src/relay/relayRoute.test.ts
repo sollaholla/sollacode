@@ -129,17 +129,8 @@ describe("relay paths", () => {
     ).toEqual(AuthStandardClientScopes);
   });
 
-  it("blocks Spark session minting, device mutation, and sign-out paths over relay even for admin callers", () => {
+  it("blocks session, sign-in and nested relay paths however they are cased or encoded, even for admin callers", () => {
     for (const path of [
-      "/api/spark/web-session",
-      "/api/spark/web-session/",
-      "/api/SPARK/web-session",
-      "/api/%73park/web-session",
-      "/api/spark/sign-out",
-      "/api/spark/sign-out/",
-      "/api/spark/SIGN-OUT",
-      "/api/spark/device",
-      "/api/spark/device/remove",
       "/api/AUTH/renew",
       "/api/%61uth/renew",
       "/OAUTH/token",
@@ -156,9 +147,9 @@ describe("relay paths", () => {
         kind: "forbidden",
       });
     }
-    expect(authorizeRelayPath("/api/spark/home", "GET", [...AuthStandardClientScopes])).toEqual({
-      ok: true,
-    });
+    expect(
+      authorizeRelayPath("/api/orchestration/shell", "GET", [...AuthStandardClientScopes]),
+    ).toEqual({ ok: true });
     expect(parseRelayPath("/API/RELAY/windows-env/api/orchestration/shell")).toEqual({
       environmentId: "windows-env",
       path: "/api/orchestration/shell",
@@ -1198,12 +1189,12 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
             const [resA, resB] = yield* Effect.promise(() =>
               Promise.all([
                 app.handler(
-                  new Request(`http://studio.test/api/relay/${windows}/api/spark/stream`, {
+                  new Request(`http://studio.test/api/relay/${windows}/api/orchestration/stream`, {
                     headers: { authorization: "Bearer caller-a" },
                   }),
                 ),
                 app.handler(
-                  new Request(`http://studio.test/api/relay/${windows}/api/spark/stream`, {
+                  new Request(`http://studio.test/api/relay/${windows}/api/orchestration/stream`, {
                     headers: { authorization: "Bearer caller-b" },
                   }),
                 ),

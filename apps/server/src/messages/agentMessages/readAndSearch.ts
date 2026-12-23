@@ -45,7 +45,6 @@ export function makeReadAndSearch(
     remoteOutbox,
     recent,
     bridgeState,
-    sparkHoldsNoteToSelf,
     contactDirectory,
     contactNames,
     readHost,
@@ -168,8 +167,7 @@ export function makeReadAndSearch(
       const addresses = yield* ownAddresses;
       const { names, handleAliases } = yield* contactDirectory();
       const person = input.person?.trim().toLowerCase() ?? "";
-      const wantsSelf =
-        (person === "" || SELF_TARGETS.has(person)) && !(yield* sparkHoldsNoteToSelf);
+      const wantsSelf = person === "" || SELF_TARGETS.has(person);
       // Every chat the agent may read, on every service, labelled for it.
       const allowed = new Map<string, { label: string; self: boolean; group: boolean }>();
       for (const chat of chats) {

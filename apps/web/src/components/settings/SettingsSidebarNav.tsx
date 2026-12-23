@@ -29,7 +29,6 @@ import {
   ShieldCheckIcon,
   Settings2Icon,
   SmartphoneIcon,
-  ZapIcon,
 } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 
@@ -64,7 +63,6 @@ export type SettingsSectionPath =
   | "/settings/orchestrator"
   | "/settings/agents"
   | "/settings/messages"
-  | "/settings/spark"
   | "/settings/source-control"
   | "/settings/connections"
   | "/settings/storage"
@@ -149,12 +147,6 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         to: "/settings/orchestrator",
         icon: AudioLinesIcon,
         description: "Voice mode and what it can do",
-      },
-      {
-        label: "Spark",
-        to: "/settings/spark",
-        icon: ZapIcon,
-        description: "Text and call your agents from your iPhone",
       },
     ],
   },

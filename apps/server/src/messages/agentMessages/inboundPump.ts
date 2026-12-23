@@ -37,7 +37,6 @@ export const startInboundPump = Effect.fn("AgentMessages.startInboundPump")(func
     watcherState,
     bridgeState,
     updateLocalHandles,
-    sparkHoldsNoteToSelf,
     recordActivity,
     contactDirectory,
     contactNames,
@@ -181,11 +180,7 @@ export const startInboundPump = Effect.fn("AgentMessages.startInboundPump")(func
   /** Reads every row past the cursor and hands new texts to their agents. */
   const pump = Effect.gen(function* () {
     if (watcherState.stopWatching === null || watcherState.cursor === null) return;
-    // While Spark holds the note-to-self chat, texts there reach no agent.
-    const sparkHolds = yield* sparkHoldsNoteToSelf;
-    const settings = [...settingsById.values()].map((entry) =>
-      sparkHolds ? { ...entry, noteToSelf: false } : entry,
-    );
+    const settings = [...settingsById.values()];
     // In creation order: a text without an agent's name goes to the first.
     const addressees = yield* agents.list().pipe(
       Effect.map((list) =>

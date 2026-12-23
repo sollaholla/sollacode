@@ -28,8 +28,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.webPushSubscribe]: AuthVmOperateScope,
   [WS_METHODS.webPushUnsubscribe]: AuthVmOperateScope,
   [WS_METHODS.webPushTest]: AuthVmOperateScope,
-  [WS_METHODS.sparkStatus]: AuthOrchestrationReadScope,
-  [WS_METHODS.sparkDeviceRemove]: AuthAccessWriteScope,
   [ORCHESTRATION_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_WS_METHODS.getTurnDiff]: AuthOrchestrationReadScope,
   [ORCHESTRATION_WS_METHODS.getFullThreadDiff]: AuthOrchestrationReadScope,

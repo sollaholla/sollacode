@@ -8,8 +8,8 @@
  * - a structured prompt that explicitly distinguishes editing an earlier message
  *   from sending a new/duplicate request, displays an inline Markdown diff using
  *   strikethrough (`~~removed~~`) and `<ins>added</ins>` with a clear note for
- *   the model, and preserves `<edited_message>` so web and Spark clients
- *   render the collapsed "Edited message" chip cleanly.
+ *   the model, and preserves `<edited_message>` so clients render
+ *   the collapsed "Edited message" chip cleanly.
  */
 import { stripHeldMessagePrefix } from "./heldMessages.ts";
 

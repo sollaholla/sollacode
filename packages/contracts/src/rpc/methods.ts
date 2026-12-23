@@ -231,8 +231,6 @@ export const WS_METHODS = {
   webPushSubscribe: "webPush.subscribe",
   webPushUnsubscribe: "webPush.unsubscribe",
   webPushTest: "webPush.test",
-  sparkStatus: "spark.status",
-  sparkDeviceRemove: "spark.device.remove",
   serverStartHostRepair: "server.startHostRepair",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",

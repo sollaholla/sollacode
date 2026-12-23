@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   clearLinkPreviewCaches,
+  detectHeroImageMimeType,
   fetchLinkPreviewHeroImage,
   fetchLinkPreviewMetadata,
   fetchWithPinnedIp,
@@ -20,6 +21,29 @@ import {
 describe("linkPreview", () => {
   afterEach(() => {
     clearLinkPreviewCaches();
+  });
+
+  it("recognises pictures by their bytes and refuses SVG, HTML and cut-off headers", () => {
+    const heic = (brand: string) => `\0\0\0\x18ftyp${brand}\0\0\0\0`;
+    const cases: ReadonlyArray<readonly [string, string, string | null]> = [
+      ["PNG", "\x89PNG\r\n\x1a\n\0", "image/png"],
+      ...["heic", "heix", "hevc", "hevx", "mif1", "msf1"].map(
+        (brand) => [brand, heic(brand), "image/heic"] as const,
+      ),
+      ["BMP", "BM\0\0", "image/bmp"],
+      ["little-endian TIFF", "II*\0", "image/tiff"],
+      ["big-endian TIFF", "MM\0*", "image/tiff"],
+      ["MP4 video", heic("isom"), null],
+      ["HEIC cut off in its brand", "\0\0\0\x18ftyphei", null],
+      ["TIFF cut off in its header", "II*", null],
+      ["SVG", '<svg xmlns="http://www.w3.org/2000/svg"></svg>', null],
+      ["HTML", "<!doctype html><script>alert(1)</script>", null],
+      ["nothing", "", null],
+    ];
+    for (const [name, bytes, expected] of cases) {
+      const type = detectHeroImageMimeType(Uint8Array.from(bytes, (char) => char.charCodeAt(0)));
+      expect(type, name).toBe(expected);
+    }
   });
 
   it("extracts Open Graph and Twitter metadata, resolves relative images, and decodes entities", () => {

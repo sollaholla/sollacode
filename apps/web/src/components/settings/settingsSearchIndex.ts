@@ -342,24 +342,6 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Enable Agent Stack", keywords: ["custom agents", "sidebar", "agents"] },
     { title: "Desktop agent alerts", keywords: ["notifications", "agents", "blockers"] },
   ]),
-  ...entries("/settings/spark", "Spark", "Spark for iPhone", [
-    {
-      title: "Connect your iPhone",
-      keywords: ["spark", "iphone", "phone", "app", "pair", "qr", "text agents", "call agents"],
-    },
-    { title: "Phones", keywords: ["spark", "iphone", "remove phone", "devices"] },
-  ]),
-  ...entries("/settings/spark", "Spark", "Summaries", [
-    {
-      title: "Summarize agent updates",
-      keywords: ["spark", "summary", "short", "texts", "agent mode", "readable"],
-    },
-    { title: "Summary length", keywords: ["spark", "summary", "short", "slider", "characters"] },
-    {
-      title: "Summary model",
-      keywords: ["spark", "summary", "haiku", "openai", "claude", "model"],
-    },
-  ]),
   ...entries("/settings/messages", "Messages (Mac)", "Messages", [
     {
       title: "Set up Messages",

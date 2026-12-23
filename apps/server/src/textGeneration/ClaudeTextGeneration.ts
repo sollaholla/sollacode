@@ -22,7 +22,6 @@ import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildFollowUpSuggestionPrompt,
-  buildMessageSummaryPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildProviderHandoffPrompt,
@@ -38,7 +37,6 @@ import {
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
   sanitizeFollowUpSuggestion,
-  sanitizeMessageSummary,
   sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
   toJsonSchemaObject,
@@ -101,7 +99,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       | "correctVoiceTranscript"
       | "generateVmAgentTaskPrompt"
       | "generateFollowUpSuggestion"
-      | "generateMessageSummary"
       | "generateProviderHandoff",
     value: unknown,
     detail: string,
@@ -137,7 +134,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       | "correctVoiceTranscript"
       | "generateVmAgentTaskPrompt"
       | "generateFollowUpSuggestion"
-      | "generateMessageSummary"
       | "generateProviderHandoff";
     cwd: string;
     prompt: string;
@@ -447,19 +443,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
     });
 
-  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
-    Effect.fn("ClaudeTextGeneration.generateMessageSummary")(function* (input) {
-      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
-      const generated = yield* runClaudeJson({
-        operation: "generateMessageSummary",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-      return { summary: sanitizeMessageSummary(generated.summary) };
-    });
-
   const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
     Effect.fn("ClaudeTextGeneration.generateProviderHandoff")(function* (input) {
       const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
@@ -482,7 +465,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
     generateFollowUpSuggestion,
-    generateMessageSummary,
     generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

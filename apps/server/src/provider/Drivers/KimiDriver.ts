@@ -239,7 +239,6 @@ export const KimiDriver: ProviderDriver<KimiSettings, KimiDriverEnv> = {
           generatePlanRefresh: () => unavailableTextGeneration("generatePlanRefresh"),
           generateVmAgentTaskPrompt: () => unavailableTextGeneration("generateVmAgentTaskPrompt"),
           generateFollowUpSuggestion: () => unavailableTextGeneration("generateFollowUpSuggestion"),
-          generateMessageSummary: () => unavailableTextGeneration("generateMessageSummary"),
           generateProviderHandoff: () => unavailableTextGeneration("generateProviderHandoff"),
         },
       } satisfies ProviderInstance;

@@ -201,8 +201,8 @@ export const decideRuntimeStateCommand = Effect.fn("decideRuntimeStateCommand")(
         threadId: command.threadId,
       });
       // No turn: a reply can land mid-turn or after one, and turn-sensitive
-      // consumers (Agent mode, turn completion, Spark summaries) all guard on a
-      // non-null turnId, so none of them reads it as a turn's final reply.
+      // consumers (Agent mode, turn completion) guard on a non-null turnId, so
+      // neither reads it as a turn's final reply.
       return {
         ...(yield* withEventBase({
           aggregateKind: "thread",

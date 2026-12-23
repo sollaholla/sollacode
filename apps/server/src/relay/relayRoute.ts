@@ -193,17 +193,6 @@ export function authorizeRelayPath(
   if (normalizedPath === "/oauth" || normalizedPath.startsWith("/oauth/")) {
     return { ok: false, kind: "forbidden" };
   }
-  // Spark session endpoints mint browser cookies or mutate/revoke the
-  // authenticated session itself; over a relay hop that session belongs to the
-  // relay host rather than the remote caller.
-  if (
-    normalizedPath === "/api/spark/web-session" ||
-    normalizedPath === "/api/spark/sign-out" ||
-    normalizedPath === "/api/spark/device" ||
-    normalizedPath === "/api/spark/device/remove"
-  ) {
-    return { ok: false, kind: "forbidden" };
-  }
   if (normalizedPath === "/api/auth" || normalizedPath.startsWith("/api/auth/")) {
     if (normalizedPath === "/api/auth/websocket-ticket" && upper === "POST") {
       return { ok: true };

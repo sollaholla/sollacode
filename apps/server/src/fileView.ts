@@ -227,7 +227,7 @@ export function fileViewResponseHeaders(
 
 /**
  * Parse a single HTTP `Range: bytes=...` header into an offset + byte count.
- * Shared across static assets, workspace file viewer, and Spark PDF streaming.
+ * Shared by static assets and the workspace file viewer.
  */
 export function resolveByteRange(
   headerValue: string | undefined,

@@ -11,9 +11,8 @@ when it answers a question right away while it keeps working.
 - The agent's usual answer at the end of its turn still follows. The reply is extra, not a
   replacement.
 
-The web app, the desktop app and Spark show both; in Spark, tap the reply count under your message
-to read the replies in a sheet. A linked reply is never counted as a turn's final answer, so Agent
-mode, notifications about finished turns and Spark summaries treat the turn's own reply as before.
+The web app and the desktop app show both. A linked reply is never counted as a turn's final answer,
+so Agent mode and notifications about finished turns treat the turn's own reply as before.
 
 ## How the agent picks your message
 

@@ -16,7 +16,6 @@ import { Route as ChatRouteImport } from './routes/_chat'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as SettingsStorageRouteImport } from './routes/settings.storage'
-import { Route as SettingsSparkRouteImport } from './routes/settings.spark'
 import { Route as SettingsSourceControlRouteImport } from './routes/settings.source-control'
 import { Route as SettingsSoundRouteImport } from './routes/settings.sound'
 import { Route as SettingsProvidersRouteImport } from './routes/settings.providers'
@@ -76,11 +75,6 @@ const ChatIndexRoute = ChatIndexRouteImport.update({
 const SettingsStorageRoute = SettingsStorageRouteImport.update({
   id: '/storage',
   path: '/storage',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsSparkRoute = SettingsSparkRouteImport.update({
-  id: '/spark',
-  path: '/spark',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsSourceControlRoute = SettingsSourceControlRouteImport.update({
@@ -241,7 +235,6 @@ export interface FileRoutesByFullPath {
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
-  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/': typeof SettingsIndexRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
@@ -274,7 +267,6 @@ export interface FileRoutesByTo {
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
-  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/': typeof ChatIndexRoute
   '/settings': typeof SettingsIndexRoute
@@ -311,7 +303,6 @@ export interface FileRoutesById {
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
-  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/_chat/': typeof ChatIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -349,7 +340,6 @@ export interface FileRouteTypes {
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
-    | '/settings/spark'
     | '/settings/storage'
     | '/settings/'
     | '/$environmentId/$threadId'
@@ -382,7 +372,6 @@ export interface FileRouteTypes {
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
-    | '/settings/spark'
     | '/settings/storage'
     | '/'
     | '/settings'
@@ -418,7 +407,6 @@ export interface FileRouteTypes {
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
-    | '/settings/spark'
     | '/settings/storage'
     | '/_chat/'
     | '/settings/'
@@ -489,13 +477,6 @@ declare module '@tanstack/react-router' {
       path: '/storage'
       fullPath: '/settings/storage'
       preLoaderRoute: typeof SettingsStorageRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/spark': {
-      id: '/settings/spark'
-      path: '/spark'
-      fullPath: '/settings/spark'
-      preLoaderRoute: typeof SettingsSparkRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/source-control': {
@@ -724,7 +705,6 @@ interface SettingsRouteChildren {
   SettingsProvidersRoute: typeof SettingsProvidersRoute
   SettingsSoundRoute: typeof SettingsSoundRoute
   SettingsSourceControlRoute: typeof SettingsSourceControlRoute
-  SettingsSparkRoute: typeof SettingsSparkRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   SettingsProjectsEnvironmentIdProjectIdRoute: typeof SettingsProjectsEnvironmentIdProjectIdRoute
@@ -749,7 +729,6 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsProvidersRoute: SettingsProvidersRoute,
   SettingsSoundRoute: SettingsSoundRoute,
   SettingsSourceControlRoute: SettingsSourceControlRoute,
-  SettingsSparkRoute: SettingsSparkRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   SettingsProjectsEnvironmentIdProjectIdRoute:

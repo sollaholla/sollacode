@@ -30,8 +30,6 @@ const makeStubTextGeneration = (
       Effect.die("generateVmAgentTaskPrompt stub not configured for this test"),
     generateFollowUpSuggestion: () =>
       Effect.die("generateFollowUpSuggestion stub not configured for this test"),
-    generateMessageSummary: () =>
-      Effect.die("generateMessageSummary stub not configured for this test"),
     generateProviderHandoff: () =>
       Effect.die("generateProviderHandoff stub not configured for this test"),
     ...overrides,

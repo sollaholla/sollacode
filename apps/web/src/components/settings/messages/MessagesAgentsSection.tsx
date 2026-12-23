@@ -211,7 +211,6 @@ export function AgentsSection(props: {
           agent={agent}
           settings={settingsFor(agent)!}
           hasNoteToSelfChat={overview.hasNoteToSelfChat ?? true}
-          noteToSelfHeldBySpark={overview.noteToSelfHeldBySpark === true}
           noteToSelfTakenBy={
             selfOwner !== undefined && selfOwner.vmAgentId !== agent.vmAgentId
               ? (agents.find((a) => a.vmAgentId === selfOwner.vmAgentId)?.name ?? "Another agent")
@@ -260,8 +259,6 @@ function AgentCard(props: {
   readonly agent: VmAgent;
   readonly settings: VmAgentMessagesSettings;
   readonly hasNoteToSelfChat: boolean;
-  /** Spark, the iPhone app, has the note-to-self chat while it gets notifications. */
-  readonly noteToSelfHeldBySpark: boolean;
   readonly noteToSelfTakenBy: string | null;
   readonly canSend: boolean;
   readonly persistAgent: (input: {
@@ -358,16 +355,14 @@ function AgentCard(props: {
           <div className="min-w-0 flex-1">
             <p className="text-sm text-foreground">Note to self</p>
             <p className="text-xs text-muted-foreground">
-              {props.noteToSelfHeldBySpark
-                ? `Off while Spark is on your iPhone: ${agent.name} texts you there instead. Remove the phone in Settings › Spark to use this again.`
-                : props.noteToSelfTakenBy !== null
-                  ? `${props.noteToSelfTakenBy} answers your note-to-self chat.`
-                  : props.hasNoteToSelfChat
-                    ? `Text yourself in Messages to talk to ${agent.name}.`
-                    : `Text yourself once in Messages to start the chat, then talk to ${agent.name} there.`}
+              {props.noteToSelfTakenBy !== null
+                ? `${props.noteToSelfTakenBy} answers your note-to-self chat.`
+                : props.hasNoteToSelfChat
+                  ? `Text yourself in Messages to talk to ${agent.name}.`
+                  : `Text yourself once in Messages to start the chat, then talk to ${agent.name} there.`}
             </p>
           </div>
-          {settings.noteToSelf && props.canSend && !props.noteToSelfHeldBySpark ? (
+          {settings.noteToSelf && props.canSend ? (
             <Button
               size="sm"
               variant="ghost"
@@ -382,11 +377,8 @@ function AgentCard(props: {
           ) : null}
           <Switch
             aria-label="Note to self"
-            checked={settings.noteToSelf && !props.noteToSelfHeldBySpark}
-            disabled={
-              props.noteToSelfHeldBySpark ||
-              (props.noteToSelfTakenBy !== null && !settings.noteToSelf)
-            }
+            checked={settings.noteToSelf}
+            disabled={props.noteToSelfTakenBy !== null && !settings.noteToSelf}
             onCheckedChange={(checked) => void save({ noteToSelf: checked })}
           />
         </div>

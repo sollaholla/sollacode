@@ -17,7 +17,6 @@ import type { TextGenerationPolicy } from "./TextGenerationPolicy.ts";
 
 export const VOICE_TRANSCRIPT_CORRECTION_TIMEOUT_MS = 18_000;
 export const FOLLOW_UP_SUGGESTION_TIMEOUT_MS = 90_000;
-export const MESSAGE_SUMMARY_TIMEOUT_MS = 60_000;
 export const PROVIDER_HANDOFF_GENERATION_TIMEOUT_MS = 45_000;
 
 export interface CommitMessageGenerationInput {
@@ -135,20 +134,6 @@ export interface FollowUpSuggestionGenerationResult {
   suggestion: string;
 }
 
-export interface MessageSummaryGenerationInput {
-  cwd: string;
-  agentName: string;
-  message: string;
-  /** The longest the summary should be, in characters. */
-  maxChars: number;
-  modelSelection: ModelSelection;
-}
-
-export interface MessageSummaryGenerationResult {
-  /** Empty when the model could not keep it short. */
-  summary: string;
-}
-
 export interface ProviderHandoffGenerationInput {
   cwd: string;
   threadTitle: string;
@@ -247,11 +232,6 @@ export class TextGeneration extends Context.Service<
       input: FollowUpSuggestionGenerationInput,
     ) => Effect.Effect<FollowUpSuggestionGenerationResult, TextGenerationError>;
 
-    /** Rewrite a long agent update as a short text message, for Spark. */
-    readonly generateMessageSummary: (
-      input: MessageSummaryGenerationInput,
-    ) => Effect.Effect<MessageSummaryGenerationResult, TextGenerationError>;
-
     /** Author a seamless handoff briefing from the outgoing provider before switching providers. */
     readonly generateProviderHandoff: (
       input: ProviderHandoffGenerationInput,
@@ -271,7 +251,6 @@ type TextGenerationOp =
   | "generatePlanRefresh"
   | "generateVmAgentTaskPrompt"
   | "generateFollowUpSuggestion"
-  | "generateMessageSummary"
   | "generateProviderHandoff";
 
 const resolveInstance = (
@@ -355,23 +334,6 @@ export const makeTextGenerationFromRegistry = (
                 new TextGenerationError({
                   operation: "generateFollowUpSuggestion",
                   detail: "Follow-up suggestion timed out.",
-                }),
-              ),
-            onSome: Effect.succeed,
-          }),
-        ),
-      ),
-    generateMessageSummary: (input) =>
-      resolveInstance(registry, "generateMessageSummary", input.modelSelection.instanceId).pipe(
-        Effect.flatMap((textGeneration) => textGeneration.generateMessageSummary(input)),
-        Effect.timeoutOption(Duration.millis(MESSAGE_SUMMARY_TIMEOUT_MS)),
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new TextGenerationError({
-                  operation: "generateMessageSummary",
-                  detail: "Message summary timed out.",
                 }),
               ),
             onSome: Effect.succeed,

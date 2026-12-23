@@ -1,10 +1,6 @@
 import { WebPush } from "./notifications/WebPush.ts";
-import { SparkPush } from "./spark/SparkPush.ts";
-import { SparkService } from "./spark/SparkService.ts";
-import { SparkInbox } from "./spark/SparkInbox.ts";
 import { AgentModeAutoAnswers } from "./agentMode/AgentModeAnswerReactor.ts";
 import { FollowUpSuggestions } from "./composer/FollowUpSuggestions.ts";
-import { SparkSummaries, type SparkSummaryChange } from "./spark/SparkSummaries.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -936,17 +932,8 @@ const buildAppUnderTest = (options?: {
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(WebPush)({}),
-            Layer.mock(SparkPush)({}),
-            Layer.mock(SparkService)({}),
-            Layer.mock(SparkInbox)({}),
             Layer.mock(AgentModeAutoAnswers)({}),
             Layer.mock(FollowUpSuggestions)({}),
-            Layer.effect(
-              SparkSummaries,
-              Effect.map(PubSub.unbounded<SparkSummaryChange>(), (changes) =>
-                SparkSummaries.of({ changes }),
-              ),
-            ),
             Layer.mock(PausedThreadResumer)({}),
             ThreadSubscriptionRegistryLive,
             Layer.mock(ThreadPendingWorkSignal.ThreadPendingWorkSignal)({
@@ -2986,7 +2973,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const rejected = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
           client[WS_METHODS.serverUpdateSettings]({
-            patch: { providerInstances: original.providerInstances, sparkSummariesEnabled: false },
+            patch: {
+              providerInstances: original.providerInstances,
+              startChatsInAgentMode: !original.startChatsInAgentMode,
+            },
           }).pipe(Effect.flip),
         ),
       );
@@ -2997,7 +2987,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
       );
       assert.isDefined(next.providerInstances[created.instanceId]);
-      assert.equal(next.sparkSummariesEnabled, original.sparkSummariesEnabled);
+      assert.equal(next.startChatsInAgentMode, original.startChatsInAgentMode);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

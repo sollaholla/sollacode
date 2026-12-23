@@ -11,7 +11,6 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildFollowUpSuggestionPrompt,
-  buildMessageSummaryPrompt,
   buildProviderHandoffPrompt,
   buildPlanRefreshPrompt,
   buildVoiceTranscriptCorrectionPrompt,
@@ -24,7 +23,6 @@ import {
   sanitizePlanRefreshSteps,
   sanitizeCorrectedVoiceTranscript,
   sanitizeFollowUpSuggestion,
-  sanitizeMessageSummary,
   sanitizeProviderHandoffPrompt,
   sanitizePrTitle,
   sanitizeThreadTitle,
@@ -39,7 +37,6 @@ type Operation =
   | "correctVoiceTranscript"
   | "generateVmAgentTaskPrompt"
   | "generateFollowUpSuggestion"
-  | "generateMessageSummary"
   | "generateProviderHandoff";
 
 function errorDetail(cause: unknown): string {
@@ -258,19 +255,6 @@ export function makeMcpBridgeTextGeneration(
           modelSelection: input.modelSelection,
         });
         return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
-      },
-    ),
-    generateMessageSummary: Effect.fn("McpBridgeTextGeneration.generateMessageSummary")(
-      function* (input) {
-        const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
-        const generated = yield* runJson({
-          operation: "generateMessageSummary",
-          cwd: input.cwd,
-          prompt,
-          outputSchema,
-          modelSelection: input.modelSelection,
-        });
-        return { summary: sanitizeMessageSummary(generated.summary) };
       },
     ),
     generateProviderHandoff: Effect.fn("McpBridgeTextGeneration.generateProviderHandoff")(

@@ -57,7 +57,7 @@ const noopSessionRevocationHandle: SessionRevocationHandle = {
  * fails or returns a non-streaming response, or transfers cleanup to the
  * returned stream when `attachToStream` is called.
  */
-export const withSessionRevocationScope = <A, E, R>(
+const withSessionRevocationScope = <A, E, R>(
   sessions: SessionStore.SessionStore["Service"],
   body: (handle: SessionRevocationHandle) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
@@ -83,7 +83,7 @@ export const withSessionRevocationScope = <A, E, R>(
   });
 
 /**
- * Variant of {@link withSessionRevocationScope} for routes whose unit test
+ * Variant of `withSessionRevocationScope` for routes whose unit test
  * fixtures may omit `SessionStore`. In production `SessionStore` is always
  * provided in context.
  */

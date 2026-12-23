@@ -391,13 +391,14 @@ describe("whose answer it is", () => {
       "thread.user-input.respond:vibe-board:1",
       "agent-call:1",
       "call-reply:1",
-      "spark-user-input:1",
     ])
       assert.isTrue(isOwnerAnswerCommand(command), command);
     for (const command of [
       "server:agent-mode-answer:1",
       "consult-user-input:1",
       "server:other",
+      // The retired Spark phone app is no longer one of the owner's surfaces.
+      "spark-user-input:1",
       "mystery",
       null,
     ])

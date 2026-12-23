@@ -342,6 +342,8 @@ export const blankErasedMessage = Effect.fn("MessageErasure.blank")(function* (
           WHERE thread_id = ${target.threadId} AND message_id = ${target.messageId}
         `;
         yield* eraseOwnerDecisions(target);
+        // Nothing writes this table since the Spark phone app was retired, but its
+        // old rows still hold rewritten message text, so erasing must reach them.
         yield* sql`DELETE FROM spark_message_summaries WHERE message_id = ${target.messageId}`;
         // Upserted: the scrub may finish before the projection recorded it.
         yield* sql`

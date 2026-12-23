@@ -149,25 +149,11 @@ export function sanitizeFollowUpSuggestion(raw: string): string {
   return normalized;
 }
 
-export const MESSAGE_SUMMARY_MAX_CHARS = 400;
 export const PROVIDER_HANDOFF_PROMPT_MIN_CHARS = 40;
 export const PROVIDER_HANDOFF_PROMPT_MAX_CHARS = 12_000;
 const PROVIDER_HANDOFF_SHORT_REFUSAL_MAX_CHARS = 400;
 const PROVIDER_HANDOFF_SHORT_REFUSAL_PATTERN =
   /unusual activity|try again (?:later|in a)|too many (?:concurrent )?requests|usage limit|rate[- ]limited|rate limit[\s_-]+(?:reached|exceeded)|at capacity|you(?:'|\u2019)?ve reached your|resource_exhausted|(?:http|status|code|error)\s*429\b|quota[\s_-]+(?:exceeded|exhausted|limit|reached)|usage balance exhausted|insufficient[_ ]quota|out of (?:usage|credits|quota)|credit balance(?: is)? too low|billing limit/i;
-
-/** A summary short enough for a text bubble, or empty when the model ran long. */
-export function sanitizeMessageSummary(raw: string): string {
-  const normalized = unwrapJsonStringField(raw, "summary")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\s*\n\s*/g, "\n")
-    .trim()
-    .replace(/^summary\s*:\s*/i, "")
-    .replace(/^["\u201c]+|["\u201d]+$/g, "")
-    .trim();
-  if (normalized.length === 0 || normalized.length > MESSAGE_SUMMARY_MAX_CHARS) return "";
-  return normalized;
-}
 
 /**
  * Normalize an outgoing-provider-authored handoff prompt, rejecting empty,

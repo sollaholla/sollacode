@@ -74,7 +74,6 @@ import {
 } from "../server.ts";
 import { ServerSettings, ServerSettingsError, ServerSettingsPatch } from "../settings.ts";
 import { SourceControlDiscoveryResult } from "../sourceControl.ts";
-import { SparkDeviceRemoveInput, SparkError, SparkStatus } from "../spark.ts";
 import { VoiceTranscriptCorrectionInput, VoiceTranscriptCorrectionResult } from "../voice.ts";
 import {
   WebPushEndpointInput,
@@ -320,18 +319,6 @@ export const WsWebPushTestRpc = Rpc.make(WS_METHODS.webPushTest, {
   payload: WebPushEndpointInput,
   success: Schema.Void,
   error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
-});
-
-export const WsSparkStatusRpc = Rpc.make(WS_METHODS.sparkStatus, {
-  payload: Schema.Struct({}),
-  success: SparkStatus,
-  error: Schema.Union([SparkError, EnvironmentAuthorizationError]),
-});
-
-export const WsSparkDeviceRemoveRpc = Rpc.make(WS_METHODS.sparkDeviceRemove, {
-  payload: SparkDeviceRemoveInput,
-  success: SparkStatus,
-  error: Schema.Union([SparkError, EnvironmentAuthorizationError]),
 });
 
 export const WsServerStartStorageCleanupRpc = Rpc.make(WS_METHODS.serverStartStorageCleanup, {

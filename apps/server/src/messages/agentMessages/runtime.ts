@@ -17,7 +17,6 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../persistence/Services/VmAgents.ts";
-import { sparkTakesOverNoteToSelf } from "../../spark/SparkPush.ts";
 import { AgentContacts } from "../ContactsHost.ts";
 import { MessagesReadError, type MessagesHost } from "../MessagesHost.ts";
 import { makeRemoteMessagesBridge, type RemoteMessagesTransport } from "../RemoteMessagesBridge.ts";
@@ -90,22 +89,6 @@ export const makeAgentMessagesRuntime = Effect.fn("AgentMessages.makeRuntime")(f
     host.supported && remoteTransport !== undefined
       ? yield* makeRemoteMessagesBridge(remoteTransport, () => localNoteHandles)
       : null;
-
-  /**
-   * Whether Spark has taken over the note-to-self chat (a paired iPhone is
-   * receiving its notifications). Read at most every 10 seconds: the pump
-   * asks on every new text.
-   */
-  let sparkHoldsCache: { readonly at: number; readonly holds: boolean } | null = null;
-  const sparkHoldsNoteToSelf = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    if (sparkHoldsCache !== null && now - sparkHoldsCache.at < 10_000) {
-      return sparkHoldsCache.holds;
-    }
-    const holds = yield* sparkTakesOverNoteToSelf(sql).pipe(Effect.orElseSucceed(() => false));
-    sparkHoldsCache = { at: now, holds };
-    return holds;
-  });
 
   const recent = new RecentTexts();
   const inbound = new RateLimiter(INBOUND_LIMIT.count, INBOUND_LIMIT.windowMs);
@@ -391,7 +374,6 @@ export const makeAgentMessagesRuntime = Effect.fn("AgentMessages.makeRuntime")(f
     activity,
     bridgeState,
     updateLocalHandles,
-    sparkHoldsNoteToSelf,
     recordActivity,
     contactDirectory,
     contactNames,

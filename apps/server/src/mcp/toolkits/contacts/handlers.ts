@@ -237,7 +237,7 @@ export const handleRecommendContactChange = Effect.fn("Contacts.recommendChange"
     displayName,
     requestId: pending.requestId,
     message:
-      "Waiting for user approval in Solla Code / Spark (personal details are blurred until the user reveals them). End your turn now; in Agent mode emit AGENT_STOP.",
+      "Waiting for user approval in Solla Code (personal details are blurred until the user reveals them). End your turn now; in Agent mode emit AGENT_STOP.",
   };
 });
 

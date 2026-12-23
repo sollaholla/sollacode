@@ -36,7 +36,6 @@ export function makeSettingsAndOverview(
     status,
     activity,
     bridgeState,
-    sparkHoldsNoteToSelf,
     contactDirectory,
     contactHandleAliases,
     saveBridge,
@@ -106,7 +105,6 @@ export function makeSettingsAndOverview(
       })),
       activity: [...activity],
       hasNoteToSelfChat,
-      noteToSelfHeldBySpark: yield* sparkHoldsNoteToSelf,
     } satisfies MessagesOverview;
   });
 

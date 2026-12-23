@@ -164,8 +164,6 @@ import {
   WsServerUpdateServerRpc,
   WsServerUpdateSettingsRpc,
   WsServerUpsertKeybindingRpc,
-  WsSparkDeviceRemoveRpc,
-  WsSparkStatusRpc,
   WsSubscribeAppUpdateRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeBackgroundPolicyRpc,
@@ -307,8 +305,6 @@ export * from "./rpc/agentsAndOrchestration.ts";
 export * from "./rpc/vibe.ts";
 
 export const WsRpcGroup = RpcGroup.make(
-  WsSparkStatusRpc,
-  WsSparkDeviceRemoveRpc,
   WsWebPushStatusRpc,
   WsWebPushSubscribeRpc,
   WsWebPushUnsubscribeRpc,

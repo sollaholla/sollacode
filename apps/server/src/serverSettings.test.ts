@@ -987,6 +987,38 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect("loads a settings file that still has the retired Spark fields", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        JSON.stringify({
+          addProjectBaseDirectory: "~/Development",
+          sparkSummariesEnabled: false,
+          sparkSummaryModelSelection: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+          sparkSummaryMaxChars: 200,
+        }),
+      );
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      yield* serverSettings.start;
+      // A file that fails to decode falls back to defaults, so a kept value is the proof.
+      const loaded = yield* serverSettings.getSettings;
+      assert.equal(loaded.addProjectBaseDirectory, "~/Development");
+      assert.notProperty(loaded, "sparkSummariesEnabled");
+
+      // The next save keeps the person's settings and drops the retired fields.
+      yield* serverSettings.updateSettings({ startChatsInAgentMode: true });
+      const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      assert.deepEqual(JSON.parse(raw), {
+        addProjectBaseDirectory: "~/Development",
+        startChatsInAgentMode: true,
+      });
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("keeps the inline value on disk when secret migration fails", () => {
     const cause = new ServerSecretStore.SecretStorePersistError({
       resource: "provider environment secret",

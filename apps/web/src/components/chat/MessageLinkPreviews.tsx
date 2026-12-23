@@ -1,4 +1,4 @@
-import type { ScopedThreadRef, SparkLinkPreview } from "@t3tools/contracts";
+import type { ScopedThreadRef, LinkPreview } from "@t3tools/contracts";
 import {
   createLinkPreviewLoader,
   DEFAULT_LINK_PREVIEW_MAX_BYTES,
@@ -27,7 +27,7 @@ import {
 } from "./externalLinkContextMenu";
 
 interface CachedPreviewEntry {
-  readonly preview: SparkLinkPreview | null;
+  readonly preview: LinkPreview | null;
   readonly heroImageUrl: string | null;
   readonly heroImageBytes: number;
 }

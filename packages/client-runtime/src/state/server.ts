@@ -614,14 +614,6 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:web-push-test",
       tag: WS_METHODS.webPushTest,
     }),
-    sparkStatus: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:spark-status",
-      tag: WS_METHODS.sparkStatus,
-    }),
-    sparkDeviceRemove: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:spark-device-remove",
-      tag: WS_METHODS.sparkDeviceRemove,
-    }),
     startStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:start-storage-cleanup",
       tag: WS_METHODS.serverStartStorageCleanup,

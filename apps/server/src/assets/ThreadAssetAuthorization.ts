@@ -217,7 +217,7 @@ function normalizeMarkdownImageDestination(value: string): string | null {
 }
 
 /** Links and inline code that hold a path, decoded the way clients read them. */
-export function markdownPathReferences(markdown: string): ReadonlyArray<string> {
+function markdownPathReferences(markdown: string): ReadonlyArray<string> {
   const destinations: string[] = [];
   // One level of balanced parentheses is part of a CommonMark destination, which
   // is how a name like `Screenshot(3).png` is written.

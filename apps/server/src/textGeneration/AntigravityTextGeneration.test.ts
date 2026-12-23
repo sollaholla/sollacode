@@ -180,24 +180,23 @@ it.layer(AntigravityTextGenerationTestLayer)("AntigravityTextGeneration", (it) =
               result: {
                 conversation_id: "conv-2",
                 status: "SUCCESS",
-                response: '```json\n{"summary":"All tests pass and the patch is ready."}\n```',
+                response: '```json\n{"suggestion":"Looks good, commit the patch"}\n```',
               },
             })}\n`,
           },
           ({ textGeneration }) =>
             Effect.gen(function* () {
-              const result = yield* textGeneration.generateMessageSummary({
+              const result = yield* textGeneration.generateFollowUpSuggestion({
                 cwd: process.cwd(),
-                agentName: "Builder",
-                message: "Ran the test suite across all modules and verified zero regressions.",
-                maxChars: 140,
+                conversation: "Agent: All tests pass. Should I commit the patch?",
+                voiceSamples: [],
                 modelSelection: createModelSelection(
                   ProviderInstanceId.make("antigravity"),
                   "gemini-3.8-flash",
                   [{ id: "effort", value: "low" }],
                 ),
               });
-              expect(result.summary).toBe("All tests pass and the patch is ready.");
+              expect(result.suggestion).toBe("Looks good, commit the patch");
             }),
         );
 

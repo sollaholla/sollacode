@@ -15,7 +15,6 @@ import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildFollowUpSuggestionPrompt,
-  buildMessageSummaryPrompt,
   buildProviderHandoffPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
@@ -30,7 +29,6 @@ import {
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
   sanitizeFollowUpSuggestion,
-  sanitizeMessageSummary,
   sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
 } from "./TextGenerationUtils.ts";
@@ -68,7 +66,6 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
       | "correctVoiceTranscript"
       | "generateVmAgentTaskPrompt"
       | "generateFollowUpSuggestion"
-      | "generateMessageSummary"
       | "generateProviderHandoff";
     cwd: string;
     prompt: string;
@@ -329,19 +326,6 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
       return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
     });
 
-  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
-    Effect.fn("GrokTextGeneration.generateMessageSummary")(function* (input) {
-      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
-      const generated = yield* runGrokJson({
-        operation: "generateMessageSummary",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-      return { summary: sanitizeMessageSummary(generated.summary) };
-    });
-
   const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
     Effect.fn("GrokTextGeneration.generateProviderHandoff")(function* (input) {
       const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
@@ -364,7 +348,6 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
     generateFollowUpSuggestion,
-    generateMessageSummary,
     generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

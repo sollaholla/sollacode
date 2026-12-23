@@ -211,7 +211,7 @@ A point-in-time view of state. The word is used in multiple layers, including or
 
 #### Agent mode countdown
 
-In a chat in Agent mode, with Settings › Agent mode answers for you on, the server answers an open question with its recommended choice 30 seconds after it was raised ([AgentModeAnswerReactor.ts](../../apps/server/src/agentMode/AgentModeAnswerReactor.ts), book in [autoAnswerSchedule.ts](../../apps/server/src/agentMode/autoAnswerSchedule.ts)). Clients show it from `agentMode.autoAnswers.subscribe` ([agentModeAutoAnswer.ts](../../packages/contracts/src/agentModeAutoAnswer.ts)) and hold it with `agentMode.autoAnswer.hold` heartbeats while the person is on the card; Spark carries it as `autoAnswer` on its question cards and holds it with `POST /threads/:threadId/hold`. Leaving Agent mode or turning the setting off cancels it. The agent hears that the answer was automatic ([agentModeAnswer.ts](../../packages/shared/src/agentModeAnswer.ts)); the timeline keeps it as a `user-input.auto-answered` record the person can change ([automaticAnswers.ts](../../packages/client-runtime/src/state/automaticAnswers.ts)). A person-only question (`ask_user_question` with `personOnly`) has no countdown. See [composer.md](../user/composer.md#approve-external-actions).
+In a chat in Agent mode, with Settings › Agent mode answers for you on, the server answers an open question with its recommended choice 30 seconds after it was raised ([AgentModeAnswerReactor.ts](../../apps/server/src/agentMode/AgentModeAnswerReactor.ts), book in [autoAnswerSchedule.ts](../../apps/server/src/agentMode/autoAnswerSchedule.ts)). Clients show it from `agentMode.autoAnswers.subscribe` ([agentModeAutoAnswer.ts](../../packages/contracts/src/agentModeAutoAnswer.ts)) and hold it with `agentMode.autoAnswer.hold` heartbeats while the person is on the card. Leaving Agent mode or turning the setting off cancels it. The agent hears that the answer was automatic ([agentModeAnswer.ts](../../packages/shared/src/agentModeAnswer.ts)); the timeline keeps it as a `user-input.auto-answered` record the person can change ([automaticAnswers.ts](../../packages/client-runtime/src/state/automaticAnswers.ts)). A person-only question (`ask_user_question` with `personOnly`) has no countdown. See [composer.md](../user/composer.md#approve-external-actions).
 
 #### Vibe question tag
 
@@ -220,10 +220,6 @@ A Vibe Builder, Reviewer or Advisor question keeps its item in its lane. The boa
 #### Owner decision
 
 The owner's answer to a Vibe role's question card, saved once on the item with the question and the criteria wording it was asked against (`vibe_item_decisions`, [ownerDecisions.ts](../../apps/server/src/vibe/ownerDecisions.ts)). Only answers from the owner's own surfaces count. A builder cites one as `card:<id>` in an inspection record; the server reads what the chosen option waives ([waiverWording.ts](../../apps/server/src/vibe/waiverWording.ts)) and checks the citation in [inspection.ts](../../apps/server/src/vibe/inspection.ts). See [vibe.md](../user/vibe.md#your-answer-is-the-decision).
-
-#### Waiting on you
-
-Spark's list of every question and approval open on the host, from agents' chats and ordinary chats ([SparkInbox.ts](../../apps/server/src/spark/SparkInbox.ts), `GET /inbox`). See [spark.md](../user/spark.md#channels).
 
 ### Custom agents
 
@@ -410,8 +406,7 @@ orchestrator's own chat.
 `ended`. With `ifRinging: true` the host ends it only while it still rings, so a device that never
 connected can cancel its ring without hanging up a call another device answered. The web client
 sends a plain end only for a call whose claim the host accepted, or for an explicit **End call** on
-a call held elsewhere; Spark's call screen decides from its page's messages (below).
-Deleting an agent ends its open calls.
+a call held elsewhere. Deleting an agent ends its open calls.
 
 Answering is a compare-and-set claim: `POST /api/agents/call/session` (`AGENT_CALL_SESSION_PATH`)
 moves the call from `ringing` to `active` and creates the GPT-Live session with the agent's persona;
@@ -430,14 +425,9 @@ An `active` call holds a lease. The device on the call renews it with
 cap remains as a backstop. A heartbeat or delegation answered with 409 tells the client its call is
 gone.
 
-The web page `/call/$environmentId/$callId` (`agentCallRoutePath`) is where call push notifications
-land. Spark hosts the same page with `?embedded=1` in a WebView. There the page posts
-`AgentCallNativeMessage`s (`held`, `connected`, `released`, `failed` with a detail) to
-`window.ReactNativeWebView`, the name the page looks for
-([phoneAppBridge.ts](../../apps/web/src/agentCall/phoneAppBridge.ts)). `held` is posted as the page
-answers or joins, before its claim reaches the host; `connected` once the host accepted that claim.
-A page that sees that bridge leaves incoming calls to its host app instead of ringing itself. See
-[custom-agents.md](../user/custom-agents.md#calling-an-agent) and
+The web page `/call/$environmentId/$callId` (`agentCallRoutePath` in
+[AgentCallReactor.ts](../../apps/server/src/vm/AgentCallReactor.ts)) is where call push notifications
+land. See [custom-agents.md](../user/custom-agents.md#calling-an-agent) and
 [web-push.md](../architecture/web-push.md).
 
 #### Call roster
@@ -483,12 +473,8 @@ resolves the name against the agents in the [call roster](#call-roster), lets th
 the call quietly (a plain end, no hang-up tone, no ended screen) and places a new outgoing call to
 that agent from the same device. It is client-side
 ([AgentCallProvider.tsx](../../apps/web/src/agentCall/AgentCallProvider.tsx)); the host sees an
-ended call and a new one. Inside Spark the page posts `released` for the old call, saying which
-agent it is moving to (`agentCallTransferDetail` in
-[agentCallBridge.ts](../../packages/shared/src/agentCallBridge.ts)), then `held` for the new one (or
-`failed` against the old one with the reason). Spark does not read where the call went: its call
-screen closes shortly after `released`. A `/call` page showing the old call moves to the new one.
-Participants stay behind.
+ended call and a new one. A `/call` page showing the old call moves to the new one. Participants stay
+behind.
 
 #### Phone line
 
@@ -505,32 +491,6 @@ The GPT-Live voice an agent speaks with on [agent calls](#agent-call): the one c
 from its character, so each agent sounds different. A Grok voice puts the agent's calls on Grok
 Voice instead of GPT-Live. [agentCallVoice.ts](../../packages/shared/src/agentCallVoice.ts),
 [grokCallSession.ts](../../apps/web/src/agentCall/grokCallSession.ts).
-
-#### Spark
-
-The iPhone app for texting, pinging and calling a host's agents. Its source was removed from this
-repository on 2026-12-22; the host side described here is still in the server. The app pairs with
-one-time codes from **Settings › Spark** (`spark://pair?host=…&token=…`) and talks to the host over
-plain HTTP with the resulting bearer token, under `/api/spark`
-([SparkRoutes.ts](../../apps/server/src/spark/SparkRoutes.ts),
-[SparkService.ts](../../apps/server/src/spark/SparkService.ts), contracts in
-[spark.ts](../../packages/contracts/src/spark.ts)): a message-only projection of each agent's chat,
-`#team`, and an NDJSON live feed ([SparkStream.ts](../../apps/server/src/spark/SparkStream.ts)).
-Paired phone records live in [SparkPush.ts](../../apps/server/src/spark/SparkPush.ts); push
-notifications are not yet active. See [spark.md](../user/spark.md).
-
-#### #team
-
-Spark's group channel: posts the person made there or as pings (`@agent` in another agent's
-channel), stored as ordinary user messages in each mentioned agent's chat with ids
-`spark-team:<post>:<agent>`, plus every message one chat sent another
-(`senderThreadId`), each with the reply its recipient gave.
-
-#### Spark reply notification
-
-A notification Spark sends when an agent's chat settles with an answer to a request the person
-made (not another chat's), keyed by the answer's message id so it rings once.
-[SparkReplyReactor.ts](../../apps/server/src/spark/SparkReplyReactor.ts).
 
 #### Sender line
 

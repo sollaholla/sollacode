@@ -441,7 +441,7 @@ Select text in any message and choose **Quote** from the context menu, or click 
 When an agent finishes preparing a deployment or release and asks whether you want to ship it, it can display a glowing **Ship it** button above the composer alongside an optional one-line summary.
 
 - **Confirm before shipping:** Clicking or tapping **Ship it** opens a **Ready to ship?** confirmation dialog (_"Are you sure you want to ship this?"_) showing the summary and exact prompt before sending anything.
-- **Launch celebration & collapsed chip:** Confirming launches a one-shot rocket takeoff animation upward off the screen (honoring reduced-motion settings) and sends `"Ship it"` to the chat without modifying any draft already in your composer. The sent message renders on your side as a compact rocket chip you can click or tap to expand, across web, desktop, and Spark.
+- **Launch celebration & collapsed chip:** Confirming launches a one-shot rocket takeoff animation upward off the screen (honoring reduced-motion settings) and sends `"Ship it"` to the chat without modifying any draft already in your composer. The sent message renders on your side as a compact rocket chip you can click or tap to expand, across web and desktop.
 - **Dismissible:** Select the **×** button on the bar to dismiss the prompt; dismissals persist across reloads and restarts, and sending any newer message in the chat clears it automatically.
 - **Agent mode auto-ships (on by default):** Under **Settings › General › Threads › Agent mode auto-ships**, Agent mode automatically approves Ship it deploy actions and plays the launch animation without pausing for confirmation. Turn it off if you want Agent mode to display the **Ship it** button and wait for you to confirm.
 

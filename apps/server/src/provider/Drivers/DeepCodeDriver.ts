@@ -321,13 +321,6 @@ export const DeepCodeDriver: ProviderDriver<DeepCodeSettings, DeepCodeDriverEnv>
               detail: "Deep Code auxiliary generation is unavailable.",
             }),
           ),
-        generateMessageSummary: () =>
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateMessageSummary",
-              detail: "Deep Code auxiliary generation is unavailable.",
-            }),
-          ),
         generateProviderHandoff: () =>
           Effect.fail(
             new TextGenerationError({

@@ -171,12 +171,6 @@ export const MessagesOverview = Schema.Struct({
   activity: Schema.optional(Schema.Array(MessagesActivity)),
   /** Whether this Mac has a note-to-self chat to talk to an agent in. */
   hasNoteToSelfChat: Schema.optional(Schema.Boolean),
-  /**
-   * Spark, the iPhone app, is paired and receiving notifications, so it has
-   * taken over the note-to-self chat: agents neither hear nor text it until
-   * Spark is removed. Absent from older servers.
-   */
-  noteToSelfHeldBySpark: Schema.optional(Schema.Boolean),
 });
 export type MessagesOverview = typeof MessagesOverview.Type;
 

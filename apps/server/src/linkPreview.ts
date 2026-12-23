@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * SSRF-safe, cached Open Graph / webpage link preview metadata & hero image
- * fetcher used by Spark and Solla Code clients so referenced URLs render like
+ * fetcher used by Solla Code clients so referenced URLs render like
  * iOS Messages link bubbles (hero image + title + domain, collapsing cleanly
  * when no hero image is present).
  */
@@ -14,7 +14,32 @@ import { hasPrivateHostnameSuffix } from "@t3tools/shared/publicImageUrl";
 import { normalizeWebUrl } from "@t3tools/shared/referencedLinks";
 import * as Effect from "effect/Effect";
 
-import { detectSparkImageMimeType } from "./spark/sparkImages.ts";
+import { detectWorkspaceRasterMimeType } from "./assets/AssetAccess.ts";
+
+function startsWithAscii(bytes: Uint8Array, ascii: string, offset = 0): boolean {
+  if (bytes.byteLength < offset + ascii.length) return false;
+  for (let i = 0; i < ascii.length; i += 1) {
+    if (bytes[offset + i] !== ascii.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+const HEIC_BRANDS = ["heic", "heix", "hevc", "hevx", "mif1", "msf1"] as const;
+
+/** A preview picture's type by its leading bytes; null for anything else, SVG and HTML included. */
+export function detectHeroImageMimeType(bytes: Uint8Array): string | null {
+  const raster = detectWorkspaceRasterMimeType(bytes);
+  if (raster !== null) return raster;
+  if (
+    startsWithAscii(bytes, "ftyp", 4) &&
+    HEIC_BRANDS.some((brand) => startsWithAscii(bytes, brand, 8))
+  ) {
+    return "image/heic";
+  }
+  if (startsWithAscii(bytes, "BM")) return "image/bmp";
+  if (startsWithAscii(bytes, "II*\0") || startsWithAscii(bytes, "MM\0*")) return "image/tiff";
+  return null;
+}
 
 export interface LinkPreviewMetadata {
   readonly url: string;
@@ -919,7 +944,7 @@ export async function fetchLinkPreviewHeroImage(
             });
             return null;
           }
-          const contentType = detectSparkImageMimeType(bytes);
+          const contentType = detectHeroImageMimeType(bytes);
           if (!contentType || contentType === "image/vnd.microsoft.icon") {
             setCachedHeroImage(normalized.url, {
               value: null,

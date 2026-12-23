@@ -32,7 +32,7 @@ export * from "./orchestratorLive.ts";
 export * from "./agentCall.ts";
 export * from "./agentModeAutoAnswer.ts";
 export * from "./agentMessages.ts";
-export * from "./spark.ts";
+export * from "./linkPreview.ts";
 export * from "./providerApiKeyAccounts.ts";
 export * from "./voice.ts";
 export * from "./composer.ts";

@@ -34,7 +34,6 @@ export function makeOutboundSend(
     outbound,
     status,
     bridgeState,
-    sparkHoldsNoteToSelf,
     recordActivity,
     enabledSettings,
   } = rt;
@@ -87,11 +86,7 @@ export function makeOutboundSend(
       const local = settingsById.get(input.vmAgentId);
       if (
         SELF_TARGETS.has(input.target.trim().toLowerCase()) &&
-        (!host.supported ||
-          !bridgeState.current.connected ||
-          !local?.enabled ||
-          !local.noteToSelf ||
-          (yield* sparkHoldsNoteToSelf))
+        (!host.supported || !bridgeState.current.connected || !local?.enabled || !local.noteToSelf)
       ) {
         const sender = yield* remoteOutbox
           .sender(input.vmAgentId, yield* Clock.currentTimeMillis)

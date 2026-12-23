@@ -22,7 +22,7 @@ receiver's choice; it does so when the sender should be told. It is never stored
 message keeps the text as written and the sender appears only as the name above it. Agents therefore
 start with the point instead of introducing themselves. Messages written before 0.1.898 often open
 with "From the … chat:", "Heads-up from the … chat." or "Ada, from the … chat on the Windows PC.";
-the web app, desktop and Spark hide that opening clause and keep the rest. Your own messages and
+the web and desktop apps hide that opening clause and keep the rest. Your own messages and
 texts relayed from Messages are never rewritten.
 
 A question that lands while the other chat is busy joins its running turn, and that turn’s reply counts as the answer. Kimi, Deep Code and Antigravity can’t take a message in the middle of a turn, so on those a question stops the running turn and runs as the next one, the same as a message you type mid-turn.
@@ -58,8 +58,6 @@ What the new chat gets:
 - **Browser.** The starting chat's browser profile, as with `ask`.
 
 It is marked in the sidebar with who created it (see [Chats opened by another chat](#chats-opened-by-another-chat)). Nothing is reported while either chat is archived; restoring them resumes it.
-
-Spark shows the message as one from the new chat, in full.
 
 Limits: a chat started this way can't start others, delegated workers can't use the tool, the agents and orchestrator projects aren't valid targets, and the 10 open chats a chat may have created count `ask` and `project_chat` together. It works on this computer only.
 

@@ -47,7 +47,7 @@ const CONTACTS_APPROVAL_OPTIONS: ReadonlyArray<{
     value: "always-ask",
     label: "Always ask first",
     description:
-      "Every contact suggestion opens an approval card on this device, remotes, and Spark with personal info blurred until revealed.",
+      "Every contact suggestion opens an approval card on this device and remotes with personal info blurred until revealed.",
   },
   {
     value: "disabled",

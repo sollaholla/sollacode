@@ -315,14 +315,10 @@ meant.
 **Transfer** is client-only; the host has no transfer request. The device sets `transferringTo`
 (the screen reads "Transferring to <Name>…"), lets the voice finish (`endAfterReply`), and once the
 session goes quiet (`completeTransfer`) ends the old call with a plain end and no hang-up tone or
-ended screen, posts `released` for it with `agentCallTransferDetail(<agent>)` as its detail
-([agentCallBridge.ts](../../packages/shared/src/agentCallBridge.ts)), then places an outgoing call
-to the agent the way `place()` does, posting `held` and `connected`. If the host ends the call
-first (another device's End, the agent deleted), the transfer is dropped. The new call carries
-`transferredFrom`: if the host refuses to place it, the page posts `failed` against the old call id
-at once, before the new session gives up opening the microphone, because Spark's call screen closes
-shortly after `released`. A `/call` page showing the old call replaces its route with the new
-call's.
+ended screen, then places an outgoing call to the agent the way `place()` does. If the host ends the
+call first (another device's End, the agent deleted), the transfer is dropped. If the host refuses
+the new call, the call screen shows why. The new call carries `transferredFrom`, so a `/call` page
+showing the old call replaces its route with the new call's.
 
 **Participants.** `AgentCall.participants` lists the chats added to a call, oldest first; this host
 always sends it (`[]` by default), older hosts omit it. `vmAgent.call.addParticipant` and
@@ -433,8 +429,7 @@ quiet, at the cue policy's volume (none when cues are off): bursts of 1.2 to 3.2
 on a whole word (typos backed out now and then), each followed by a 1 to 4 s pause, or by a click or
 double-click with 0.6 s or more before it and 0.8 s or more before typing resumes. The session's
 100 ms level meter pumps it, scheduling 0.35 s ahead on the context clock, so there is no extra
-timer; each sound is filtered noise from one shared buffer. Spark's call screen is the web
-page in a WebView, so it plays the same.
+timer; each sound is filtered noise from one shared buffer.
 
 A call the person placed rings out (`startRingback` in
 [ringtone.ts](../../apps/web/src/agentCall/ringtone.ts), 440 + 480 Hz, two seconds on and four

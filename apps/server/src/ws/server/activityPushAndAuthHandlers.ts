@@ -15,7 +15,6 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { WebPush } from "../../notifications/WebPush.ts";
 import { RelayedEnvironments } from "../../relay/RelayedEnvironments.ts";
 import * as ServerLifecycleEvents from "../../serverLifecycleEvents.ts";
-import { SparkPush } from "../../spark/SparkPush.ts";
 import { toAuthAccessStreamEvent } from "../helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "../shared.ts";
 
@@ -24,8 +23,6 @@ type ActivityPushAndAuthServerHandlers = Pick<
   | typeof WS_METHODS.webPushStatus
   | typeof WS_METHODS.webPushSubscribe
   | typeof WS_METHODS.webPushUnsubscribe
-  | typeof WS_METHODS.sparkStatus
-  | typeof WS_METHODS.sparkDeviceRemove
   | typeof WS_METHODS.webPushTest
   | typeof WS_METHODS.serverReportClientActivity
   | typeof WS_METHODS.serverReportHostPowerState
@@ -47,7 +44,6 @@ export const makeActivityPushAndAuthServerHandlers = (
     const { currentSessionId, observeRpcEffect, observeRpcStream } = ctx;
     const { rpcClientIds } = deps;
     const webPush = yield* WebPush;
-    const sparkPush = yield* SparkPush;
     const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -80,21 +76,6 @@ export const makeActivityPushAndAuthServerHandlers = (
         observeRpcEffect(
           WS_METHODS.webPushUnsubscribe,
           webPush.unsubscribe(currentSessionId, input.endpoint),
-        ),
-      [WS_METHODS.sparkStatus]: (_input) =>
-        observeRpcEffect(WS_METHODS.sparkStatus, sparkPush.status),
-      // Removing a phone also signs it out, so it can't keep reading chats.
-      [WS_METHODS.sparkDeviceRemove]: (input) =>
-        observeRpcEffect(
-          WS_METHODS.sparkDeviceRemove,
-          sparkPush.removeDevice(input.id).pipe(
-            Effect.tap((sessionId) =>
-              sessionId === null
-                ? Effect.void
-                : serverAuth.revokeSession(sessionId).pipe(Effect.ignoreCause({ log: true })),
-            ),
-            Effect.andThen(sparkPush.status),
-          ),
         ),
       [WS_METHODS.webPushTest]: (input) =>
         observeRpcEffect(WS_METHODS.webPushTest, webPush.test(currentSessionId, input.endpoint)),

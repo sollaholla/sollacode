@@ -31,7 +31,6 @@ export function makeTargetsAndChats(rt: AgentMessagesRuntime) {
     settingsById,
     remoteOutbox,
     bridgeState,
-    sparkHoldsNoteToSelf,
     contactDirectory,
     readHost,
     ownAddresses,
@@ -64,11 +63,6 @@ export function makeTargetsAndChats(rt: AgentMessagesRuntime) {
         if (!settings.noteToSelf) {
           return yield* fail(
             "Texting the user's note-to-self chat is off for this agent. The user turns it on in Settings › Messages (Mac).",
-          );
-        }
-        if (yield* sparkHoldsNoteToSelf) {
-          return yield* fail(
-            "The user reads you in Spark, their iPhone app, so the note-to-self chat is off. Answer in your chat instead: Spark notifies their phone when you reply. Use notify_user for something that can't wait.",
           );
         }
         const destination = selfDestination(chats, addresses, target);
@@ -220,7 +214,7 @@ export function makeTargetsAndChats(rt: AgentMessagesRuntime) {
       const addresses = yield* ownAddresses;
       const { names, handleAliases } = yield* contactDirectory();
       const summaries: Array<AgentChatSummary> = [];
-      if (settings.noteToSelf && !(yield* sparkHoldsNoteToSelf)) {
+      if (settings.noteToSelf) {
         summaries.push({
           chatId: "self",
           label: "Note to self (the user)",

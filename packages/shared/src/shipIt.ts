@@ -44,9 +44,9 @@ function sanitizeCtaSegment(ctaId: string): string {
 }
 
 /**
- * Build a deterministic-prefix user message ID so every client (web, desktop,
- * Spark) collapses a CTA-launched "Ship it" message to a rocket
- * chip without cluttering the prompt text sent to the model.
+ * Build a deterministic-prefix user message ID so every client (web and
+ * desktop) collapses a CTA-launched "Ship it" message to a rocket chip without
+ * cluttering the prompt text sent to the model.
  */
 export function makeShipItMessageId(ctaId: string, uniqueSuffix: string): string {
   const safeCta = sanitizeCtaSegment(ctaId);

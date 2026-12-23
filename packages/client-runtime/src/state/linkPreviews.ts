@@ -1,8 +1,8 @@
-import { SparkLinkPreview } from "@t3tools/contracts";
+import { LinkPreview } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-const decodeSparkLinkPreview = Schema.decodeUnknownOption(SparkLinkPreview);
+const decodeLinkPreview = Schema.decodeUnknownOption(LinkPreview);
 
 export const DEFAULT_LINK_PREVIEW_MAX_ENTRIES = 128;
 export const DEFAULT_LINK_PREVIEW_MAX_BYTES = 24 * 1024 * 1024;
@@ -44,7 +44,7 @@ export function linkPreviewCacheKey(httpBaseUrl: string | null, url: string): st
 
 /** Resolves the display title and subtitle of a link-preview card. */
 export function formatLinkPreviewLabels(input: {
-  readonly preview: SparkLinkPreview | null | undefined;
+  readonly preview: LinkPreview | null | undefined;
   readonly label?: string | null | undefined;
   readonly host: string;
 }): { readonly title: string; readonly subtitle: string } {
@@ -259,7 +259,7 @@ export async function fetchLinkPreviewMetadata(input: {
   readonly credentials?: RequestCredentials;
   readonly signal?: AbortSignal;
 }): Promise<
-  | { readonly status: "ok"; readonly preview: SparkLinkPreview }
+  | { readonly status: "ok"; readonly preview: LinkPreview }
   | { readonly status: "empty" }
   | { readonly status: "error" }
 > {
@@ -284,7 +284,7 @@ export async function fetchLinkPreviewMetadata(input: {
     if (!response.ok) {
       return { status: "empty" };
     }
-    const decoded = decodeSparkLinkPreview(await response.json());
+    const decoded = decodeLinkPreview(await response.json());
     if (Option.isNone(decoded)) {
       return { status: "empty" };
     }

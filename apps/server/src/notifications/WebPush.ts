@@ -15,7 +15,6 @@ import {
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import { ServerSecretStore, isSecretAlreadyExistsError } from "../auth/ServerSecretStore.ts";
-import { SparkPush } from "../spark/SparkPush.ts";
 
 const DEFAULT_PREFERENCES: WebPushPreferences = {
   agentAlerts: true,
@@ -164,8 +163,6 @@ export const makeWebPush = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const secrets = yield* ServerSecretStore;
   const transport = yield* WebPushTransport;
-  // Spark phones get the same notifications through APNs when the host has Spark.
-  const spark = yield* Effect.serviceOption(SparkPush);
   const lock = yield* Semaphore.make(1);
   const keys = yield* Effect.cached(
     Effect.gen(function* () {
@@ -338,7 +335,6 @@ export const makeWebPush = Effect.gen(function* () {
           ? cleanBody
           : PRIVATE_TEXT[rawAttention.kind].body,
     };
-    if (Option.isSome(spark)) yield* spark.value.publish(attention);
     const now = yield* nowIso;
     if (Date.parse(now) - Date.parse(attention.createdAt) > DAY_MS) return;
     const rows = yield* sql<{
@@ -369,7 +365,6 @@ export const makeWebPush = Effect.gen(function* () {
   }, Effect.mapError(safeFailure));
 
   const cancel = Effect.fn("WebPush.cancel")(function* (key: string) {
-    if (Option.isSome(spark)) yield* spark.value.cancel(key);
     yield* sql`UPDATE web_push_deliveries SET settled_at = ${yield* nowIso}
       WHERE event_key = ${key} AND settled_at IS NULL`;
   }, Effect.mapError(safeFailure));

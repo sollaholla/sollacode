@@ -651,7 +651,7 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
         yield* enforceMutatingRouteSecurity(legacyDesktopOrigin, cookieSession);
 
         const bearerJson = HttpServerRequest.fromWeb(
-          new Request("http://127.0.0.1:13773/api/spark/threads/t1/messages", {
+          new Request("http://127.0.0.1:13773/api/agents/call/session/heartbeat", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: '{"text":"hi"}',

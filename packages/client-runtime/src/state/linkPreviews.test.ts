@@ -57,7 +57,7 @@ describe("linkPreviews helpers", () => {
     expect(linkPreviewCacheKey(null, "https://example.com")).toBe("none|https://example.com");
   });
 
-  it("validates link preview JSON against SparkLinkPreview schema and rejects malformed payloads", async () => {
+  it("validates link preview JSON against LinkPreview schema and rejects malformed payloads", async () => {
     const badFetch = vi.fn(
       async () => new Response(JSON.stringify({ unexpected: 123 }), { status: 200 }),
     );
