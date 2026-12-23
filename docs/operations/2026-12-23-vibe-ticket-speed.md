@@ -4,8 +4,8 @@ This follows the [2026-12-14 pipeline audit](2026-12-14-vibe-pipeline-efficiency
 
 ## Summary
 
-- **Building is the largest stage, at about a third of a ticket's time.** Reviews come next at about a fifth, and roughly a quarter of that is re-review. Waiting in the queue comes on top: 160 hours, against 197 from start to done.
-- **Two waits stand out.** Items sent back to the queue lost 14% of the time, most of it in a few long waits. Holds after a failed deploy lost 8%, and 15% in the last three days.
+- **Building is the largest stage, at more than a third of a ticket's time.** Reviews take 14%, and about a sixth of that is re-review. Waiting in the queue comes on top: 160 hours, against 197 from start to done.
+- **About a third of the time is waiting.** Tickets sent back to the queue lost 18% of the time, and five long waits make up most of that. Holds after a failed deploy lost 8%, and 15% since 12-21. A single unanswered question lost another 3%.
 - **Tickets with a failed round take much longer:** a median of 99 minutes, against 38 without one. Part of that is probably that harder tickets fail more often. Most failed rounds had a real defect, and none failed on nits alone.
 - **Changed here:** checks whose results were lost after 60 seconds, repeated checks within a round, a review step that was refused almost every time, and hand-ins without a typecheck after the last edit.
 - **These changes are aimed at reviews and failed rounds, not at the largest stage.** They act on a small part of a ticket, and their effect on real tickets is not measured yet.
@@ -15,39 +15,43 @@ This follows the [2026-12-14 pipeline audit](2026-12-14-vibe-pipeline-efficiency
 
 Everything came from a read-only copy of the live database, taken on 2026-12-23. No agent was run to collect it.
 
-- **Stages** come from the system notes Vibe writes on each item. Each note marks where one stage ends and the next begins. The windows cover items started since 2026-12-18 (136 finished items) and since 2026-12-21 (55). The queue is measured from creation to first start.
+- **Stages** come from the system notes Vibe writes on each item. Each note marks where one stage ends and the next begins. After a pause, the time counts as the Builder's until a note says the Advisor or a review has started, because a pause ends both. Time spent on an open question card counts as waiting on the owner. The windows cover items started since 2026-12-18 (136 finished items) and since 2026-12-21 (55). The queue is measured from creation to first start.
+- **Checks on the stages:** the review rows match Vibe's own review records. In the 35 tickets since 12-21 whose chats are still stored, the Builder was active in 73% to 82% of the minutes counted as build, rework or merge fix. It was active in none of those counted as advice, review, release, a deploy hold or a queue wait. Stretches under two minutes were left out of this check.
 - **Failed rounds** since 2026-12-18 were read one by one and sorted by hand.
 - **Tool calls** come from the chats still stored, which go back to about 2026-12-21: 37 Builder and 35 Reviewer chats.
 - **Runner receipts** cover 500 runs from 2026-12-20 to 2026-12-23.
 
-Limits: this is one board on one computer. Items that never finished are not counted. A stage includes any time its agent sat idle. The later window sits inside the earlier one.
+Limits: this is one board on one computer. Items that never finished are not counted. A stage includes any time its agent sat idle. Question cards can only be seen in those 35 tickets, so any earlier wait on a card is still inside the stage it interrupted. The later window sits inside the earlier one.
 
 ## Time by stage
 
 Shares are of the time from first start to done.
 
-| Stage                                           | Since 12-18: share | Hours | Median per item that had it | Since 12-21: share | Hours | Median per item that had it |
-| ----------------------------------------------- | -----------------: | ----: | --------------------------: | -----------------: | ----: | --------------------------: |
-| Build                                           |              32.3% |  63.6 |                    18.8 min |              25.5% |  24.3 |                    25.4 min |
-| First review                                    |              15.2% |  30.0 |                     7.0 min |              14.8% |  14.1 |                    12.9 min |
-| Sent back to the queue                          |              14.2% |  28.0 |          0.5 min (21 items) |              12.3% |  11.7 |           1.5 min (9 items) |
-| Advisor before the build                        |              13.0% |  25.6 |                     6.1 min |              13.0% |  12.4 |                     9.6 min |
-| Held after a failed deploy                      |               7.8% |  15.3 |         26.6 min (14 items) |              14.9% |  14.2 |          69.9 min (9 items) |
-| Re-review after a failed round                  |               5.6% |  11.1 |          3.9 min (40 items) |               9.8% |   9.3 |          4.1 min (19 items) |
-| Rework after a failed round                     |               3.8% |   7.6 |          7.5 min (40 items) |               3.6% |   3.4 |          8.4 min (19 items) |
-| Release and merge                               |               3.4% |   6.7 |                     0.9 min |               2.8% |   2.7 |                     0.1 min |
-| Between hand-in and review                      |               2.2% |   4.4 |                     0.4 min |               3.1% |   2.9 |                     0.4 min |
-| Waiting on the owner or a limit                 |               0.9% |   1.8 |           2.8 min (9 items) |               0.1% |   0.1 |           2.4 min (2 items) |
-| Merge holds, merge fixes, resource, disk, setup |               1.5% |   2.9 |                           – |               0.2% |   0.2 |                           – |
-| **Total**                                       |                    |   197 |         **50 min per item** |                    |    95 |         **68 min per item** |
+| Stage                                      | Since 12-18: share |   Hours | Median per item that had it | Since 12-21: share |  Hours | Median per item that had it |
+| ------------------------------------------ | -----------------: | ------: | --------------------------: | -----------------: | -----: | --------------------------: |
+| Build                                      |              36.5% |    71.9 |                    22.3 min |              28.6% |   27.2 |                    26.9 min |
+| Sent back to the queue                     |              18.2% |    35.8 |         15.3 min (20 items) |              12.6% |   12.0 |          5.8 min (10 items) |
+| Review, before any failed round            |              11.2% |    22.1 |                     7.0 min |              14.0% |   13.4 |                    12.8 min |
+| Held after a failed deploy                 |               7.8% |    15.3 |         26.6 min (14 items) |              14.9% |   14.2 |          69.9 min (9 items) |
+| Advisor before the build                   |               7.1% |    14.0 |                     4.8 min |               9.9% |    9.4 |                     9.1 min |
+| Waiting on the owner or a usage limit      |               4.2% |     8.2 |          3.0 min (15 items) |               7.6% |    7.3 |           6.5 min (8 items) |
+| Rework after a failed round                |               3.6% |     7.1 |          7.5 min (40 items) |               3.7% |    3.5 |          8.4 min (19 items) |
+| Waiting for another ticket to merge        |               3.4% |     6.7 |         10.9 min (18 items) |               0.0% |    0.0 |            1.1 min (1 item) |
+| Release and merge                          |               2.8% |     5.6 |                     1.9 min |               2.8% |    2.7 |                     0.3 min |
+| Re-review after a failed round             |               2.3% |     4.5 |          3.9 min (40 items) |               2.8% |    2.7 |          4.1 min (19 items) |
+| Between hand-in and review                 |               1.8% |     3.6 |                     0.4 min |               2.3% |    2.2 |                     0.4 min |
+| Merge fixes, device resources, disk, setup |               1.1% |     2.2 |                           – |               0.7% |    0.7 |                           – |
+| **Total**                                  |                    | **197** |         **50 min per item** |                    | **95** |         **68 min per item** |
+
+**Sent back to the queue** counts the wait until the ticket starts again, whoever sent it back. Five waits, all over 100 minutes, are 27.4 of the 35.8 hours.
+
+**Waiting on the owner** is mostly one ticket. Its passing grades were in after 5 minutes, then the Reviewer asked an unrelated question and the ticket waited 6.4 hours overnight for the answer.
 
 **Queue, before the first start:** 160 hours since 12-18 (median 14 minutes, slowest tenth over 230). Since 12-21 it was 124 hours (median 56 minutes, slowest tenth over 369).
 
 **Verification inside those stages:** a Builder chat spends a median of 7.6 minutes running checks and a Reviewer chat 7.0, with the slowest tenth over 21 and 18. For a Reviewer that is a large part of the review.
 
 **Deploys** run after a ticket is done, so they are not in the table. Since 12-18, 26 succeeded and 17 failed, with a median of 28 minutes.
-
-**The deploy-hold row is slightly high.** In 2 of the 16 holds checked, 1.1 hours together, the Builder kept working through the hold.
 
 ## Why rounds fail
 
@@ -138,12 +142,13 @@ The target grade, the disciplines and the Reviewer's independence are unchanged.
 
 ## Filed as separate items
 
-| Work                                                 | Expected effect                                                                                                                              |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Solla typechecks the touched packages at hand-in     | Prevents up to 6 to 9 of 46 failed rounds. At about 24 minutes each, that is 2.4 to 3.6 of 197 hours.                                        |
-| A failed deploy no longer stops work already running | Up to 15.3 of 197 hours, and 14.2 of the last 95. The owner decides first, because it changes a documented rule.                             |
-| Long waits on providers other than Claude            | Not known. Each provider has its own limit and none has been measured.                                                                       |
-| A shorter reply when a chat reads the board          | One read returned about 2.9 million characters. 13 of 72 ticket chats did one, and 5 of those went on to file an item. Small effect on time. |
+| Work                                                      | Expected effect                                                                                                                                                                 |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Solla typechecks the touched packages at hand-in          | Prevents up to 6 to 9 of 46 failed rounds. At about 15 minutes each, that is 1.5 to 2.3 of 197 hours. The ticket says 24 minutes, from before one overnight wait was taken out. |
+| A failed deploy no longer stops work already running      | Up to 15.3 of 197 hours, and 14.2 of the last 95. The owner decides first, because it changes a documented rule.                                                                |
+| A question asked after grading no longer holds the ticket | 6.4 of the last 95 hours, all from one ticket.                                                                                                                                  |
+| Long waits on providers other than Claude                 | Not known. Each provider has its own limit and none has been measured.                                                                                                          |
+| A shorter reply when a chat reads the board               | One read returned about 2.9 million characters. 13 of 72 ticket chats did one, and 5 of those went on to file an item. Small effect on time.                                    |
 
 ## Left over from the 2026-12-14 audit
 
@@ -157,14 +162,14 @@ The target grade, the disciplines and the Reviewer's independence are unchanged.
 | More than one runner check at a time                   | Not done. It would also use more memory.                                  |
 | Install dependencies while creating a Builder worktree | Not done, and not worth it on this board: setup is about 0.1% of the time |
 | Lighter model for sorting new requests                 | Not done                                                                  |
-| Fewer Git calls in a release with nothing to merge     | Not done. Release has a median of under a minute.                         |
+| Fewer Git calls in a release with nothing to merge     | Not done. All of release is 3% of the time.                               |
 
 ## For the owner to decide
 
 The board ran two agents at once, target grade A+, up to 10 rounds, Fast mode off and an Advisor at extra-high effort.
 
 1. **Agents at once: the biggest lever on waiting.** Recommended: try 3 for a few days, if the computer has memory to spare. Usage per ticket stays about the same but is spent sooner. More tickets will change the same files, so expect more merge work, and heavy checks will compete for memory. Go back to 2 if the computer starts swapping or merge fixes climb.
-2. **Advisor effort: worth a trial at high instead of extra-high.** It takes 13% of the time. Don't turn it off on this evidence: from 12-13 to 12-17, 13 of 20 items with advice passed the first round, against 25 of 63 without. The items were not matched, so that does not prove the advice was the cause.
-3. **Target grade: keep A+.** Failures were real defects, and only 5 of 46 rounds were as close as an A or A-. Lowering it would save little time and let some of those defects through.
+2. **Advisor effort: worth a trial at high instead of extra-high.** It takes 7% of the time, and 10% since 12-21, so the most a trial can save is a few minutes per ticket. Don't turn it off on this evidence: since 12-18, 87 of 117 tickets that got the advice passed their first full review, against 8 of 17 where it was cut off. Those 17 were also interrupted, so that does not prove the advice made the difference.
+3. **Target grade: keep A+.** Most failures were real defects, and only 5 of 46 rounds were as close as an A or A-. Lowering it would save little time and let some of those defects through.
 4. **Fast mode: keep it off for the board.** It skips the Builder's tests, which is where easy failures are caught. Turn it on for single low-risk items, such as copy changes.
 5. **Failed deploys: let running work finish.** Hold only new starts, merges and deploys. This is one of the items filed above, and it waits for a decision.
