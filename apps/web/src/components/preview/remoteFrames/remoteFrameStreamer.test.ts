@@ -101,7 +101,7 @@ describe("remote frame streamer", () => {
     });
     streamer.dispose();
   });
-  it("switches to complete pictures for a native viewer", async () => {
+  it("switches to complete pictures for a viewer that cannot draw patches", async () => {
     const { streamer, encoder } = setup();
     streamer.setDemand([{ ...demand, patches: false }]);
     streamer.frameArrived({ tabId: "runtime-tab", data: "phone" });

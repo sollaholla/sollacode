@@ -40,10 +40,10 @@ Browsers without the required video APIs and older hosts use changed JPEG region
 
 Slow viewers receive the latest available state rather than replaying every intermediate image.
 A busy video or scrolling page can therefore skip frames. Opening another tab, hiding the panel,
-or putting the native app in the background releases its subscription. Capture stops when nobody
-needs that feed. A video failure restores the JPEG feed while retaining the last valid picture;
-older hosts and image capture failures retain the snapshot fallback. Streaming does not change
-input approval or download rules.
+or putting Solla Code out of sight (another browser tab, another app, a locked phone) releases its
+subscription. Capture stops when nobody needs that feed. A video failure restores the JPEG feed
+while retaining the last valid picture; older hosts and image capture failures retain the snapshot
+fallback. Streaming does not change input approval or download rules.
 
 ## Phone Browser (Safari over Tailscale) — no install needed
 

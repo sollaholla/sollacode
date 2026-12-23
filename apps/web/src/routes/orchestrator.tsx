@@ -17,12 +17,12 @@ import {
  * walk, and the sidebar is not what the user wants there anyway: they want to
  * talk, hear the answer, and put the phone back in their pocket.
  *
- * Deliberately a *web* route rather than a native screen. The voice session is
+ * A route of its own, not a second implementation. The voice session is
  * WebRTC talking straight to OpenAI, and it already exists here — tools, thread
  * routing, the language pin, waking on awaited work, ending by voice. Loading
- * this route on a phone, in a browser or from the home
- * screen, reuses all of it and puts the microphone and the audio on the phone,
- * which is the only arrangement that helps someone wearing headphones.
+ * this route on a phone, in a browser or from the home screen, reuses all of it
+ * and puts the microphone and the audio on the phone, which is the only
+ * arrangement that helps someone wearing headphones.
  */
 export const Route = createFileRoute("/orchestrator")({
   component: OrchestratorFullScreenView,

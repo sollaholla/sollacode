@@ -63,16 +63,16 @@ export const AGENT_CALL_LEASE_SECONDS = 50;
 
 /**
  * Messages the call page posts to Spark, the phone app that hosts it in a WebView
- * (`window.ReactNativeWebView.postMessage(JSON.stringify(message))`). The
- * native screen trusts these, not touches, to know which calls this phone
- * holds: `held` when the page places or answers a call, `connected` once the
- * host accepted this page's claim (the call is live on this phone), `released`
- * when it hangs up or the call ends, `failed` with the reason when voice
- * couldn't start or dropped. A `released` for a call hung up to transfer the
- * person carries `transfer:<vmAgentId>` in `detail` (see
- * `@t3tools/shared/agentCallBridge`): the screen then follows the page's next
- * call instead of closing.
- * `open-request` asks the phone to open the durable card linked to the call.
+ * (`window.ReactNativeWebView.postMessage(JSON.stringify(message))`): `held`
+ * when the page places or answers a call, `connected` once the host accepted
+ * this page's claim (the call is live on this phone), `released` when it hangs
+ * up or the call ends, `failed` with the reason when voice couldn't start or
+ * dropped, and `open-request` to open the durable card linked to the call. A
+ * `released` for a call hung up to transfer the person carries
+ * `transfer:<vmAgentId>` in `detail` (see `@t3tools/shared/agentCallBridge`).
+ *
+ * Spark closes its call screen shortly after `released` and marks the call
+ * ended on `failed`. It ignores the other events and every `detail`.
  */
 export const AGENT_CALL_NATIVE_MESSAGE_TYPE = "solla-agent-call";
 export type AgentCallNativeMessage = {

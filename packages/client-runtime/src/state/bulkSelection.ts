@@ -1,7 +1,6 @@
 /**
- * Selection state for bulk-edit lists (web dialog and phone sheet): a set of ticked
- * ids plus the anchor a shift-click range extends from. Pure, so both clients and
- * the tests share one behaviour.
+ * Selection state for bulk-edit lists: a set of ticked ids plus the anchor a
+ * shift-click range extends from. Pure, so it can be tested without a list.
  */
 export interface BulkSelection {
   readonly selected: ReadonlySet<string>;

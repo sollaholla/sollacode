@@ -404,7 +404,7 @@ export function AgentCallScreen(props: {
         ) : (
           <>
             <CallRoundButton label="Close" icon={<XIcon />} tone="neutral" onClick={api.dismiss} />
-            {/* Spark's own screen offers this, and owns placing its calls. */}
+            {/* Spark places its own calls. */}
             {!props.embedded ? (
               <CallRoundButton
                 label="Call back"

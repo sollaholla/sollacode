@@ -134,8 +134,6 @@ export function credentialSaveInput(
 export function sortCredentials(
   credentials: readonly PreviewCredentialSummary[],
 ): PreviewCredentialSummary[] {
-  // .sort() on a copy, not .toSorted(): Hermes doesn't ship the ES2023
-  // change-by-copy array methods, and the phone uses this too.
   return [...credentials].sort(
     (left, right) =>
       left.origin.localeCompare(right.origin) || left.label.localeCompare(right.label),
@@ -205,7 +203,6 @@ export function passkeySiteRows(snapshot: PreviewPasskeysSnapshot): readonly Pas
     const site = passkeySiteForHost(passkey.rpId);
     passkeysBySite.set(site, [...(passkeysBySite.get(site) ?? []), passkey]);
   }
-  // .sort() on a copy, as above: the phone uses this too.
   return [...new Set([...snapshot.sites, ...passkeysBySite.keys()])]
     .sort((left, right) => left.localeCompare(right))
     .map((site) => ({

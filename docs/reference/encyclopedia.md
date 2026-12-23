@@ -34,7 +34,7 @@ A project folder's size on disk, for Settings → Projects. [ProjectFolderUsage.
 
 #### Image thumbnails
 
-A smaller JPEG of an image asset, asked for with `thumbnail=1` (320 pixels on the longest side) or `thumbnail=640` / `1024` / `2048` on its signed URL, made by macOS's `sips` or, elsewhere, by a worker thread for PNG and JPEG in [ImageThumbnails.ts](../../apps/server/src/assets/ImageThumbnails.ts), and cached by the file's size, modification time and size asked for. Thumbnail tiles use 320, chat message pictures 640 on the web and 1024 in the native app, image previews 1024, and the enlarged viewer 2048; the viewer fetches the original only when zoomed past that copy or on **View original**. A copy is never larger than its picture. Files of 96 KB or less, and images whose copy would be no smaller, get the original. Chat attachments never change under their id, so they and their copies are sent cacheable (`private, max-age=3600, immutable`) for the life of the link. See [image-previews.md](../user/image-previews.md).
+A smaller JPEG of an image asset, asked for with `thumbnail=1` (320 pixels on the longest side) or `thumbnail=640` / `1024` / `2048` on its signed URL, made by macOS's `sips` or, elsewhere, by a worker thread for PNG and JPEG in [ImageThumbnails.ts](../../apps/server/src/assets/ImageThumbnails.ts), and cached by the file's size, modification time and size asked for. Thumbnail tiles use 320, chat message pictures 640, image previews 1024 (640 on an iPhone or iPad), and the enlarged viewer 2048 (1024 on a phone); the viewer fetches the original only when zoomed past that copy or on **View original**. A copy is never larger than its picture. Files of 96 KB or less, and images whose copy would be no smaller, get the original. Chat attachments never change under their id, so they and their copies are sent cacheable (`private, max-age=3600, immutable`) for the life of the link. See [image-previews.md](../user/image-previews.md).
 
 #### Thread file link
 
@@ -303,8 +303,8 @@ from control RPC. Viewer acknowledgements drive pacing and adaptive encoding. Se
 #### Remote frame stream
 
 The browser preview's change-driven picture subscription. Viewers announce size and patch support;
-the desktop sends a keyframe and changed rectangles through `preview.remoteFrames`. Native viewers
-request whole pictures. The last viewer leaving releases capture demand. See
+the desktop sends a keyframe and changed rectangles through `preview.remoteFrames`. Viewers
+that cannot draw patches request whole pictures. The last viewer leaving releases capture demand. See
 [streaming architecture](../architecture/streaming.md#browser-preview).
 
 #### Tab audio relay
@@ -410,7 +410,7 @@ orchestrator's own chat.
 `ended`. With `ifRinging: true` the host ends it only while it still rings, so a device that never
 connected can cancel its ring without hanging up a call another device answered. The web client
 sends a plain end only for a call whose claim the host accepted, or for an explicit **End call** on
-a call held elsewhere; the phone's call screen decides from its page's messages (below).
+a call held elsewhere; Spark's call screen decides from its page's messages (below).
 Deleting an agent ends its open calls.
 
 Answering is a compare-and-set claim: `POST /api/agents/call/session` (`AGENT_CALL_SESSION_PATH`)
@@ -486,8 +486,9 @@ that agent from the same device. It is client-side
 ended call and a new one. Inside Spark the page posts `released` for the old call, saying which
 agent it is moving to (`agentCallTransferDetail` in
 [agentCallBridge.ts](../../packages/shared/src/agentCallBridge.ts)), then `held` for the new one (or
-`failed` against the old one with the reason), so the hosting screen can follow it. A `/call` page
-showing the old call moves to the new one. Participants stay behind.
+`failed` against the old one with the reason). Spark does not read where the call went: its call
+screen closes shortly after `released`. A `/call` page showing the old call moves to the new one.
+Participants stay behind.
 
 #### Phone line
 

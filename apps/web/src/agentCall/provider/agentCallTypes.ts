@@ -85,7 +85,7 @@ export interface AgentCallApi {
   readonly activeCall: ActiveAgentCall | null;
   /**
    * The incoming call ringing on this device, if any. Never inside Spark's
-   * WebViews: the native app rings and presents calls there.
+   * WebViews: Spark rings and presents calls there.
    */
   readonly ringing: { readonly environmentId: EnvironmentId; readonly call: AgentCall } | null;
   readonly ringingInComposer: (
@@ -142,9 +142,8 @@ export interface AgentCallApi {
 
 /**
  * The provider's record of the open call: which one it is, and how this
- * device got it. Until the host gives a transferred call an id, Spark
- * still follows the one it replaced (`transferredFrom`), so a failure is
- * reported against that.
+ * device got it. Until the host gives a transferred call an id, a failure is
+ * reported to Spark against the one it replaced (`transferredFrom`).
  */
 export type HeldCall = ActiveAgentCall & {
   readonly generation: number;

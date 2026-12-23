@@ -79,7 +79,7 @@ export function firstValidTimestampMs(
 /**
  * Thread List v2 sort: static creation order, newest thread on top. Activity
  * never reorders the list so rows hold their position until lifecycle
- * transitions. Uses `.sort()` on a copy for Hermes compatibility.
+ * transitions.
  */
 export function sortThreadsForListV2<T extends { readonly id: string; readonly createdAt: string }>(
   threads: readonly T[],

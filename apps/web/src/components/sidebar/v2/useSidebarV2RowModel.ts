@@ -160,9 +160,8 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
   const shouldRecede =
     (status === "ready" || isInFlight) && !isUnread && !isWoke && !isActive && !isSelected;
 
-  // Status hues follow the system-wide convention set by sidebar v1 and the
-  // mobile Live Activity/widgets (amber approval, indigo input, sky working)
-  // so a thread reads the same color everywhere it surfaces.
+  // Status hues: gold while working, amber for approvals, pauses and wakes,
+  // blue for a question, green when done.
   const topStatus =
     status === "working"
       ? {

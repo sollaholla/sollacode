@@ -186,13 +186,12 @@ export function useAgentCallLifecycle(
         current.transferredFrom !== null &&
         outcome.phase === "failed"
       ) {
-        // A transfer that failed before the host placed the new call: the
-        // Spark's screen stays open on the old call to show why.
+        // A transfer that failed before the host placed the new call: Spark's
+        // screen still shows the old call, so the reason goes there.
         postAgentCallNativeMessage("failed", current.transferredFrom, outcome.error);
       }
       if (current.callId !== null) {
-        // A transfer's release says where the call is going, so the phone
-        // app's screen waits for the new call instead of closing.
+        // A transfer's release says where the call is going.
         postAgentCallNativeMessage(
           outcome.phase === "failed" ? "failed" : "released",
           current.callId,

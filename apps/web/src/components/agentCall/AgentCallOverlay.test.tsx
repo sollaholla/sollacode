@@ -926,14 +926,14 @@ describe("inside Spark", () => {
     };
   }
 
-  it("never rings: the native app owns incoming calls", () => {
+  it("never rings: Spark owns incoming calls", () => {
     phoneApp();
     render();
     expect(container.querySelector('[data-testid="agent-call-incoming"]')).toBeNull();
     expect(mocks.startRingtone).not.toHaveBeenCalled();
   });
 
-  it("hands a linked request to the native app by call id", async () => {
+  it("posts a linked request to the app hosting the page by call id", async () => {
     const app = phoneApp();
     mocks.search = { embedded: "1", openRequest: 1 };
     mocks.calls = [
@@ -959,7 +959,7 @@ describe("inside Spark", () => {
     expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
   });
 
-  it("hands Go to chat to the native app even when a call has no requestTarget", async () => {
+  it("posts Go to chat to the app hosting the page even when a call has no requestTarget", async () => {
     const app = phoneApp();
     mocks.search = { embedded: "1", openRequest: 1 };
     mocks.calls = [ringingCall];
@@ -976,10 +976,10 @@ describe("inside Spark", () => {
     expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
   });
 
-  it("answers its own call from the call page and tells the native screen it holds it", async () => {
+  it("answers its own call from the call page and posts that it holds it", async () => {
     const app = phoneApp();
     render({ route: true });
-    // The page's own Answer, silent: the native screen buzzes.
+    // The page's own Answer, silent: Spark buzzes.
     expect(container.querySelectorAll('[data-testid="agent-call-incoming"]')).toHaveLength(1);
     expect(mocks.startRingtone).not.toHaveBeenCalled();
     await answer();
@@ -996,7 +996,7 @@ describe("inside Spark", () => {
     });
   });
 
-  it("tells the native screen once the host gives it the call", async () => {
+  it("posts that it is connected once the host gives it the call", async () => {
     const app = phoneApp();
     render({ route: true });
     await answer();
@@ -1126,7 +1126,7 @@ describe("transfer by voice", () => {
       "released:call-1",
       "held:call-2",
     ]);
-    // The release says where the call went, so Spark waits for it.
+    // The release says where the call went.
     expect(posted[2]?.detail).toBe("transfer:agent-2");
     // The page the person was on follows them to the new call.
     render({ route: true });
@@ -1138,7 +1138,7 @@ describe("transfer by voice", () => {
     });
   });
 
-  it("reports a transfer the host refused against the old call, so Spark shows why", async () => {
+  it("reports a transfer the host refused against the old call", async () => {
     const postMessage = vi.fn();
     Object.defineProperty(window, "ReactNativeWebView", {
       configurable: true,

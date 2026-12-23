@@ -245,8 +245,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
         },
         "connecting",
       );
-      // Said before the host confirms, so Spark never mistakes this
-      // answer for one taken on another device; a refused claim says "failed".
+      // Said before the host confirms; a refused claim says "failed".
       postAgentCallNativeMessage("held", call.callId);
       openSession(next, async () => ({
         callId: call.callId,

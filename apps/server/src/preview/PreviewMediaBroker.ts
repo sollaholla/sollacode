@@ -333,7 +333,7 @@ export const layer = Layer.effect(
   }),
 );
 
-/** New demand events are opt-in; old JPEG and native clients never see them. */
+/** Demand events are opt-in: clients that don't ask for them never see them. */
 export const withPreviewMediaDemand = (
   events: Stream.Stream<PreviewAutomationStreamEvent>,
   broker: PreviewMediaBroker["Service"],

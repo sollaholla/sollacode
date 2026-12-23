@@ -81,7 +81,7 @@ describe("remote frame channel", () => {
       catchUp(view(appendPixels(emptyChain, restarted).chain), first.cursor, true).events,
     ).toEqual([restarted]);
   });
-  it("keeps native viewers on keyframes and asks for the largest active size", () => {
+  it("keeps viewers that cannot draw patches on keyframes and asks for the largest active size", () => {
     const target = { threadId: ThreadId.make("thread"), tabId: PreviewTabId.make("tab") };
     expect(
       tabDemand(

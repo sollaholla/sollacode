@@ -320,8 +320,8 @@ ended screen, posts `released` for it with `agentCallTransferDetail(<agent>)` as
 to the agent the way `place()` does, posting `held` and `connected`. If the host ends the call
 first (another device's End, the agent deleted), the transfer is dropped. The new call carries
 `transferredFrom`: if the host refuses to place it, the page posts `failed` against the old call id
-at once, before the new session gives up opening the microphone, so an app hosting the page (Spark)
-can stay open on the reason. A `/call` page showing the old call replaces its route with the new
+at once, before the new session gives up opening the microphone, because Spark's call screen closes
+shortly after `released`. A `/call` page showing the old call replaces its route with the new
 call's.
 
 **Participants.** `AgentCall.participants` lists the chats added to a call, oldest first; this host
@@ -445,7 +445,7 @@ calls; an incoming call's voice opens with why it rang.
 **Voices.** `VmAgent.voice` (the `vm_agents.voice` column, migration 085) holds a voice chosen with
 `vmAgent.voice.set` (`AuthVmOperateScope`) or Agent Builder's `set_voice`; null is automatic.
 `agentCallVoice` ([agentCallVoice.ts](../../packages/shared/src/agentCallVoice.ts)) resolves it on
-the host when a call's GPT-Live session is created, and in the web and phone pickers: a chosen voice
+the host when a call's GPT-Live session is created, and in the voice picker: a chosen voice
 GPT-Live still lists, else the English voice at the agent's `avatarColor` (an id hash for agents
 without one) in an order that alternates accent and presentation, starting with `marin`. Characters
 are unique, so the first eleven agents never share a voice. The orchestrator's own voice setting no

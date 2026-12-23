@@ -132,8 +132,8 @@ export function AgentCallRoute() {
     showCallBack = agent !== null && !embedded;
   }
   // The overlay's ringing sheet answers a ring. When the overlay isn't ringing
-  // this call (always in Spark, whose native screen buzzes, or after
-  // an answer failed on this device), the page offers its own silent Answer.
+  // this call (always in Spark, which buzzes itself, or after an
+  // answer failed on this device), the page offers its own silent Answer.
   const overlayRingsIt =
     api?.ringing != null &&
     api.ringing.environmentId === environmentId &&
