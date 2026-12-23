@@ -1274,9 +1274,10 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
   /**
    * One chat behind a full provider: a long background turn owns the only slot
    * and every delivery the scheduler starts is recorded, then held open until
-   * the test finishes it.
+   * the test finishes it. With the turn on another provider, only the limit
+   * across all providers is reached.
    */
-  const makeFullProvider = (name: string) =>
+  const makeFullProvider = (name: string, holderProvider = ProviderInstanceId.make("codex")) =>
     Effect.gen(function* () {
       const repository = yield* ThreadWorkObligationRepository;
       const scheduler = yield* ThreadWorkScheduler;
@@ -1392,6 +1393,7 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
       yield* insert("holder", {
         threadId: ThreadId.make(`${name}-holder-chat`),
         kind: "agent-continuation",
+        providerInstanceId: holderProvider,
         sourceTurnId: TurnId.make(`${name}-holder-turn`),
       });
       yield* scheduler.start();
@@ -1464,6 +1466,33 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
           assert.strictEqual(yield* chat.mostAtOnce, 1);
         }),
       ),
+  );
+
+  it.effect("lets a typed message pass a scheduled task held by the limit across providers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chat = yield* makeFullProvider(
+          "global-limit",
+          ProviderInstanceId.make("claudeAgent"),
+        );
+        yield* chat.queue("task", "vm-task:nightly");
+        yield* chat.queue("typed", "typed-global");
+        yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("typed");
+        yield* chat.finish("typed");
+        yield* chat.settlePass;
+        assert.deepEqual(yield* chat.started, ["typed"]);
+        assert.strictEqual(
+          (yield* chat.read("task")).blockedReason,
+          WAITING_FOR_PROVIDER_CAPACITY_REASON,
+        );
+
+        yield* chat.freeSlot;
+        yield* chat.awaitStarted("task");
+        yield* chat.finish("task");
+        assert.deepEqual(yield* chat.started, ["typed", "task"]);
+      }),
+    ),
   );
 
   it.effect("passes every scheduled task held in the chat and keeps those tasks in order", () =>

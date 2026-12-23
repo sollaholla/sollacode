@@ -396,12 +396,19 @@ describe("queued turn eligibility, ordering, and state reducers", () => {
   });
 
   it("does not call a scheduled task delivered because a message that passed it was", () => {
-    const order = ["m1", "vm-task:nightly", "m2"];
-    expect(expandDeliveredMessageIds(order, new Set(["m2"]))).toEqual(new Set(["m1", "m2"]));
+    const order = ["m1", "m2", "vm-task:nightly", "m3", "m4"];
+    expect(expandDeliveredMessageIds(order, new Set(["m2", "m4"]))).toEqual(
+      new Set(["m1", "m2", "m3", "m4"]),
+    );
     // Its own receipt still counts.
-    expect(expandDeliveredMessageIds(order, new Set(["vm-task:nightly", "m2"]))).toEqual(
+    expect(expandDeliveredMessageIds(order, new Set(["m2", "vm-task:nightly", "m4"]))).toEqual(
       new Set(order),
     );
+  });
+
+  it("does not bring back an old scheduled task whose receipt is not loaded", () => {
+    const order = ["vm-task:last-week", "m1", "m2"];
+    expect(expandDeliveredMessageIds(order, new Set(["m2"]))).toEqual(new Set(order));
   });
 
   it("derives queued server messages excluding delivered, promoted, voice, and excluded ids", () => {

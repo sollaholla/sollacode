@@ -448,7 +448,9 @@ export function collectPromotedQueuedMessageIds(
  * delivered receipt was necessarily consumed as part of that prompt too.
  *
  * Scheduled task prompts are the exception: one can wait for a provider slot
- * while later messages go ahead of it, so only its own receipt counts.
+ * while later messages go ahead of it. Its own receipt decides, but only after
+ * an older message with a receipt: clients load recent activities only, so
+ * before that point a missing receipt may just not be loaded.
  */
 export function expandDeliveredMessageIds(
   orderedUserMessageIds: ReadonlyArray<string>,
@@ -461,9 +463,11 @@ export function expandDeliveredMessageIds(
   }
   if (newestDeliveredIndex < 0) return delivered;
   const expanded = new Set(delivered);
-  for (let index = 0; index < newestDeliveredIndex; index += 1) {
-    const messageId = orderedUserMessageIds[index];
-    if (messageId !== undefined && !messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX)) {
+  let receiptsLoaded = false;
+  for (const messageId of orderedUserMessageIds.slice(0, newestDeliveredIndex)) {
+    if (delivered.has(messageId)) {
+      receiptsLoaded = true;
+    } else if (!receiptsLoaded || !messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX)) {
       expanded.add(messageId);
     }
   }
