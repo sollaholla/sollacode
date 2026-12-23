@@ -25,6 +25,7 @@ import type {
   UserInputQuestion,
 } from "@t3tools/contracts";
 import { ANTIGRAVITY_QUOTA_WARNINGS } from "@t3tools/shared/agentMode";
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import {
   ANTIGRAVITY_TOOL_OUTPUT_MAX_CHARS,
   normalizeAntigravityToolPayload,
@@ -868,10 +869,12 @@ function matchElicitationOption(
  * Maps Solla `ProviderUserInputAnswers` back to an MCP/ACP `elicitation/create`
  * `content` payload, routing matched option labels to their `const` values and
  * custom answers (or appended notes like "Ask fewer questions") to `*_other`.
+ * An `automatic` answer keeps its option and says there who chose it.
  */
 export function buildAntigravityElicitationContent(
   request: AntigravityAcpElicitationRequest,
   answers: ProviderUserInputAnswers,
+  options?: { readonly automatic?: boolean | undefined },
 ): Record<string, string | boolean | ReadonlyArray<string>> | null {
   const content: Record<string, string | boolean | ReadonlyArray<string>> = {};
 
@@ -946,6 +949,14 @@ export function buildAntigravityElicitationContent(
       } else if (selectedValues.length === 0) {
         content[field.selectKey] = writeIns;
       }
+    }
+  }
+
+  if (options?.automatic) {
+    for (const field of request.fields) {
+      const values = normalizeAnswerValues(answers[field.id]);
+      const statementKey = field.kind === "text" ? field.selectKey : field.writeInKey;
+      if (values.length > 0 && statementKey) content[statementKey] = automaticAnswerText(values);
     }
   }
 

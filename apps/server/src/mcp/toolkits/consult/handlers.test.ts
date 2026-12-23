@@ -1,4 +1,5 @@
 import { makeRemoteThreadId, parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { assert, it } from "@effect/vitest";
 import {
   ApprovalRequestId,
@@ -2654,6 +2655,33 @@ it.effect(
         ),
       );
       assert.strictEqual(credRefused._tag, "WorkspaceConsultRefusedError");
+
+      // So is a question its chat marked for the person only.
+      const personOnly = makeHarness({
+        threads: [ownerThread, workerThread],
+        activities: [
+          {
+            id: "act-person-only",
+            tone: "info",
+            kind: "user-input.requested",
+            summary: "User input requested",
+            payload: {
+              requestId: `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`,
+              questions: [{ id: "delete", question: "Delete the old database?" }],
+            },
+            turnId: null,
+            createdAt: iso,
+          },
+        ],
+      });
+      const personOnlyRefused = yield* Effect.flip(
+        consult(
+          { action: "respond_user_input", threadId: workerId, answerText: "Yes" },
+          personOnly.layer,
+        ),
+      );
+      assert.include(personOnlyRefused.message, "for the person only");
+      assert.lengthOf(personOnly.commands, 0);
     }),
 );
 

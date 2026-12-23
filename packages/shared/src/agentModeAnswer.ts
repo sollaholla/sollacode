@@ -48,3 +48,17 @@ export function automaticAnswerLine(answer: string): string {
     ? `Automatic reply (no option was marked as recommended): ${answer}`
     : `Automatic answer (the recommended option): ${answer}`;
 }
+
+/** Every automatic answer in a provider's answer map as a full statement. */
+export function describeAutomaticAnswers(
+  answers: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(answers).map(([questionId, answer]) => {
+      if (typeof answer === "string") return [questionId, automaticAnswerText(answer)];
+      if (!Array.isArray(answer)) return [questionId, answer];
+      const labels = answer.filter((entry): entry is string => typeof entry === "string");
+      return [questionId, labels.length > 0 ? automaticAnswerText(labels) : answer];
+    }),
+  );
+}

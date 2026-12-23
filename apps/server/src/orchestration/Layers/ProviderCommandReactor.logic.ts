@@ -6,6 +6,7 @@
  */
 import {
   splitQuestionPreference,
+  CHANGED_ANSWER_PREFIX,
   formatUserInputResponseQuestion,
   USER_INPUT_RESPONSE_ID_PREFIX,
   USER_INPUT_RESPONSE_PREFIX,
@@ -29,6 +30,7 @@ import {
 import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   actionApprovalAnswerFromUnknown,
+  isActionApprovalQuestion,
 } from "@t3tools/shared/actionApproval";
 import {
   contactChangeAnswerFromUnknown,
@@ -54,6 +56,7 @@ import {
   type ResponseApprovalPrompt,
 } from "@t3tools/shared/responseApprovalPrompt";
 import {
+  formatAnswerValue,
   isUserQuestionRequestId,
   USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX,
 } from "@t3tools/shared/userQuestionPrompt";
@@ -655,6 +658,13 @@ export function findDurableUserInputQuestions(
   return decoded._tag === "Some" && decoded.value.length > 0 ? decoded.value : null;
 }
 
+/** The questions an automatic answer's record keeps, or null when it has none. */
+export function findRecordedQuestions(payload: unknown): ReadonlyArray<UserInputQuestion> | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const decoded = decodeDurableUserInputQuestions((payload as Record<string, unknown>).questions);
+  return decoded._tag === "Some" && decoded.value.length > 0 ? decoded.value : null;
+}
+
 export function contactChangeContinuationMessage(input: {
   readonly request: ContactChangeRequest | null;
   readonly answers: Readonly<Record<string, unknown>>;
@@ -863,6 +873,61 @@ export function unroutableUserInputMessage(input: {
   const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";
   return USER_INPUT_RESPONSE_PREFIX + body + footer;
 }
+
+/**
+ * The person's own answer to a card Agent mode already answered, in their
+ * words. Only answered questions appear, each quoted by its text.
+ */
+export function changedAnswerMessage(input: {
+  readonly questions: ReadonlyArray<UserInputQuestion>;
+  readonly answers: Readonly<Record<string, unknown>>;
+}): string {
+  const questionText = new Map(input.questions.map(({ id, question }) => [id, question]));
+  let footer = "";
+  const sections = Object.entries(input.answers).flatMap(([questionId, answer]) => {
+    const { answer: selection, note } = splitQuestionPreference(answer);
+    if (note !== null) footer = `\n\n${note}`;
+    const value = formatAnswerValue(selection);
+    if (value.length === 0) return [];
+    const question = (questionText.get(questionId) ?? questionId).trim();
+    return [question ? `${formatUserInputResponseQuestion(question)}\n\n${value}` : value];
+  });
+  return CHANGED_ANSWER_PREFIX + (sections.join("\n\n") || "(no answer was recorded)") + footer;
+}
+
+/** Largest question and answer text kept with an automatic answer's record. */
+const CHANGEABLE_ANSWER_MAX_CHARS = 32_000;
+
+/**
+ * What an automatic answer's record keeps so the person can change it: the
+ * questions as asked and what was chosen. Nothing for approvals, sign-ins and
+ * contact changes, whose answers are acted on by Solla and not only read by the
+ * agent, or for a card too large to keep.
+ */
+export function changeableAutomaticAnswer(input: {
+  readonly requestId: string;
+  readonly questions: ReadonlyArray<UserInputQuestion> | null;
+  readonly answers: Readonly<Record<string, unknown>>;
+}) {
+  const { questions, answers } = input;
+  if (
+    questions === null ||
+    !isChangeableQuestionRequestId(input.requestId) ||
+    questions.some(isActionApprovalQuestion) ||
+    JSON.stringify([questions, answers]).length > CHANGEABLE_ANSWER_MAX_CHARS
+  ) {
+    return null;
+  }
+  return { questions, answers };
+}
+
+/** An ordinary question card, whose answer only the asking agent reads. */
+export const isChangeableQuestionRequestId = (requestId: string) =>
+  isChatReplySupersedeableUserInputRequestId(requestId) && !isResponseApprovalRequestId(requestId);
+
+/** The activity id of the record that Agent mode answered `requestId`. */
+export const automaticAnswerRecordId = (requestId: string) =>
+  `agent-mode-answer-recorded:${requestId}`;
 
 export function buildGeneratedWorktreeBranchName(raw: string): string {
   const normalized = raw

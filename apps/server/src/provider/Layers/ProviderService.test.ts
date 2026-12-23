@@ -554,7 +554,9 @@ function makeProviderServiceLayer() {
         });
         yield* provider.interruptTurn(first);
         assert.deepEqual(claude.interruptTurn.mock.calls, [[a, first.turnId]]);
-        assert.deepEqual(claude.respondToUserInput.mock.calls, [[a, requestId, { choice: "yes" }]]);
+        assert.deepEqual(claude.respondToUserInput.mock.calls, [
+          [a, requestId, { choice: "yes" }, { automatic: undefined }],
+        ]);
         claude.emit({
           ...stamp,
           ...first,
@@ -4015,6 +4017,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         answers: {
           sandbox_mode: "workspace-write",
         },
+        automatic: true,
       });
       assert.deepEqual(routing.codex.respondToUserInput.mock.calls, [
         [
@@ -4023,6 +4026,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
           {
             sandbox_mode: "workspace-write",
           },
+          { automatic: true },
         ],
       ]);
 

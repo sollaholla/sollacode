@@ -13,6 +13,7 @@ import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   isActionApprovalRequestId,
 } from "@t3tools/shared/actionApproval";
+import { agentModeAnswerCommandId } from "@t3tools/shared/agentModeAnswer";
 import {
   contactChangeAnswerFromUnknown,
   isContactChangeRequestId,
@@ -24,6 +25,7 @@ import {
 } from "@t3tools/shared/responseApprovalPrompt";
 import {
   formatUserQuestionContinuationMessage,
+  isPersonOnlyQuestionRequestId,
   isUserQuestionRequestId,
   USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX,
 } from "@t3tools/shared/userQuestionPrompt";
@@ -59,6 +61,11 @@ import {
   findDurableUserInputQuestions,
   credentialRequestContinuationMessage,
   actionApprovalContinuationMessage,
+  automaticAnswerRecordId,
+  changeableAutomaticAnswer,
+  changedAnswerMessage,
+  findRecordedQuestions,
+  isChangeableQuestionRequestId,
   contactChangeContinuationMessage,
   responseApprovalAnswerFromUnknown,
   responseApprovalContinuationMessage,
@@ -97,6 +104,8 @@ export function makeApprovalAndForkHandlers(
     readonly requestId: string;
     readonly answers: Readonly<Record<string, unknown>>;
     readonly createdAt: string;
+    /** Agent mode chose the answers, so the message must not credit the person. */
+    readonly automatic: boolean;
   }) {
     const thread = yield* resolveThread(input.threadId);
     if (!thread) return;
@@ -128,7 +137,13 @@ export function makeApprovalAndForkHandlers(
       message: {
         messageId: MessageId.make(`${USER_INPUT_RESPONSE_ID_PREFIX}${input.requestId}`),
         role: "user",
-        text: unroutableUserInputMessage({ answers: input.answers }),
+        text: input.automatic
+          ? formatUserQuestionContinuationMessage({
+              questions: findDurableUserInputQuestions(thread.activities, input.requestId),
+              answers: input.answers,
+              automatic: true,
+            })
+          : unroutableUserInputMessage({ answers: input.answers }),
         attachments: [],
       },
       modelSelection: thread.modelSelection,
@@ -254,15 +269,113 @@ export function makeApprovalAndForkHandlers(
       );
   });
 
+  /**
+   * The person's own answer to a card Agent mode already answered, sent as a
+   * new message because the question tool has its result. Reports whether it
+   * took the answer: "Change answer" always does, and so does an ordinary
+   * answer that arrived just after the automatic one, whose words would
+   * otherwise be dropped as a duplicate.
+   */
+  const deliverChangedAnswer = Effect.fn("ProviderCommandReactor.deliverChangedAnswer")(function* (
+    event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
+    thread: NonNullable<Effect.Success<ReturnType<typeof resolveThread>>>,
+  ) {
+    const { threadId, requestId, answers, createdAt } = event.payload;
+    const asked = event.payload.changesAutomaticAnswer === true;
+    if (!isChangeableQuestionRequestId(requestId)) return asked;
+    const recordId = EventId.make(automaticAnswerRecordId(requestId));
+    const recent = thread.activities.find((activity) => activity.id === recordId);
+    if (!asked && !recent) return false;
+    // A card may be changed long after its record left the recent activity.
+    const record =
+      recent ??
+      (projectionSnapshotQuery.getThreadAssetSource
+        ? yield* projectionSnapshotQuery
+            .getThreadAssetSource(threadId, { activityId: recordId })
+            .pipe(
+              Effect.map((source) => source.activity),
+              // The words still go out, only without the question's text.
+              Effect.orElseSucceed(() => null),
+            )
+        : null);
+    const questions =
+      findRecordedQuestions(record?.payload) ??
+      findDurableUserInputQuestions(thread.activities, requestId);
+    const changeId = `${requestId}:change:${event.sequence}`;
+    const messageId = MessageId.make(`${USER_INPUT_RESPONSE_ID_PREFIX}${changeId}`);
+    const deliver = Effect.gen(function* () {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make(`server:user-input-changed:${changeId}`),
+        threadId,
+        message: {
+          messageId,
+          role: "user",
+          text: changedAnswerMessage({ questions: questions ?? [], answers }),
+          attachments: [],
+        },
+        modelSelection: thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        createdAt,
+      });
+      yield* orchestrationEngine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make(`server:user-input-changed-recorded:${changeId}`),
+        threadId,
+        activity: {
+          id: EventId.make(`user-input-changed:${changeId}`),
+          tone: "info",
+          kind: "user-input.answer-changed",
+          summary: "Answer changed",
+          payload: { requestId, messageId },
+          turnId: null,
+          createdAt,
+        },
+        createdAt,
+      });
+      return true;
+    });
+    // Each change is its own decision on a Vibe item: the newest one wins.
+    yield* questions && isOwnerAnswerCommand(event.commandId)
+      ? recordOwnerAnswer(
+          vibeStore,
+          {
+            threadId,
+            requestId: changeId,
+            answers,
+            sequence: event.sequence,
+            messageId,
+            request: {
+              threadId,
+              requestId: changeId,
+              createdAt: record?.createdAt ?? createdAt,
+              payload: { questions },
+            },
+          },
+          deliver,
+        )
+      : deliver;
+    return true;
+  });
+
   const processUserInputResponseRequested = Effect.fn("processUserInputResponseRequested")(
     function* (
       event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
     ) {
       const { threadId, requestId, answers, createdAt } = event.payload;
+      const automatic = event.commandId === agentModeAnswerCommandId(requestId);
+      if (isPersonOnlyQuestionRequestId(requestId) && !isOwnerAnswerCommand(event.commandId)) {
+        return yield* Effect.logWarning("Ignored an answer to a question for the person only", {
+          threadId,
+          requestId,
+          commandId: event.commandId,
+        });
+      }
       /** `loaded` is the thread this handler already read; only the broker path reads it here. */
       const recordAutoAnswer = Effect.fn("ProviderCommandReactor.recordAutoAnswer")(
         function* (loaded?: { readonly activities: ReadonlyArray<OrchestrationThreadActivity> }) {
-          if (event.commandId !== `server:agent-mode-answer:${requestId}`) return;
+          if (!automatic) return;
           const detail = Object.values(answers)
             .flatMap((answer) => (Array.isArray(answer) ? answer : [answer]))
             .filter(
@@ -282,16 +395,23 @@ export function makeApprovalAndForkHandlers(
             asked && typeof asked.payload === "object" && asked.payload !== null
               ? userInputRequestText(asked.payload as Record<string, unknown>)?.slice(0, 4_000)
               : undefined;
+          const changeable = loaded
+            ? changeableAutomaticAnswer({
+                requestId,
+                questions: findDurableUserInputQuestions(loaded.activities, requestId),
+                answers,
+              })
+            : null;
           yield* orchestrationEngine.dispatch({
             type: "thread.activity.append",
             commandId: CommandId.make(`server:agent-mode-answer-recorded:${requestId}`),
             threadId,
             activity: {
-              id: EventId.make(`agent-mode-answer-recorded:${requestId}`),
+              id: EventId.make(automaticAnswerRecordId(requestId)),
               tone: "info",
               kind: "user-input.auto-answered",
-              summary: "Answered by Agent mode",
-              payload: { requestId, detail, ...(question ? { question } : {}) },
+              summary: "Answered automatically",
+              payload: { requestId, detail, ...(question ? { question } : {}), ...changeable },
               turnId: null,
               createdAt,
             },
@@ -326,6 +446,11 @@ export function makeApprovalAndForkHandlers(
         requestId: event.payload.requestId,
         resolvedKind: "user-input.resolved" as const,
       };
+
+      if (event.payload.changesAutomaticAnswer || isOwnerAnswerCommand(event.commandId)) {
+        const handled = yield* deliverChangedAnswer(event, thread);
+        if (handled) return;
+      }
 
       if (isResponseApprovalRequestId(event.payload.requestId)) {
         const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
@@ -475,6 +600,7 @@ export function makeApprovalAndForkHandlers(
             text: formatUserQuestionContinuationMessage({
               questions,
               answers: event.payload.answers,
+              automatic,
             }),
             attachments: [],
           },
@@ -626,9 +752,13 @@ export function makeApprovalAndForkHandlers(
         return;
       }
       const deliverAsMessage = recordOwnerDecision(
-        deliverUnroutableUserInputAnswers({ threadId, requestId, answers, createdAt }).pipe(
-          Effect.as(true),
-        ),
+        deliverUnroutableUserInputAnswers({
+          threadId,
+          requestId,
+          answers,
+          createdAt,
+          automatic,
+        }).pipe(Effect.as(true)),
       );
       if (isAsyncQuestionRequestId(event.payload.requestId)) {
         yield* deliverAsMessage;
@@ -648,6 +778,7 @@ export function makeApprovalAndForkHandlers(
             threadId: event.payload.threadId,
             requestId: event.payload.requestId,
             answers: event.payload.answers,
+            ...(automatic ? { automatic } : {}),
           })
           .pipe(
             Effect.as(true),
@@ -687,6 +818,7 @@ export function makeApprovalAndForkHandlers(
                   requestId: event.payload.requestId,
                   answers: event.payload.answers,
                   createdAt: event.payload.createdAt,
+                  automatic,
                 });
                 return true;
               });

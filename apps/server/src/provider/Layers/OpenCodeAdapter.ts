@@ -7,6 +7,7 @@
  * @module OpenCodeAdapter
  */
 import { type OpenCodeSettings, TurnId } from "@t3tools/contracts";
+import { describeAutomaticAnswers } from "@t3tools/shared/agentModeAnswer";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -361,7 +362,7 @@ export function makeOpenCodeAdapter(
 
     const respondToUserInput: OpenCodeAdapterShape["respondToUserInput"] = Effect.fn(
       "respondToUserInput",
-    )(function* (threadId, requestId, answers) {
+    )(function* (threadId, requestId, answers, options) {
       const context = yield* ensureSession(threadId);
       const request = context.pendingQuestions.get(requestId);
       if (!request) {
@@ -375,7 +376,10 @@ export function makeOpenCodeAdapter(
       yield* runOpenCodeSdk("question.reply", () =>
         context.client.question.reply({
           requestID: requestId,
-          answers: toOpenCodeQuestionAnswers(request, answers),
+          answers: toOpenCodeQuestionAnswers(
+            request,
+            options?.automatic ? describeAutomaticAnswers(answers) : answers,
+          ),
         }),
       ).pipe(Effect.mapError(toRequestError));
     });

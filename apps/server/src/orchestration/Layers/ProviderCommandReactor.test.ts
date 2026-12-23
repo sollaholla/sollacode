@@ -20,9 +20,17 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
+import {
+  AUTOMATIC_ANSWER_MESSAGE_HEADER,
+  agentModeAnswerCommandId,
+} from "@t3tools/shared/agentModeAnswer";
 import { formatVibeChatInactiveDetail, parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
-import { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
+import {
+  ASK_FEWER_QUESTIONS_NOTE,
+  CHANGED_ANSWER_PREFIX,
+} from "@t3tools/shared/userMessagePresentation";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import {
   buildSollaToolUpdatePrompt,
   SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
@@ -18764,6 +18772,38 @@ describe("ProviderCommandReactor", () => {
       }),
     );
 
+    effectIt.effect("saves each change to an automatic answer as the owner's own decision", () =>
+      Effect.gen(function* () {
+        const { harness, decisions } = yield* openVibeCard("request-1");
+        const respond = Effect.fn("test.change")(function* (commandId: string, taps: string) {
+          yield* harness.engine.dispatch({
+            type: "thread.user-input.respond",
+            commandId: CommandId.make(commandId),
+            threadId,
+            requestId: asApprovalRequestId("request-1"),
+            answers: { taps },
+            ...(commandId.includes(":change:") ? { changesAutomaticAnswer: true } : {}),
+            createdAt: now,
+          });
+          yield* harness.drainEffect;
+        });
+        yield* respond("server:agent-mode-answer:request-1", "Fix the taps");
+        expect(yield* decisions).toEqual([]);
+        yield* respond("thread.user-input.respond:change:1", waive);
+        yield* respond("thread.user-input.respond:change:2", "C2 has to hold after all");
+        const saved = (yield* decisions).toSorted(
+          (left, right) => left.answeredSequence - right.answeredSequence,
+        );
+        expect(saved).toMatchObject([
+          { answers: { taps: waive }, reversed: { C2: expect.any(String) } },
+          { answers: { taps: "C2 has to hold after all" }, reversed: {} },
+        ]);
+        for (const { messageId } of saved) {
+          expect(messageId).toMatch(/^user-input-response:request-1:change:\d+$/u);
+        }
+      }),
+    );
+
     effectIt.effect("drops an answer the provider refused, so it can be given again", () =>
       Effect.gen(function* () {
         const { harness, respond, decisions } = yield* openVibeCard("request-1");
@@ -18878,13 +18918,18 @@ describe("ProviderCommandReactor", () => {
     );
     expect(delivered?.role).toBe("user");
     expect(delivered?.text).toContain("60 per month");
+    expect(delivered?.text).toContain("What monthly budget should I assume?");
+    expect(delivered?.text.startsWith(AUTOMATIC_ANSWER_MESSAGE_HEADER)).toBe(true);
     expect(
       thread?.activities.find((activity) => activity.kind === "user-input.auto-answered"),
     ).toMatchObject({
-      summary: "Answered by Agent mode",
+      summary: "Answered automatically",
       payload: {
         requestId: "user-input-request-no-session",
         detail: "60 per month",
+        // Kept so the person can still change the answer.
+        answers: { budget: "60 per month" },
+        questions: [{ id: "budget", options: [{ label: "60" }] }],
         // The record carries the question it answered (Vibe notes both on the item).
         question: "What monthly budget should I assume?",
       },
@@ -18902,6 +18947,231 @@ describe("ProviderCommandReactor", () => {
     expect(
       thread?.activities.some((activity) => activity.kind === "provider.user-input.respond.failed"),
     ).toBe(false);
+  });
+
+  describe("answers Agent mode gives", () => {
+    const threadId = ThreadId.make("thread-1");
+    const now = "2026-01-01T00:00:00.000Z";
+    const recommended = "Staging (Recommended)";
+
+    /** A chat whose agent is mid-turn and has asked which target to deploy to. */
+    const askWhileRunning = Effect.fn("test.askWhileRunning")(function* (requestId: string) {
+      const hostTurnId = asTurnId("turn-asking");
+      // Sending runs outside what `drain` covers, so tests take what was sent.
+      const sent = yield* Queue.unbounded<string | undefined>();
+      const harness = yield* Effect.promise(() =>
+        createHarness({
+          sendTurnEffect: (input) =>
+            Queue.offer(sent, (input as { readonly messageText?: string }).messageText).pipe(
+              Effect.as({ threadId, turnId: hostTurnId }),
+            ),
+        }),
+      );
+      const say = Effect.fn("test.say")(function* (
+        id: string,
+        text: string,
+        sender: { readonly senderThreadId?: ThreadId } = {},
+      ) {
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${id}`),
+          threadId,
+          message: { messageId: asMessageId(id), role: "user", text, attachments: [], ...sender },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        });
+        yield* harness.drainEffect;
+      });
+      yield* say("host-message", "Deploy it");
+      yield* Queue.take(sent);
+      const index = harness.runtimeSessions.findIndex((session) => session.threadId === threadId);
+      harness.runtimeSessions[index] = {
+        ...harness.runtimeSessions[index]!,
+        status: "running",
+        activeTurnId: hostTurnId,
+      };
+      yield* harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-asking-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "approval-required",
+          activeTurnId: hostTurnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make("cmd-ask"),
+        threadId,
+        activity: {
+          id: EventId.make("activity-ask"),
+          tone: "info",
+          kind: "user-input.requested",
+          summary: "User input requested",
+          payload: {
+            requestId,
+            questions: [
+              {
+                id: "target",
+                header: "Target",
+                question: "Which target ships first?",
+                options: [
+                  { label: recommended, description: "Safe" },
+                  { label: "Production", description: "Live" },
+                ],
+              },
+            ],
+          },
+          turnId: null,
+          createdAt: now,
+        },
+        createdAt: now,
+      });
+      const respond = Effect.fn("test.respond")(function* (
+        commandId: string,
+        answer: string,
+        changesAutomaticAnswer?: boolean,
+      ) {
+        yield* harness.engine.dispatch({
+          type: "thread.user-input.respond",
+          commandId: CommandId.make(commandId),
+          threadId,
+          requestId: asApprovalRequestId(requestId),
+          answers: { target: answer },
+          ...(changesAutomaticAnswer ? { changesAutomaticAnswer } : {}),
+          createdAt: now,
+        });
+        yield* harness.drainEffect;
+      });
+      const answerAutomatically = respond(agentModeAnswerCommandId(requestId), recommended);
+      const thread = Effect.promise(harness.readModel).pipe(
+        Effect.map((model) => model.threads.find((entry) => entry.id === threadId)!),
+      );
+      const isOpen = thread.pipe(
+        Effect.map(
+          ({ activities }) => !activities.some((entry) => entry.kind === "user-input.resolved"),
+        ),
+      );
+      return { harness, say, respond, answerAutomatically, thread, isOpen, sent };
+    });
+
+    effectIt.effect("tells the provider when an answer is automatic, and only then", () =>
+      Effect.gen(function* () {
+        const automatic = yield* askWhileRunning("request-1");
+        yield* automatic.answerAutomatically;
+        expect(automatic.harness.respondToUserInput.mock.calls).toEqual([
+          [{ threadId, requestId: "request-1", answers: { target: recommended }, automatic: true }],
+        ]);
+        const typed = yield* askWhileRunning("request-1");
+        yield* typed.respond("thread.user-input.respond:first", recommended);
+        expect(typed.harness.respondToUserInput.mock.calls).toEqual([
+          [{ threadId, requestId: "request-1", answers: { target: recommended } }],
+        ]);
+      }),
+    );
+
+    effectIt.effect("words a question card's message by who answered", () =>
+      Effect.gen(function* () {
+        const requestId = "user-question:request-1";
+        const textAfter = Effect.fnUntraced(function* (commandId: string) {
+          const { respond, thread } = yield* askWhileRunning(requestId);
+          yield* respond(commandId, recommended);
+          return (yield* thread).messages.find(
+            ({ id }) => id === `user-question-response:${requestId}`,
+          )?.text;
+        });
+        const automatic = yield* textAfter(agentModeAnswerCommandId(requestId));
+        expect(automatic).toContain(AUTOMATIC_ANSWER_MESSAGE_HEADER);
+        expect(automatic).toContain(recommended);
+        const typed = yield* textAfter("thread.user-input.respond:first");
+        expect(typed).toContain("The user answered your question card");
+        expect(typed).not.toContain("Agent mode");
+      }),
+    );
+
+    effectIt.effect.each([["request-1"], ["user-question:request-1"]] as const)(
+      "sends the person's changed answer for %s into the running turn, each time they change it",
+      ([requestId]) =>
+        Effect.gen(function* () {
+          const { harness, respond, answerAutomatically, thread, sent } =
+            yield* askWhileRunning(requestId);
+          yield* answerAutomatically;
+          if (requestId.startsWith("user-question:")) {
+            expect(yield* Queue.take(sent)).toContain(AUTOMATIC_ANSWER_MESSAGE_HEADER);
+          }
+          const toolAnswers = harness.respondToUserInput.mock.calls.length;
+          yield* respond("thread.user-input.respond:change:1", "Production", true);
+          yield* respond("thread.user-input.respond:change:2", "Neither, wait for me", true);
+
+          expect([yield* Queue.take(sent), yield* Queue.take(sent)]).toEqual([
+            `${CHANGED_ANSWER_PREFIX}> Question:\n> Which target ships first?\n\nProduction`,
+            `${CHANGED_ANSWER_PREFIX}> Question:\n> Which target ships first?\n\nNeither, wait for me`,
+          ]);
+          // The question tool already has its result; answering it again would fail.
+          expect(harness.respondToUserInput).toHaveBeenCalledTimes(toolAnswers);
+          const { activities, messages, session } = yield* thread;
+          expect(session?.status).toBe("running");
+          const changes = activities.filter(({ kind }) => kind === "user-input.answer-changed");
+          expect(changes).toHaveLength(2);
+          for (const { payload } of changes) {
+            const { messageId } = payload as { readonly messageId: string };
+            expect(payload).toEqual({ requestId, messageId });
+            expect(messages.some(({ id }) => id === messageId)).toBe(true);
+          }
+        }),
+    );
+
+    effectIt.effect("delivers a typed answer that lost the race to the automatic one", () =>
+      Effect.gen(function* () {
+        const { respond, answerAutomatically, thread } = yield* askWhileRunning("request-1");
+        yield* answerAutomatically;
+        yield* respond("thread.user-input.respond:late", "Production");
+        // Another chat's late answer is still only a duplicate.
+        yield* respond("consult-user-input:late", "Staging");
+        const changed = (yield* thread).messages.filter(({ text }) =>
+          text.startsWith(CHANGED_ANSWER_PREFIX),
+        );
+        expect(changed).toHaveLength(1);
+        expect(changed[0]?.text).toContain("Production");
+      }),
+    );
+
+    effectIt.effect("leaves a question for the person only open until they answer it", () =>
+      Effect.gen(function* () {
+        const requestId = `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`;
+        const { say, respond, answerAutomatically, thread, isOpen } =
+          yield* askWhileRunning(requestId);
+        yield* answerAutomatically;
+        yield* respond("consult-user-input:1", "Production");
+        yield* say("from-another-chat", "Go ahead", { senderThreadId: ThreadId.make("thread-2") });
+        yield* say("resume", RESUME_PROMPT);
+        expect(yield* isOpen).toBe(true);
+        expect((yield* thread).activities.map(({ kind }) => kind)).not.toContain(
+          "user-input.auto-answered",
+        );
+        yield* respond("thread.user-input.respond:person", "Production");
+        expect(yield* isOpen).toBe(false);
+        expect((yield* thread).messages.at(-1)?.text).toContain("The user answered");
+      }),
+    );
+
+    effectIt.effect("takes the person's own chat message as the answer to their question", () =>
+      Effect.gen(function* () {
+        const { say, isOpen } = yield* askWhileRunning(
+          `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}2`,
+        );
+        yield* say("typed-reply", "Production, but tomorrow");
+        expect(yield* isOpen).toBe(false);
+      }),
+    );
   });
 
   it("treats a late duplicate user-input response as a quiet no-op", async () => {

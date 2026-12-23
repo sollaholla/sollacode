@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { parseContactChangeRequest } from "@t3tools/shared/contactChangeRequest";
 import { parseCredentialRequest } from "@t3tools/shared/credentialRequest";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
@@ -395,6 +396,11 @@ export const handleRespondUserInput = Effect.fn("WorkspaceConsult.respondUserInp
     return yield* new WorkspaceConsultRefusedError({
       reason:
         "Credential and Contacts confirmation cards can only be answered directly by the person in the UI.",
+    });
+  }
+  if (isPersonOnlyQuestionRequestId(chosen.summary.requestId)) {
+    return yield* new WorkspaceConsultRefusedError({
+      reason: "The chat that asked marked this question for the person only. It waits for them.",
     });
   }
   let answers: ProviderUserInputAnswers;

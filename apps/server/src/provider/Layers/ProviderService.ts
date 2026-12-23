@@ -274,7 +274,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         "provider.thread_id": input.threadId,
         "provider.request_id": input.requestId,
       });
-      yield* routed.adapter.respondToUserInput(routed.threadId, input.requestId, input.answers);
+      yield* routed.adapter.respondToUserInput(routed.threadId, input.requestId, input.answers, {
+        automatic: input.automatic,
+      });
     }).pipe(
       withMetrics({
         counter: providerTurnsTotal,

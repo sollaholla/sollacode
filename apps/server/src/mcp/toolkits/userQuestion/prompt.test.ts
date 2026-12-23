@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { type OrchestrationCommand, ThreadId, TurnId } from "@t3tools/contracts";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -108,6 +109,32 @@ it.effect(
         expect(interrupt).toMatchObject({ threadId, turnId });
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("marks a person-only card, and never lets an ordinary one stand in for it", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    const activities: Array<{ kind: string; payload: unknown }> = [];
+    const send = (personOnly: boolean) =>
+      Effect.gen(function* () {
+        const prompt = yield* UserQuestionPrompt.UserQuestionPrompt;
+        const sent = harness.commands.length;
+        const outcome = yield* prompt.request(
+          { questions: [{ question: "Delete the old backups?" }], personOnly },
+          { threadId, turnId: null, history: Effect.sync(() => activities) },
+        );
+        const raised = harness.commands[sent];
+        if (raised?.type === "thread.activity.append") activities.push(raised.activity);
+        return outcome.requestId;
+      }).pipe(Effect.provide(harness.layer));
+
+    const ordinary = yield* send(false);
+    expect(isPersonOnlyQuestionRequestId(ordinary)).toBe(false);
+    const personOnly = yield* send(true);
+    expect(isPersonOnlyQuestionRequestId(personOnly)).toBe(true);
+    // Asking the same thing again still finds the card that already waits.
+    expect(yield* send(true)).toBe(personOnly);
+  }),
 );
 
 for (const answer of ["Table", "Cancel"]) {

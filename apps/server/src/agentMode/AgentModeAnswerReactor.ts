@@ -10,6 +10,10 @@ import {
 } from "@t3tools/contracts";
 import { ACTION_APPROVAL_QUESTION_ID } from "@t3tools/shared/actionApproval";
 import { agentModeAnswersForRequest } from "@t3tools/shared/agentMode";
+import {
+  AGENT_MODE_ANSWER_DELAY_MS,
+  agentModeAnswerCommandId,
+} from "@t3tools/shared/agentModeAnswer";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,7 +31,6 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { vibeQuestionDecision, vibeQuestionRole } from "../vibe/questionPolicy.ts";
 import { agentModeAnswersEnabled } from "./agentModeSettings.ts";
 import {
-  AGENT_MODE_ANSWER_DELAY_MS,
   AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS,
   makeAutoAnswerSchedule,
 } from "./autoAnswerSchedule.ts";
@@ -191,7 +194,7 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
           const createdAt = DateTime.formatIso(yield* DateTime.now);
           yield* engine.dispatch({
             type: "thread.user-input.respond",
-            commandId: CommandId.make(`server:agent-mode-answer:${answer.requestId}`),
+            commandId: CommandId.make(agentModeAnswerCommandId(answer.requestId)),
             threadId: answer.threadId,
             requestId: ApprovalRequestId.make(answer.requestId),
             answers: answer.answers,

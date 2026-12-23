@@ -9,7 +9,6 @@ import {
   type ProviderRuntimeEvent,
   type ProviderRuntimeEventBase,
   type ProviderSession,
-  type ProviderUserInputAnswers,
   type ThreadId,
   type ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
@@ -49,6 +48,7 @@ import {
   ANTIGRAVITY_THINKING_MAX_CHARS,
   antigravityContextWindowTokens,
 } from "../../antigravityRuntime.ts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import { resolveAntigravityHome } from "../../antigravityAccountAuth.ts";
 import type { AntigravityTranscriptCursor } from "../../antigravityLiveOutput.ts";
 
@@ -137,7 +137,8 @@ export interface PendingApproval {
 }
 
 export interface PendingUserInput {
-  readonly answers: Deferred.Deferred<ProviderUserInputAnswers | null>;
+  /** Null when the question was cancelled. */
+  readonly reply: Deferred.Deferred<UserInputReply | null>;
 }
 
 export interface ActiveTurn {
@@ -512,7 +513,7 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
         ),
         Effect.forEach(
           [...context.pendingUserInputs.values()],
-          (pending) => Deferred.succeed(pending.answers, null).pipe(Effect.ignore),
+          (pending) => Deferred.succeed(pending.reply, null).pipe(Effect.ignore),
           { discard: true },
         ),
       ],

@@ -291,9 +291,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     threadId,
     requestId,
     answers,
+    options,
   ) =>
     requireSession(threadId).pipe(
-      Effect.flatMap((session) => session.runtime.respondToUserInput(requestId, answers)),
+      Effect.flatMap((session) => session.runtime.respondToUserInput(requestId, answers, options)),
       Effect.mapError((cause) =>
         cause._tag === "ProviderAdapterSessionNotFoundError"
           ? cause

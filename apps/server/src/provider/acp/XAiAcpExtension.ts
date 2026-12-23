@@ -2,6 +2,7 @@
 import * as NodeTimers from "node:timers";
 
 import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -176,6 +177,7 @@ function answerValues(answer: unknown): ReadonlyArray<string> {
 function normalizeAnswerForXAi(
   question: XAiAskUserQuestionRequestParams["questions"][number],
   answer: unknown,
+  automatic: boolean,
 ): NormalizedXAiAnswer | undefined {
   const values = answerValues(answer);
   if (values.length === 0) {
@@ -188,7 +190,11 @@ function normalizeAnswerForXAi(
     option: optionByLabel.get(value),
   }));
   const selectedLabels = resolvedValues.flatMap(({ option }) => (option ? [option.label] : []));
-  const notes = resolvedValues.flatMap(({ option, value }) => (option ? [] : [value]));
+  // Grok reads the answer as option labels, so what else there is to say about
+  // it, including that nobody chose it, goes in the note beside them.
+  const notes = automatic
+    ? [automaticAnswerText(values)]
+    : resolvedValues.flatMap(({ option, value }) => (option ? [] : [value]));
   const preview =
     question.multiSelect === true
       ? undefined
@@ -220,10 +226,15 @@ function findQuestionAnswer(
 export function makeXAiAskUserQuestionResponse(
   params: XAiAskUserQuestionRequest,
   answers: ProviderUserInputAnswers,
+  options?: { readonly automatic?: boolean | undefined },
 ): XAiAskUserQuestionAcceptedResponse {
   const questions = unwrapAskUserQuestionParams(params).questions;
   const normalized = questions.flatMap((question) => {
-    const entry = normalizeAnswerForXAi(question, findQuestionAnswer(answers, question));
+    const entry = normalizeAnswerForXAi(
+      question,
+      findQuestionAnswer(answers, question),
+      options?.automatic === true,
+    );
     return entry ? [entry] : [];
   });
   const annotations = Object.fromEntries(

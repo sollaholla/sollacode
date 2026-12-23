@@ -5,7 +5,6 @@ import {
   RuntimeRequestId,
   type ProviderApprovalDecision,
   type ProviderRuntimeEvent,
-  type ProviderUserInputAnswers,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -50,6 +49,7 @@ import {
   type SessionContext,
   type TrackedToolCall,
 } from "./adapterContext.ts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import type { BackgroundPolling } from "./backgroundPolling.ts";
 
 export interface EventTranslationDeps {
@@ -293,8 +293,8 @@ export function makeEventTranslation(
         `antigravity:${config.instanceId}:${now()}:${nextSequence()}`,
       );
       const runtimeRequestId = RuntimeRequestId.make(requestId);
-      const answers = yield* Deferred.make<ProviderUserInputAnswers | null>();
-      context.pendingUserInputs.set(requestId, { answers });
+      const reply = yield* Deferred.make<UserInputReply | null>();
+      context.pendingUserInputs.set(requestId, { reply });
 
       emit({
         ...base(context.session.threadId, activeTurn.id),
@@ -305,7 +305,7 @@ export function makeEventTranslation(
         },
       });
 
-      const resolved = yield* Deferred.await(answers);
+      const resolved = yield* Deferred.await(reply);
       context.pendingUserInputs.delete(requestId);
 
       if (resolved === null) {
@@ -322,11 +322,13 @@ export function makeEventTranslation(
         requestId: runtimeRequestId,
         type: "user-input.resolved",
         payload: {
-          answers: resolved,
+          answers: resolved.answers,
         },
       });
 
-      const content = buildAntigravityElicitationContent(parsed, resolved);
+      const content = buildAntigravityElicitationContent(parsed, resolved.answers, {
+        automatic: resolved.automatic,
+      });
       yield* sendJsonLine(proc, {
         jsonrpc: "2.0",
         id: rpcId,

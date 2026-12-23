@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { AGENT_FALLBACK_ANSWER, automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import {
   ANTIGRAVITY_AUTH_RETRY_MAX_ATTEMPTS,
   ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE,
@@ -467,6 +468,21 @@ describe("antigravityAcp helpers", () => {
       q1_other: "Do something else entirely",
       q2: ["1"],
       q2_other: "(Please ask me fewer questions from here on.)",
+    });
+
+    const recommended = "(Recommended) Keep building feature A";
+    expect(
+      buildAntigravityElicitationContent(
+        parsed!,
+        { q1: recommended, q2: ["Unit tests"], q3: AGENT_FALLBACK_ANSWER },
+        { automatic: true },
+      ),
+    ).toEqual({
+      q1: "1",
+      q1_other: automaticAnswerText(recommended),
+      q2: ["1"],
+      q2_other: automaticAnswerText(["Unit tests"]),
+      q3: automaticAnswerText(AGENT_FALLBACK_ANSWER),
     });
 
     expect(

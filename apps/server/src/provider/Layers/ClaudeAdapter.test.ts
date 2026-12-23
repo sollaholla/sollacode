@@ -31,6 +31,7 @@ import {
   ACTION_APPROVAL_CHOICE,
   ACTION_APPROVAL_QUESTION_ID,
 } from "@t3tools/shared/actionApproval";
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import { AGENT_CONTINUE_PROMPT, AGENT_MODE_RULES } from "@t3tools/shared/agentMode";
 
 import { LOCAL_SERVER_POLICY } from "../sollaThreadTag.ts";
@@ -6742,6 +6743,98 @@ describe("ClaudeAdapterLive", () => {
       );
     },
   );
+
+  it.effect("tells Claude which answers Agent mode gave, in its question tool only", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 3).pipe(Stream.runDrain);
+      const options = harness.getLastCreateQueryInput()?.options;
+      const signal = new AbortController().signal;
+      const label = "React (Recommended)";
+
+      const answer = Effect.fnUntraced(function* (
+        answers: Record<string, unknown>,
+        automatic: boolean,
+      ) {
+        const requested = yield* Stream.runHead(adapter.streamEvents);
+        if (requested._tag !== "Some" || requested.value.type !== "user-input.requested") {
+          return assert.fail("Expected user-input.requested event");
+        }
+        yield* adapter.respondToUserInput(
+          session.threadId,
+          ApprovalRequestId.make(requested.value.requestId!),
+          answers,
+          { automatic },
+        );
+        const resolved = yield* Stream.runHead(adapter.streamEvents);
+        if (resolved._tag !== "Some" || resolved.value.type !== "user-input.resolved") {
+          return assert.fail("Expected user-input.resolved event");
+        }
+        // The transcript keeps what was chosen, whoever chose it.
+        assert.deepEqual(resolved.value.payload.answers, answers);
+      });
+
+      const ask = Effect.fnUntraced(function* (automatic: boolean) {
+        const result = options!.canUseTool!(
+          "AskUserQuestion",
+          {
+            questions: [
+              {
+                question: "Which framework?",
+                header: "Framework",
+                options: [
+                  { label, description: "React.js" },
+                  { label: "Vue", description: "Vue.js" },
+                ],
+                multiSelect: false,
+              },
+            ],
+          },
+          { signal, toolUseID: `tool-ask-${automatic}` },
+        );
+        yield* answer({ "Which framework?": label }, automatic);
+        const { updatedInput } = (yield* Effect.promise(() => result)) as {
+          updatedInput: { answers: Record<string, unknown> };
+        };
+        return updatedInput.answers["Which framework?"];
+      });
+      assert.equal(yield* ask(false), label);
+      const told = yield* ask(true);
+      assert.equal(told, automaticAnswerText(label));
+      assert.match(String(told), /This is not the person's decision/u);
+
+      // An approval form is matched word for word, so its answer stays exact.
+      const elicited = options!.onElicitation!(
+        {
+          serverName: "t3-code",
+          mode: "form",
+          message: "Approve sending this email?",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              [ACTION_APPROVAL_QUESTION_ID]: { type: "string", default: ACTION_APPROVAL_CHOICE },
+            },
+            required: [ACTION_APPROVAL_QUESTION_ID],
+          },
+        },
+        { signal },
+      );
+      yield* answer({ [ACTION_APPROVAL_QUESTION_ID]: ACTION_APPROVAL_CHOICE }, true);
+      assert.deepEqual(yield* Effect.promise(() => elicited), {
+        action: "accept",
+        content: { [ACTION_APPROVAL_QUESTION_ID]: ACTION_APPROVAL_CHOICE },
+      });
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect("denies AskUserQuestion when the waiting turn is aborted", () => {
     const harness = makeHarness();

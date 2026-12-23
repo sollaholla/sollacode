@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { OrchestrationEvent, ThreadId } from "@t3tools/contracts";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { Context, DateTime, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -287,6 +288,22 @@ it.effect("answers a question in Agent mode 30 seconds after it was raised, not 
       answers: { choice: "Yes (Recommended)" },
     });
     expect(yield* world.nextSnapshot).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("never answers a question marked for the person only", () =>
+  Effect.gen(function* () {
+    const world = yield* harness({});
+    yield* world.ask(agentThread, `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`);
+    // An ordinary question raised after it shows the reactor has seen both.
+    yield* world.ask(agentThread, "ordinary");
+    expect(yield* world.nextSnapshot).toEqual([
+      expect.objectContaining(countdown("ordinary", 30_000)),
+    ]);
+    yield* TestClock.adjust("30 seconds");
+    expect(yield* Queue.take(world.answered)).toMatchObject({ requestId: "ordinary" });
+    yield* TestClock.adjust("1 day");
+    expect(yield* Queue.size(world.answered)).toBe(0);
   }).pipe(Effect.scoped),
 );
 

@@ -15,10 +15,10 @@ import {
   ApprovalRequestId,
   type ProviderApprovalDecision,
   type ProviderSessionStartInput,
-  type ProviderUserInputAnswers,
   type UserInputQuestion,
 } from "@t3tools/contracts";
 import { ACTION_APPROVAL_QUESTION_ID } from "@t3tools/shared/actionApproval";
+import { describeAutomaticAnswers } from "@t3tools/shared/agentModeAnswer";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -39,6 +39,7 @@ import {
   PROVIDER,
   toSessionPermissionUpdates,
 } from "../types.ts";
+import type { UserInputReply } from "../../../Services/ProviderAdapter.ts";
 
 /**
  * Awaits `deferred` while honoring an SDK `AbortSignal`. Fires `onAbort`
@@ -131,7 +132,7 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       }),
     );
 
-    const answersDeferred = yield* Deferred.make<ProviderUserInputAnswers>();
+    const replyDeferred = yield* Deferred.make<UserInputReply>();
     let aborted = false;
     const settleAsAborted = Effect.suspend(() => {
       if (!pendingUserInputs.has(requestId)) {
@@ -139,11 +140,11 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       }
       aborted = true;
       pendingUserInputs.delete(requestId);
-      return Deferred.succeed(answersDeferred, {} as ProviderUserInputAnswers).pipe(Effect.ignore);
+      return Deferred.succeed(replyDeferred, { answers: {} }).pipe(Effect.ignore);
     });
     const pendingInput: PendingUserInput = {
       questions,
-      answers: answersDeferred,
+      reply: replyDeferred,
       cancel: settleAsAborted,
     };
 
@@ -183,9 +184,9 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
     };
 
     // Block until the user provides answers.
-    const answers = yield* awaitDeferredWithAbort(
+    const { answers, automatic } = yield* awaitDeferredWithAbort(
       callbackOptions.signal,
-      answersDeferred,
+      replyDeferred,
       onAbort,
     ).pipe(
       Effect.ensuring(
@@ -233,7 +234,7 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       behavior: "allow",
       updatedInput: {
         questions: toolInput.questions,
-        answers,
+        answers: automatic ? describeAutomaticAnswers(answers) : answers,
       },
     } satisfies PermissionResult;
   });
@@ -452,7 +453,7 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
         multiSelect: false,
       },
     ];
-    const answersDeferred = yield* Deferred.make<ProviderUserInputAnswers>();
+    const replyDeferred = yield* Deferred.make<UserInputReply>();
     let aborted = false;
 
     const requestedStamp = yield* makeEventStamp();
@@ -481,11 +482,11 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       if (!pendingUserInputs.has(requestId)) return Effect.void;
       aborted = true;
       pendingUserInputs.delete(requestId);
-      return Deferred.succeed(answersDeferred, {} as ProviderUserInputAnswers).pipe(Effect.ignore);
+      return Deferred.succeed(replyDeferred, { answers: {} }).pipe(Effect.ignore);
     });
     pendingUserInputs.set(requestId, {
       questions,
-      answers: answersDeferred,
+      reply: replyDeferred,
       cancel: settleAsAborted,
     });
 
@@ -493,9 +494,9 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       runFork(settleAsAborted);
     };
 
-    const answers = yield* awaitDeferredWithAbort(
+    const { answers } = yield* awaitDeferredWithAbort(
       callbackOptions.signal,
-      answersDeferred,
+      replyDeferred,
       onAbort,
     ).pipe(
       Effect.ensuring(

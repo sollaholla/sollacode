@@ -14,7 +14,6 @@ import {
   type ProviderInteractionMode,
   type ProviderRuntimeEvent,
   type ProviderSession,
-  type ProviderUserInputAnswers,
   RuntimeTaskId,
   type ThreadId,
   type TurnId,
@@ -55,6 +54,7 @@ import {
   promptResponseHasMissingXAiStopReason,
   type XAiQueueChangedNotification,
 } from "../../acp/XAiAcpExtension.ts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import { type makeProposedPlanBlockTracker } from "../../proposedPlanBlocks.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "../EventNdjsonLogger.ts";
 
@@ -106,7 +106,7 @@ export interface PendingApproval {
 }
 
 export type PendingUserInputResolution =
-  | { readonly _tag: "answered"; readonly answers: ProviderUserInputAnswers }
+  | ({ readonly _tag: "answered" } & UserInputReply)
   | { readonly _tag: "cancelled" };
 
 export interface PendingUserInput {

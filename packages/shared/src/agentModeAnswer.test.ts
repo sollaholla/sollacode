@@ -65,7 +65,7 @@ describe("automatic answer wording", () => {
     for (const id of ["user-question-response:user-question:1", "user-input-response:request-1"]) {
       expect(
         automaticMessageChip({ id, text: `${AUTOMATIC_ANSWER_MESSAGE_HEADER}\n\nBody` }),
-      ).toEqual({ kind: "question-answer", label: "Answered automatically" });
+      ).toEqual({ kind: "question-answer", label: "Automatic answer sent" });
     }
     // The person typing the same words is still the person.
     expect(

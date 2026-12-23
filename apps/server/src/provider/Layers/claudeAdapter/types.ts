@@ -24,7 +24,6 @@ import {
   type ProviderInstanceId,
   type ProviderLiveSteerTarget,
   type ProviderSession,
-  type ProviderUserInputAnswers,
   type RuntimeContentStreamKind,
   type ThreadId,
   type ThreadTokenUsageSnapshot,
@@ -47,6 +46,7 @@ import {
   type ClaudeTokenOptimizerProxy,
   type ClaudeTokenOptimizerState,
 } from "../ClaudeTokenOptimizerProxy.ts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import { type ClaudeTaskState, type ToolInFlight } from "../ClaudeToolClassification.ts";
 import { type EventNdjsonLogger } from "../EventNdjsonLogger.ts";
 
@@ -255,7 +255,7 @@ export function toSessionPermissionUpdates(
 
 export interface PendingUserInput {
   readonly questions: ReadonlyArray<UserInputQuestion>;
-  readonly answers: Deferred.Deferred<ProviderUserInputAnswers>;
+  readonly reply: Deferred.Deferred<UserInputReply>;
   /** Unparks the waiting handler as cancelled. Session teardown must run it. */
   readonly cancel: Effect.Effect<void>;
 }

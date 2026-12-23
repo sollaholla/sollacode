@@ -51,6 +51,7 @@ import {
   type VibeDisciplineGrade,
   type VibeTag,
 } from "@t3tools/contracts";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { VIBE_WORKTREE_QUESTION_NOTE } from "@t3tools/shared/userMessagePresentation";
 import { isVibeMergeCancelled } from "@t3tools/shared/vibe";
 import { vi } from "vite-plus/test";
@@ -18561,6 +18562,33 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           assert.strictEqual(reviewing.status, "reviewing");
           assert.ok(reviewing.activeReviewId);
           assert.strictEqual(reviewing.submittedSummary, "Implemented option A and verified.");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "keeps a question for the person only on the board until its card is answered",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const { itemId, workerThreadId } = yield* startItem(world, "Only the owner may say");
+          const threadId = workerThreadId!;
+          const requestId = `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`;
+          yield* askOwner(world, threadId, requestId, "Which name should the button have?");
+          yield* TestClock.adjust(LONG_WAIT);
+          // The owner's own chat reply closes the card in the reactor. One still
+          // open here was followed by something else, such as a Resume.
+          yield* recordHumanReply(threadId, "resume-after-question", "Continue.");
+          yield* scheduler.drain;
+          const [question] = yield* openQuestionsOf(itemId);
+          assert.strictEqual(question?.requestId, requestId);
+          assert.strictEqual(question?.waitingOn, "owner");
+          assert.strictEqual(question?.ownerReason, "owner-decision");
+          assert.isUndefined(question?.answerInChat);
+          yield* answerOwner(world, threadId, requestId);
+          assert.lengthOf(yield* openQuestionsOf(itemId), 0);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );

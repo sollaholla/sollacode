@@ -8,7 +8,11 @@ import {
   type TurnId,
   type UserInputQuestion,
 } from "@t3tools/contracts";
-import { USER_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
+import {
+  isPersonOnlyQuestionRequestId,
+  PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX,
+  USER_QUESTION_REQUEST_ID_PREFIX,
+} from "@t3tools/shared/userQuestionPrompt";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -85,7 +89,12 @@ export const makeLayer = () =>
         "UserQuestionPrompt.request",
       )(function* (input, scope) {
         const requestId = ApprovalRequestId.make(
-          yield* nextId(USER_QUESTION_REQUEST_ID_PREFIX.slice(0, -1)),
+          yield* nextId(
+            (input.personOnly
+              ? PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX
+              : USER_QUESTION_REQUEST_ID_PREFIX
+            ).slice(0, -1),
+          ),
         );
         const decisionScope = scope.history ? input.decisionScope : undefined;
         const questions = toUserInputQuestionsFromTool(input).map((q) =>
@@ -103,7 +112,11 @@ export const makeLayer = () =>
         );
         if (scope.history) {
           const prior = matchingDecision(yield* scope.history, questions, decisionScope);
-          if (prior) return prior;
+          // Something other than the person may have settled, or may yet settle,
+          // an ordinary card, so it never stands in for a person-only one.
+          if (prior && (!input.personOnly || isPersonOnlyQuestionRequestId(prior.requestId))) {
+            return prior;
+          }
         }
         const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
 

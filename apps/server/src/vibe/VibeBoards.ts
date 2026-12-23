@@ -304,6 +304,7 @@ import {
   validateAndNormalizeVibeItemSchedule,
   vibeSchedulesEqual,
 } from "@t3tools/shared/vibeSchedule";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -5663,7 +5664,8 @@ export const make = Effect.gen(function* () {
             // Sign-in and contact cards have their own forms in the chat.
             ...(truncated ||
             prompts.length === 0 ||
-            agentModeAnswersForRequest(request.payload) === null
+            (agentModeAnswersForRequest(request.payload) === null &&
+              !isPersonOnlyQuestionRequestId(request.requestId))
               ? { answerInChat: true }
               : {}),
             waitingOn: auto ? "auto-answer" : "owner",
@@ -15096,7 +15098,11 @@ export const make = Effect.gen(function* () {
             if (open === null) return true;
             if (open.length === 0) return false;
             if (
-              !open.every((entry) => isChatReplySupersedeableUserInputRequestId(entry.requestId))
+              !open.every(
+                ({ requestId }) =>
+                  isChatReplySupersedeableUserInputRequestId(requestId) &&
+                  !isPersonOnlyQuestionRequestId(requestId),
+              )
             ) {
               return true;
             }

@@ -30,6 +30,13 @@ import type * as Stream from "effect/Stream";
 
 import type { SessionAgentContextDelivery } from "../sessionAgentContext.ts";
 
+/** What a question's waiting handler is released with. */
+export interface UserInputReply {
+  readonly answers: ProviderUserInputAnswers;
+  /** Agent mode chose the answers because nobody answered in time. */
+  readonly automatic?: boolean | undefined;
+}
+
 export type ProviderSessionModelSwitchMode = "in-session" | "unsupported";
 
 /**
@@ -226,11 +233,26 @@ export interface ProviderAdapterShape<TError> {
 
   /**
    * Respond to a structured user-input request.
+   *
+   * With `automatic`, Agent mode chose the answers because nobody answered in
+   * time. The agent must be told so in its question tool's result, worded by
+   * `@t3tools/shared/agentModeAnswer`, while `user-input.resolved` keeps the
+   * plain answers for the transcript. Per provider:
+   *
+   * - Claude, Codex, OpenCode: the statement is the answer.
+   * - Grok: the option stays selected and the statement is its note.
+   * - Antigravity: the option stays selected and the statement is the write-in;
+   *   a field without a write-in cannot carry it.
+   * - Muse: the statement is the free-text answer; multi-select cannot carry it.
+   * - Codex MCP forms, Claude elicitations, Kimi, Cursor and MCP bridges: not
+   *   supported, because the caller matches the answer exactly.
+   * - Deep Code: has no structured questions.
    */
   readonly respondToUserInput: (
     threadId: ThreadId,
     requestId: ApprovalRequestId,
     answers: ProviderUserInputAnswers,
+    options?: { readonly automatic?: boolean | undefined },
   ) => Effect.Effect<void, TError>;
 
   /**

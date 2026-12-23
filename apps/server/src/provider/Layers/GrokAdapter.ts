@@ -831,6 +831,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       threadId,
       requestId,
       answers,
+      options,
     ) =>
       Effect.gen(function* () {
         const ctx = yield* requireSession(threadId);
@@ -842,7 +843,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             detail: `Unknown pending user-input request: ${requestId}`,
           });
         }
-        yield* Deferred.succeed(pending.resolution, { _tag: "answered", answers });
+        yield* Deferred.succeed(pending.resolution, {
+          _tag: "answered",
+          answers,
+          automatic: options?.automatic,
+        });
       });
 
     const stopTask: NonNullable<GrokAdapterShape["stopTask"]> = (threadId, taskId) =>

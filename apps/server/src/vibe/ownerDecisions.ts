@@ -449,7 +449,7 @@ function ownerAnswers(
 }
 
 /**
- * Saves the owner's answer to an open Vibe card, before it is delivered.
+ * Saves the owner's answer to a Vibe card, before it is delivered.
  * Returns the saved decision's ID, or null when there is nothing to record: not
  * a Vibe role's question, dismissed, superseded, or already answered.
  */
@@ -461,14 +461,18 @@ const saveOwnerAnswer = Effect.fn("vibe.saveOwnerAnswer")(function* (
     readonly answers: ProviderUserInputAnswers;
     readonly sequence: number;
     readonly messageId?: MessageId;
+    /** The card, when it is closed already: the owner changes an automatic answer. */
+    readonly request?: OpenUserInputRequest;
   },
 ) {
   const { threadId, requestId, sequence } = input;
   const role = vibeQuestionRole(threadId);
   if (role === null || !isQuestionCard(requestId)) return null;
-  const request = (yield* store.listOpenUserInputRequests(threadId)).find(
-    (entry) => entry.requestId === requestId,
-  );
+  const request =
+    input.request ??
+    (yield* store.listOpenUserInputRequests(threadId)).find(
+      (entry) => entry.requestId === requestId,
+    );
   if (!request) return null;
   const item = Option.getOrNull(
     yield* store.getItem(VibeItemId.make(itemIdOfVibeThread(threadId))),

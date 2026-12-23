@@ -13,8 +13,6 @@
 import type { AgentModeAutoAnswer, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-/** How long Agent mode waits before answering a question for the person. */
-export const AGENT_MODE_ANSWER_DELAY_MS = 30_000;
 /**
  * A question this much older than its event's arrival is replayed history,
  * not one just raised: it is remembered as open (so switching modes still

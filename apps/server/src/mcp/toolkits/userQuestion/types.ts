@@ -51,6 +51,12 @@ export const UserQuestionInput = Schema.Struct({
         "For ordinary Vibe choices only. Name the specific target and immutable revision shown to the owner. Never use for action approvals.",
     }),
   ),
+  personOnly: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Set true when only the person may decide, above all before anything that can't be undone. Agent mode and other chats then never answer the card; it waits for the person. Defaults to false.",
+    }),
+  ),
   questions: Schema.Array(UserQuestionItemInput)
     .check(Schema.isMinLength(1), Schema.isMaxLength(5))
     .annotate({

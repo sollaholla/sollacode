@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import { isTerminalProviderRefusal } from "@t3tools/shared/agentMode";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -17,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { beforeEach } from "vite-plus/test";
 
 import {
+  ApprovalRequestId,
   OpenCodeSettings,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -91,8 +93,10 @@ const runtimeMock = {
     summarizeCalls: [] as Array<Record<string, unknown>>,
     summarizeResult: true as boolean,
     summarizeError: null as Error | null,
+    questionReplies: [] as Array<unknown>,
   },
   reset() {
+    this.state.questionReplies.length = 0;
     this.state.startCalls.length = 0;
     this.state.sessionCreateUrls.length = 0;
     this.state.sessionCreateInputs.length = 0;
@@ -243,6 +247,11 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
               break;
             }
           }
+        },
+      },
+      question: {
+        reply: async (input: { readonly answers: unknown }) => {
+          runtimeMock.state.questionReplies.push(input.answers);
         },
       },
       event: {
@@ -447,6 +456,53 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       yield* adapter.stopSession(threadId);
       return { events, turn };
     });
+
+  it.effect("tells OpenCode in words when Agent mode answered its question", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("thread-automatic-answer");
+      runtimeMock.state.subscribedEvents = [
+        {
+          type: "question.asked",
+          properties: {
+            id: "question-1",
+            sessionID,
+            questions: [
+              {
+                question: "Which target?",
+                header: "Target",
+                options: [
+                  { label: "Staging", description: "Safe" },
+                  { label: "Production", description: "Live" },
+                ],
+              },
+            ],
+          },
+        },
+      ];
+      const requested = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "user-input.requested"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("opencode"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const event = Option.getOrThrow(yield* Fiber.join(requested));
+      if (event.type !== "user-input.requested") return NodeAssert.fail("Expected a question");
+      const requestId = ApprovalRequestId.make(String(event.requestId));
+      const answers = { [event.payload.questions[0]!.id]: "Staging" };
+      yield* adapter.respondToUserInput(threadId, requestId, answers);
+      yield* adapter.respondToUserInput(threadId, requestId, answers, { automatic: true });
+      NodeAssert.deepEqual(runtimeMock.state.questionReplies, [
+        [["Staging"]],
+        [[automaticAnswerText("Staging")]],
+      ]);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
 
   it.effect("preserves deltas that arrive before the assistant message metadata", () =>
     Effect.gen(function* () {

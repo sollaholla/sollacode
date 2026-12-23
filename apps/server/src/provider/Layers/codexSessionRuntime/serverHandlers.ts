@@ -3,9 +3,9 @@ import {
   type ProviderApprovalDecision,
   ProviderItemId,
   type ProviderRequestKind,
-  type ProviderUserInputAnswers,
   TurnId,
 } from "@t3tools/contracts";
+import { describeAutomaticAnswers } from "@t3tools/shared/agentModeAnswer";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -34,6 +34,7 @@ import {
   currentProviderThreadId,
   updateSession,
 } from "./protocolParams.ts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import type { CodexServerNotification, CodexSessionRuntimeState } from "./types.ts";
 
 function makeCodexServerNotification<M extends CodexRpc.ServerNotificationMethod>(
@@ -414,7 +415,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
         const requestId = ApprovalRequestId.make(yield* randomUUIDv4("user-input-request"));
         const turnId = TurnId.make(payload.turnId);
         const itemId = ProviderItemId.make(payload.itemId);
-        const answers = yield* Deferred.make<ProviderUserInputAnswers>();
+        const reply = yield* Deferred.make<UserInputReply>();
 
         yield* Ref.update(pendingUserInputsRef, (current) => {
           const next = new Map(current);
@@ -422,7 +423,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
             requestId,
             turnId,
             itemId,
-            answers,
+            reply,
           });
           return next;
         });
@@ -437,7 +438,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
           payload,
         });
 
-        const resolvedAnswers = yield* Deferred.await(answers).pipe(
+        const resolved = yield* Deferred.await(reply).pipe(
           Effect.ensuring(
             Ref.update(pendingUserInputsRef, (current) => {
               const next = new Map(current);
@@ -448,7 +449,9 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
         );
 
         return {
-          answers: yield* toCodexUserInputAnswers(resolvedAnswers).pipe(
+          answers: yield* toCodexUserInputAnswers(
+            resolved.automatic ? describeAutomaticAnswers(resolved.answers) : resolved.answers,
+          ).pipe(
             Effect.mapError((error) =>
               CodexErrors.CodexAppServerRequestError.invalidParams(error.message, {
                 questionId: error.questionId,
@@ -480,7 +483,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
           payload.turnId ?? currentSession.activeTurnId ?? "mcp-elicitation",
         );
         const itemId = ProviderItemId.make(`mcp-elicitation-${requestId}`);
-        const answers = yield* Deferred.make<ProviderUserInputAnswers>();
+        const reply = yield* Deferred.make<UserInputReply>();
         const userInputPayload = {
           itemId,
           threadId: payload.threadId,
@@ -497,7 +500,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
             requestId,
             turnId,
             itemId,
-            answers,
+            reply,
           });
           return next;
         });
@@ -512,7 +515,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
           payload: userInputPayload,
         });
 
-        const resolvedAnswers = yield* Deferred.await(answers).pipe(
+        const { answers } = yield* Deferred.await(reply).pipe(
           Effect.ensuring(
             Ref.update(pendingUserInputsRef, (current) => {
               const next = new Map(current);
@@ -521,7 +524,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
             }),
           ),
         );
-        const content = mcpFormElicitationContent(payload, resolvedAnswers);
+        const content = mcpFormElicitationContent(payload, answers);
         return content
           ? ({
               action: "accept" as const,

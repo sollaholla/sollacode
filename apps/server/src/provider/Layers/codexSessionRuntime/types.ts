@@ -14,6 +14,7 @@ import {
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
+import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import type * as Deferred from "effect/Deferred";
 import type * as Effect from "effect/Effect";
 import type * as Queue from "effect/Queue";
@@ -154,6 +155,7 @@ export interface CodexSessionRuntimeShape {
   readonly respondToUserInput: (
     requestId: ApprovalRequestId,
     answers: ProviderUserInputAnswers,
+    options?: { readonly automatic?: boolean | undefined },
   ) => Effect.Effect<void, CodexSessionRuntimeError>;
   readonly events: Stream.Stream<ProviderEvent, never>;
   readonly close: Effect.Effect<void>;
@@ -240,7 +242,7 @@ export interface PendingUserInput {
   readonly requestId: ApprovalRequestId;
   readonly turnId: TurnId | undefined;
   readonly itemId: ProviderItemId | undefined;
-  readonly answers: Deferred.Deferred<ProviderUserInputAnswers>;
+  readonly reply: Deferred.Deferred<UserInputReply>;
 }
 
 export type CodexServerNotification = {

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -264,6 +265,14 @@ process.stdin.on('data', (chunk) => {
         notify('turn/completed', { sessionId: SESSION, viewCursor: 'v:3', turnId, terminal: 'completed' });
         continue;
       }
+      if (prompt === 'needs a choice') {
+        pendingApprovalTurnId = turnId;
+        notify('turn/started', { sessionId: SESSION, turnId, viewCursor: 'v:1' });
+        for (const [index, userInputId] of ['ask-typed', 'ask-automatic'].entries()) {
+          notify('userInput/requested', { sessionId: SESSION, viewCursor: 'v:' + (index + 2), sourceRange: {}, userInputId, turnId, questions: [{ id: 'target', header: 'Target', question: 'Which target?', options: [{ label: 'Staging', description: 'Safe' }, { label: 'Production', description: 'Live' }], selection: { mode: 'single' } }] });
+        }
+        continue;
+      }
       if (prompt === 'needs approval') {
         pendingApprovalTurnId = turnId;
         notify('turn/started', { sessionId: SESSION, turnId, viewCursor: 'v:1' });
@@ -332,6 +341,10 @@ process.stdin.on('data', (chunk) => {
         continue;
       }
       send({ jsonrpc: '2.0', id: message.id, result: { commandId: message.params.commandId, applyOutcome: 'applied' } });
+      continue;
+    }
+    if (message.method === 'userInput/answer') {
+      send({ jsonrpc: '2.0', id: message.id, result: { commandId: message.params.commandId, status: 'accepted' } });
       continue;
     }
     if (message.method === 'approval/decide') {
@@ -1461,6 +1474,36 @@ describe("MuseAdapter", () => {
       expect(
         events.some((event) => event.type === "turn.completed" && event.turnId === turn.turnId),
       ).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("tells Muse in words when Agent mode answered its question", () =>
+    Effect.gen(function* () {
+      const f = yield* setup();
+      const asked = yield* Deferred.make<void>();
+      yield* observe(f.adapter, (event) =>
+        event.type === "user-input.requested" && event.requestId === "ask-automatic"
+          ? Deferred.succeed(asked, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* f.adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* f.adapter.sendTurn({ threadId, input: "needs a choice" });
+      yield* Deferred.await(asked);
+      const answers = { target: "Staging" };
+      yield* f.adapter.respondToUserInput(threadId, ApprovalRequestId.make("ask-typed"), answers);
+      yield* f.adapter.respondToUserInput(
+        threadId,
+        ApprovalRequestId.make("ask-automatic"),
+        answers,
+        { automatic: true },
+      );
+      const sent = (yield* Effect.promise(() => readCalls(f.recordPath)))
+        .filter((call) => call.method === "userInput/answer")
+        .map((call) => call.params?.["answers"]);
+      expect(sent).toEqual([
+        [{ questionId: "target", selectedLabel: "Staging" }],
+        [{ questionId: "target", freeText: automaticAnswerText("Staging") }],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

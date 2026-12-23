@@ -12,6 +12,7 @@ import {
   type ThreadId,
   TurnId,
 } from "@t3tools/contracts";
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -490,6 +491,7 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
       threadId: ThreadId,
       requestId: ApprovalRequestId,
       answers: ProviderUserInputAnswers,
+      options?: { readonly automatic?: boolean | undefined },
     ) {
       const context = sessions.get(threadId);
       if (!context) return yield* error("userInput/answer", "Session not found.");
@@ -504,6 +506,9 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
         if (question.multiSelect) return { questionId: question.id, selectedLabels: values };
         const value = values[0];
         if (!value) return { questionId: question.id, freeText: "" };
+        if (options?.automatic) {
+          return { questionId: question.id, freeText: automaticAnswerText(value) };
+        }
         const labels = new Set(question.options.map((option) => option.label));
         return labels.has(value)
           ? { questionId: question.id, selectedLabel: value }
@@ -911,10 +916,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         ? host.adapter.respondToRequest(threadId, requestId, decision)
         : Effect.fail(missing("respondToRequest"));
     },
-    respondToUserInput: (threadId, requestId, answers) => {
+    respondToUserInput: (threadId, requestId, answers, options) => {
       const host = hosts.get(threadId);
       return host?.kind === "live"
-        ? host.adapter.respondToUserInput(threadId, requestId, answers)
+        ? host.adapter.respondToUserInput(threadId, requestId, answers, options)
         : Effect.fail(missing("respondToUserInput"));
     },
     stopSession: (threadId) => stopSession(threadId).pipe(sessionMutex.withPermit),

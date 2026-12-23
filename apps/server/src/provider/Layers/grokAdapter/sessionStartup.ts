@@ -313,7 +313,9 @@ export function makeGrokSessionStartup(runtime: GrokAdapterRuntime) {
                     });
                     switch (resolved._tag) {
                       case "answered":
-                        return makeXAiAskUserQuestionResponse(params, resolved.answers);
+                        return makeXAiAskUserQuestionResponse(params, resolved.answers, {
+                          automatic: resolved.automatic,
+                        });
                       case "cancelled":
                         return makeXAiAskUserQuestionCancelledResponse();
                     }

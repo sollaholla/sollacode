@@ -4,6 +4,7 @@ import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { AGENT_FALLBACK_ANSWER, automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { describe, expect } from "vite-plus/test";
@@ -174,6 +175,38 @@ describe("XAiAcpExtension", () => {
       outcome: "accepted",
       answers: {
         "Which scope should Grok use?": ["workspace"],
+      },
+    });
+  });
+
+  it("keeps the option Agent mode chose and says in its note that nobody answered", () => {
+    const request = {
+      sessionId: "session-1",
+      toolCallId: "tool-call-1",
+      mode: "default" as const,
+      questions: [
+        {
+          id: "scope",
+          question: "Which scope should Grok use?",
+          options: [{ label: "workspace", description: "Use the current workspace" }],
+        },
+      ],
+    };
+    const automatic = (answer: string) =>
+      makeXAiAskUserQuestionResponse(request, { scope: answer }, { automatic: true });
+
+    expect(automatic("workspace")).toEqual({
+      outcome: "accepted",
+      answers: { "Which scope should Grok use?": ["workspace"] },
+      annotations: {
+        "Which scope should Grok use?": { notes: automaticAnswerText("workspace") },
+      },
+    });
+    expect(automatic(AGENT_FALLBACK_ANSWER)).toEqual({
+      outcome: "accepted",
+      answers: { "Which scope should Grok use?": ["Other"] },
+      annotations: {
+        "Which scope should Grok use?": { notes: automaticAnswerText(AGENT_FALLBACK_ANSWER) },
       },
     });
   });

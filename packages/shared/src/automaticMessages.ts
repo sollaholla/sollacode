@@ -149,7 +149,7 @@ export function automaticMessageChip(message: {
       message.id.startsWith(USER_INPUT_RESPONSE_ID_PREFIX)) &&
     message.text.startsWith(AUTOMATIC_ANSWER_MESSAGE_HEADER)
   ) {
-    return { kind: "question-answer", label: "Answered automatically" };
+    return { kind: "question-answer", label: "Automatic answer sent" };
   }
   if (isUserQuestionResponseMessageId(message.id)) {
     return { kind: "question-answer", label: "Question answered" };

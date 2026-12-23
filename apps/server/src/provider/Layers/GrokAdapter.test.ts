@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";
@@ -1747,8 +1748,15 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("handles xAI ask_user_question extension requests", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-xai-ask-user-question");
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-")),
+      );
+      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
       const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ T3_ACP_EMIT_XAI_ASK_USER_QUESTION: "1" }),
+        makeMockGrokWrapper({
+          T3_ACP_EMIT_XAI_ASK_USER_QUESTION: "1",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+        }),
       );
       const adapter = yield* makeTestAdapter(wrapperPath);
       const requested =
@@ -1792,6 +1800,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         {
           "Which scope should Grok use?": "Workspace",
         },
+        { automatic: true },
       );
 
       const resolvedEvent = yield* Deferred.await(resolved);
@@ -1800,6 +1809,18 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       });
       assert.equal(String(resolvedEvent.turnId), String(requestedEvent.turnId));
       yield* Fiber.join(sendTurnFiber);
+      // Grok hears that Agent mode answered; the transcript keeps the choice.
+      const replies = yield* Effect.promise(() => readJsonLines(requestLogPath));
+      assert.deepInclude(
+        replies.map((entry) => entry.result),
+        {
+          outcome: "accepted",
+          answers: { "Which scope should Grok use?": ["Workspace"] },
+          annotations: {
+            "Which scope should Grok use?": { notes: automaticAnswerText("Workspace") },
+          },
+        },
+      );
 
       yield* Fiber.interrupt(eventsFiber);
       yield* adapter.stopSession(threadId);

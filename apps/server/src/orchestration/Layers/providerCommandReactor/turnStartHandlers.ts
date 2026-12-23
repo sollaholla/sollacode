@@ -14,6 +14,7 @@ import {
   isResponseApprovalResponseMessageId,
   isResponseRequestNudgeMessageId,
 } from "@t3tools/shared/responseApprovalPrompt";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import {
   applyOwnerChatInstruction,
   isOwnerInstructionMessageId,
@@ -223,6 +224,7 @@ export function makeTurnStartHandlers(
       for (const request of openChatReplyQuestions) {
         // The board already keeps a steer to the Builder as a steering note.
         if (isVibeSteerToBuilder(thread.id, message.id)) break;
+        if (isPersonOnlyQuestionRequestId(request.requestId) && isExplicitUserResume) continue;
         yield* recordOwnerAnswer(
           vibeStore,
           {
@@ -265,6 +267,13 @@ export function makeTurnStartHandlers(
         .pipe(Effect.ignoreCause({ log: true }));
     };
     for (const request of openChatReplyQuestions) {
+      // Another chat's message or a Resume is not the person answering.
+      if (
+        isPersonOnlyQuestionRequestId(request.requestId) &&
+        (!ownerWords || isExplicitUserResume)
+      ) {
+        continue;
+      }
       if (request.kind === "response-approval" || request.kind === "durable-question") {
         yield* resolveQuestionCardInChat(request);
       }

@@ -42,6 +42,7 @@ import {
   isActionApprovalRequestId,
 } from "@t3tools/shared/actionApproval";
 import { agentModeAnswersForRequest, selectRecommendedOption } from "@t3tools/shared/agentMode";
+import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 
 /** The role whose chat this is, or null for any other chat. */
 export function vibeQuestionRole(threadId: string): VibeQuestionRole | null {
@@ -209,9 +210,12 @@ export function vibeQuestionDecision(payload: unknown): VibeQuestionDecision {
   if (isActionApprovalRequestId(requestId) || questions.some(isActionApprovalQuestion)) {
     return { kind: "owner", reason: "external-action" };
   }
-  // A scoped decision is explicitly addressed to the owner, even if the
-  // recommended option looks routine to Agent mode.
-  if (typeof payload === "object" && payload !== null && "decisionScope" in payload) {
+  // A person-only card or a scoped decision is explicitly addressed to the
+  // owner, even if the recommended option looks routine to Agent mode.
+  if (
+    isPersonOnlyQuestionRequestId(requestId) ||
+    (typeof payload === "object" && payload !== null && "decisionScope" in payload)
+  ) {
     return { kind: "owner", reason: "owner-decision" };
   }
   // Sign-in, contact and response-approval cards, or a card with no questions.

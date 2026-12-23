@@ -337,7 +337,7 @@ export const createCodexSessionOperations = (
             },
           });
         }),
-      respondToUserInput: (requestId, answers) =>
+      respondToUserInput: (requestId, answers, respondOptions) =>
         Effect.gen(function* () {
           const pending = (yield* Ref.get(pendingUserInputsRef)).get(requestId);
           if (!pending) {
@@ -351,7 +351,10 @@ export const createCodexSessionOperations = (
             next.delete(requestId);
             return next;
           });
-          yield* Deferred.succeed(pending.answers, answers);
+          yield* Deferred.succeed(pending.reply, {
+            answers,
+            automatic: respondOptions?.automatic,
+          });
           yield* emitEvent({
             kind: "notification",
             threadId: options.threadId,

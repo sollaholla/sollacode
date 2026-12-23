@@ -128,7 +128,10 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { isResponseApprovalRequestId } from "@t3tools/shared/responseApprovalPrompt";
-import { isUserQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
+import {
+  isPersonOnlyQuestionRequestId,
+  isUserQuestionRequestId,
+} from "@t3tools/shared/userQuestionPrompt";
 import { agentModeAnswersFrom, isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
 import {
   isChatReplySupersedeableUserInputRequestId,
@@ -2162,7 +2165,15 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (open.length === 0) return false;
-      if (!open.every((entry) => isChatReplySupersedeableUserInputRequestId(entry.requestId))) {
+      // The person's own chat reply already closes a person-only card, so one
+      // still open here was not answered by them.
+      if (
+        !open.every(
+          ({ requestId }) =>
+            isChatReplySupersedeableUserInputRequestId(requestId) &&
+            !isPersonOnlyQuestionRequestId(requestId),
+        )
+      ) {
         return false;
       }
       const latestCreatedAt = open[open.length - 1]!.createdAt;

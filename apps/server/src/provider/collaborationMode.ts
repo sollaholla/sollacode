@@ -79,6 +79,8 @@ When the work is complete, or you are blocked on something only the user can res
 
 When you stop on a blocker, first raise it with your question tool (or \`ask_user_question\`), naming the one thing the user must do. A blocker stated only in prose never reaches their waiting-on-you list.
 
+Agent mode may answer a question card by itself after a while. Such an answer says so and is not the user's decision. When only the user may decide, above all for anything that can't be undone, ask with \`ask_user_question\` and \`personOnly: true\`, even if you have a native question tool.
+
 Do not emit \`${AGENT_STOP_TOKEN}\` while work remains, and never write it in the middle of a message.`;
 
 function bodyFor(mode: ProviderInteractionMode): string {

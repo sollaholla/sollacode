@@ -727,18 +727,23 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     });
 
   const respondToUserInput: ProviderAdapterShape<ProviderAdapterRequestError>["respondToUserInput"] =
-    Effect.fn("AntigravityAdapter.respondToUserInput")(function* (threadId, requestId, answers) {
-      const context = sessions.get(threadId);
-      if (!context) return yield* error("respondToUserInput", "Session not found.");
-      const pending = context.pendingUserInputs.get(requestId);
-      if (!pending) {
-        return yield* error(
-          "respondToUserInput",
-          `Unknown pending user-input request: ${requestId}`,
-        );
-      }
-      yield* Deferred.succeed(pending.answers, answers).pipe(Effect.asVoid);
-    });
+    Effect.fn("AntigravityAdapter.respondToUserInput")(
+      function* (threadId, requestId, answers, options) {
+        const context = sessions.get(threadId);
+        if (!context) return yield* error("respondToUserInput", "Session not found.");
+        const pending = context.pendingUserInputs.get(requestId);
+        if (!pending) {
+          return yield* error(
+            "respondToUserInput",
+            `Unknown pending user-input request: ${requestId}`,
+          );
+        }
+        yield* Deferred.succeed(pending.reply, {
+          answers,
+          automatic: options?.automatic,
+        }).pipe(Effect.asVoid);
+      },
+    );
 
   const stopSession = Effect.fn("AntigravityAdapter.stopSession")(function* (threadId: ThreadId) {
     const context = sessions.get(threadId);

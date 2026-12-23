@@ -1,6 +1,7 @@
 import { ACTION_APPROVAL_REQUEST_ID_PREFIX } from "@t3tools/shared/actionApproval";
 import { CONTACT_CHANGE_REQUEST_ID_PREFIX } from "@t3tools/shared/contactChangeRequest";
 import { CREDENTIAL_REQUEST_ID_PREFIX } from "@t3tools/shared/credentialRequest";
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 
 /**
@@ -8,8 +9,8 @@ import type { SqlClient } from "effect/unstable/sql/SqlClient";
  * Excludes stale question requests from an earlier turn once a newer concrete
  * turn has started on the same thread (for example after an app restart
  * auto-resumed into a fresh turn), while keeping explicit sensitive cards
- * (action approvals, credential sign-ins, contact changes) open until they are
- * explicitly resolved.
+ * (action approvals, credential sign-ins, contact changes) and questions only
+ * the person may answer open until they are explicitly resolved.
  */
 export function openUserInputActivityIds(sql: SqlClient, threadId: string) {
   return sql`
@@ -30,6 +31,7 @@ export function openUserInputActivityIds(sql: SqlClient, threadId: string) {
         instr(latest.user_input_request_id, ${ACTION_APPROVAL_REQUEST_ID_PREFIX}) = 1
         OR instr(latest.user_input_request_id, ${CREDENTIAL_REQUEST_ID_PREFIX}) = 1
         OR instr(latest.user_input_request_id, ${CONTACT_CHANGE_REQUEST_ID_PREFIX}) = 1
+        OR instr(latest.user_input_request_id, ${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}) = 1
         OR NOT EXISTS (
           SELECT 1
           FROM projection_turns AS newer_turn

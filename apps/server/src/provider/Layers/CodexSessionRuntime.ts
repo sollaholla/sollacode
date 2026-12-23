@@ -240,7 +240,7 @@ export const makeCodexSessionRuntime = (
           Effect.forEach(
             Array.from(pendingUserInputs.values()),
             (pendingUserInput) =>
-              Deferred.succeed(pendingUserInput.answers, answers).pipe(Effect.ignore),
+              Deferred.succeed(pendingUserInput.reply, { answers }).pipe(Effect.ignore),
             { discard: true },
           ),
         ),

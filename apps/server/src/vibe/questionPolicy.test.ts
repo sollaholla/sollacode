@@ -1,3 +1,4 @@
+import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -48,6 +49,14 @@ describe("vibeQuestionDecision", () => {
       requestId: "request-1",
       answers: { decision: "The existing fixture builder (Recommended)" },
     });
+  });
+
+  it("leaves a question marked for the person only to the owner", () => {
+    const text = `Which test helper should the new case use? ${VIBE_IN_BRIEF_MARKER}`;
+    expect(reasonFor(card(text))).toBe("answer");
+    expect(reasonFor(card(text, undefined, `${PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX}1`))).toBe(
+      "owner-decision",
+    );
   });
 
   it("sends the reported other-drive question to the owner as a write-scope widening", () => {
