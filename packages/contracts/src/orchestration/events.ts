@@ -252,6 +252,8 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
 export const ThreadTurnInterruptRequestedPayload = Schema.Struct({
   threadId: ThreadId,
   turnId: Schema.optional(TurnId),
+  /** Set when queued messages must outlive this interrupt. See the command. */
+  keepQueuedMessages: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 

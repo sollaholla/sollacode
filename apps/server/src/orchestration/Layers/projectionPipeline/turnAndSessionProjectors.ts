@@ -591,10 +591,13 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
                 Option.isSome(session) ? (session.value.activeTurnId ?? undefined) : undefined,
               ),
             ));
-        // Clear every pending launch atomically with the Stop receipt.
-        yield* projectionTurnRepository.deleteAllPendingTurnStartsByThreadId({
-          threadId: event.payload.threadId,
-        });
+        // Clear every pending launch atomically with the Stop receipt, unless the
+        // queued messages those launches belong to are to be kept.
+        if (event.payload.keepQueuedMessages !== true) {
+          yield* projectionTurnRepository.deleteAllPendingTurnStartsByThreadId({
+            threadId: event.payload.threadId,
+          });
+        }
         if (interruptedTurnId === undefined) return;
         const existingTurn = yield* projectionTurnRepository.getByTurnId({
           threadId: event.payload.threadId,

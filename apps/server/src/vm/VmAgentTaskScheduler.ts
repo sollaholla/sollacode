@@ -116,7 +116,9 @@ export interface VmAgentTaskSchedulerShape {
    * End what a stopped agent still has under way. Used once its status says
    * stopped: that keeps new work from being claimed, this withdraws the prompt
    * of a run that is still queued and settles that run, then interrupts the
-   * in-flight turn, if any. Best-effort; never fails.
+   * in-flight turn, if any. A prompt caught while it is being handed to the
+   * provider can be neither yet; the next drains interrupt it once its turn is
+   * known. Best-effort; never fails.
    */
   readonly interruptAgent: (vmAgentId: VmAgentId) => Effect.Effect<void>;
 }
@@ -227,7 +229,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverSettings = yield* ServerSettingsService;
   const store = yield* VmAgentWorkspaceStore;
-  const { readRunDeliveryRow, withdrawRunMessage } = yield* makeRunDelivery;
+  const { readRunDeliveryRow, withdrawRunMessage, endRunPrompt } = yield* makeRunDelivery;
   const collaboration = yield* VmAgentCollaborationStore;
   const collaborationUpdates = yield* VmAgentCollaboration;
   const workspace = yield* VmAgentWorkspace;
@@ -263,6 +265,13 @@ export const make = Effect.gen(function* () {
   const runProgressAt = new Map<string, string>();
   /** Runs already logged as overdue while being handed to the provider. */
   const overdueInFlight = new Set<string>();
+  /**
+   * Runs that had no turn yet when their agent was found stopped. One whose
+   * prompt could not be taken back is interrupted as soon as its turn appears.
+   * Kept per run, because work that was already running when its agent was
+   * stopped is not ended by the drain.
+   */
+  const stopWhenStarted = new Set<string>();
 
   const wake: VmAgentTaskSchedulerShape["wake"] = () =>
     Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
@@ -880,13 +889,52 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ignoreCause({ log: true }));
   });
 
+  /**
+   * Ends cancelled and expired work whose prompt was being handed to the
+   * provider at the time. Its run is already settled, so nothing else follows it.
+   */
+  const endLeftoverPrompts = Effect.suspend(() => collaboration.listEndedRunsWithLivePrompt()).pipe(
+    Effect.flatMap(
+      Effect.forEach(
+        ({ runId, threadId }) =>
+          endRunPrompt({ runId, messageId: runMessageId(runId), threadId }).pipe(
+            Effect.ignoreCause({ log: true }),
+          ),
+        { discard: true },
+      ),
+    ),
+    Effect.ignoreCause({ log: true }),
+  );
+
+  /** Ends a run of a stopped agent whose turn began after the agent was stopped. */
+  const endStoppedRun = Effect.fn("VmAgentTaskScheduler.endStoppedRun")(function* (
+    run: VmAgentTaskRun,
+  ) {
+    // Started again before the turn was known: the work is wanted after all.
+    if (!(yield* isAgentStopped(run.vmAgentId))) {
+      stopWhenStarted.delete(run.runId);
+      return;
+    }
+    const threadId = yield* resolveRunThreadId(
+      run.vmAgentId,
+      yield* collaboration.getByRunId(run.runId),
+    );
+    if (threadId === null) return;
+    yield* endRunPrompt({
+      runId: run.runId,
+      messageId: run.messageId ?? runMessageId(run.runId),
+      threadId,
+    });
+  });
+
   const drain = Effect.gen(function* () {
     const expired = yield* collaboration.listExpired(yield* nowIso);
     for (const delegation of expired) yield* expireDelegation(delegation);
+    yield* endLeftoverPrompts;
 
     const observations = yield* store.listRunObservations();
     const liveRunIds = new Set<string>(observations.map(({ run }) => run.runId));
-    for (const tracked of [runStartAttempts, runProgressAt, overdueInFlight]) {
+    for (const tracked of [runStartAttempts, runProgressAt, overdueInFlight, stopWhenStarted]) {
       for (const runId of tracked.keys()) if (!liveRunIds.has(runId)) tracked.delete(runId);
     }
     for (const observation of observations) {
@@ -894,6 +942,10 @@ export const make = Effect.gen(function* () {
       // Its prompt is being posted right now. Judging the run before that lands
       // could report it as not run and have the prompt queued afterwards.
       if (activeRuns.has(observation.run.runId)) continue;
+      if (observation.projectionTurnId !== null && stopWhenStarted.has(observation.run.runId)) {
+        yield* endStoppedRun(observation.run).pipe(Effect.ignoreCause({ log: true }));
+        continue;
+      }
       // `projectionTurnId`, not `projectionState`: a dispatch can also leave a
       // projected turn sitting in `pending` with no turn id, which is just as
       // unstarted as having no projection row at all but was invisible to this
@@ -903,6 +955,10 @@ export const make = Effect.gen(function* () {
       if (observation.run.status === "running" && observation.projectionTurnId === null) {
         const { run } = observation;
         const now = yield* nowIso;
+        const agentStopped = yield* isAgentStopped(run.vmAgentId).pipe(
+          Effect.orElseSucceed(() => false),
+        );
+        if (agentStopped) stopWhenStarted.add(run.runId);
         const delivery = yield* readRunDelivery(run).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("vm-agent-task.scheduler.delivery-read-failed", {
@@ -958,7 +1014,7 @@ export const make = Effect.gen(function* () {
         }
         // Stopping the agent settles its run at once. This catches one whose
         // prompt could not be withdrawn then, or came back to waiting since.
-        if (yield* isAgentStopped(run.vmAgentId).pipe(Effect.orElseSucceed(() => false))) {
+        if (agentStopped) {
           const task = yield* getTask(run);
           yield* failRun(task, run, new Error(AGENT_STOPPED_DETAIL)).pipe(
             Effect.ignoreCause({ log: true }),
@@ -1107,6 +1163,8 @@ export const make = Effect.gen(function* () {
     // It may have been started again while its prompt was being posted.
     if (!(yield* isAgentStopped(vmAgentId))) return;
     const { run } = observation;
+    // Before trying, so that a prompt already being sent is still followed up.
+    stopWhenStarted.add(run.runId);
     yield* failRun(yield* getTask(run), run, new Error(AGENT_STOPPED_DETAIL));
   });
 

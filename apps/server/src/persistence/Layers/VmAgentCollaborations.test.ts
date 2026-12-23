@@ -346,6 +346,70 @@ layer("VmAgentCollaborationStore", (it) => {
     }),
   );
 
+  it.effect("lists only ended delegated work whose prompt is not finished with", () =>
+    Effect.gen(function* () {
+      const collaboration = yield* VmAgentCollaborationStore;
+      const workspace = yield* VmAgentWorkspaceStore;
+      const sql = yield* SqlClient.SqlClient;
+      // The database is shared, so take other tests' due tasks out of the way.
+      yield* sql`UPDATE vm_agent_tasks SET next_run_at = NULL`;
+      const addRun = Effect.fn("addRun")(function* (
+        suffix: string,
+        ending: "cancelled" | "expired" | null,
+        state: "pending" | "executing" | "completed" | "cancelled",
+        sourceTurnId = `turn-start:vm-task:run-${suffix}`,
+      ) {
+        const agent = yield* insertAgent(`ended-${suffix}`);
+        const work = makeDelegation(agent, `ended-${suffix}`, createdAt);
+        yield* collaboration.create({
+          ...work,
+          idempotencyKey: suffix,
+          schedulerVmAgentId: agent.vmAgentId,
+        });
+        const runId = VmAgentTaskRunId.make(`run-${suffix}`);
+        const claimed = Option.getOrThrow(yield* workspace.claimNextDue({ runId, now: claimAt }));
+        assert.strictEqual(claimed.task.taskId, work.delegation.taskId);
+        yield* collaboration.markRunClaimed({
+          taskId: work.delegation.taskId,
+          runId,
+          updatedAt: claimAt,
+        });
+        const threadId = `ended-chat-${suffix}`;
+        const claimedAt = state === "executing" ? "2026-08-21T20:02:00.000Z" : null;
+        const lease = state === "executing" ? "2026-08-21T20:03:00.000Z" : null;
+        yield* sql`INSERT INTO thread_work_obligations (
+            obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+            attempt, next_attempt_at, claimed_at, lease_expires_at, blocked_reason,
+            created_at, updated_at
+          ) VALUES (
+            ${`${threadId}:prompt`}, ${threadId}, ${sourceTurnId}, 'active-turn-recovery',
+            ${state}, 'codex', 1, NULL, ${claimedAt}, ${lease}, NULL, ${claimAt}, ${claimAt}
+          )`;
+        if (ending !== null) {
+          yield* collaboration.cancel({
+            delegationId: work.delegation.delegationId,
+            status: ending,
+            detail: "Ended.",
+            completedAt: claimAt,
+          });
+        }
+      });
+      yield* addRun("sending", "cancelled", "executing");
+      // What a hand-over goes back to when the server restarts during it.
+      yield* addRun("restarted", "expired", "pending");
+      yield* addRun("still-wanted", null, "executing");
+      yield* addRun("finished", "cancelled", "completed");
+      yield* addRun("withdrawn", "cancelled", "cancelled");
+      yield* addRun("typed", "cancelled", "pending", "turn-start:held-user-message:typed");
+
+      const ended = yield* collaboration.listEndedRunsWithLivePrompt();
+      assert.sameDeepMembers(Array.from(ended), [
+        { runId: "run-sending", threadId: "ended-chat-sending" },
+        { runId: "run-restarted", threadId: "ended-chat-restarted" },
+      ] as never);
+    }),
+  );
+
   it.effect("serializes two ephemeral delegations through the source scheduler slot", () =>
     Effect.gen(function* () {
       const collaboration = yield* VmAgentCollaborationStore;

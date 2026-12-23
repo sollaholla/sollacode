@@ -351,6 +351,12 @@ const ThreadTurnInterruptCommand = Schema.Struct({
   commandId: CommandId,
   threadId: ThreadId,
   turnId: Schema.optional(TurnId),
+  /**
+   * Ends only the running turn: messages still queued in the chat stay queued
+   * and send once it is idle. Without it an interrupt is a person's Stop, which
+   * parks them until they are sent again.
+   */
+  keepQueuedMessages: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 

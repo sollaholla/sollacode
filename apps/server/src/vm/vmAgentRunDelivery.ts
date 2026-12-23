@@ -1,7 +1,8 @@
 /**
- * The queued prompt of an agent's run: how far its delivery has got, and taking
- * it back before it starts. Shared by the scheduler, which posts it, and by
- * collaboration, which can cancel the delegated work it belongs to.
+ * The queued prompt of an agent's run: how far its delivery has got, taking it
+ * back before it starts, and ending it once it has. Shared by the scheduler,
+ * which posts it, and by collaboration, which can cancel the delegated work it
+ * belongs to.
  */
 import { CommandId, MessageId, type ThreadId, type VmAgentTaskRunId } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
@@ -14,6 +15,7 @@ import {
   VM_AGENT_TASK_MESSAGE_ID_PREFIX,
 } from "../orchestration/agentModeContinuation.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
+import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   QUEUED_MESSAGE_REMOVED_REASON,
@@ -79,6 +81,7 @@ export const runDeliveryPhase = (row: ThreadWorkObligation | null): RunDeliveryP
 export const makeRunDelivery = Effect.gen(function* () {
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
   const obligations = yield* ThreadWorkObligationRepository;
+  const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
 
   const readRunDeliveryRow = (threadId: ThreadId, messageId: MessageId) =>
     obligations
@@ -95,9 +98,10 @@ export const makeRunDelivery = Effect.gen(function* () {
    * first.
    *
    * Succeeds with `delivered` when the provider has the prompt, or is being
-   * handed it: the run may not be reported as not run. `none` means there was
-   * no prompt to take back. Fails when that cannot be established, which must
-   * not be read as either.
+   * handed it: the run may not be reported as not run, and if it is no longer
+   * wanted the scheduler ends it with `endRunPrompt` once its turn is known.
+   * `none` means there was no prompt to take back. Fails when that cannot be
+   * established, which must not be read as either.
    */
   const withdrawRunMessage = Effect.fn("VmAgentRunDelivery.withdrawRunMessage")(function* (
     runId: VmAgentTaskRunId,
@@ -129,5 +133,43 @@ export const makeRunDelivery = Effect.gen(function* () {
       : ("delivered" as const);
   });
 
-  return { readRunDeliveryRow, withdrawRunMessage };
+  /**
+   * Ends a run that is no longer wanted, however far its prompt has got: one
+   * still waiting is withdrawn, and one whose own turn is running is
+   * interrupted. While the prompt is being handed over neither is possible yet,
+   * so this does nothing and the caller tries again on its next drain.
+   *
+   * Only the turn this prompt started is ever interrupted, and other messages
+   * queued in the chat are kept.
+   */
+  const endRunPrompt = Effect.fn("VmAgentRunDelivery.endRunPrompt")(function* (input: {
+    readonly runId: VmAgentTaskRunId;
+    readonly messageId: MessageId;
+    readonly threadId: ThreadId;
+  }) {
+    const { runId, messageId, threadId } = input;
+    const phase = runDeliveryPhase(yield* readRunDeliveryRow(threadId, messageId));
+    // Not while it is in flight: every refused removal is recorded, and this is
+    // called again each second until the turn is known.
+    if (phase !== "in-flight") yield* withdrawRunMessage(runId, messageId, threadId);
+    const turn = Option.getOrNull(
+      yield* (
+        projections.getThreadProviderTurnForMessage?.(threadId, messageId) ?? Effect.succeedNone
+      ),
+    );
+    if (turn?.state !== "running") return;
+    // Interrupting stops whatever the chat is running, so it must be this turn.
+    const thread = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+    if (thread?.session?.activeTurnId !== turn.turnId) return;
+    yield* engine.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: CommandId.make(`vm-task-interrupt:${runId}:${turn.turnId}`),
+      threadId,
+      turnId: turn.turnId,
+      keepQueuedMessages: true,
+      createdAt: DateTime.formatIso(yield* DateTime.now),
+    });
+  });
+
+  return { readRunDeliveryRow, withdrawRunMessage, endRunPrompt };
 });

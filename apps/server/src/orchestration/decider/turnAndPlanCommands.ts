@@ -451,6 +451,7 @@ export const decideTurnAndPlanCommand = Effect.fn("decideTurnAndPlanCommand")(fu
         payload: {
           threadId: command.threadId,
           ...(command.turnId !== undefined ? { turnId: command.turnId } : {}),
+          ...(command.keepQueuedMessages === true ? { keepQueuedMessages: true } : {}),
           createdAt: command.createdAt,
         },
       };

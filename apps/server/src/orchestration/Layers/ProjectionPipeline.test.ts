@@ -5556,6 +5556,125 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
     }),
   );
 
+  it.effect("ends a run's own turn without touching the messages queued behind it", () =>
+    Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-keep-queued");
+      const threadId = ThreadId.make("thread-keep-queued");
+      const turnId = TurnId.make("turn-keep-queued");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.6-sol",
+      };
+      const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+      const send = (messageId: string, second: number) =>
+        engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${messageId}`),
+          threadId,
+          message: {
+            messageId: MessageId.make(messageId),
+            role: "user",
+            text: messageId,
+            attachments: [],
+          },
+          interactionMode: "default",
+          runtimeMode: "full-access",
+          createdAt: at(second),
+        });
+      const ownerMessages = ["message-keep-queued", "held-user-message:keep-queued"];
+      const readOwner = Effect.gen(function* () {
+        const work = yield* sql`
+          SELECT * FROM thread_work_obligations
+          WHERE thread_id = ${threadId}
+            AND source_turn_id IN ${sql.in(ownerMessages.map((id) => `turn-start:${id}`))}
+          ORDER BY source_turn_id
+        `;
+        const starts = yield* sql`
+          SELECT * FROM projection_turns
+          WHERE thread_id = ${threadId} AND turn_id IS NULL
+          ORDER BY pending_message_id
+        `;
+        return { work, starts };
+      });
+
+      yield* engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-keep-queued-project"),
+        projectId,
+        title: "Keep queued",
+        workspaceRoot: "/tmp/project-keep-queued",
+        defaultModelSelection: modelSelection,
+        createdAt: at(0),
+      });
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-keep-queued-thread"),
+        threadId,
+        projectId,
+        title: "Keep queued",
+        modelSelection,
+        interactionMode: "default",
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt: at(0),
+      });
+      yield* send("vm-task:run-keep-queued", 1);
+      yield* sql`
+        UPDATE thread_work_obligations
+        SET state = 'executing', attempt = 1, claimed_at = ${at(1)}, lease_expires_at = ${at(9)}
+        WHERE thread_id = ${threadId}
+      `;
+      yield* engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-keep-queued-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: modelSelection.instanceId,
+          runtimeMode: "full-access",
+          activeTurnId: turnId,
+          lastError: null,
+          updatedAt: at(2),
+        },
+        createdAt: at(2),
+      });
+      yield* send(ownerMessages[0]!, 3);
+      yield* send(ownerMessages[1]!, 4);
+      const before = yield* readOwner;
+      assert.deepEqual(
+        before.work.map((row) => row.state),
+        ["pending", "pending"],
+      );
+      assert.isAbove(before.starts.length, 0);
+
+      yield* engine.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("vm-task-interrupt:run-keep-queued:turn-keep-queued"),
+        threadId,
+        turnId,
+        keepQueuedMessages: true,
+        createdAt: at(5),
+      });
+
+      assert.deepEqual(yield* readOwner, before);
+      const run = yield* sql`
+        SELECT work.state AS "delivery", turn.state AS "turn"
+        FROM thread_work_obligations AS work
+        JOIN projection_turns AS turn
+          ON turn.thread_id = work.thread_id AND turn.turn_id = ${turnId}
+        WHERE work.thread_id = ${threadId}
+          AND work.source_turn_id = 'turn-start:vm-task:run-keep-queued'
+          AND turn.pending_message_id = 'vm-task:run-keep-queued'
+      `;
+      assert.deepEqual(run, [{ delivery: "cancelled", turn: "interrupted" }]);
+    }),
+  );
+
   it.effect("retires the exact startup-resume owner when its resumed turn completes", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngineService;

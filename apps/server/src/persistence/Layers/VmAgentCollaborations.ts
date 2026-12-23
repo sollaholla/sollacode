@@ -1,4 +1,6 @@
 import {
+  MessageId,
+  ThreadId,
   VM_AGENT_COLLABORATION_LIST_LIMIT,
   VM_AGENT_DELEGATION_MAX_MESSAGES,
   VM_AGENT_DELEGATION_OUTPUT_PREVIEW_MAX_LENGTH,
@@ -26,6 +28,10 @@ import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
+import {
+  activeTurnWorkSourceId,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "../../orchestration/agentModeContinuation.ts";
 import { toPersistenceSqlError } from "../Errors.ts";
 import {
   VmAgentCollaborationStore,
@@ -92,6 +98,10 @@ const MessagePageRef = Schema.Struct({
     Schema.isBetween({ minimum: 1, maximum: VM_AGENT_DELEGATION_MAX_MESSAGES }),
   ),
 });
+/** How a run's prompt is named in the work row that delivers it. */
+const RUN_PROMPT_SOURCE_PREFIX = activeTurnWorkSourceId(
+  MessageId.make(VM_AGENT_TASK_MESSAGE_ID_PREFIX),
+);
 const encodeDelegationResult = Schema.encodeSync(Schema.fromJsonString(VmAgentDelegationResult));
 
 const delegationColumns = (sql: SqlClient.SqlClient) => sql`
@@ -710,6 +720,24 @@ const make = Effect.gen(function* () {
         ORDER BY expires_at ASC`,
     })({ now }).pipe(mapError("listExpired"));
 
+  // Read from the work row that delivers the prompt, so it also holds after a
+  // restart, when a hand-over that was under way has gone back to `pending`.
+  const listEndedRunsWithLivePrompt = () =>
+    SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Schema.Struct({ runId: VmAgentTaskRunId, threadId: ThreadId }),
+      execute: () => sql`SELECT run.run_id AS "runId", work.thread_id AS "threadId"
+        FROM thread_work_obligations AS work
+        JOIN vm_agent_task_runs AS run
+          ON run.run_id = substr(work.source_turn_id, length(${RUN_PROMPT_SOURCE_PREFIX}) + 1)
+        JOIN vm_agent_delegations AS delegation ON delegation.task_id = run.task_id
+        WHERE work.kind = 'active-turn-recovery'
+          AND work.state NOT IN ('completed', 'cancelled')
+          AND substr(work.source_turn_id, 1, length(${RUN_PROMPT_SOURCE_PREFIX}))
+            = ${RUN_PROMPT_SOURCE_PREFIX}
+          AND delegation.status IN ('cancelled', 'expired')`,
+    })(undefined).pipe(mapError("listEndedRunsWithLivePrompt"));
+
   const countActiveForRoot: VmAgentCollaborationStoreShape["countActiveForRoot"] = (vmAgentId) =>
     sql<{ readonly count: number }>`SELECT COUNT(*) AS count FROM vm_agent_delegations
       WHERE root_vm_agent_id = ${vmAgentId}
@@ -764,6 +792,7 @@ const make = Effect.gen(function* () {
     complete,
     cancel,
     listExpired,
+    listEndedRunsWithLivePrompt,
     countActiveForRoot,
     findActiveForTarget,
     hasActiveTargetThread,

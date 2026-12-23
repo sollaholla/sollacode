@@ -63,6 +63,8 @@ a gray dot means it is stopped, starting, failed, or the environment is disconne
 Work-in-progress and unread-alert indicators remain separate from online status.
 The header's **Running · Stop** pill turns the agent off and on. On a phone it is a power button
 (green while running, gold-outlined while stopped) so the agent's name and controls share one row.
+Turning an agent off also ends its scheduled work: a prompt that is still queued is taken back, and one
+that was just being sent is stopped as soon as it starts.
 Each state also has its own mark in the orb's top-right corner, so a list of small avatars
 reads at a glance: a typing bubble while working, a yellow **?** when waiting on you, a blue drop
 when something went wrong, a green check when it has finished work you haven't opened, and a **Z** when
@@ -272,7 +274,8 @@ than through a second composer.
 - Incoming delegated tasks run in separate worker chats, including tasks addressed to a named agent.
   The named agent's main conversation keeps its own messages and active turn. Canceling or expiring
   a delegation stops its worker; it does not stop unrelated work in the main conversation. A prompt
-  that is still queued is taken back, so canceled work never starts later.
+  that is still queued is taken back, so canceled work never starts later. If the prompt was just
+  being sent, the worker is stopped as soon as it starts, and messages you queued behind it still send.
 - Delegation is requested in the agent's chat or one of its side chats, so normal tools and
   approval policy remain in control. The UI does not create work behind the root agent's back.
 - Questions from a worker appear as **Waiting for your answer**. Replies, delivery state, completed

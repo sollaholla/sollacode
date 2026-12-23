@@ -350,11 +350,13 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         updatedAt: event.occurredAt,
         blockedReason: event.type,
         // Explicit Stop cancels every delivery already queued for this thread.
-        // Internal session stops still preserve queued user messages for handoff.
+        // Internal session stops, and interrupts that ask for it, still preserve
+        // queued user messages.
         mode:
           event.type === "thread.deleted" || event.type === "thread.settled"
             ? "thread-terminal"
-            : event.type === "thread.turn-interrupt-requested"
+            : event.type === "thread.turn-interrupt-requested" &&
+                event.payload.keepQueuedMessages !== true
               ? "user-stop"
               : "turn-interrupt",
       });

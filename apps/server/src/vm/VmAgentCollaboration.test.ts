@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 import {
   QUEUED_MESSAGE_REMOVED_REASON,
@@ -406,6 +407,8 @@ const makePostedDelegation = (input: {
   readonly postedMeanwhile?: boolean;
   readonly activeTurn?: boolean;
   readonly withdrawalFails?: boolean;
+  /** Refused because the prompt is already being handed to the provider. */
+  readonly withdrawalRefused?: boolean;
 }) => {
   const runId = VmAgentTaskRunId.make("run-posted-delegation");
   const threadId = ThreadId.make(`${input.chat}-chat`);
@@ -461,9 +464,14 @@ const makePostedDelegation = (input: {
               if (command.type === "thread.queued-message.remove") {
                 assert.strictEqual(command.threadId, threadId);
                 assert.strictEqual(command.messageId, `vm-task:${runId}`);
-                if (input.withdrawalFails) {
+                if (input.withdrawalFails || input.withdrawalRefused) {
                   return Effect.fail(
-                    new PersistenceSqlError({ operation: "test", detail: "busy" }),
+                    input.withdrawalFails
+                      ? new PersistenceSqlError({ operation: "test", detail: "busy" })
+                      : new OrchestrationCommandInvariantError({
+                          commandType: command.type,
+                          detail: "This message is already being sent or has been delivered.",
+                        }),
                   );
                 }
                 state.row = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
@@ -515,6 +523,28 @@ it.effect("only interrupts cancelled work whose prompt the provider already has"
     assert.deepStrictEqual(order, ["cancel", "thread.turn.interrupt"]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "cancels work whose prompt is being sent without interrupting a turn it cannot name",
+  () => {
+    const { layer, order, state, cancel } = makePostedDelegation({
+      chat: "worker",
+      row: { state: "executing", blockedReason: null },
+      withdrawalRefused: true,
+    });
+    return Effect.gen(function* () {
+      const receipt = yield* cancel;
+      assert.strictEqual(receipt.status, "cancelled");
+      // The scheduler interrupts it once its turn is known.
+      assert.deepStrictEqual(order, [
+        "thread.queued-message.remove",
+        "cancel",
+        "thread.queued-message.remove",
+      ]);
+      assert.strictEqual(state.row?.state, "executing");
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect("withdraws a held prompt from a main chat without interrupting its own turn", () => {
   const { layer, order, cancel } = makePostedDelegation({

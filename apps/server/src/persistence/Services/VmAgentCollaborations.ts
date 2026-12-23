@@ -1,6 +1,7 @@
 import type {
   IsoDateTime,
   MessageId,
+  ThreadId,
   VmAgentDelegation,
   VmAgentDelegationId,
   VmAgentDelegationListItem,
@@ -20,6 +21,12 @@ import type { ProjectionRepositoryError } from "../Errors.ts";
 export interface VmAgentDelegationScheduleOrigin {
   readonly taskId: VmAgentTaskId;
   readonly runId: VmAgentTaskRunId;
+}
+
+/** A run of ended delegated work whose prompt could still start, or is running. */
+export interface EndedVmAgentDelegationRun {
+  readonly runId: VmAgentTaskRunId;
+  readonly threadId: ThreadId;
 }
 
 export interface CreateVmAgentDelegationInput {
@@ -142,6 +149,14 @@ export interface VmAgentCollaborationStoreShape {
   readonly listExpired: (
     now: IsoDateTime,
   ) => Effect.Effect<ReadonlyArray<VmAgentDelegation>, ProjectionRepositoryError>;
+  /**
+   * Runs of cancelled or expired work whose prompt is not finished with yet. A
+   * run leaves this list once its prompt is withdrawn, interrupted or done.
+   */
+  readonly listEndedRunsWithLivePrompt: () => Effect.Effect<
+    ReadonlyArray<EndedVmAgentDelegationRun>,
+    ProjectionRepositoryError
+  >;
   readonly countActiveForRoot: (
     vmAgentId: VmAgentId,
   ) => Effect.Effect<number, ProjectionRepositoryError>;

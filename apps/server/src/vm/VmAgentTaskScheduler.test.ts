@@ -1702,7 +1702,10 @@ const makePostedRun = () => {
   const state = {
     row: HELD as DeliveryRow,
     readFails: false,
-    turn: null as null | { readonly turnId: string; readonly state: "running" | "completed" },
+    turn: null as null | {
+      readonly turnId: string;
+      readonly state: "running" | "completed" | "interrupted";
+    },
     chatBusy: false,
     /** Set to let delivery win the race against a withdrawal. */
     refuseWithdrawal: false,
@@ -1710,6 +1713,8 @@ const makePostedRun = () => {
     activeTurnId: null as string | null,
     /** Set to make the run delegated work, in the same chat. */
     delegation: null as null | { readonly completedAt: string | null },
+    /** Set to have the next drain expire that delegated work. */
+    expiring: false,
     /** Runs while the run is prepared, before its prompt is posted. */
     preparing: Effect.void as Effect.Effect<void>,
     /** Runs while the prompt is being posted, before it is in the queue. */
@@ -1723,6 +1728,7 @@ const makePostedRun = () => {
             delegationId: VmAgentDelegationId.make("delegation-posted"),
             sourceVmAgentId: vmAgentId,
             workerThreadId: threadId,
+            runId: postedRun.runId,
             target: { kind: "ephemeral", label: "Helper" },
             title: "Sort the inbox",
             task: "Sort the inbox.",
@@ -1737,6 +1743,7 @@ const makePostedRun = () => {
     live = false;
   });
   const log: string[] = [];
+  const interrupts: Array<Extract<OrchestrationCommand, { type: "thread.turn.interrupt" }>> = [];
   const completions: Array<{ status: string; turnId: string | null; error: string | null }> = [];
   let live = true;
   let drained: Deferred.Deferred<void> | null = null;
@@ -1800,6 +1807,11 @@ const makePostedRun = () => {
                 session: { activeTurnId: state.activeTurnId },
               } as never),
             ),
+          getThreadProviderTurnForMessage: (thread, message) =>
+            Effect.sync(() => {
+              assert.deepStrictEqual([thread, message], [threadId, messageId]);
+              return Option.fromNullOr(state.turn as never);
+            }),
         }),
         Layer.mock(VmAgentWorkspace)({
           refresh: () => Effect.void,
@@ -1810,7 +1822,23 @@ const makePostedRun = () => {
           getByTaskId: delegation,
           markRunning: () => Effect.suspend(() => state.preparing),
           listMessages: () => Effect.succeed([]),
-          listExpired: () => Effect.succeed([]),
+          listExpired: () =>
+            Effect.flatMap(delegation(), (current) =>
+              Effect.sync(() => (state.expiring ? Option.toArray(current) : [])),
+            ),
+          cancel: ({ status }) =>
+            Effect.sync(() => {
+              log.push(status);
+              state.expiring = false;
+            }).pipe(Effect.andThen(cancelDelegation)),
+          listEndedRunsWithLivePrompt: () =>
+            Effect.sync(() =>
+              state.delegation?.completedAt != null &&
+              state.row.state !== "completed" &&
+              state.row.state !== "cancelled"
+                ? [{ runId: postedRun.runId, threadId }]
+                : [],
+            ),
           complete: () => Effect.void,
         }),
         Layer.mock(OrchestrationEngineService)({
@@ -1822,6 +1850,11 @@ const makePostedRun = () => {
               }
               if (command.type === "thread.turn.interrupt") {
                 assert.strictEqual(command.turnId, state.activeTurnId);
+                interrupts.push(command);
+                if (state.turn !== null && state.turn.turnId === command.turnId) {
+                  state.turn = { turnId: state.turn.turnId, state: "interrupted" };
+                  state.row = { state: "cancelled", blockedReason: "interrupted" };
+                }
               }
               if (command.type === "thread.queued-message.remove") {
                 assert.strictEqual(command.threadId, threadId);
@@ -1863,7 +1896,24 @@ const makePostedRun = () => {
     yield* (yield* VmAgentTaskScheduler).interruptAgent(vmAgentId);
   });
 
-  return { layer, state, log, completions, pass, start, stopAgent, cancelDelegation };
+  /** The provider takes the prompt: its turn is now the one the chat is running. */
+  const beginTurn = (turnId: string) => {
+    state.turn = { turnId, state: "running" };
+    state.activeTurnId = turnId;
+  };
+
+  return {
+    layer,
+    state,
+    log,
+    interrupts,
+    completions,
+    pass,
+    start,
+    stopAgent,
+    cancelDelegation,
+    beginTurn,
+  };
 };
 
 const REPORTED_AS_NOT_RUN = [
@@ -2164,8 +2214,151 @@ it.effect("never posts the prompt of delegated work cancelled while it was being
       yield* start;
       yield* pass("2 minutes");
       yield* pass("1 second");
-      assert.deepStrictEqual(log, ["restart", "complete-run"]);
+      // Its first attempt was still queued, so that is taken back too.
+      assert.deepStrictEqual(log, ["restart", "complete-run", "thread.queued-message.remove"]);
       assert.strictEqual(completions[0]?.status, "cancelled");
     }).pipe(Effect.provide(layer), Effect.scoped);
   }),
 );
+
+/** The one interrupt that ends a run whose turn began after it was given up on. */
+const assertOwnTurnInterrupted = (
+  { interrupts }: Pick<ReturnType<typeof makePostedRun>, "interrupts">,
+  turnId: string,
+) => {
+  assert.strictEqual(interrupts.length, 1);
+  assert.strictEqual(interrupts[0]?.threadId, threadId);
+  assert.strictEqual(interrupts[0]?.turnId, turnId);
+  assert.isTrue(interrupts[0]?.keepQueuedMessages);
+};
+
+it.effect("interrupts a run whose agent was stopped while its prompt was being sent", () =>
+  Effect.gen(function* () {
+    const posted = makePostedRun();
+    const { layer, state, log, completions, pass, start, stopAgent, beginTurn } = posted;
+    state.refuseWithdrawal = true;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* stopAgent;
+      // Nothing to interrupt yet, and no second try at taking the prompt back.
+      yield* pass("10 seconds");
+      assert.deepStrictEqual(log, ["thread.queued-message.remove"]);
+
+      beginTurn("turn-late");
+      yield* pass("10 seconds");
+      assertOwnTurnInterrupted(posted, "turn-late");
+      assert.deepStrictEqual(log, [
+        "thread.queued-message.remove",
+        "thread.turn.interrupt",
+        "complete-run",
+      ]);
+      assert.strictEqual(completions[0]?.status, "cancelled");
+      assert.strictEqual(completions[0]?.turnId, "turn-late");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("interrupts a stopped agent's run that was being sent when the server restarted", () =>
+  Effect.gen(function* () {
+    const posted = makePostedRun();
+    const { layer, state, log, pass, start, beginTurn } = posted;
+    // This process never saw the stop, only an agent that is stopped.
+    state.agentStatus = "stopped";
+    state.row = SENDING;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, []);
+      beginTurn("turn-late");
+      yield* pass("1 second");
+      assertOwnTurnInterrupted(posted, "turn-late");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("leaves a run alone when its agent is started again before its turn is known", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start, stopAgent, beginTurn } = makePostedRun();
+    state.refuseWithdrawal = true;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* stopAgent;
+      state.agentStatus = "running";
+      beginTurn("turn-wanted");
+      yield* pass("1 minute");
+      assert.deepStrictEqual(log, ["thread.queued-message.remove"]);
+
+      state.turn = { turnId: "turn-wanted", state: "completed" };
+      yield* pass("1 second");
+      assert.strictEqual(completions[0]?.status, "completed");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+for (const ending of ["cancelled", "expired"] as const) {
+  it.effect(`interrupts delegated work that was ${ending} while its prompt was being sent`, () =>
+    Effect.gen(function* () {
+      const posted = makePostedRun();
+      const { layer, state, log, pass, start, cancelDelegation, beginTurn } = posted;
+      state.delegation = { completedAt: null };
+      state.row = SENDING;
+      state.refuseWithdrawal = true;
+      yield* Effect.gen(function* () {
+        yield* start;
+        if (ending === "expired") state.expiring = true;
+        else yield* cancelDelegation;
+        yield* pass("10 seconds");
+        const before = ending === "expired" ? ["thread.queued-message.remove", "expired"] : [];
+        assert.deepStrictEqual(log, before);
+
+        beginTurn("turn-late");
+        yield* pass("10 seconds");
+        assertOwnTurnInterrupted(posted, "turn-late");
+        assert.deepStrictEqual(log, [...before, "thread.turn.interrupt"]);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+}
+
+it.effect("withdraws cancelled work whose prompt goes back to waiting instead of starting", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, pass, start, cancelDelegation } = makePostedRun();
+    state.delegation = { completedAt: null };
+    state.row = SENDING;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* cancelDelegation;
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, []);
+
+      state.row = RETRYING;
+      yield* pass("10 seconds");
+      assert.deepStrictEqual(log, ["thread.queued-message.remove"]);
+      assert.deepStrictEqual(state.row, WITHDRAWN);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+for (const ending of ["stopped", "cancelled"] as const) {
+  it.effect(`never interrupts another turn in the chat of ${ending} work`, () =>
+    Effect.gen(function* () {
+      const { layer, state, interrupts, pass, start, cancelDelegation } = makePostedRun();
+      state.row = SENDING;
+      if (ending === "cancelled") state.delegation = { completedAt: null };
+      yield* Effect.gen(function* () {
+        yield* start;
+        if (ending === "cancelled") yield* cancelDelegation;
+        else state.agentStatus = "stopped";
+        // Someone else's turn has the chat while this prompt has none of its own.
+        state.activeTurnId = "turn-owner";
+        yield* pass("10 seconds");
+        assert.deepStrictEqual(interrupts, []);
+
+        // Its own turn is on record, but the chat has moved on to another one.
+        state.turn = { turnId: "turn-late", state: "running" };
+        yield* pass("10 seconds");
+        assert.deepStrictEqual(interrupts, []);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+}
