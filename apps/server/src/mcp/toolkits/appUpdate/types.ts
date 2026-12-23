@@ -26,12 +26,16 @@ export const DesktopAppUpdatePreflight = Schema.Struct({
 });
 export type DesktopAppUpdatePreflight = typeof DesktopAppUpdatePreflight.Type;
 
-const AppUpdateBaseResult = {
+const AppUpdateArtifactResult = {
   platform: DesktopAppUpdatePlatform,
   artifactPath: BoundedPath,
   targetPath: BoundedPath,
   artifactKind: DesktopAppUpdateArtifactKind,
   version: Schema.String,
+};
+
+const AppUpdateBaseResult = {
+  ...AppUpdateArtifactResult,
   logPath: BoundedPath,
   autoResume: Schema.Literal(true),
 };
@@ -43,13 +47,14 @@ export const AppUpdateResult = Schema.Union([
     confirmation: Schema.Literal("confirmed"),
   }),
   Schema.Struct({
+    status: Schema.Literal("pending"),
+    ...AppUpdateArtifactResult,
+    message: Schema.String,
+  }),
+  Schema.Struct({
     status: Schema.Literal("cancelled"),
-    platform: DesktopAppUpdatePlatform,
-    artifactPath: BoundedPath,
-    targetPath: BoundedPath,
-    artifactKind: DesktopAppUpdateArtifactKind,
-    version: Schema.String,
-    reason: Schema.Literals(["user_declined", "confirmation_unsupported"]),
+    ...AppUpdateArtifactResult,
+    reason: Schema.Literal("confirmation_unavailable"),
   }),
 ]);
 export type AppUpdateResult = typeof AppUpdateResult.Type;

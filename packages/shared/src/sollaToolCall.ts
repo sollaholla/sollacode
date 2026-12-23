@@ -897,7 +897,7 @@ export function describeSollaToolCall(
     case "thread_artifact":
       return describeArtifact(args);
     case "app_update":
-      return described("update", "Installed an app update");
+      return described("update", "Asked to install an app update");
     case "present_ship_it":
       return described("rocket", "Offered to ship it", text(args, "summary"));
     case "request_action_approval":

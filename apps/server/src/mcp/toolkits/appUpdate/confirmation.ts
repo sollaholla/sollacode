@@ -1,61 +1,97 @@
+import type { ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
-import { McpServer, McpSchema } from "effect/unstable/ai";
+import * as Option from "effect/Option";
 
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as ActionApprovalBroker from "../actionApproval/ActionApprovalBroker.ts";
+import { askPersonForApproval } from "../actionApproval/askPerson.ts";
+import * as ActionApprovalPrompt from "../actionApproval/prompt.ts";
+import type { ActionApprovalInput } from "../actionApproval/types.ts";
 import type { DesktopAppUpdateInspection } from "./DesktopAppUpdater.ts";
 
-const ConfirmationResponse = Schema.Struct({
-  confirmation: Schema.Literals(["yes", "no"]).annotate({
-    title: "Update app",
-    description: "Choose Yes to install and restart, or No to keep the current version.",
-  }),
-});
-
 /**
- * Outcome of asking the user to approve an update.
- *
- * `unsupported` is its own answer rather than a decline: the user never said
- * no, they were never asked. The confirmation is an MCP *elicitation*, which
- * travels to the calling client — not to a dialog in the Solla Code window —
- * so a client that does not implement elicitation leaves the request
- * unanswered until the call times out. From the user's side nothing appears
- * anywhere and the update simply never happens, which is indistinguishable
- * from a broken updater. Reporting it tells the caller to get approval
- * out-of-band and re-run with `force`.
+ * Outcome of asking the person to approve an install. `pending` means the
+ * approval card is in the chat and their answer starts a new turn, in which the
+ * same call returns `confirmed`. `unavailable` means the card could not be
+ * shown, so nobody was asked.
  */
-export type DesktopAppUpdateConfirmationOutcome = "confirmed" | "declined" | "unsupported";
+export type DesktopAppUpdateConfirmationOutcome = "confirmed" | "pending" | "unavailable";
 
 export class DesktopAppUpdateConfirmation extends Context.Service<
   DesktopAppUpdateConfirmation,
   {
     readonly confirm: (
       inspection: DesktopAppUpdateInspection,
-    ) => Effect.Effect<DesktopAppUpdateConfirmationOutcome, never, McpSchema.McpServerClient>;
+      threadId: ThreadId,
+    ) => Effect.Effect<DesktopAppUpdateConfirmationOutcome>;
   }
 >()("t3/mcp/toolkits/appUpdate/confirmation/DesktopAppUpdateConfirmation") {}
 
-const confirm: DesktopAppUpdateConfirmation["Service"]["confirm"] = (inspection) =>
-  Effect.gen(function* () {
-    // Checked before asking, not after waiting: an elicitation sent to a client
-    // that never advertised the capability is not refused, it is ignored.
-    const capabilities = yield* McpServer.clientCapabilities;
-    if (capabilities.elicitation === undefined) return "unsupported" as const;
+/**
+ * What the card shows. An approval covers only an identical proposal, so the
+ * file's date and size keep it from covering a build that replaced the file.
+ */
+export const appUpdateProposal = (
+  inspection: Pick<DesktopAppUpdateInspection, "version" | "artifactPath">,
+  file: { readonly modifiedAt: string; readonly bytes: string },
+): ActionApprovalInput => ({
+  actionKind: "external_action",
+  summary: `Install Solla Code ${inspection.version}`,
+  preview: [
+    `File: ${inspection.artifactPath}`,
+    `Built: ${file.modifiedAt}`,
+    `Size: ${file.bytes} bytes`,
+    "",
+    "Solla Code closes, installs this file and opens again. Working chats are interrupted and continue afterwards.",
+  ].join("\n"),
+});
 
-    return yield* McpServer.elicit({
-      message: `Install Solla Code ${inspection.version} from ${inspection.artifactPath}? The app will close, install the update, and restart with auto-resume.`,
-      schema: ConfirmationResponse,
-    }).pipe(
-      Effect.matchCause({
-        onFailure: () => "declined" as const,
-        onSuccess: (response) =>
-          response.confirmation === "yes" ? ("confirmed" as const) : ("declined" as const),
-      }),
-    );
-  });
+export const make = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const projection = yield* ProjectionSnapshotQuery;
+  const broker = yield* ActionApprovalBroker.ActionApprovalBroker;
+  const prompt = yield* ActionApprovalPrompt.ActionApprovalPrompt;
 
-export const layer = Layer.succeed(
-  DesktopAppUpdateConfirmation,
-  DesktopAppUpdateConfirmation.of({ confirm }),
-);
+  const confirm: DesktopAppUpdateConfirmation["Service"]["confirm"] = Effect.fn(
+    "DesktopAppUpdateConfirmation.confirm",
+  )(
+    function* (inspection, threadId) {
+      const thread = yield* projection.getThreadShellById(threadId);
+      const file = yield* fileSystem.stat(inspection.artifactPath);
+      if (Option.isNone(thread) || Option.isNone(file.mtime)) return "unavailable" as const;
+      const outcome = yield* askPersonForApproval(
+        appUpdateProposal(inspection, {
+          modifiedAt: DateTime.formatIso(DateTime.fromDateUnsafe(file.mtime.value)),
+          bytes: String(file.size),
+        }),
+        threadId,
+        thread.value,
+      ).pipe(
+        Effect.provideService(ProjectionSnapshotQuery, projection),
+        Effect.provideService(ActionApprovalBroker.ActionApprovalBroker, broker),
+        Effect.provideService(ActionApprovalPrompt.ActionApprovalPrompt, prompt),
+      );
+      switch (outcome.status) {
+        case "approved":
+          return "confirmed" as const;
+        case "pending":
+          return "pending" as const;
+        case "unsupported":
+          return "unavailable" as const;
+      }
+    },
+    Effect.catch((error) =>
+      Effect.logWarning("app-update.confirmation-unavailable", { error }).pipe(
+        Effect.as("unavailable" as const),
+      ),
+    ),
+  );
+
+  return DesktopAppUpdateConfirmation.of({ confirm });
+});
+
+export const layer = Layer.effect(DesktopAppUpdateConfirmation, make);
