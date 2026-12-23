@@ -659,10 +659,19 @@ function extractFromRawUsageObject(raw: unknown): ExtractedTokenDelta | null {
     return null;
   }
 
+  // Some adapters count cached tokens inside `inputTokens`, others beside them. Only one of
+  // the two adds up to the total the same snapshot reports.
+  const used = nonNegInt(rec.lastUsedTokens ?? rec.usedTokens);
+  const cachedTotal = cached + cacheWrite;
+  const cachedInside =
+    used > 0 &&
+    rawInput >= cachedTotal &&
+    Math.abs(rawInput + output - used) < Math.abs(totalObserved - used);
+
   const isCumulative = rec.cumulative === true;
   return {
     kind: isCumulative ? "cumulative" : "delta",
-    uncachedInputTokens: rawInput,
+    uncachedInputTokens: cachedInside ? rawInput - cachedTotal : rawInput,
     cachedInputTokens: cached,
     cacheWriteTokens: cacheWrite,
     outputTokens: output,
