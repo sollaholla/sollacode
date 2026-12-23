@@ -1881,7 +1881,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         },
         scope: "orchestration:read orchestration:operate terminal:operate review:write",
         clientMetadata: {
-          label: "Solla Code Mobile",
+          label: "Solla Code on iPhone",
           deviceType: "mobile",
           os: "iOS",
         },
@@ -1908,7 +1908,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal(response.status, 200);
       assert.equal(clientsResponse.status, 200);
       assert.deepInclude(mobileClient?.client, {
-        label: "Solla Code Mobile",
+        label: "Solla Code on iPhone",
         deviceType: "mobile",
         os: "iOS",
         ipAddress: "127.0.0.1",

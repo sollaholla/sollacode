@@ -1,6 +1,6 @@
 /**
  * Shared constants and pure state transitions for smooth chat switching and
- * anti-flicker loading choreography across web, desktop, and mobile clients.
+ * anti-flicker loading choreography.
  *
  * Sequence:
  * 1. When switching from a visible chat to another chat, the current chat fades

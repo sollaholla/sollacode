@@ -15,7 +15,8 @@ function nativeBridge(): NativeWebViewBridge | null {
 }
 
 /**
- * Whether this page runs inside one of the phone app's WebViews. The native
+ * Whether this page runs inside one of Spark's WebViews. Spark puts its
+ * bridge at `window.ReactNativeWebView`, the name this page looks for. The native
  * app owns incoming calls there: it buzzes and presents its own call screen,
  * so the page never rings.
  */
@@ -24,7 +25,7 @@ export function isPhoneAppWebView(): boolean {
 }
 
 /**
- * Tells the phone app hosting this page what happened to a call, so its
+ * Tells Spark, when it hosts this page, what happened to a call, so its
  * native call screen knows which calls this phone holds. A no-op in browsers
  * and the desktop app.
  */
@@ -42,7 +43,7 @@ export function postAgentCallNativeMessage(
     ...(detail ? { detail } : {}),
   };
   try {
-    // eslint-disable-next-line unicorn/require-post-message-target-origin -- React Native's bridge takes one string, not a window target origin.
+    // eslint-disable-next-line unicorn/require-post-message-target-origin -- Spark's bridge takes one string, not a window target origin.
     bridge.postMessage(JSON.stringify(message));
   } catch {
     // The WebView is going away with the screen.

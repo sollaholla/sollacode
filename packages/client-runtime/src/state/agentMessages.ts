@@ -37,7 +37,7 @@ export interface MessagesMacCandidate {
 
 /**
  * Returns connected Mac environment IDs in canonical priority order (primary
- * host first, preserving input order among non-primary Macs) for both web and mobile.
+ * host first, preserving input order among non-primary Macs).
  */
 export function sortMessagesMacEnvironmentIds(
   candidates: ReadonlyArray<MessagesMacCandidate>,
@@ -166,7 +166,7 @@ export function buildRemoteAgentMessagesSetInput(input: {
   };
 }
 
-/** Accessible label, tooltip copy, and mobile status line for the Messages toggle. */
+/** Accessible label, tooltip copy, and status line for the Messages toggle. */
 export function describeAgentMessagesToggle(input: {
   readonly agentName: string;
   readonly enabled: boolean;
@@ -227,7 +227,7 @@ export interface AgentMessagesOverviewController {
 
 /**
  * Shared revision-guarded `MessagesOverview` cache usable with React's
- * `useSyncExternalStore` on both web and mobile. Prevents stale `messages.get`
+ * `useSyncExternalStore`. Prevents stale `messages.get`
  * responses from overwriting newer `messages.agent.set` mutations.
  */
 export function createAgentMessagesController(): AgentMessagesOverviewController {
@@ -346,7 +346,7 @@ export type AgentMessagesToggleResult =
   | { readonly outcome: "connect-failed"; readonly message: string };
 
 /**
- * Shared mutation pipeline for web and mobile: persists the agent's local or
+ * Mutation pipeline for the Messages toggle: persists the agent's local or
  * remote toggle, commits the returned overview, auto-connects a paused Mac
  * bridge when enabling, and triggers a forced refresh on save failure.
  */

@@ -20,7 +20,7 @@ restoration also checks the global rule. Lookup failure never falls back to unre
 candidate selection. Provider adapters share this boundary, so these checks do not depend
 on Codex, Claude, Cursor, Grok, OpenCode, or another driver's model naming conventions.
 
-Web/Electron and native mobile expose the same policy modes and exact catalog identifiers.
+Web and Electron expose the same policy modes and exact catalog identifiers.
 The picker applies inherited thread rules while Settings exposes the global automatic rule.
 The server remains authoritative for other clients, delayed commands, and direct API callers.
 An already admitted turn is not interrupted when settings change, and a provider's internal

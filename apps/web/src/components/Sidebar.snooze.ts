@@ -1,6 +1,6 @@
 /**
  * Re-exports shared snooze preset resolution and formatting from
- * `@t3tools/client-runtime` so web and mobile compute identical snooze windows.
+ * `@t3tools/client-runtime`.
  */
 export {
   resolveSnoozePresets,

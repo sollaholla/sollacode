@@ -35,7 +35,7 @@ origin. Unknown environments retain ordinary link behavior.
 Web chat and terminal links navigate to the owning thread with the artifact search parameter in the
 current SPA. `ThreadArtifactDeepLinkOpener` waits for that thread's artifact snapshot before opening
 the preview. Existing preview tabs are refocused, and clearing the selection lets the same link open
-again. Native mobile links navigate directly to `ThreadArtifact`.
+again.
 
 ## Assets and isolation
 
@@ -44,9 +44,7 @@ existing `assets.createUrl` RPC. Returned host-relative signed URLs are short-li
 are never persisted. Stable identity is the environment, thread, artifact id, revision, and entry
 path.
 
-Web renders web bundles in an opaque iframe sandbox with scripts as the only capability. Mobile
-uses a WebView restricted to the signed entry subtree with multiple windows and external navigation
-disabled. Server CSP is defense in depth. Icons are served through the same signed asset path and
+Web renders web bundles in an opaque iframe sandbox with scripts as the only capability. Server CSP is defense in depth. Icons are served through the same signed asset path and
 rendered as images rather than injected SVG.
 
 Archive and restore are reversible mutations. Permanent deletion removes all revision bytes and

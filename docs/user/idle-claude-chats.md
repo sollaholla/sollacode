@@ -15,8 +15,7 @@ would mostly lose detail.
 
 ## The setting
 
-**Settings → Providers → Idle Claude chats** on web and desktop, and **Settings → Idle Claude
-chats** on the phone (one row per computer; tap to change).
+**Settings → Providers → Idle Claude chats**, on a computer or a phone.
 
 | Choice                               | What happens                                                                                                                                                                                                                                                 |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -40,8 +39,6 @@ Click the chip to open a menu with both choices, the current one ticked: **Compa
 **Keep full history**. A chat set to keep its history keeps it after every pause until you choose
 **Compact first** again. The choice is stored on the computer that runs the chat. On a narrow
 window or a phone browser the chip is the icon alone; the menu shows which choice is on.
-
-The phone app has no chip. It follows the setting, and the chats you marked Keep elsewhere.
 
 The same rule applies to every message, not only ones you type: a scheduled task of a custom
 agent, a message from another chat, or the orchestrator waking a chat after hours all compact a

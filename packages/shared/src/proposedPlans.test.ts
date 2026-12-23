@@ -7,7 +7,6 @@ import {
   proposedPlanStatus,
   proposedPlanTitle,
   scanProposedPlanBlocks,
-  unwrapProposedPlanBlocks,
   waitingProposedPlan,
   withoutShownProposedPlanBlocks,
   type ProposedPlanLifecycle,
@@ -125,15 +124,5 @@ describe("proposed plan blocks", () => {
     expect(visible).toContain("# Token rotation");
     expect(visible).toContain("# Still streaming");
     expect(withoutShownProposedPlanBlocks(message, new Set())).toBe(message);
-  });
-
-  it("keeps the plan but drops the tags where no card is drawn", () => {
-    const unwrapped = unwrapProposedPlanBlocks(message);
-    expect(unwrapped).not.toContain("proposed_plan>\n# Auth");
-    expect(unwrapped).toContain(
-      "Here is the approach.\n# Auth rewrite\n\nUse the existing session store.",
-    );
-    // An unfinished block is left as it streams.
-    expect(unwrapped).toContain("<proposed_plan>\n# Still streaming");
   });
 });

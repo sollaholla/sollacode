@@ -6,4 +6,4 @@ Child text, reasoning and command streams stay out of the main assistant transcr
 
 When a Codex subagent views an image, the parent turn's work log shows a preview, just as it does for an image read by the main agent.
 
-**Stop** targets that child's observed running turn, without interrupting the parent. Finished tasks can be dismissed, and the existing retention and stale-status rules apply. The panel is shared by desktop and web, including Safari on a phone. The native React Native client currently presents provider task activity in its feed; it does not yet have this composer task panel for either Claude or Codex.
+**Stop** targets that child's observed running turn, without interrupting the parent. Finished tasks can be dismissed, and the existing retention and stale-status rules apply. The panel is shared by desktop and web, including Safari on a phone.

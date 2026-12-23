@@ -41,8 +41,7 @@ Opening the popup alone does not start a cleanup.
 
 **Ask project chats to clean up** sends a request to the existing project chats on that machine.
 The storage control shows how many requests the host accepted, and each chat shows an expandable
-**Project storage cleanup** chip. In the native mobile app, the same action is under
-**Settings → Automatic storage cleanup**.
+**Project storage cleanup** chip.
 
 Each chat keeps its provider, model, effort, and approval settings. Cleanup can join a busy chat
 when its provider accepts input into the running turn, even while sub-agents are working. If
@@ -104,12 +103,11 @@ to the disk by scheduling compaction separately.
 by deleted chats and history that SQLite reuses but does not return to the disk on its own. On a
 long-used install that can be more than half the file.
 
-**Compact database…** asks for an in-app confirmation, then schedules a compaction for the next
-time that environment's server starts. The row then says it is scheduled and offers **Cancel**; on
-the desktop app it also offers **Restart now**, which restarts Solla Code so the compaction runs
-immediately. Phones and remote browsers act on the environment they are connected to (the
-mobile app lists each connected computer); they cannot restart it, so the compaction runs the next
-time Solla Code starts on that computer.
+**Compact database…** asks for an in-app confirmation, then schedules a compaction for the next time
+that environment's server starts. The row then says it is scheduled and offers **Cancel**; on the
+desktop app it also offers **Restart now**, which restarts Solla Code so the compaction runs
+immediately. Phones and remote browsers act on the environment they are connected to; they cannot
+restart it, so the compaction runs the next time Solla Code starts on that computer.
 
 At that start, before anything else opens the database, the server:
 
@@ -126,8 +124,7 @@ It takes from a few seconds to about 30 seconds per GB of live data, depending o
 file the system has cached and how busy the disk is, followed by the ordinary start (which is
 usually faster afterwards). Settings shows an estimate at the slow end. The desktop
 splash says "Compacting the database…" and browsers that load the server meanwhile get a
-"compacting its database" page instead of a hung connection; the mobile app shows its usual
-reconnecting state until the server answers. The desktop gives such a start
+"compacting its database" page instead of a hung connection. The desktop gives such a start
 up to 30 minutes before it logs a readiness warning.
 
 The compacted database is written with SQLite's incremental auto-vacuum turned on, so from then on
@@ -152,8 +149,7 @@ ordinary start. Servers running under Bun cannot compact and report the request 
 ## Reclaiming space without a restart
 
 On a database that has been compacted once, the Database row offers **Reclaim now…** instead of
-**Compact database…**. After an in-app confirmation (on the phone, an alert naming the computer), the
-server:
+**Compact database…**. After an in-app confirmation, the server:
 
 1. Returns free pages to the disk with SQLite's `incremental_vacuum`, in small batches sized to hold
    the write lock for about 25 ms each, with a pause between batches so chats keep saving. The run
@@ -223,7 +219,7 @@ with its original archive time as a cutoff.
 
 Enable **Settings → General → Auto-delete archived chats** to permanently delete chats
 48 hours after they were archived. This setting is off by default and applies to the
-primary environment, including chats archived from web, desktop, or mobile. Each environment
+primary environment, including chats archived from any device. Each environment
 owns its own setting. Disabling it stops future automatic deletions.
 
 Cleanup runs on server startup and once per minute while the server is running, using the
@@ -251,11 +247,10 @@ does not scan the complete attachment store.
 
 ## Automatic cache and update cleanup
 
-**Settings → General → Automatic storage cleanup** is enabled by default. It applies to the
-desktop host's primary environment and can be switched off from desktop, web (including a phone
-browser), or native mobile Settings → Automatic storage cleanup. The desktop checks the saved
-setting before each deletion; unreadable settings stop cleanup. This setting is separate from chat,
-attachment, and browser-recording retention.
+**Settings → General → Automatic storage cleanup** is enabled by default. It applies to the desktop
+host's primary environment and can be switched off from desktop or web, including a phone browser.
+The desktop checks the saved setting before each deletion; unreadable settings stop cleanup. This
+setting is separate from chat, attachment, and browser-recording retention.
 
 - **Browser caches:** one minute after launch and daily thereafter, clear inactive HTTP and compiled
   code caches older than 7 days, then the oldest eligible caches until their combined size is under

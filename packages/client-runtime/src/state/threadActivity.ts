@@ -598,7 +598,7 @@ export interface UsageLockedEnvironmentBatch {
 
 /**
  * Formats discovered usage-locked switch targets into user-facing choices
- * shared by web and mobile dialogs.
+ * for the switch dialog.
  */
 export function formatUsageLockedSwitchChoices(input: {
   readonly targets: ReadonlyArray<UsageLockedSwitchTarget>;
@@ -709,12 +709,6 @@ export function isRoutineMusePollingNotice(activity: {
 
 /** Longest preview a folded thought shows; the row truncates it further to fit. */
 const THOUGHT_EXCERPT_MAX_CHARS = 160;
-/**
- * Single-line plain thoughts up to this length stay inline without an expand
- * control on mobile, where measuring single-line truncation reliably before
- * paint is not available across platforms.
- */
-export const SHORT_INLINE_THOUGHT_MAX_CHARS = 90;
 
 const MARKDOWN_LINK_PATTERN = /\[[^\]\r\n]+\]\([^)\r\n]+\)/u;
 
@@ -872,11 +866,6 @@ export interface PendingUserInput {
   readonly contactChangeRequest?: ContactChangeRequest;
   /** Set when a settled response asked the person a question needing approval/reply. */
   readonly responseApproval?: ResponseApprovalPrompt;
-}
-
-export interface PendingUserInputDraftAnswer {
-  readonly selectedOptionLabel?: string;
-  readonly customAnswer?: string;
 }
 
 function compareActivityLifecycleRank(kind: string): number {
@@ -1096,38 +1085,4 @@ export function derivePendingUserInputs(
       Number(isCurrent(right)) - Number(isCurrent(left)) ||
       left.createdAt.localeCompare(right.createdAt),
   );
-}
-
-function normalizePendingDraftAnswer(value: string | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-export function setPendingUserInputCustomAnswer(
-  draft: PendingUserInputDraftAnswer | undefined,
-  customAnswer: string,
-): PendingUserInputDraftAnswer {
-  const selectedOptionLabel =
-    customAnswer.trim().length > 0 ? undefined : draft?.selectedOptionLabel;
-  return {
-    customAnswer,
-    ...(selectedOptionLabel ? { selectedOptionLabel } : {}),
-  };
-}
-
-export function buildPendingUserInputAnswers(
-  questions: ReadonlyArray<UserInputQuestion>,
-  draftAnswers: Record<string, PendingUserInputDraftAnswer>,
-): Record<string, string> | null {
-  const answers: Record<string, string> = {};
-  for (const question of questions) {
-    const draft = draftAnswers[question.id];
-    const answer =
-      normalizePendingDraftAnswer(draft?.customAnswer) ??
-      normalizePendingDraftAnswer(draft?.selectedOptionLabel);
-    if (!answer) return null;
-    answers[question.id] = answer;
-  }
-  return answers;
 }

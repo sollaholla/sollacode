@@ -52,8 +52,7 @@ the call page, which says how the call went: answered on another device (with **
 declined, missed, ended, or failed. For a few minutes after a call ends, the page on web and
 desktop also offers **Call back**.
 
-The phone app has no push notifications. It only rings while it is open; see
-[Where a call rings](./custom-agents.md#where-a-call-rings).
+[Where a call rings](./custom-agents.md#where-a-call-rings) covers the other devices.
 
 ## Turn off or troubleshoot
 

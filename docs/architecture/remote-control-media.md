@@ -9,8 +9,7 @@ The server advertises `remoteControlMediaChannel`. Viewers use the new path only
 when this flag is present and they can decode a supported codec. Missing WebCodecs
 (including an insecure browser context), repeated connection/decoder failures, or
 no decoded frame within five seconds returns the viewer to the legacy watch stream.
-The native mobile app does not currently expose remote control; mobile browsers
-use the same viewer as web/desktop.
+Phone browsers use the same viewer as web and desktop.
 
 Each approved session owns one relay topic. Host and viewer request short-lived,
 single-use tickets through their authenticated RPC connection. The broker checks

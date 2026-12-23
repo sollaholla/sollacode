@@ -3,8 +3,8 @@
  * path (decider), the snapshot read path, and the stored-payload compactor.
  *
  * `rawOutput` is the raw provider tool result. No client renders it — the web
- * timeline derives one 84-character line from it and mobile/client-runtime
- * never read the field — yet it dominated storage: measured 2026-08-30 on the
+ * timeline derives one 84-character line from it and nothing
+ * else reads the field — yet it dominated storage: measured 2026-08-30 on the
  * live 13 GB database, 8.3k tool rows over 64 KB accounted for ~3 GB of
  * projection_thread_activities, and the same payloads are stored a second
  * time inside `thread.activity-appended` events (4.5 GB). Every stored copy

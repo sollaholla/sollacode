@@ -76,7 +76,7 @@ A user-visible log item attached to a thread. In [the contracts][1], activities 
 
 #### Thread image gallery
 
-Every image a conversation shows, oldest first and each once, which the enlarged image viewer pages through. Message attachments are named `message-attachment:<id>` and work-log images by `workLogImageId` (`file:`, `attachment:`, `stored:`), so any card can open the gallery on its own image. [threadImages.ts](../../packages/client-runtime/src/state/threadImages.ts) maps each image to bytes in hand or an asset to fetch; web walks timeline entries in [timelineImageGallery.ts](../../apps/web/src/components/chat/timelineImageGallery.ts) and mobile walks the feed in [threadImageGallery.ts](../../apps/mobile/src/features/threads/threadImageGallery.ts). Both collect the list only when an image is opened, and the viewers fetch assets as they come up. See [image-previews.md](../user/image-previews.md).
+Every image a conversation shows, oldest first and each once, which the enlarged image viewer pages through. Message attachments are named `message-attachment:<id>` and work-log images by `workLogImageId` (`file:`, `attachment:`, `stored:`), so any card can open the gallery on its own image. [threadImages.ts](../../packages/client-runtime/src/state/threadImages.ts) maps each image to bytes in hand or an asset to fetch; web walks timeline entries in [timelineImageGallery.ts](../../apps/web/src/components/chat/timelineImageGallery.ts) and collects the list only when an image is opened; the viewer fetches assets as they come up. See [image-previews.md](../user/image-previews.md).
 
 #### Follow-up suggestion
 
@@ -431,18 +431,13 @@ cap remains as a backstop. A heartbeat or delegation answered with 409 tells the
 gone.
 
 The web page `/call/$environmentId/$callId` (`agentCallRoutePath`) is where call push notifications
-and the phone app land; the phone hosts it with `?embedded=1` in a WebView
-([AgentCallRouteScreen.tsx](../../apps/mobile/src/features/agentCalls/AgentCallRouteScreen.tsx)).
-Inside the phone app the page posts `AgentCallNativeMessage`s (`held`, `connected`, `released`,
-`failed` with a detail) to `window.ReactNativeWebView`; the native screen trusts only these to know
-which calls the phone holds. `held` is posted as the page answers or joins, before its claim
-reaches the host; `connected` once the host accepted that claim. When the screen closes, it sends a
-plain end only for a `connected` call. A held call that hasn't connected, and a call the phone
-placed that the page doesn't hold, are only cancelled with `ifRinging` while they can still be
-ringing; a held incoming ring is left ringing on the other devices. The app's WebViews always
-install a message handler, so every page in them sees `window.ReactNativeWebView` and leaves
-incoming calls to the native observer instead of ringing itself.
-See [custom-agents.md](../user/custom-agents.md#calling-an-agent) and
+land. Spark hosts the same page with `?embedded=1` in a WebView. There the page posts
+`AgentCallNativeMessage`s (`held`, `connected`, `released`, `failed` with a detail) to
+`window.ReactNativeWebView`, the name the page looks for
+([phoneAppBridge.ts](../../apps/web/src/agentCall/phoneAppBridge.ts)). `held` is posted as the page
+answers or joins, before its claim reaches the host; `connected` once the host accepted that claim.
+A page that sees that bridge leaves incoming calls to its host app instead of ringing itself. See
+[custom-agents.md](../user/custom-agents.md#calling-an-agent) and
 [web-push.md](../architecture/web-push.md).
 
 #### Call roster
@@ -484,15 +479,15 @@ chat is deleted leaves the call; the call goes on.
 
 The voice of an [agent call](#agent-call) handing the person to another agent. When it says
 "Transferring you to <Name>." as its own sentence and nothing after it, the device holding the call
-resolves the name against the agents in the [call roster](#call-roster), lets the voice finish,
-ends the call quietly (a plain end, no hang-up tone, no ended screen) and places a new outgoing
-call to that agent from the same device. It is client-side
+resolves the name against the agents in the [call roster](#call-roster), lets the voice finish, ends
+the call quietly (a plain end, no hang-up tone, no ended screen) and places a new outgoing call to
+that agent from the same device. It is client-side
 ([AgentCallProvider.tsx](../../apps/web/src/agentCall/AgentCallProvider.tsx)); the host sees an
-ended call and a new one. In the phone app the page posts `released` for the old call, saying which
+ended call and a new one. Inside Spark the page posts `released` for the old call, saying which
 agent it is moving to (`agentCallTransferDetail` in
 [agentCallBridge.ts](../../packages/shared/src/agentCallBridge.ts)), then `held` for the new one (or
-`failed` against the old one with the reason), and the native call screen waits for it and follows
-it. A `/call` page showing the old call moves to the new one. Participants stay behind.
+`failed` against the old one with the reason), so the hosting screen can follow it. A `/call` page
+showing the old call moves to the new one. Participants stay behind.
 
 #### Phone line
 
@@ -505,24 +500,23 @@ pausing while it speaks. [phoneLine.ts](../../apps/web/src/orchestrator/phoneLin
 #### Call voice
 
 The GPT-Live voice an agent speaks with on [agent calls](#agent-call): the one chosen for it
-(`VmAgent.voice`, set from the agent's **Call voice** menu, the phone app's agent screen, or Agent
-Builder's `set_voice`), else one from its character, so each agent sounds different. A Grok
-voice puts the agent's calls on Grok Voice instead of GPT-Live.
-[agentCallVoice.ts](../../packages/shared/src/agentCallVoice.ts),
+(`VmAgent.voice`, set from the agent's **Call voice** menu or Agent Builder's `set_voice`), else one
+from its character, so each agent sounds different. A Grok voice puts the agent's calls on Grok
+Voice instead of GPT-Live. [agentCallVoice.ts](../../packages/shared/src/agentCallVoice.ts),
 [grokCallSession.ts](../../apps/web/src/agentCall/grokCallSession.ts).
 
 #### Spark
 
-The native iPhone app for texting, pinging and calling a host's agents (`apps/spark-ios`). It
-pairs with one-time codes from **Settings › Spark** (`spark://pair?host=…&token=…`) and talks to
-the host over plain HTTP with the resulting bearer token, under `/api/spark`
+The iPhone app for texting, pinging and calling a host's agents. Its source was removed from this
+repository on 2026-12-22; the host side described here is still in the server. The app pairs with
+one-time codes from **Settings › Spark** (`spark://pair?host=…&token=…`) and talks to the host over
+plain HTTP with the resulting bearer token, under `/api/spark`
 ([SparkRoutes.ts](../../apps/server/src/spark/SparkRoutes.ts),
 [SparkService.ts](../../apps/server/src/spark/SparkService.ts), contracts in
-[spark.ts](../../packages/contracts/src/spark.ts)): a message-only projection of each agent's
-chat, `#team`, and an NDJSON live feed
-([SparkStream.ts](../../apps/server/src/spark/SparkStream.ts)). Paired phone records live in
-[SparkPush.ts](../../apps/server/src/spark/SparkPush.ts); push notifications are not yet active.
-See [spark.md](../user/spark.md).
+[spark.ts](../../packages/contracts/src/spark.ts)): a message-only projection of each agent's chat,
+`#team`, and an NDJSON live feed ([SparkStream.ts](../../apps/server/src/spark/SparkStream.ts)).
+Paired phone records live in [SparkPush.ts](../../apps/server/src/spark/SparkPush.ts); push
+notifications are not yet active. See [spark.md](../user/spark.md).
 
 #### #team
 

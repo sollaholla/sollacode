@@ -8,8 +8,7 @@ import {
 } from "@t3tools/contracts";
 
 /**
- * Wording for Settings → Storage's database row, shared by web and mobile so
- * both say the same thing about one environment's `state.sqlite`.
+ * Wording for Settings → Storage's row about one environment's `state.sqlite`.
  */
 
 const UNITS = ["KB", "MB", "GB", "TB"] as const;

@@ -15,7 +15,7 @@ interface PendingPasskeyApproval {
  * Coordinates interactive passkey verification between Electron's preview
  * session (`select-webauthn-account` / WebAuthn ceremonies) and the renderer's
  * HostElevationCoordinator, which forwards the prompt to the server's
- * HostApprovalBroker so any connected device (desktop, web, mobile) can answer.
+ * HostApprovalBroker so any connected device (desktop, web, or a phone) can answer.
  */
 export class PasskeyApprovalGate {
   private required = false;

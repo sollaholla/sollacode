@@ -1,6 +1,5 @@
 export const WORK_LOG_IMAGE_SIZE = 44;
 export const WORK_LOG_IMAGE_GAP = 6;
-export const WORK_LOG_IMAGE_ROW_HEIGHT = 52;
 const MORE_TILE_WIDTH = 76;
 const MAX_TILES = 6;
 

@@ -44,18 +44,6 @@ export function isFullImageCrop(crop: MarkupCrop): boolean {
   return crop.left === 0 && crop.top === 0 && crop.right === 1 && crop.bottom === 1;
 }
 
-export function markupStrokePath(stroke: MarkupStroke, width: number, height: number): string {
-  const coordinates = stroke.points.map(({ x, y }) => `${x * width} ${y * height}`);
-  if (coordinates.length === 0) return "";
-  const start = coordinates[0]!;
-  // A stationary press makes a round dot with a round line cap.
-  const end =
-    coordinates.length > 1
-      ? coordinates.slice(1).join(" L")
-      : `${stroke.points[0]!.x * width + 0.01} ${stroke.points[0]!.y * height}`;
-  return `M${start} L${end}`;
-}
-
 export function annotatedImageName(original: string, extension: "jpg" | "png"): string {
   const base =
     original

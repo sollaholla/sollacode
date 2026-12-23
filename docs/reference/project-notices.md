@@ -10,7 +10,7 @@ The source is distributed under the repository's [MIT License](../../LICENSE), i
 
 The environment host stores conversations, settings, attachments, and provider state. Clients connect to that environment; prompts and other task inputs may be sent to the providers and tools you configure. Those services and any operator hosting an environment have their own data practices. See [storage](../user/storage.md) and [remote access](../user/remote-access.md).
 
-This notice describes the open-source project, not a particular hosted deployment. The marketing website serves its fonts locally and retrieves release information from GitHub. Mobile opens these repository notices by default; builds can set `EXPO_PUBLIC_MARKETING_SITE_URL` to their operator's own website.
+This notice describes the open-source project, not a particular hosted deployment. The marketing website serves its fonts locally and retrieves release information from GitHub.
 
 ## Security
 

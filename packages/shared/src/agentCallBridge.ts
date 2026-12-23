@@ -1,5 +1,5 @@
 /**
- * The `released` detail the web call page posts to the phone app's native
+ * The `released` detail the web call page posts to Spark's native
  * call screen (`AgentCallNativeMessage`) when it hangs a call up to move the
  * person to another agent: the screen then waits for the page's next call
  * instead of closing, and can cancel that call's ring if it is left before
@@ -18,6 +18,6 @@ export function agentCallTransferTarget(detail: string | null | undefined): stri
   return vmAgentId.length > 0 ? vmAgentId : null;
 }
 
-/** Web route a notification or the phone app opens to answer or join a call. */
+/** Web route a notification or Spark opens to answer or join a call. */
 export const agentCallRoutePath = (environmentId: string, callId: string): string =>
   `/call/${encodeURIComponent(environmentId)}/${encodeURIComponent(callId)}`;

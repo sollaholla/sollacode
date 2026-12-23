@@ -42,7 +42,7 @@ export function linkPreviewCacheKey(httpBaseUrl: string | null, url: string): st
   return `${httpBaseUrl ?? "none"}|${url}`;
 }
 
-/** Resolves the display title and subtitle shared by web and mobile link-preview cards. */
+/** Resolves the display title and subtitle of a link-preview card. */
 export function formatLinkPreviewLabels(input: {
   readonly preview: SparkLinkPreview | null | undefined;
   readonly label?: string | null | undefined;

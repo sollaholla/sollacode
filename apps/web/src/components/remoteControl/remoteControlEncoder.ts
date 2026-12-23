@@ -154,7 +154,7 @@ async function decodeJpegFrame(base64: string): Promise<HTMLImageElement> {
 /**
  * Opens a live MediaStream backed by `SollaElevationService` JPEG captures of
  * `WinSta0\Winlogon`. Feeding those frames into a `<canvas>` lets WebCodecs,
- * MediaRecorder, and every viewer client (desktop, web, mobile) render UAC and
+ * MediaRecorder, and every viewer client (desktop or web) render UAC and
  * secure-desktop prompts seamlessly with zero viewer protocol changes.
  */
 export async function openSecureDesktopStream(

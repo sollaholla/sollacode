@@ -1,5 +1,5 @@
 /**
- * Settings → Projects on web and mobile: what each project holds and has used,
+ * Settings → Projects: what each project holds and has used,
  * joined onto the live project list so a rename or delete shows at once while
  * the numbers catch up on the next refresh.
  */

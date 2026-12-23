@@ -19,8 +19,8 @@ back to the existing video/image path. Input coordinates use the source dimensio
 encoded image dimensions.
 
 Implementation: [`media`](../../packages/client-runtime/src/media),
-[`MediaRelay`](../../apps/server/src/media/MediaRelay.ts), and the web remote-control coordinator/viewer.
-Native mobile has no full-screen remote-control entry point; mobile web uses the web viewer.
+[`MediaRelay`](../../apps/server/src/media/MediaRelay.ts), and the web remote-control
+coordinator/viewer. The web app on a phone uses the same viewer.
 
 ## Browser preview
 
@@ -45,8 +45,8 @@ which the host maps to its CSS viewport. Encoded pixel dimensions never become i
 
 The web viewer keeps the JPEG feed until its first decoded video frame. If video cannot start or
 later fails, it retains the last picture until JPEG provides a replacement. Hiding or unmounting
-the viewer releases the watch, socket, and decoder. Native mobile continues to use JPEG; video
-and JPEG demand are independent, so mixed viewers can watch the same tab.
+the viewer releases the watch, socket, and decoder. Video and JPEG
+demand are independent, so mixed viewers can watch the same tab.
 Capture interruption is an explicit media broadcast. The viewer shows JPEG while retaining its
 media subscription for native capture retries, then restores video after a recovered frame decodes.
 This does not use frame inactivity as a failure signal, since an unchanged page may send no frames.
@@ -65,12 +65,11 @@ produces no image event. The relay keeps a bounded keyframe/patch chain, coalesc
 and applies a per-viewer byte budget. RPC acknowledgement backpressure prevents a slow viewer from
 accumulating an unbounded history. A restarted host clears the previous publisher's image chain.
 
-Web paints keyframes and patches onto a canvas. Native mobile uses whole keyframes on its existing
-image surface. Demand is aggregated per tab: the largest requested dimensions win, and any viewer
-without patch support makes the shared capture use whole frames. This is not independent encoding
-per viewer. The last viewer leaving drops the relay's pictures and releases capture demand.
-Hidden panels and background native apps unsubscribe. Unsupported hosts and capture failures use
-the existing snapshot path, including unchanged-picture suppression.
+Web paints keyframes and patches onto a canvas. Demand is aggregated per tab: the largest requested
+dimensions win, and any viewer without patch support makes the shared capture use whole frames. This
+is not independent encoding per viewer. The last viewer leaving drops the relay's pictures and
+releases capture demand. Hidden panels unsubscribe. Unsupported hosts and capture failures use the
+existing snapshot path, including unchanged-picture suppression.
 
 Implementation: [`PreviewMediaBroker`](../../apps/server/src/preview/PreviewMediaBroker.ts),
 [`remoteMedia`](../../apps/web/src/components/preview/remoteMedia),

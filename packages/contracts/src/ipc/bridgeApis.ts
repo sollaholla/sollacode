@@ -218,7 +218,7 @@ export interface DesktopBridge {
     readonly muted: boolean;
   }) => Promise<boolean>;
   /**
-   * macOS 26+ on-device dictation. Optional so web, mobile, non-Mac desktop,
+   * macOS 26+ on-device dictation. Optional so web, non-Mac desktop,
    * and an older installed preload transparently retain local Whisper.
    */
   transcribeVoice?: (

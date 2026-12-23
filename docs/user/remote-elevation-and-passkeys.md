@@ -5,7 +5,7 @@ to an interactive approval card across all of your connected devices (desktop, w
 browser, and phone) — even when Remote Control screen streaming is not open.
 
 Both switches are **off by default** and live in **Settings → Connections → Remote
-elevation & verification** (and under **Access** in mobile Settings).
+elevation & verification**.
 
 ## What each setting enables
 

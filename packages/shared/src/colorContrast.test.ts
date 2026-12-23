@@ -5,7 +5,6 @@ import {
   compositeCssColors,
   compositeRgba,
   contrastRatioRgb,
-  createTokenContrastCache,
   ensureTokenContrast,
   parseCssColor,
   rgbToHex,
@@ -74,16 +73,5 @@ describe("colorContrast", () => {
     expect(ensureTokenContrast("var(--token)", "#ffffff")).toBe("var(--token)");
     expect(ensureTokenContrast("#000", "#ffffff")).toBe("#000000");
     expect(ensureTokenContrast("rgba(255, 255, 255, 0.9)", "#000000")).toBe("#e6e6e6");
-  });
-
-  it("memoizes results and evicts the oldest entry when createTokenContrastCache fills", () => {
-    const cached = createTokenContrastCache(2);
-    expect(cached(undefined, "#ffffff")).toBeUndefined();
-    const first = cached("#84848a", "#f2f2f7");
-    expect(cached("#84848a", "#f2f2f7")).toBe(first);
-    expect(cached("#79797f", "#0e0e0e")).toBeDefined();
-    expect(cached("#199f43", "#e5f8f5")).toBeDefined();
-    // Recomputing after eviction still returns the exact same compliant color.
-    expect(cached("#84848a", "#f2f2f7")).toBe(first);
   });
 });

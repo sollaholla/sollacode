@@ -18,7 +18,7 @@ export const LINK_PREVIEW_IMAGE_ROUTE_PATH = "/api/link-preview/image";
 
 /**
  * Authenticated, SSRF-guarded link preview metadata and hero-image endpoints
- * for Solla Code web/desktop/mobile clients.
+ * for Solla Code web and desktop clients.
  */
 export function linkPreviewImageResponseHeaders(contentType: string): Record<string, string> {
   return {

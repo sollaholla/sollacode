@@ -6,27 +6,12 @@ import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const webRequire = NodeModule.createRequire(new URL("../apps/web/package.json", import.meta.url));
-const mobileRequire = NodeModule.createRequire(
-  new URL("../apps/mobile/package.json", import.meta.url),
-);
 const packageDir =
   process.env.SOLLA_LEGEND_PATCH_DIR ??
   NodePath.dirname(webRequire.resolve("@legendapp/list/react"));
-const allBuilds = [
+const builds = [
   { file: "react.mjs", directory: packageDir },
   { file: "react.js", directory: packageDir },
-  {
-    file: "react-native.mjs",
-    directory:
-      process.env.SOLLA_LEGEND_PATCH_DIR ??
-      NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
-  },
-  {
-    file: "react-native.js",
-    directory:
-      process.env.SOLLA_LEGEND_PATCH_DIR ??
-      NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
-  },
 ] as const;
 const cleanups: Array<() => void> = [];
 
@@ -820,7 +805,7 @@ describe.each(["react.mjs", "react.js"] as const)("LegendList %s touch adjustmen
   });
 });
 
-describe.each(allBuilds)("LegendList $file downward scroll stability", (build) => {
+describe.each(builds)("LegendList $file downward scroll stability", (build) => {
   it("keeps downward draw-distance buffer when scroll velocity resets to 0 mid-scroll", () => {
     const source = NodeFS.readFileSync(NodePath.join(build.directory, build.file), "utf8");
     const fnSrc = source.slice(
@@ -911,7 +896,7 @@ describe.each(allBuilds)("LegendList $file downward scroll stability", (build) =
       "handleInitialScrollLayoutReady",
       `${fnSrc}\nreturn calculateItemsInView;`,
     )(
-      { OS: build.file.startsWith("react-native") ? "ios" : "web" },
+      { OS: "web" },
       (fn: () => void) => fn(),
       () => 6_000,
       (_c: unknown, key: string) => values.get(key),

@@ -17,8 +17,7 @@ sending the whole screen so both stay correct.
 Older clients and browsers without the required video APIs continue to use the
 existing video/image path. If the newer path cannot connect or decode, the viewer
 falls back automatically. Remote control remains available through the web and
-desktop clients, including phone browsers. It is not currently a feature of the
-native mobile app.
+desktop clients, including phone browsers.
 
 Remote mouse buttons preserve the controller’s primary and secondary actions.
 If the Windows host has swapped its primary mouse button, Solla accounts for that

@@ -142,8 +142,7 @@ health checks soon after one. After Kimi has been idle a while, **Refresh**
 keeps the last reading, marked stale, until the next Kimi turn. Signed out, or
 on an API-key setup, there is no plan to read.
 
-Available in web, desktop, and mobile web. The native mobile app does not yet
-have a provider usage bar.
+Available on web and desktop, and on a phone.
 
 ## Muse progress and session spend
 
@@ -172,8 +171,7 @@ OpenCode does not expose an account balance, quota percentage, or reset time thr
 its server API. Check your model provider for those details. In Settings, OpenCode
 usage points you to the current thread's bar instead of offering an account refresh.
 
-Available in web, desktop, and mobile web. The native mobile app does not yet have
-a provider usage bar.
+Available on web and desktop, and on a phone.
 
 ## Simultaneous turns
 

@@ -1,6 +1,6 @@
 # Web Push
 
-`packages/contracts/src/webPush.ts` defines browser subscriptions, per-installation preferences, and four authenticated RPCs: status, subscribe, unsubscribe, and test. The shared client runtime exposes the RPC commands; the web client presents them under Settings → Agents. Native mobile and Electron continue using their existing notification paths. This implementation does not add native push tokens or change provider adapters.
+`packages/contracts/src/webPush.ts` defines browser subscriptions, per-installation preferences, and four authenticated RPCs: status, subscribe, unsubscribe, and test. The shared client runtime exposes the RPC commands; the web client presents them under Settings → Agents. Electron continues using its existing notification path. This implementation does not change provider adapters.
 
 `WebPushReactor` bridges provider-neutral orchestration activities (`approval.*` and `user-input.*`, including tool action approval prompts) and `VmAgentWorkspace.subscribeAttention`. It recovers recent pending requests and unread agent alerts from projections at startup. Providers that emit those activities are supported without adapter-specific delivery logic.
 

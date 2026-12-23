@@ -47,12 +47,6 @@ macOS and Windows install this way. Linux and any build without an installer get
 
 The X on the notice hides that version until a newer one is published. **Settings → General → About → App updates** always shows the current state and download progress, and has **Check for updates**, **Cancel**, **Download**, and **Restart to update**. A cancelled version is not downloaded again unless you ask. A failed background download retries at the next check, and a failed restart shows the reason with **Try again**. Either way the app keeps running on its current version. On Windows, if the installer cannot replace the current version (for example, because one of its files is still in use), Solla Code reopens the version you had.
 
-## Updating the Mobile App
-
-Solla Code Mobile checks for over-the-air updates on launch, after an in-app update restart, and when returning to the foreground. Downloads run in the background without interrupting your current screen. Once an update or rollback is ready, a compact **Update ready** notice appears with a **Restart** button to apply it in place—no force-quit needed.
-
-Dismissing the notice hides only that update until a newer one is published. **Settings → App → Version** always reflects the current state, shows **Update ready · Tap to restart** when a download is waiting (applying it directly without checking the network again), and lets you check for updates manually at any time.
-
 ## Updating the Desktop App Through an Agent
 
 Agents running inside Solla Code Desktop can use the built-in `app_update` MCP tool with an

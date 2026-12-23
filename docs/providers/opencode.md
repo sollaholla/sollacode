@@ -32,8 +32,8 @@ Older runtimes that omit the native cost show **not reported**, rather than zero
 
 This is not a remaining balance or account allowance. OpenCode's documented server
 API does not expose those. Settings explains where to find session usage; no
-account-refresh action is offered. The shared client parser supports web/desktop
-and mobile web. The native mobile client currently has no provider usage bar.
+account-refresh action is offered. The shared client parser supports web, desktop,
+and the web app on a phone.
 
 ## Jev Free: preliminary support
 

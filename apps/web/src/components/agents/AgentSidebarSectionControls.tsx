@@ -92,8 +92,8 @@ export function AgentRowStatusIndicator(props: {
   readonly done: boolean;
 }) {
   if (props.needsApproval) {
-    // Amber approval / indigo input, the hues sidebar v1, the thread rows
-    // and the mobile Live Activity all use for these two states.
+    // Amber approval / indigo input, the hues sidebar v1 and the thread
+    // rows use for these two states.
     return (
       <span
         title="Waiting for your approval"

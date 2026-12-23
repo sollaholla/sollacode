@@ -1,11 +1,8 @@
 import {
-  CommandId,
   TurnId,
   PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   PROVIDER_CAPACITY_ACTIVITY_KIND,
   PROVIDER_SHARED_TURN_KIND,
-  EnvironmentId,
-  MessageId,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationThreadActivity,
@@ -13,22 +10,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  advanceQueuedTurnPromotionAwaitingProjection,
-  beginQueuedTurnPromotionRequest,
-  clearQueuedTurnPromotionState,
-  collectDeliveredMessageIds,
   collectPromotedQueuedMessageIds,
-  evaluateQueuedTurnPromotionOutcome,
   expandDeliveredMessageIds,
-  hasQueuedTurnSendNow,
-  isQueuedTurnPromotionReadyForDispatch,
-  isQueuedTurnPromotionStale,
   nextQueuedMessageToPromote,
-  orderedQueuedTurnPromotionMessageIds,
   QUEUED_MESSAGE_AUTO_PROMOTE_DELAY_MS,
-  QUEUED_MESSAGE_PROMOTION_STALE_MS,
   queuedMessageAutoPromoteDelayMs,
-  queuedTurnMessageIds,
   activeThreadCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
@@ -38,7 +24,6 @@ import {
   isSharedTurnActive,
   sharedTurnNotice,
   resolveQueuedTurnPromotionOutcome,
-  type QueuedTurnPromotionRequest,
 } from "./queuedTurnPromotion.ts";
 
 function activity(kind: string, payload: unknown): OrchestrationThreadActivity {
@@ -432,18 +417,16 @@ describe("nextQueuedMessageToPromote", () => {
     expect(QUEUED_MESSAGE_AUTO_PROMOTE_DELAY_MS).toBe(1_000);
   });
 
-  it("collects exact message.delivered and provider.queue.promoted receipts", () => {
+  it("collects exact provider.queue.promoted receipts", () => {
     const activities = [
       activity("message.delivered", { messageId: "message-a" }),
       activity("provider.queue.promoted", { messageIds: ["message-b", "", 42] }),
-      activity("message.delivered", { messageId: "" }),
     ];
-    expect(collectDeliveredMessageIds(activities)).toEqual(new Set(["message-a"]));
     expect(collectPromotedQueuedMessageIds(activities)).toEqual(new Set(["message-b"]));
   });
 });
 
-describe("queued turn eligibility, ordering, and state reducers", () => {
+describe("expandDeliveredMessageIds", () => {
   it("expands delivered receipts across earlier coalesced user messages", () => {
     const empty = new Set<string>();
     expect(expandDeliveredMessageIds(["m1", "m2", "m3"], empty)).toBe(empty);
@@ -466,155 +449,6 @@ describe("queued turn eligibility, ordering, and state reducers", () => {
   it("does not bring back an old scheduled task whose receipt is not loaded", () => {
     const order = ["vm-task:last-week", "m1", "m2"];
     expect(expandDeliveredMessageIds(order, new Set(["m2"]))).toEqual(new Set(order));
-  });
-
-  it("derives queued server messages excluding delivered, promoted, voice, and excluded ids", () => {
-    const m1 = MessageId.make("m1");
-    const m2 = MessageId.make("m2");
-    const m3 = MessageId.make("m3");
-    const m4 = MessageId.make("m4");
-    const m5 = MessageId.make("m5");
-    const m6 = MessageId.make("m6");
-
-    const result = queuedTurnMessageIds({
-      activeWorkStartedAt: "2026-08-27T10:00:00.000Z",
-      messages: [
-        { id: m1, role: "user", turnId: null, createdAt: "2026-08-27T09:59:00.000Z" },
-        { id: m2, role: "user", turnId: null, createdAt: "2026-08-27T10:01:00.000Z" },
-        { id: m3, role: "user", turnId: null, createdAt: "2026-08-27T10:02:00.000Z" },
-        {
-          id: m4,
-          role: "user",
-          turnId: null,
-          createdAt: "2026-08-27T10:03:00.000Z",
-          voiceTranscript: true,
-        },
-        { id: m5, role: "user", turnId: null, createdAt: "2026-08-27T10:04:00.000Z" },
-        { id: m6, role: "user", turnId: null, createdAt: "2026-08-27T10:05:00.000Z" },
-      ],
-      activities: [
-        activity("message.delivered", { messageId: m2 }),
-        activity("provider.queue.promoted", { messageIds: [m3] }),
-      ],
-      excludeMessageIds: new Set([m5]),
-    });
-
-    expect(result).toEqual([m6]);
-  });
-
-  it("orders and deduplicates server and local queued messages with server tie priority", () => {
-    const s1 = MessageId.make("server-1");
-    const shared = MessageId.make("shared");
-    const l1 = MessageId.make("local-1");
-    expect(
-      orderedQueuedTurnPromotionMessageIds({
-        serverQueuedMessageIds: [s1, shared],
-        serverMessages: [
-          { id: s1, createdAt: "2026-08-27T10:01:00.000Z" },
-          { id: shared, createdAt: "2026-08-27T10:02:00.000Z" },
-        ],
-        localMessages: [
-          { messageId: l1, createdAt: "2026-08-27T10:03:00.000Z" },
-          { messageId: shared, createdAt: "2026-08-27T10:02:00.000Z" },
-        ],
-      }),
-    ).toEqual([s1, shared, l1]);
-  });
-
-  it("evaluates send-now eligibility, dispatch readiness, and stale timeouts", () => {
-    expect(
-      hasQueuedTurnSendNow({
-        activeThreadBusy: true,
-        providerName: "Grok",
-        localQueueCount: 0,
-        serverQueuedCount: 1,
-      }),
-    ).toBe(true);
-    expect(
-      hasQueuedTurnSendNow({
-        activeThreadBusy: true,
-        providerName: "codex",
-        localQueueCount: 1,
-        serverQueuedCount: 0,
-      }),
-    ).toBe(false);
-    expect(
-      isQueuedTurnPromotionReadyForDispatch({
-        request: { phase: "requested" },
-        hasLocalQueuedMessages: false,
-        environmentConnected: true,
-      }),
-    ).toBe(true);
-    expect(
-      isQueuedTurnPromotionReadyForDispatch({
-        request: { phase: "requested" },
-        hasLocalQueuedMessages: true,
-        environmentConnected: true,
-      }),
-    ).toBe(false);
-    expect(
-      isQueuedTurnPromotionStale({
-        startedAtMs: 1_000,
-        nowMs: 1_000 + QUEUED_MESSAGE_PROMOTION_STALE_MS - 1,
-      }),
-    ).toBe(false);
-    expect(
-      isQueuedTurnPromotionStale({
-        startedAtMs: 1_000,
-        nowMs: 1_000 + QUEUED_MESSAGE_PROMOTION_STALE_MS,
-      }),
-    ).toBe(true);
-  });
-
-  it("transitions promotion state immutably and gates outcome on required projections", () => {
-    const request: QueuedTurnPromotionRequest = {
-      commandId: CommandId.make("cmd-1"),
-      environmentId: EnvironmentId.make("env-1"),
-      threadId: ThreadId.make("thread-1"),
-      messageIds: [MessageId.make("local-1")],
-      serverProjectionRequiredMessageIds: [MessageId.make("local-1")],
-    };
-    const key = "env-1:thread-1";
-    const initial = {};
-    const requested = beginQueuedTurnPromotionRequest(initial, key, request);
-    expect(requested[key]?.phase).toBe("requested");
-    expect(beginQueuedTurnPromotionRequest(requested, key, request)).toBe(requested);
-
-    const awaiting = advanceQueuedTurnPromotionAwaitingProjection(requested, key);
-    expect(awaiting[key]?.phase).toBe("awaiting-projection");
-    expect(advanceQueuedTurnPromotionAwaitingProjection(awaiting, key)).toBe(awaiting);
-
-    const terminalActivities = [
-      activity("provider.queue.promoted", {
-        requestId: "cmd-1",
-        messageIds: ["local-1"],
-      }),
-    ];
-    expect(
-      evaluateQueuedTurnPromotionOutcome({
-        state: requested[key]!,
-        projectedMessageIds: [MessageId.make("local-1")],
-        activities: terminalActivities,
-      }),
-    ).toBeNull();
-    expect(
-      evaluateQueuedTurnPromotionOutcome({
-        state: awaiting[key]!,
-        projectedMessageIds: [],
-        activities: terminalActivities,
-      }),
-    ).toBeNull();
-    expect(
-      evaluateQueuedTurnPromotionOutcome({
-        state: awaiting[key]!,
-        projectedMessageIds: [MessageId.make("local-1")],
-        activities: terminalActivities,
-      }),
-    ).toEqual({ status: "succeeded", messageIds: ["local-1"] });
-
-    const cleared = clearQueuedTurnPromotionState(awaiting, key);
-    expect(cleared).toEqual({});
-    expect(clearQueuedTurnPromotionState(cleared, key)).toBe(cleared);
   });
 });
 

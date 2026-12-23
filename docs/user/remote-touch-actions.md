@@ -13,7 +13,7 @@ Lifting before selecting a menu action dismisses it without clicking. Moving mor
 
 The phone browser mirror of a desktop browser tab uses the same menu; there, a swipe scrolls without opening the menu, Drag and Hold are sent when you lift, and Right-click opens the page's menu on your screen (see [Controlling the Desktop Browser from Your Phone](./remote-browser-control.md)).
 
-The dedicated FPS controls and desktop mouse/keyboard retain their separate input paths. This menu is part of the web viewer, not a change to the React Native client.
+The dedicated FPS controls and desktop mouse/keyboard retain their separate input paths.
 
 The app’s outer page suppresses pinch zoom while leaving single-finger scrolling and text selection available. Remote-viewer gestures still reach their own handlers. This does not disable operating-system accessibility magnification or browser-level zoom commands.
 

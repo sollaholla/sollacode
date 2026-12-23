@@ -1,6 +1,6 @@
 # Images read by a provider
 
-When a provider reads a raster image, its work-log row can show an inline preview. Codex's **Image view**, Muse's “Read image file”, and Deep Code's `ReadImage` receipts show the image on web, desktop, and the native mobile app, including receipts already saved in the conversation. A shortened path label does not hide the preview: it uses the full recorded file path. Tap or click the preview to enlarge it, then close the enlarged view to return to the conversation.
+When a provider reads a raster image, its work-log row can show an inline preview. Codex's **Image view**, Muse's “Read image file”, and Deep Code's `ReadImage` receipts show the image on web and desktop, including receipts already saved in the conversation. A shortened path label does not hide the preview: it uses the full recorded file path. Tap or click the preview to enlarge it, then close the enlarged view to return to the conversation.
 
 Collapsed image calls show a compact thumbnail row. When a group of previous tool calls is collapsed, its hidden images appear beneath the group’s disclosure button, so you can find them without expanding the log. The row stays one line high, shows at most six tiles, and adapts to the available width. **+X more** opens an **Images viewed** gallery with filenames and scrollable previews. Selecting a thumbnail in either place opens the usual enlarged image viewer.
 
@@ -22,7 +22,7 @@ An enlarged image opens among every image in the conversation, oldest first: ima
 
 A swipe only moves between images while the image is at its normal size. Once you zoom in, dragging pans instead; zoom back out to swipe on. Dragging with a mouse never changes the image.
 
-Images are fetched as you reach them, one ahead of the one shown, so opening the viewer in a long conversation does not download every image in it. An image that turns out to be gone leaves the gallery: found while preloading, the swipe skips it; found on screen, the next image takes its place. In the phone app, one already swiped past stays in place with a note that it's gone, because removing it would move the page you're on. On web and desktop, moving past the newest image wraps around to the oldest; the native mobile app stops at either end.
+Images are fetched as you reach them, one ahead of the one shown, so opening the viewer in a long conversation does not download every image in it. An image that turns out to be gone leaves the gallery: found while preloading, the swipe skips it; found on screen, the next image takes its place. Moving past the newest image wraps around to the oldest.
 
 Images in a draft, in the composer or a review comment, page through that draft's images. An image opened from a file link in a reply shows on its own.
 
@@ -38,7 +38,7 @@ When a tool hands the provider the image itself (Claude's Read, an MCP tool retu
 
 Otherwise the preview comes from the file on the thread's host. Relative paths resolve within that thread's workspace or worktree. Connected phones and browsers use a signed URL from the selected environment; they do not try to open the host's local filesystem path. The preview prefers the file currently at that path. If the file is moved, removed, or cannot be decoded, it falls back to an image retained in the tool result, when available. Otherwise the thumbnail indicates that the preview is unavailable.
 
-A file link can point outside the thread's workspace. On a phone or in a browser on the host's own address, tapping one opens the file in a new tab through the host's file viewer, using your sign-in on that page. The desktop app viewing another computer, and the iPhone and Android apps, open it in your system browser through a short-lived link the host signs. That link works for one file for 15 minutes, reads only, and is issued only when a reply in that thread names the exact path. A folder can't be opened this way, and a path only you wrote doesn't count.
+A file link can point outside the thread's workspace. On a phone or in a browser on the host's own address, tapping one opens the file in a new tab through the host's file viewer, using your sign-in on that page. The desktop app viewing another computer opens it in your system browser through a short-lived link the host signs. That link works for one file for 15 minutes, reads only, and is issued only when a reply in that thread names the exact path. A folder can't be opened this way, and a path only you wrote doesn't count.
 
 An image outside the workspace opens in the image viewer when a reply names it, whether it links the path, puts it in inline code, or writes it in plain text.
 
@@ -48,7 +48,7 @@ Image previews do not turn arbitrary command output or incidental filename menti
 
 ## Browser snapshots
 
-When an agent takes a snapshot of a page in the in-app browser (`preview_snapshot`), its row shows the page it captured the same way: a thumbnail while collapsed, a larger preview when expanded, and the usual enlarged viewer on click or tap. Snapshots join the thumbnail row of a collapsed group and its **Images viewed** gallery, labelled **Browser snapshot**. This works for every provider, on web, desktop, and the native mobile app. The picture shows the page as the agent saw it at that moment, not as it is now.
+When an agent takes a snapshot of a page in the in-app browser (`preview_snapshot`), its row shows the page it captured the same way: a thumbnail while collapsed, a larger preview when expanded, and the usual enlarged viewer on click or tap. Snapshots join the thumbnail row of a collapsed group and its **Images viewed** gallery, labelled **Browser snapshot**. This works for every provider, on web and desktop. The picture shows the page as the agent saw it at that moment, not as it is now.
 
 The server keeps each snapshot's picture as an attachment file instead of inside the conversation, so threads stay quick to load and a picture is only downloaded when its row is on screen. Like every attachment, it is removed after the attachment retention period (48 hours by default, under **Settings → General → Background work**); an older snapshot then reads **Preview unavailable**. Codex snapshots saved before this change were cut short when they were stored and show no picture, rather than the top of the page over grey.
 

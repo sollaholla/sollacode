@@ -1020,7 +1020,7 @@ describe("shared pending approvals and user inputs", () => {
     ).toEqual(["req-live", "req-stale"]);
   });
 
-  it("derives dynamic_tool_call approvals consistently for both web and mobile", () => {
+  it("derives dynamic_tool_call approvals consistently", () => {
     const activities: ReadonlyArray<OrchestrationThreadActivity> = [
       {
         id: EventId.make("evt-app"),

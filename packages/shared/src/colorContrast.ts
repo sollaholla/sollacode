@@ -195,28 +195,3 @@ export function ensureTokenContrast(
   }
   return rgbToHex(parsed);
 }
-
-/**
- * Creates a bounded memoized token-contrast resolver for high-frequency syntax
- * token rendering (e.g. mobile diffs & markdown code blocks).
- */
-export function createTokenContrastCache(
-  maxEntries: number = 512,
-): (color: string | null | undefined, backgroundHex: string) => string | undefined {
-  const cache = new Map<string, string | undefined>();
-  return (color, backgroundHex) => {
-    if (!color) return undefined;
-    const key = `${color}\0${backgroundHex}`;
-    const existing = cache.get(key);
-    if (existing !== undefined || cache.has(key)) {
-      return existing;
-    }
-    const resolved = ensureTokenContrast(color, backgroundHex);
-    if (cache.size >= maxEntries) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
-    }
-    cache.set(key, resolved);
-    return resolved;
-  };
-}

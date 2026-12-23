@@ -268,7 +268,7 @@ export function AgentCallScreen(props: {
   readonly live: AgentCallLive;
   readonly call: ActiveAgentCall;
   readonly agent: CallScreenAgent;
-  /** Hosted by the phone app: no minimise, no in-app chat. */
+  /** Hosted by Spark: no minimise, no in-app chat. */
   readonly embedded: boolean;
   readonly onOpenChat: () => void;
 }) {
@@ -404,7 +404,7 @@ export function AgentCallScreen(props: {
         ) : (
           <>
             <CallRoundButton label="Close" icon={<XIcon />} tone="neutral" onClick={api.dismiss} />
-            {/* The phone app's own screen offers this, and owns placing its calls. */}
+            {/* Spark's own screen offers this, and owns placing its calls. */}
             {!props.embedded ? (
               <CallRoundButton
                 label="Call back"

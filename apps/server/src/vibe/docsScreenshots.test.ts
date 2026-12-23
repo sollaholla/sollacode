@@ -12,7 +12,7 @@ describe("isDocsScreenshotPath", () => {
     expect(isDocsScreenshotPath("Engine/docs/road-capture/old-low.png")).toBe(true);
     expect(isDocsScreenshotPath("packages/web/doc/before.jpg")).toBe(true);
     expect(isDocsScreenshotPath("Documentation/verify/travel.WEBP")).toBe(true);
-    expect(isDocsScreenshotPath("apps/mobile/docs/demo.gif")).toBe(true);
+    expect(isDocsScreenshotPath("apps/example/docs/demo.gif")).toBe(true);
     expect(isDocsScreenshotPath("Engine\\docs\\capture\\moving.png")).toBe(true);
   });
 

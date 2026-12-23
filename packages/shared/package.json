@@ -75,10 +75,6 @@
       "types": "./src/credentialRequest.ts",
       "import": "./src/credentialRequest.ts"
     },
-    "./agentAwareness": {
-      "types": "./src/agentAwareness.ts",
-      "import": "./src/agentAwareness.ts"
-    },
     "./senderIntroduction": {
       "types": "./src/senderIntroduction.ts",
       "import": "./src/senderIntroduction.ts"
@@ -418,10 +414,6 @@
     "./glbParser": {
       "types": "./src/glbParser.ts",
       "import": "./src/glbParser.ts"
-    },
-    "./chatList": {
-      "types": "./src/chatList.ts",
-      "import": "./src/chatList.ts"
     },
     "./hostProcess": {
       "types": "./src/hostProcess.ts",

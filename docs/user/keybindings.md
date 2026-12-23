@@ -92,8 +92,7 @@ use that question's text controls. The iOS keyboard's own dictation still edits 
 
 Terminal dictation continues to insert recognized text into the terminal. Its optional contextual
 correction applies to that text workflow. They do not rewrite or submit
-chat voice notes. Native mobile clients can play received recordings and expand their transcripts;
-recording a new note is currently available in desktop and supported web browsers.
+chat voice notes. Recording a new note is available in desktop and supported web browsers.
 
 **Cmd+D** and **Ctrl+D** are reserved exclusively for voice input and cannot be assigned to
 configurable commands. Existing command rules using `mod+d` are removed during startup.

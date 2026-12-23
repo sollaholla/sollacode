@@ -473,7 +473,7 @@ export function formatVibeExactTimestamp(
   }).format(ms);
 }
 
-/** Computes unified schedule badge, tooltip, and status presentation for web, desktop, and mobile. */
+/** Computes unified schedule badge, tooltip, and status presentation. */
 export function getVibeItemSchedulePresentation(
   item: Pick<
     VibeItem,

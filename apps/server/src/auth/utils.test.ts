@@ -40,14 +40,14 @@ describe("deriveAuthClientMetadata", () => {
         },
       } as never,
       presented: {
-        label: "Solla Code Mobile",
+        label: "Solla Code on iPhone",
         deviceType: "mobile",
         os: "iOS",
       },
     });
 
     expect(metadata).toMatchObject({
-      label: "Solla Code Mobile",
+      label: "Solla Code on iPhone",
       browser: "Electron",
       deviceType: "mobile",
       ipAddress: "192.168.213.72",

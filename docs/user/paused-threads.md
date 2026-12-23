@@ -8,7 +8,7 @@ The pause card sits above the composer and says what stopped, in one line. Nothi
 
 - **Resume** carries on with the same model. If your last message never reached the provider, Resume sends it.
 - **Switch model** resumes on another model. On web and desktop each one shows how much usage is known to be left, with the most room first, and a model known to be spent is not offered.
-- **Switch account** resumes on another signed-in account of the same provider, or signs this provider in to a different account. On the phone app this opens Settings. For Claude it opens the same account list as the composer's account button, with each login's usage, so you can pick one, sign one in, or add one. The **Switch account** button on the Claude usage card shows that list too.
+- **Switch account** resumes on another signed-in account of the same provider, or signs this provider in to a different account. For Claude it opens the same account list as the composer's account button, with each login's usage, so you can pick one, sign one in, or add one. The **Switch account** button on the Claude usage card shows that list too.
 
 Antigravity reports included model quota and paid AI credits separately. Its usage pill shows how much of the included quota has been used. When Antigravity refuses a turn because quota or credits ran out, Solla Code pauses the chat and offers a model switch. **Switch user** signs out of Antigravity on the computer hosting the chat and opens Google sign-in. Antigravity uses one local login shared by its app and CLI. Switching users there replaces that login.
 
@@ -23,7 +23,7 @@ When other chats stopped on the same model, **Resume** brings them all back, on 
 
 Chats come back one at a time, each once the last has actually replied. That reply is the proof there's room, so if the provider refuses again the run stops and the rest stay paused instead of all failing together. You can stop a run from the notice it shows, or by stopping any chat in it.
 
-When you switch models — from **Switch model** on the pause card, or by picking another model in the composer and resuming, applying, or sending — and any other chats are paused on a usage or credit limit (including chats that paused hours earlier or on other connected computers that support the target model), Solla asks whether to switch and resume those usage-locked chats too. Every listed chat starts selected so moving all of them takes one click, or you can uncheck any you want to leave paused. This works on web, desktop, and mobile.
+When you switch models — from **Switch model** on the pause card, or by picking another model in the composer and resuming, applying, or sending — and any other chats are paused on a usage or credit limit (including chats that paused hours earlier or on other connected computers that support the target model), Solla asks whether to switch and resume those usage-locked chats too. Every listed chat starts selected so moving all of them takes one click, or you can uncheck any you want to leave paused. This works on web and desktop, phones included.
 
 **Details** shows the provider's own words and offers **Reset session**. Sending a new message also clears the pause.
 

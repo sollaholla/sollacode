@@ -51,7 +51,7 @@ export const VIBE_STEER_MESSAGE_ID_PREFIX = "vibe-steer:";
 export const SPARK_ANSWER_COMMAND_ID_PREFIX = "spark-user-input:";
 /**
  * Commands only the owner's own surfaces send: the chat and board card, a live
- * call, a reply to a missed call, and the phone app. Anything else, such as
+ * call, a reply to a missed call, and Spark. Anything else, such as
  * Agent mode's answerer or another chat answering for the owner, is not a decision.
  */
 const OWNER_ANSWER_COMMAND_PREFIXES = [

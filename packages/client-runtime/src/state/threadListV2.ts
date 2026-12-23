@@ -3,8 +3,7 @@ import { isThreadWaitingForSlot } from "./slotWait.ts";
 import { isThreadUsageLocked, isThreadWorking } from "./threadActivity.ts";
 
 /**
- * Canonical Thread List v2 status shared across web, desktop, and mobile
- * clients so usage-locked ("paused") vs failed vs working vs attention states
+ * Canonical Thread List v2 status shared by every surface, so usage-locked ("paused") vs failed vs working vs attention states
  * never drift between surfaces.
  */
 export type ThreadListV2Status =

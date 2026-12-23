@@ -5,20 +5,9 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 const webRequire = NodeModule.createRequire(new URL("../apps/web/package.json", import.meta.url));
-const mobileRequire = NodeModule.createRequire(
-  new URL("../apps/mobile/package.json", import.meta.url),
-);
 const builds = [
   { file: "react.mjs", directory: NodePath.dirname(webRequire.resolve("@legendapp/list/react")) },
   { file: "react.js", directory: NodePath.dirname(webRequire.resolve("@legendapp/list/react")) },
-  {
-    file: "react-native.mjs",
-    directory: NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
-  },
-  {
-    file: "react-native.js",
-    directory: NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
-  },
 ];
 type Row = { id: string; kind: "message" | "tool" };
 type Layout = ReadonlyArray<{ row: Row; top: number }>;
@@ -61,7 +50,7 @@ function createList(
     };
     `,
   )(
-    { OS: build.file.startsWith("react-native") ? "ios" : "web" },
+    { OS: "web" },
     () => 8_000,
     ({ state }: { state: { scroll: number } }, delta: number) => {
       state.scroll += delta;

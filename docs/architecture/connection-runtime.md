@@ -1,10 +1,10 @@
 # Connection Runtime
 
-The connection runtime is shared by web and mobile. It owns connectivity,
-authentication, retries, transport lifetime, cached environment data, and
+The connection runtime is shared by the web client, in a browser or on a phone, and the desktop app.
+It owns connectivity, authentication, retries, transport lifetime, cached environment data, and
 environment-scoped operations.
 
-Web and mobile mount this runtime once at the application root. There is no
+The client mounts this runtime once at the application root. There is no
 legacy connection owner or supported mixed mode.
 
 ## Ownership
@@ -105,16 +105,16 @@ Finite requests, durable subscriptions, and commands are separate APIs:
 - Mutations resolve the current environment runtime at execution time.
 - Shell and thread snapshots are available while offline.
 - Thread detail snapshots carry a bounded recent transcript plus total counts and keyset cursors;
-  web and mobile request older pages over HTTP only when the user approaches them.
+  the client requests older pages over HTTP only when the user approaches them.
 - Persisted thread snapshots retain the newest 100 messages and 200 activities, plus pending
   messages and the lifecycle rows needed for task, plan, and delivery state. Trimming only affects
   the saved copy. History cursors follow the contiguous recent window, not older pinned rows.
   Unchanged thread references, sequences, and history windows skip persistence, including on
   scope disposal. Plans and checkpoints retain their server-provided state.
 - Thread cache format v3 rejects old versions and payloads above 4 Mi characters before JSON
-  decoding. Invalid records are evicted; a snapshot exceeding that size is not cached. Web and
-  desktop use IndexedDB; mobile also filters the schema version in SQLite before reading payloads.
-  This invalidates client copies only, not the owning environment's durable conversation history.
+  decoding. Invalid records are evicted; a snapshot exceeding that size is not cached. The cache
+  lives in IndexedDB. This invalidates client copies only, not the owning environment's durable
+  conversation history.
 - Resuming a thread replays at most 256 events through the captured server head. Above that limit,
   the server sends a recent snapshot. A live subscription attached before replay delivers events
   beyond the captured head, and clients deduplicate overlapping sequences.
@@ -124,7 +124,7 @@ Finite requests, durable subscriptions, and commands are separate APIs:
   data during a fast reconnect.
 - Domain atom factories route effects through the environment registry and
   resolve the current scoped service at execution time.
-- Web and mobile own their Atom runtimes, React hooks, and feature composition.
+- The client app owns its Atom runtime, React hooks, and feature composition.
 
 The Promise bridge exists only at the React/Atom boundary. Runtime and business
 logic remain Effect-native.
@@ -157,7 +157,7 @@ standard capability or a deliberate restriction. Revocation remains authoritativ
 
 ## Platform Layers
 
-Web and mobile provide:
+The client app provides:
 
 - network status and network-change streams;
 - application lifecycle wakeups;
@@ -188,8 +188,7 @@ Import these explicit package subpaths. The package has no root export.
 
 The application root mounts the shared connection application layer, creates
 its own Atom runtime, and selects the domain atom factories required by that
-platform. Web and mobile may expose different hooks and features without
-changing connection ownership.
+platform.
 
 Application code must not construct RPC clients, retry loops, or
 raw orchestration commands. Persistence paths belong to the platform

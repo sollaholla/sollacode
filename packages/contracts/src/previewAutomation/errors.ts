@@ -360,8 +360,8 @@ export class PreviewAutomationMalformedResponseError extends Schema.TaggedErrorC
 /**
  * A snapshot was produced but carries no picture.
  *
- * Only the mobile frame feed treats this as a failure — it exists to show the
- * tab, so a frame with no image is nothing to show, and the phone keeps its
+ * Only the remote frame feed treats this as a failure — it exists to show the
+ * tab, so a frame with no image is nothing to show, and the viewer keeps its
  * last good frame rather than going blank. Agents get the snapshot itself,
  * with `screenshotError` explaining the gap.
  */

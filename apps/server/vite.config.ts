@@ -40,7 +40,6 @@ export default mergeConfig(
             "VITE_T3CODE_RELAY_URL",
             "T3CODE_CLERK_PUBLISHABLE_KEY",
             "VITE_CLERK_PUBLISHABLE_KEY",
-            "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
             "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
             "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
             "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",

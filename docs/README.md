@@ -47,7 +47,6 @@ Solla Code is an independent fork. Start with [fork identity and compatibility n
   - [macOS permissions](./user/macos-permissions.md)
 - [Integrations](./integrations/source-control-providers.md)
   - [Grok Voice for the orchestrator](./integrations/orchestrator-grok-voice.md)
-- [Mobile app](../apps/mobile/README.md)
 - [Operations](./operations/ci.md)
 - Providers
   - [Supported integrations and implementation status](./providers/README.md)
@@ -63,7 +62,6 @@ Additional contributor references:
 - [Scripts](./reference/scripts.md) and [workspace layout](./reference/workspace-layout.md)
 - [Releases](./operations/release.md), [observability](./operations/observability.md), and [relay observability](./operations/relay-observability.md)
 - [Effect checklist](./operations/effect-fn-checklist.md)
-- [Mobile store screenshots](./operations/mobile-app-store-screenshots.md)
 - [Codex prerequisites](./getting-started/codex-prerequisites.md)
 - [Orchestrator troubleshooting](./user/orchestrator-bugs.md)
 - [Vibe action icons and compact controls](./project/vibe-actions.md)

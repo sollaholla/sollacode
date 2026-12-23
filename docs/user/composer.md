@@ -113,7 +113,7 @@ larger text files.
 
 Typing `/` at the start of a line lists commands. Some belong to Solla Code (`/model`, `/plan`, `/default`, `/refresh-plan`, `/action <what it should do>`, which asks the agent to save a [project action](./project-actions.md), and `/perfect <request>`, which sends your request with an instruction to finish it to grade A: the agent picks the expert reviewer disciplines itself, starts a fresh perfectionist reviewer sub-agent for each review, and iterates on its own with visual and unit-test proof until every reviewer gives an A. A bare `/perfect` works on the chat's recent work. The sent prompt shows as a Perfect chip in the timeline). The rest belong to the provider, such as Claude's `/compact` or `/review`, and are sent straight to the model. A provider runs a command only when the message starts with it; anything you type after the command goes with it as its input.
 
-When a message starts with a provider command, the command is link-coloured with a dotted underline, both in the composer and in the sent message. Tap or click it to see what it does and what input it takes. A `/word` anywhere else in the message, or one the provider does not recognise, stays plain text, because it will not run. This works in the web and desktop apps and in Safari on iPhone and iPad. The native mobile app does not colour commands yet.
+When a message starts with a provider command, the command is link-coloured with a dotted underline, both in the composer and in the sent message. Tap or click it to see what it does and what input it takes. A `/word` anywhere else in the message, or one the provider does not recognise, stays plain text, because it will not run. This works in the web and desktop apps and in Safari on iPhone and iPad.
 
 ## Interaction and access
 
@@ -165,9 +165,8 @@ Select a shortened quote to read the full question.
 - **Close plan** stops the thread waiting on a plan without implementing it
   and without sending the agent anything, for a plan you will not answer, even
   in a thread that can no longer take messages. It is on the **Plan Ready**
-  bar, in the plan card's menu, and on the phone's plan card; the orchestrator
-  can also do it when you ask. **Reopen plan** in the card's menu undoes it, and
-  the phone offers **Reopen** right after you close one there.
+  bar and in the plan card's menu; the orchestrator can also do it when you ask.
+  **Reopen plan** in the card's menu undoes it.
 - Reverting to before the message that answered a plan undoes the answer
   too: the plan is waiting again. A plan implemented in another thread stays
   implemented.
@@ -183,8 +182,7 @@ checklist (TodoWrite, Claude Tasks, Codex's plan tool), each with its own
 time. Tasks from before the newest plan are not shown as its steps. The refresh
 button, or `/refresh-plan`, rebuilds the task list from the conversation and
 the current plan. An implementation thread keeps showing the plan it is
-implementing. On the native phone app, a waiting plan appears as a card above
-the composer with **Read plan** and **Implement**.
+implementing.
 
 ## Approve external actions
 
@@ -414,8 +412,7 @@ instead of offering Cancel or Edit. That clears once the connection is back. If 
 last waiting message, the chip leaves without saying **Sent**.
 
 If the host refuses a saved message for another reason, the chip turns red and reads **Not sent**
-straight away. Tap it to see why and choose **Retry**, **Edit** or **Discard**. The mobile app
-shows the same refused-message card above the conversation, with Retry and Discard.
+straight away. Tap it to see why and choose **Retry**, **Edit** or **Discard**.
 
 ## Work duration
 
@@ -444,16 +441,14 @@ Select text in any message and choose **Quote** from the context menu, or click 
 When an agent finishes preparing a deployment or release and asks whether you want to ship it, it can display a glowing **Ship it** button above the composer alongside an optional one-line summary.
 
 - **Confirm before shipping:** Clicking or tapping **Ship it** opens a **Ready to ship?** confirmation dialog (_"Are you sure you want to ship this?"_) showing the summary and exact prompt before sending anything.
-- **Launch celebration & collapsed chip:** Confirming launches a one-shot rocket takeoff animation upward off the screen (honoring reduced-motion settings) and sends `"Ship it"` to the chat without modifying any draft already in your composer. The sent message renders on your side as a compact rocket chip you can click or tap to expand, across web, desktop, mobile, and Spark.
+- **Launch celebration & collapsed chip:** Confirming launches a one-shot rocket takeoff animation upward off the screen (honoring reduced-motion settings) and sends `"Ship it"` to the chat without modifying any draft already in your composer. The sent message renders on your side as a compact rocket chip you can click or tap to expand, across web, desktop, and Spark.
 - **Dismissible:** Select the **×** button on the bar to dismiss the prompt; dismissals persist across reloads and restarts, and sending any newer message in the chat clears it automatically.
-- **Agent mode auto-ships (on by default):** Under **Settings › General › Threads › Agent mode auto-ships** (and in Mobile **Settings**), Agent mode automatically approves Ship it deploy actions and plays the launch animation without pausing for confirmation. Turn it off if you want Agent mode to display the **Ship it** button and wait for you to confirm.
+- **Agent mode auto-ships (on by default):** Under **Settings › General › Threads › Agent mode auto-ships**, Agent mode automatically approves Ship it deploy actions and plays the launch animation without pausing for confirmation. Turn it off if you want Agent mode to display the **Ship it** button and wait for you to confirm.
 
 ## Reference artifacts and browser tabs
 
 Type `@` and search for a title to reference an artifact or browser tab from the current chat.
-On desktop and web, highlight a browser tab to see a current thumbnail before inserting it. In the
-native mobile app, tap the eye beside a browser result to preview it, then tap the result to insert
-the mention. The mention points to the specific artifact or tab, even if its title changes.
+On desktop and web, highlight a browser tab to see a current thumbnail before inserting it. The mention points to the specific artifact or tab, even if its title changes.
 
 On desktop and web, drop an image file or a displayed chat image into the composer to attach a copy.
 When you drag a work-log thumbnail, Solla uses the full-size image when it can read the original.

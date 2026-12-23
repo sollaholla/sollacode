@@ -36,7 +36,7 @@
   </a>
 </p>
 
-Solla Code is an open-source, bring-your-own-subscription command center for coding agents. One host environment owns your projects, Git worktrees, terminals, custom agents, and artifacts — so desktop, browser, and native mobile clients always stay in sync on the same live work.
+Solla Code is an open-source, bring-your-own-subscription command center for coding agents. One host environment owns your projects, Git worktrees, terminals, custom agents, and artifacts — so desktop, browser, and phone clients always stay in sync on the same live work.
 
 ## Highlights
 
@@ -78,7 +78,7 @@ Solla Code is an open-source, bring-your-own-subscription command center for cod
     </td>
     <td valign="top">
       <h3>Desktop, web, and mobile</h3>
-      Run locally on macOS, Windows, or Linux and pair browsers or native iOS and Android apps over LAN, Tailscale, or a secure relay.
+      Run locally on macOS, Windows, or Linux and pair browsers and phones over LAN, Tailscale, or a secure relay.
     </td>
   </tr>
 </table>
@@ -177,11 +177,11 @@ Capabilities turn on automatically based on what each provider adapter advertise
 
 One host environment remains authoritative for projects, credentials, threads, terminals, agents, and artifacts. Every connected client views and controls the same live state.
 
-| Surface     | Best for                                    | Highlights                                                                                         |
-| ----------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Desktop** | Hosting and full-time local development     | Electron shell with tray/menu-bar controls, permissions, auto-updates, and deep host integration.  |
-| **Web**     | Browsers on LAN, Tailscale, or tunnels      | Responsive web client served from your host with explicit token pairing and desktop/phone layouts. |
-| **Mobile**  | Reviewing, steering, and approving remotely | Native iOS and Android clients for threads, Vibe boards, custom agents, approvals, and artifacts.  |
+| Surface     | Best for                                    | Highlights                                                                                          |
+| ----------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **Desktop** | Hosting and full-time local development     | Electron shell with tray/menu-bar controls, permissions, auto-updates, and deep host integration.   |
+| **Web**     | Browsers on LAN, Tailscale, or tunnels      | Responsive web client served from your host with explicit token pairing and desktop/phone layouts.  |
+| **Mobile**  | Reviewing, steering, and approving remotely | The web client on your phone, saved to the home screen, with a phone layout and push notifications. |
 
 Remote clients connect through explicit pairing and environment-scoped identities, and artifacts load via short-lived signed URLs without exposing host paths. Read [Remote access](./docs/user/remote-access.md) for security details.
 
@@ -255,9 +255,8 @@ The server turns typed commands into persisted events, projects the live read mo
 | [`apps/server`](./apps/server)                         | Node.js server, WebSocket RPC, orchestration, Vibe, providers |
 | [`apps/web`](./apps/web)                               | React & Vite+ web client                                      |
 | [`apps/desktop`](./apps/desktop)                       | Electron desktop wrapper and host integration                 |
-| [`apps/mobile`](./apps/mobile)                         | React Native iOS & Android clients                            |
 | [`packages/contracts`](./packages/contracts)           | Shared Effect Schema wire contracts                           |
-| [`packages/client-runtime`](./packages/client-runtime) | State and runtime shared across web and mobile                |
+| [`packages/client-runtime`](./packages/client-runtime) | Client state and runtime with no UI in it                     |
 | [`packages/shared`](./packages/shared)                 | Shared pure utilities                                         |
 
 Explore the [Architecture overview](./docs/architecture/overview.md), [Connection runtime](./docs/architecture/connection-runtime.md), and [Encyclopedia](./docs/reference/encyclopedia.md).
@@ -311,6 +310,6 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request. Keep ch
 
 Solla Code is licensed under the [MIT License](./LICENSE).
 
-Solla Code originated as an independently maintained offshoot of [T3 Code](https://github.com/pingdotgg/t3code) by [T3 Tools](https://t3.codes) and retains internal package compatibility names documented in [Fork identity](./docs/reference/fork-identity.md). Thank you to the contributors of T3 Code, Vite+, Effect, React, Electron, React Native, and the coding-agent provider ecosystems.
+Solla Code originated as an independently maintained offshoot of [T3 Code](https://github.com/pingdotgg/t3code) by [T3 Tools](https://t3.codes) and retains internal package compatibility names documented in [Fork identity](./docs/reference/fork-identity.md). Thank you to the contributors of T3 Code, Vite+, Effect, React, Electron, and the coding-agent provider ecosystems.
 
 Copyright (c) 2026 T3 Tools Inc.

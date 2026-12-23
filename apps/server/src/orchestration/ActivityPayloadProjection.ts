@@ -343,7 +343,7 @@ export function projectActivityPayload(
   const changedFiles: string[] = [];
   collectChangedFiles(data, changedFiles, new Set<string>(), 0, includeToolInputPaths);
   if (changedFiles.length > 0) {
-    // Both clients discover file names by walking objects with path-like keys.
+    // Clients discover file names by walking objects with path-like keys.
     projectedData.files = changedFiles.map((path) => ({ path }));
   }
   const fileChangeDiff = extractToolChangeDiff(
@@ -442,9 +442,9 @@ function dropStaleContextWindowActivities(
 }
 
 /**
- * Identity both clients use to fold a tool lifecycle row into the call it
- * belongs to (`deriveToolLifecycleCollapseKey` in web's `session-logic` and
- * mobile's `threadActivity`): an explicit `data.toolCallId` when the adapter
+ * Identity clients use to fold a tool lifecycle row into the call it
+ * belongs to (`deriveToolLifecycleCollapseKey` in client-runtime's
+ * `workLogDerivation`): an explicit `data.toolCallId` when the adapter
  * emits one, otherwise the itemType/title/detail triple. Returns null for rows
  * with no identity at all — those never collapse on the client either, so they
  * must not be dropped here.

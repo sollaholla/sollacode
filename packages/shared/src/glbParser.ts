@@ -1,6 +1,6 @@
 /**
- * Lightweight, zero-dependency GLB (glTF 2.0 binary) parser shared across web,
- * desktop, mobile, and tests.
+ * Lightweight, zero-dependency GLB (glTF 2.0 binary) parser shared by the
+ * server and clients.
  *
  * Parses the binary container, validates chunk bounds and required extensions,
  * walks the scene hierarchy to compute world & normal matrices, decodes

@@ -60,7 +60,7 @@ as read** appears whenever any chat or agent in the sidebar has one.
 
 ## Reopening long chats
 
-Web, desktop, and mobile save a recent window of each chat for reopening. Older messages stay on
+Web and desktop save a recent window of each chat for reopening. Older messages stay on
 the environment that owns the chat and load as you scroll back while connected. Saving the recent
 window does not remove messages you are already reading. Offline, only the saved window is available.
 

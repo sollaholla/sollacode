@@ -137,8 +137,7 @@ Frames are decoded directly onto a canvas, with image size following the viewer 
 adapting to the connection. Slow connections can skip intermediate frames to stay current. If the
 browser lacks the required video APIs, the host is older, or decoding fails, the existing video or
 image fallback remains available. These APIs may be unavailable on plain HTTP LAN pages; HTTPS
-can enable them in supporting browsers. Native mobile does not currently offer full-screen remote
-control; its browser preview is a separate feature.
+can enable them in supporting browsers.
 
 Remote control always starts with approval on the host computer. The host can decline, grant
 view-only access, or allow screen, pointer, and keyboard control. Primary shortcuts translate
@@ -411,7 +410,7 @@ A saved connection uses the address it was paired with. Installing or enabling T
 
 For a Tailscale connection, use the remote computer's verified HTTPS address, such as `https://computer.example.ts.net/`, or its Tailscale IP with the Solla server port. Both devices must be connected to the same tailnet with access permitted between them. A working SSH connection alone does not prove the Solla HTTP/WebSocket port is reachable.
 
-In web and desktop, **Edit address** preserves the environment and existing pairing while replacing its HTTP/WebSocket address. Mobile's environment editor uses the same shared connection operation. The server's environment identity is checked before the saved credential is used. Older installed clients without the editor need to pair again using the correct address.
+In web and desktop, **Edit address** preserves the environment and existing pairing while replacing its HTTP/WebSocket address. The server's environment identity is checked before the saved credential is used. Older installed clients without the editor need to pair again using the correct address.
 
 Disconnected version information is cached: “last seen” is not proof of the version currently running remotely. Check the remote server's current descriptor or reconnect before diagnosing version drift.
 

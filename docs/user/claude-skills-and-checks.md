@@ -22,7 +22,7 @@ Anthropic's `skill-creator` is not bundled, because Claude chats signed in with 
 
 A skill costs little until it is used: only its name and a one-line description sit in Claude's context, and Claude opens the rest when a task calls for it. They show up in Claude's skill list as `solla:verify-before-done`, `solla:frontend-design`, `solla:unslop`, and so on. Typing `$` in the composer of a Claude chat lists them too (marked **Solla**), so `$unslop` finds `solla:unslop`.
 
-Turn them off in **Settings → Providers → Solla skills** on web and desktop, or **Settings → Solla skills** on the phone (one row per computer). The change applies to sessions that start afterwards. Codex and the other providers do not load Claude skills.
+Turn them off in **Settings → Providers → Solla skills**. The change applies to sessions that start afterwards. Codex and the other providers do not load Claude skills.
 
 ## Check before finishing
 

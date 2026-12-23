@@ -11,7 +11,7 @@ Some models show their thinking as they work. Solla draws it in two ways.
 - **Open thoughts.** Anything else the model writes between tool calls reads like any other reply
   text.
 
-The web app, the desktop app and the phone app all fold thinking the same way. A thought you open
+The web app, on a computer or a phone, and the desktop app fold thinking the same way. A thought you open
 stays open while you scroll; reloading the chat folds it again.
 
 Antigravity's thoughts arrive as each step of the turn finishes, a second or so after the model

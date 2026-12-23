@@ -108,8 +108,7 @@ export type AssetThumbnailSize = keyof typeof ASSET_THUMBNAIL_SIZES;
 /**
  * The same image as a smaller JPEG: the server sends the original when it
  * can't make one, or when it is no bigger. Only server links are resized; a
- * local `blob:`, `data:` or `file:` preview is returned as it is. Plain string work,
- * since React Native's `URL` has no writable search params.
+ * local `blob:`, `data:` or `file:` preview is returned as it is.
  */
 export function assetThumbnailUrl(url: string, size: AssetThumbnailSize = "tile"): string {
   if (/^(?:blob|data|file):/iu.test(url)) return url;

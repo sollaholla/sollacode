@@ -35,8 +35,8 @@ and forth.
   collapsed until you return to chat. Fullscreen is off by default. Each
   pane heading has split, new, close, and fullscreen actions for that
   pane; the same fullscreen control on the tab strip exits fullscreen
-  back to the panels. Mobile shows tabs above the surface when more than
-  one terminal is open.
+  back to the panels. A phone-width window shows tabs above the surface
+  when more than one terminal is open.
 - Splitting a pane from its heading divides that pane in half
   horizontally or vertically and leaves the rest of the layout untouched, so
   splits nest - e.g. two side-by-side panes where the right one is stacked
@@ -53,8 +53,8 @@ and forth.
   rejected there. Plain text and URLs still insert.
 - Drag the divider between panes to resize them. Sizes persist per thread.
 - When the same thread is open on several computers, one focused client owns pane-layout edits.
-  A focused desktop host has priority; when it loses focus, a focused remote browser or mobile
-  client takes over. Other clients mirror the accepted layout instead of repeatedly overwriting it.
+  A focused desktop host has priority; when it loses focus, a focused remote browser
+  takes over. Other clients mirror the accepted layout instead of repeatedly overwriting it.
 - The group sidebar is resizable: drag its left edge. Drag terminals in the
   list to reorder them inside a group or drop them onto another group (a
   group that already has four panes will not accept another). Drag a group
@@ -90,12 +90,8 @@ project `.mcp.json`. On Windows, Solla passes Claude a short-lived generated con
 instead of inline JSON, avoiding PowerShell argument quoting failures without storing the bearer
 credential in that file.
 
-Terminal mode is available on web and desktop. On mobile, a thread's
-terminals open as a fullscreen tabbed screen instead: the thread-list
-sidebar hides while the terminal is open and is restored when you leave,
-and the tab strip above the surface switches between shells when more
-than one terminal is open. Mobile has no multi-pane split view; web and
-desktop keep their splits, panels, and per-pane fullscreen controls.
+On a phone-width window there is no split view: one terminal shows at a time,
+and the tab strip above it switches between shells when more than one is open.
 
 ## Rendering notes
 

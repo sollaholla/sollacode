@@ -11,4 +11,4 @@ You can edit any message you already sent without rewinding the conversation or 
 - The original bubble displays the latest edit. Choose **Show original** beneath it to read the earlier wording, then **Show latest** to return to the edit.
 - The follow-up appears as a compact **Edited message** pill. Select **Edited** beneath the original bubble to jump to the follow-up, and select **View original** to jump back.
 
-Editing is supported on web, desktop, and mobile, and Spark renders follow-up edited messages as a matching expandable pill.
+Editing is supported on web and desktop, and Spark renders follow-up edited messages as a matching expandable pill.

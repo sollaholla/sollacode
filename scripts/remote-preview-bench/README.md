@@ -65,7 +65,7 @@ node scripts/remote-preview-bench/run.ts --modes new-video --scenes typing,scrol
 - Bytes come from the receiver TCP socket after message compression, including WebSocket framing.
   They exclude TLS, TCP/IP headers and retransmissions. Static idle retains initial setup costs
   separately from steady-state bytes.
-- Phone/desktop describe requested sizes. The receiver is Node, not Safari or React Native.
+- Phone/desktop describe requested sizes. The receiver is Node, not Safari.
   This applies to image modes. `new-video` records `viewerStats.engine` as WebKit or Electron;
   desktop WebKit is not a physical iPhone. Its source can capture more native pixels than CDP JPEG.
   `pictureSizes` and the retained marker samples record actual decoded dimensions; requested

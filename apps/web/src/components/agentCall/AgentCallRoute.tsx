@@ -18,17 +18,17 @@ import { IncomingCallSheet } from "./IncomingCallSheet";
 import { answersOnOpen, isEmbeddedCallPage } from "./embeddedCall";
 
 /**
- * `/call/$environmentId/$callId`: where a call notification and the phone
- * app's call screen land.
+ * `/call/$environmentId/$callId`: where a call notification and Spark's
+ * call screen land.
  *
  * A ringing call shows the ringing sheet (the overlay draws it; Answer is the
  * tap that unlocks the microphone), a call live on this device shows the call
  * screen, a call held elsewhere can be ended from here, and a finished one
- * offers Call back. `?embedded=1` is the phone app hosting this page in its
+ * offers Call back. `?embedded=1` is Spark hosting this page in its
  * own call screen: no app chrome, a call that app placed is joined straight
  * away, and this page answers only its own call (the overlay never rings in
- * the phone app) and never places another (no Call back). `&answer=1` is a
- * native app that already rang the person and got their Answer (Spark): the
+ * Spark) and never places another (no Call back). `&answer=1` is
+ * Spark having already rung the person and got their Answer: the
  * page answers the ringing call once, without a second tap.
  */
 export function AgentCallRoute() {
@@ -88,7 +88,7 @@ export function AgentCallRoute() {
     if (onThisDevice) setMinimised?.(false);
   }, [onThisDevice, setMinimised]);
 
-  // The phone app placed this call and opened this page to carry its voice.
+  // Spark placed this call and opened this page to carry its voice.
   const joinedRef = useRef(false);
   useEffect(() => {
     if (!embedded || joinedRef.current || api === null || agent === null) return;
@@ -132,7 +132,7 @@ export function AgentCallRoute() {
     showCallBack = agent !== null && !embedded;
   }
   // The overlay's ringing sheet answers a ring. When the overlay isn't ringing
-  // this call (always in the phone app, whose native screen buzzes, or after
+  // this call (always in Spark, whose native screen buzzes, or after
   // an answer failed on this device), the page offers its own silent Answer.
   const overlayRingsIt =
     api?.ringing != null &&

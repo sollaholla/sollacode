@@ -570,7 +570,7 @@ function Toasts({ position }: { position: ToastPosition }) {
       isEmbeddedCallPage(location.pathname, location.search as { readonly embedded?: unknown }),
   });
   const isTop = position.startsWith("top");
-  // A phone app's call screen shows only the call.
+  // Spark's call screen shows only the call.
   const visibleToasts = embeddedCall
     ? []
     : toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef));

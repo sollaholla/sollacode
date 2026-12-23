@@ -69,12 +69,10 @@ describe("useLatestRef", () => {
     expect(holder.read?.()).toBe(2);
   });
 
-  it("forbids top-level render-phase ref.current mutations across web and mobile sources", () => {
+  it("forbids top-level render-phase ref.current mutations across web sources", () => {
     const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
-    const files = [
-      ...collectSourceFiles(NodePath.join(repoRoot, "apps/web/src")),
-      ...collectSourceFiles(NodePath.join(repoRoot, "apps/mobile/src")),
-    ];
+    const files = collectSourceFiles(NodePath.join(repoRoot, "apps/web/src"));
+    expect(files.length).toBeGreaterThan(0);
 
     const violations: string[] = [];
     for (const file of files) {

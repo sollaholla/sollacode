@@ -9,37 +9,35 @@ the thread and environment that created them.
 On web and desktop, open the right drawer. With no tab selected, the **Artifacts** card among the
 surface choices lists what the thread published and offers **New artifact…**; the **Artifacts**
 submenu of the surface add menu offers the same list. Selecting an artifact opens its current
-revision. On mobile, choose **Artifacts** from the thread header.
+revision.
 
-To request a new artifact directly, choose **New artifact…** (or **New artifact** on mobile),
+To request a new artifact directly, choose **New artifact…**,
 describe what you want the agent to build (required), and optionally provide a title. Solla
 immediately opens a work-in-progress artifact page and sends a prompt in the chat asking the agent
 to finish any needed prerequisite work first, assign a title if you left it blank, and publish into
 that artifact. As soon as the agent publishes, the page renders the artifact automatically. You can
 cancel a pending request from the artifact page at any time.
 
-To ask for changes to an existing artifact, open it and choose **Revise**, then describe what
-should change. The current revision stays viewable under a **Revision in progress** banner until
-the agent publishes the updated revision, which then renders automatically (or choose **Dismiss**
-to clear the banner without removing the artifact).
-Links shaped like `/<environment>/<thread>?artifact=<artifact>` open the artifact directly.
-Tapping one in a chat or terminal opens the artifact preview in the current browser tab, including
-links using another LAN or Tailscale address for a connected environment. A link to another thread
-selects that conversation in the same tab; an already-open artifact is brought back into view.
-The native mobile app opens its artifact viewer. Explicitly choosing **Open in external browser**
-still opens the link externally.
+To ask for changes to an existing artifact, open it and choose **Revise**, then describe what should
+change. The current revision stays viewable under a **Revision in progress** banner until the agent
+publishes the updated revision, which then renders automatically (or choose **Dismiss** to clear the
+banner without removing the artifact). Links shaped like
+`/<environment>/<thread>?artifact=<artifact>` open the artifact directly. Tapping one in a chat or
+terminal opens the artifact preview in the current browser tab, including links using another LAN or
+Tailscale address for a connected environment. A link to another thread selects that conversation in
+the same tab; an already-open artifact is brought back into view. Explicitly choosing **Open in
+external browser** still opens the link externally.
 
-Connected devices request a fresh signed asset URL from the selected host. This means a phone using
-the mobile app or the browser through a LAN, relay, or Tailscale connection can render the artifact
+Connected devices request a fresh signed asset URL from the selected host. This means a phone
+connected through a LAN, relay, or Tailscale connection can render the artifact
 without exposing a Mac filesystem path. The link still requires access to that environment.
 
 When a newer revision arrives, an update banner lets you move to it explicitly. A preview already
 open stays pinned to its displayed revision until you choose **Use latest**. Archive marks an
 artifact inactive without deleting its revision history; **Restore** reverses it.
 
-To delete several at once on web and desktop, choose **Delete artifacts…** at the bottom of the
-**Artifacts** list, tick the ones to remove (or **Select all**), and confirm. On mobile, tap
-**Select** on the thread's Artifacts screen, tap the artifacts to remove, then **Delete**. Deleting
+To delete several at once, choose **Delete artifacts…** at the bottom of the
+**Artifacts** list, tick the ones to remove (or **Select all**), and confirm. Deleting
 removes every revision and cannot be undone; anything that fails to delete stays selected.
 
 Agents can permanently delete their own artifacts with `thread_artifact` using `action: "delete"`
@@ -53,7 +51,7 @@ agents cannot choose an unrelated thread as the owner for deletion.
 
 Web artifacts can include video (`.mp4`, `.m4v`, `.mov`, `.webm`) and audio (`.mp3`, `.m4a`,
 `.wav`, `.ogg`) files, up to 20 MB each and 20 MB per revision. They play inside the artifact on
-web, desktop, and the mobile app, can seek, and can go full screen. Clips a page builds in memory
+web and desktop, phones included, can seek, and can go full screen. Clips a page builds in memory
 (`blob:` URLs) or inlines as `data:` URIs play too. Before 0.1.750 artifacts refused all media, so
 every player stayed black at 0:00.
 
@@ -81,10 +79,8 @@ computer, as a phone does when it reaches a second computer through the one it i
 
 Web bundles run in an opaque, script-only sandbox. Popups, downloads, forms, modal dialogs,
 same-origin privilege, and top-level navigation are unavailable. Media loads only from the
-artifact's own files, `blob:`, and `data:`. The mobile WebView accepts only
-the signed asset subtree on the connected host and blocks new windows and external navigation.
-SVG icons are loaded as images from signed host resources; clients never inject their markup into
-the application document.
+artifact's own files, `blob:`, and `data:`. SVG icons are loaded as images from signed host
+resources; clients never inject their markup into the application document.
 
 Thread artifacts are different from the custom-agent **Artifact** tab. That older surface is one
 schedule, metrics, checklist, table, timeline, cards, or HTML dashboard owned by a named VM agent;

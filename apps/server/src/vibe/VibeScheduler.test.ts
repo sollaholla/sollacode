@@ -22246,11 +22246,11 @@ describe("review loop stops", () => {
       withReviewerEditRepo((world) =>
         Effect.gen(function* () {
           // Track an archive on main before creating the item worktree.
-          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "apps", "mobile", "deps"), {
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "apps", "example", "deps"), {
             recursive: true,
           });
           NodeFS.writeFileSync(
-            NodePath.join(world.workspaceRoot, "apps/mobile/deps/pkg.tgz"),
+            NodePath.join(world.workspaceRoot, "apps/example/deps/pkg.tgz"),
             "tracked tgz v1\n",
           );
           gitOutput(world.workspaceRoot, "add", "--all");
@@ -22265,7 +22265,7 @@ describe("review loop stops", () => {
 
           // Modify the tracked archive and also drop a new untracked x.tar.
           NodeFS.writeFileSync(
-            NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"),
+            NodePath.join(worktreePath, "apps/example/deps/pkg.tgz"),
             "tracked tgz v2\n",
           );
           NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
@@ -22300,7 +22300,7 @@ describe("review loop stops", () => {
           );
           // The builder's real tracked edit is preserved on disk rather than dropped.
           assert.strictEqual(
-            NodeFS.readFileSync(NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"), "utf8"),
+            NodeFS.readFileSync(NodePath.join(worktreePath, "apps/example/deps/pkg.tgz"), "utf8"),
             "tracked tgz v2\n",
           );
 
@@ -22333,7 +22333,7 @@ describe("review loop stops", () => {
           const reviewing = yield* getItem(item.itemId);
           assert.strictEqual(reviewing.status, "reviewing");
           assert.strictEqual(
-            gitOutput(worktreePath, "show", "HEAD:apps/mobile/deps/pkg.tgz"),
+            gitOutput(worktreePath, "show", "HEAD:apps/example/deps/pkg.tgz"),
             "tracked tgz v2",
           );
           assert.notInclude(

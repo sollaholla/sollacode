@@ -1,11 +1,10 @@
 # Architecture
 
-Solla Code is an independent fork of T3 Code. A Node.js server owns each environment's workspace access, provider processes, authentication, and durable conversation state. Web and Electron share the React client; the React Native mobile client connects through the same contracts and shared connection runtime.
+Solla Code is an independent fork of T3 Code. A Node.js server owns each environment's workspace access, provider processes, authentication, and durable conversation state. Web and Electron share the React client, which also runs on phones.
 
 ```mermaid
 flowchart TD
   Web[Web and Electron client] --> Client[Shared client runtime]
-  Mobile[React Native client] --> Client
   Client -->|HTTP and authenticated WebSocket RPC| Server[Environment server]
   Server --> Engine[Orchestration engine]
   Engine --> Store[SQLite event log and projections]

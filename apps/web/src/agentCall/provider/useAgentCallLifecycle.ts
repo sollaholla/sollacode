@@ -187,7 +187,7 @@ export function useAgentCallLifecycle(
         outcome.phase === "failed"
       ) {
         // A transfer that failed before the host placed the new call: the
-        // phone app's screen stays open on the old call to show why.
+        // Spark's screen stays open on the old call to show why.
         postAgentCallNativeMessage("failed", current.transferredFrom, outcome.error);
       }
       if (current.callId !== null) {
@@ -512,7 +512,7 @@ export function useAgentCallLifecycle(
         if (result._tag !== "Success") {
           const error = commandFailureMessage(result.cause, "The call could not be placed.");
           updateActive(call.generation, { error });
-          // The phone app's screen is still on the call this replaced, and
+          // Spark's screen is still on the call this replaced, and
           // closes on its own soon after that call ended: say why now, not
           // once the microphone and network have finished opening.
           if (transferredFrom !== null && call.generation === generationRef.current)

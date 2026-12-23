@@ -24,8 +24,7 @@ section, and its **New agent** button opens the plain dialog.
 4. The new agent cheers once, and **Say hello** opens its chat.
 
 The animations play once and are off when the device asks for reduced motion. Later agents use the
-plain **New agent** dialog, and the server gives each one the next free orb. The phone app
-can't create agents yet; its empty Agents screen points to the computer.
+plain **New agent** dialog, and the server gives each one the next free orb.
 
 ## Renaming an agent
 
@@ -35,8 +34,8 @@ cancel without changing it, or rename it again later.
 
 On web and desktop, use the agent tools menu, right-click its sidebar entry, or open
 **Settings → Agents → Agent names**. With the sidebar entry focused, **F2** opens the same editor;
-the command palette also offers renaming while that agent is open. On mobile, use the agent's
-list menu or its details screen. You can also ask Agent Builder to rename an agent.
+the command palette also offers renaming while that agent is open. You can also ask Agent Builder
+to rename an agent.
 
 Renaming changes the display name across connected clients. The agent keeps its original
 `@handle`, orb, conversation, files, instructions, scheduled work, and collaboration history.
@@ -50,7 +49,7 @@ for its next turn; renaming does not interrupt work already running.
 
 Each agent gets its own orb: a galaxy sealed in a glass sphere. Your first sixteen agents each get a
 different one, from nebulae and spiral galaxies to ringed discs, veils of light and bursting stars.
-The orb follows the agent's permanent identity across web, desktop and mobile, including renames
+The orb follows the agent's permanent identity on every device, including renames
 and changes to its conversation or coding provider.
 
 The orb shows what the agent is doing. It drifts slowly at rest, winds up while it works, swells when
@@ -67,8 +66,7 @@ The header's **Running · Stop** pill turns the agent off and on. On a phone it 
 Each state also has its own mark in the orb's top-right corner, so a list of small avatars
 reads at a glance: a typing bubble while working, a yellow **?** when waiting on you, a blue drop
 when something went wrong, a green check when it has finished work you haven't opened, and a **Z** when
-sleeping. Orbs also pause when offscreen, when the page is hidden, or when the phone app is in the
-background.
+sleeping. Orbs also pause when offscreen or when the page is hidden.
 
 Each newly created agent also receives its own durable working directory below the environment's
 agents folder. Its files and local instructions, including an agent-specific `AGENTS.md`, no longer
@@ -135,13 +133,8 @@ sidebar stays one tap away. Tap the avatar to open the card again. The
 choice is remembered for every agent on that device. Activity, Scheduled work, Rules, and Dashboard
 always show the card, since it holds the way back to Chat. Wider windows keep the full header.
 
-On mobile, tapping an agent opens Chat directly. The phone button beside it
-[calls the agent](#calling-an-agent). The trailing details control opens agent identity
-and an on-demand **Delegated activity** section, so collaboration history is not subscribed or
-rendered until it is requested.
-
-Tasks, notifications, and collaboration state are stored by the environment. Web, desktop, and
-mobile group agents by their connected host, so a phone connected over LAN, relay, or Tailscale can
+Tasks, notifications, and collaboration state are stored by the environment. Web and desktop
+group agents by their connected host, so a phone connected over LAN, relay, or Tailscale can
 open the same named agent and its dedicated chat. An environment-qualified agent link never silently
 switches to an agent with the same id on another host.
 
@@ -158,8 +151,7 @@ add a surface, then switch or close it from the tab strip. Terminal shortcuts an
 indicators open terminals in this sidebar; the agent's main column stays on Chat. Side Chat
 requires a connected environment that supports side chats.
 
-The same choices appear in the panel sheet on narrow windows. Native mobile keeps its existing
-Chat and Browser navigation.
+The same choices appear in the panel sheet on narrow windows.
 
 ## Browser tab lifecycle
 
@@ -338,11 +330,10 @@ The Agents list shows a numbered notification bubble for each agent's unread, un
 
 ## Calling an agent
 
-You can talk with an agent by voice, like a phone call. The call screen shows the agent's
-character, its name, a timer and its buttons: **Mute**, **Add**, **Chat** and **End** on web and
-desktop, **Mute**, **Add** and **End** in the phone app. A one-line caption shows the last thing
-said. The agent can put you through to another agent, and you can bring other agents and chats
-onto the call; see [Transferring a call](#transferring-a-call) and
+You can talk with an agent by voice, like a phone call. The call screen shows the agent's character,
+its name, a timer and its buttons: **Mute**, **Add**, **Chat** and **End**. A one-line caption shows
+the last thing said. The agent can put you through to another agent, and you can bring other agents
+and chats onto the call; see [Transferring a call](#transferring-a-call) and
 [Adding others to a call](#adding-others-to-a-call).
 
 The voice on the call is a go-between: what you ask goes to the agent's chat, which does the work
@@ -358,19 +349,19 @@ ending, from either side, plays a short hang-up tone (off when sound cues are of
 
 If the connection really drops, the call ends with **The call dropped.** and a **Call back** button, within about 10 to 25 seconds of the link going, and sooner when the device knows it is offline. The typing sound stops with it. While the page is hidden, such as on a locked phone, the call ends if the voice's own connection dies, not on a missed check with the host.
 
-Mute and unmute each play a short tick, and these and the ring and hang-up sounds are made by Solla Code itself and follow your sound-cue settings. A call sounds like a phone call. Calling an agent rings out until it picks up, and it answers
-with a short hello such as "Hey, what's up?"; an agent that calls you opens with why it called. The
-agent's voice comes down a phone line, cut to the range a handset carries, and while the agent works
-in its chat you hear it typing in bursts of a couple of seconds, with pauses and the odd mouse click
-in between. It stops typing whenever it speaks. The ringing and typing follow the sound cue switch
-and volume. Turn the phone line and typing off on a device with **Settings → Appearance → Sound →
-Phone-line calls**; the change applies from the next call. The phone app plays calls through the web
-call page, so it gets the same sound, at the default settings.
+Mute and unmute each play a short tick, and these and the ring and hang-up sounds are made by Solla
+Code itself and follow your sound-cue settings. A call sounds like a phone call. Calling an agent
+rings out until it picks up, and it answers with a short hello such as "Hey, what's up?"; an agent
+that calls you opens with why it called. The agent's voice comes down a phone line, cut to the range
+a handset carries, and while the agent works in its chat you hear it typing in bursts of a couple of
+seconds, with pauses and the odd mouse click in between. It stops typing whenever it speaks. The
+ringing and typing follow the sound cue switch and volume. Turn the phone line and typing off on a
+device with **Settings → Appearance → Sound → Phone-line calls**; the change applies from the next
+call.
 
 Each agent speaks with its own voice. Left on **Automatic**, an agent gets one from its character,
 so agents sound different from each other without anyone choosing, and the voice stays the same
-from call to call. To choose one, open the menu on the agent's name and pick **Call voice**
-on web and desktop, or tap **Call voice** under **Call** on the agent's screen in the phone app.
+from call to call. To choose one, open the menu on the agent's name and pick **Call voice**.
 The list has two groups. **GPT-Live** gives each voice's accent: Australian, British, Irish, North
 American, Filipino and Southern U.S. English voices, plus two Brazilian Portuguese ones. **Grok
 Voice** lists xAI's voices, such as Eve, Ara, Leo, Rex and Sal; picking one puts that agent's calls
@@ -390,8 +381,6 @@ Start a call from:
   the header is folded on a phone-width window.
 - **Call <agent>** in the command palette while an agent is open. **End call** appears there
   while a call is live.
-- The phone app: **Call** on the agent's details screen, or the phone button on its row in the
-  Agents list.
 
 If the agent is already on a call with another of your devices, or is ringing you, **Call** opens
 that call instead of placing a new one. For a call on another device, the page says which device
@@ -401,8 +390,7 @@ a closed tab or a lost phone left open.
 Calls use OpenAI's GPT-Live voice model (`gpt-live-1`) with the OpenAI API key saved in
 **Settings → Orchestrator**. An agent given a Grok voice is called on xAI's Grok Voice instead, with
 the xAI key saved there (or the `XAI_API_KEY` environment variable on the host). Without the key an
-agent's calls need, **Call** is disabled on web, desktop, and the phone app's agent screen, with a
-note saying which key is needed; the phone button in the phone app's Agents list is hidden. OpenAI
+agent's calls need, **Call** is disabled, with a note saying which key is needed. OpenAI
 or xAI bills call time to that key, and Grok calls are counted in the orchestrator's voice usage. A
 ring that nobody answers costs nothing, because the voice session only starts when the call
 connects. A microphone you pick moves a Grok call at once, but a Grok call does not follow the
@@ -457,15 +445,6 @@ its own about a minute later. If the call drops on your side, the call screen sa
 dropped." When a call doesn't end normally, the call screen says how it ended: declined, missed, or
 failed, with the reason when Solla Code knows it.
 
-In the phone app, the call screen is the web call page shown inside the app, the same way the
-orchestrator is. The microphone and audio are on the phone. Closing the call screen hangs up a call
-that this phone is on, and cancels a call this phone placed that is still ringing. It never hangs
-up a call answered on another device, even one that another device answered while this phone was
-still connecting: if another device takes a call this phone placed, the screen says so, and
-closing it leaves that call alone. When a call this phone was on ends, including one you hang up
-before it connects, the screen shows that it ended and then closes. If the call fails, the screen
-stays open with the reason until you close it.
-
 ### Transferring a call
 
 Ask the agent you're talking to for another of your agents, for example "Can I talk to Gregg?",
@@ -487,13 +466,6 @@ of leaving you waiting on a transfer that never comes.
 
 If you opened the call from its own page (a call notification), that page moves to the new call
 too, so minimising the call shows the call you're on, not the one you left.
-
-In the phone app, the call screen follows the call to the new agent instead of closing, and its
-title changes to that agent. If the new call can't be placed, the screen stays open with the
-reason. Closing the screen during or after a transfer hangs up the new call, or cancels it if it is
-still ringing. Close the screen in the moment before the new call reaches the phone and that call
-keeps ringing until it times out, about 30 seconds, during which calling that agent again says
-you're already on a call.
 
 ### Adding others to a call
 
@@ -524,8 +496,7 @@ with that button, by voice (ask the agent to drop Gregg and it answers "Removing
 call."), or with **Remove <name> from the call** in the command palette. Removing a chat only takes
 it off the call; work it already started goes on in its chat. The minimised pill shows **+N** for
 the others on the call, and the page for a call held on another device lists them under "Also on
-the call". The phone app's call page has the same **Add** button and list; on iOS 26 and later the
-screen's header also shows "with Gregg, Nova" under the agent's name.
+the call".
 
 If adding or removing someone fails, the reason shows on the call screen, for example "A call can
 have at most 4 others on it." or "That chat is archived. Unarchive it to add it to a call." The
@@ -649,13 +620,6 @@ calls you, Answer and Decline appear in a quiet banner above the composer.
   answered elsewhere or stops ringing, the notification is quietly replaced and then usually
   cleared; a missed call leaves a missed-call notification. See
   [Push notifications](./push-notifications.md#agent-calls).
-- **Phone app:** rings only while the app is open and in front. It shows the full-screen call
-  screen and vibrates in a ring pattern until the call is answered or its 45 seconds are up. It
-  can't ring while the app is in the background or the phone is locked, because that needs native
-  call support the app doesn't have. To get calls on a locked phone, add Solla Code to the Home
-  Screen from Safari and turn on push notifications there. While the orchestrator or another call
-  is open in the app, an incoming call waits until it closes, and rings then if it is still
-  ringing. The web pages shown inside the app never ring on their own; the app does.
 
 ## Texting agents with Messages (Mac)
 
@@ -694,13 +658,11 @@ The page walks you through setup and checks each step for you:
    While [Spark](./spark.md) is on your iPhone and getting its notifications, it takes over the
    note-to-self chat: agents answer you in Spark instead, until the phone is removed.
 
-**Send test** texts your note-to-self chat from the agent, to see the whole loop
-work. **Rules** has common rules to switch on with a tap, plus your own, one per
-line. The panel at the top shows the latest texts your agents heard and sent.
-Changes save as you make them. You can also turn Messages on or off for an
-agent directly from the message-bubble toggle beside the Call button in the
-agent header (and in the mobile agent screen) without losing its contacts or
-Note to self setting.
+**Send test** texts your note-to-self chat from the agent, to see the whole loop work. **Rules** has
+common rules to switch on with a tap, plus your own, one per line. The panel at the top shows the
+latest texts your agents heard and sent. Changes save as you make them. You can also turn Messages
+on or off for an agent directly from the message-bubble toggle beside the Call button in the agent
+header without losing its contacts or Note to self setting.
 
 Agents can also look back: they search everything they may read (your
 note-to-self chat, their people, and any authorized group chats, on iMessage, SMS and RCS) by
@@ -739,7 +701,7 @@ Configure how suggestions are handled in **Settings › Messages (Mac) › Conta
 - **Off**: agents cannot suggest or modify Contacts.
 
 When approval is required, a contact card appears in the chat composer, as a dialog on desktop and
-remote web clients, on mobile, and in Spark's **Waiting on you** inbox. Only the contact's name
+remote web clients, phones included, and in Spark's **Waiting on you** inbox. Only the contact's name
 and short reason are shown upfront; all personal details (phone numbers, email, date of birth, age,
 address, notes) stay blurred by default and require a single click followed by **Reveal** (or
 **Cancel** to keep them hidden).

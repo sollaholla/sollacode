@@ -949,8 +949,7 @@ export function continuesEarlierWork(input: {
  * After {@link dropSupersededToolUpdates}, `rawOutput` is still 2879 KB of a
  * 4263 KB snapshot on the thread this was measured against — and no client
  * renders it. The web timeline derives a single 84-character line from
- * `rawOutput.content`/`.stdout`; the mobile and shared clients never read the
- * field at all.
+ * `rawOutput.content`/`.stdout`; nothing else reads the field.
  *
  * The walk is recursive rather than keyed on those two fields because the
  * shape varies per tool: a `ReadFile` result carries the whole file under

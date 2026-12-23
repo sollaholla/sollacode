@@ -94,6 +94,4 @@ controls at any time: the on/off switch, install, sign in, and account switching
 Setup only appears on an environment with no projects, so anyone already working in Solla Code does
 not see it after an update.
 
-The mobile app does not show provider setup, preferences, or the tour; it uses what is already
-configured on the computer it connects to. Opening Solla Code in a phone's browser shows the same
-setup as the desktop.
+Opening Solla Code in a phone's browser shows the same setup as the desktop.

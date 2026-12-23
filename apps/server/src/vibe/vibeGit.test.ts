@@ -1142,8 +1142,8 @@ describe("workspaceFingerprint", () => {
 
     const initRepoWithTrackedArchive = () => {
       initRepo();
-      NodeFS.mkdirSync(NodePath.join(repo, "apps", "mobile", "deps"), { recursive: true });
-      write(repo, "apps/mobile/deps/pkg.tgz", "tracked tgz v1\n");
+      NodeFS.mkdirSync(NodePath.join(repo, "apps", "example", "deps"), { recursive: true });
+      write(repo, "apps/example/deps/pkg.tgz", "tracked tgz v1\n");
       git(repo, "add", "--all");
       git(repo, "commit", "--message", "track mobile tgz");
     };
@@ -1156,7 +1156,7 @@ describe("workspaceFingerprint", () => {
 
     it("recognizes binary archive filenames without matching directories or plain files", () => {
       expect(isBinaryArchivePath("x.tar")).toBe(true);
-      expect(isBinaryArchivePath("apps/mobile/deps/pkg.tgz")).toBe(true);
+      expect(isBinaryArchivePath("apps/example/deps/pkg.tgz")).toBe(true);
       expect(isBinaryArchivePath("nested/bundle.tar.gz")).toBe(true);
       expect(isBinaryArchivePath("nested/bundle.TAR.ZST")).toBe(true);
       expect(isBinaryArchivePath("out/release.zip")).toBe(true);
@@ -1214,45 +1214,45 @@ describe("workspaceFingerprint", () => {
         const worktree = makeItemWorktree();
 
         // 1. Modify a tracked archive in place.
-        write(worktree, "apps/mobile/deps/pkg.tgz", "tracked tgz v2\n");
+        write(worktree, "apps/example/deps/pkg.tgz", "tracked tgz v2\n");
         const modified = yield* commitVibeWorktreeLeftovers(runner, {
           worktree,
           title: "Modify tracked archive",
         });
         expect(modified).toEqual({ ok: true, committed: true });
-        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg.tgz")).toBe("tracked tgz v2");
+        expect(git(worktree, "show", "HEAD:apps/example/deps/pkg.tgz")).toBe("tracked tgz v2");
 
         // 2. Rename a tracked archive via plain filesystem rename (unstaged).
         NodeFS.renameSync(
-          NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
-          NodePath.join(worktree, "apps/mobile/deps/pkg-renamed.tgz"),
+          NodePath.join(worktree, "apps/example/deps/pkg.tgz"),
+          NodePath.join(worktree, "apps/example/deps/pkg-renamed.tgz"),
         );
         const renamedPlain = yield* commitVibeWorktreeLeftovers(runner, {
           worktree,
           title: "Plain rename tracked archive",
         });
         expect(renamedPlain).toEqual({ ok: true, committed: true });
-        expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-renamed.tgz");
-        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+        expect(committedPaths(worktree)).toContain("apps/example/deps/pkg-renamed.tgz");
+        expect(committedPaths(worktree)).not.toContain("apps/example/deps/pkg.tgz");
 
         // 3. Rename a tracked archive via git mv and modify its contents.
-        git(worktree, "mv", "apps/mobile/deps/pkg-renamed.tgz", "apps/mobile/deps/pkg-v3.tgz");
-        write(worktree, "apps/mobile/deps/pkg-v3.tgz", "tracked tgz v3\n");
+        git(worktree, "mv", "apps/example/deps/pkg-renamed.tgz", "apps/example/deps/pkg-v3.tgz");
+        write(worktree, "apps/example/deps/pkg-v3.tgz", "tracked tgz v3\n");
         const renamedGit = yield* commitVibeWorktreeLeftovers(runner, {
           worktree,
           title: "Git mv tracked archive",
         });
         expect(renamedGit).toEqual({ ok: true, committed: true });
-        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg-v3.tgz")).toBe("tracked tgz v3");
+        expect(git(worktree, "show", "HEAD:apps/example/deps/pkg-v3.tgz")).toBe("tracked tgz v3");
 
         // 4. Delete a tracked archive.
-        NodeFS.unlinkSync(NodePath.join(worktree, "apps/mobile/deps/pkg-v3.tgz"));
+        NodeFS.unlinkSync(NodePath.join(worktree, "apps/example/deps/pkg-v3.tgz"));
         const deleted = yield* commitVibeWorktreeLeftovers(runner, {
           worktree,
           title: "Delete tracked archive",
         });
         expect(deleted).toEqual({ ok: true, committed: true });
-        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg-v3.tgz");
+        expect(committedPaths(worktree)).not.toContain("apps/example/deps/pkg-v3.tgz");
       }),
     );
 
@@ -1470,16 +1470,16 @@ describe("workspaceFingerprint", () => {
           NodeFS.unlinkSync(NodePath.join(worktree, "other/sibling.zip"));
           NodeFS.unlinkSync(NodePath.join(worktree, "packages/web/local.tgz"));
           NodeFS.renameSync(
-            NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
-            NodePath.join(worktree, "apps/mobile/deps/pkg-v2.tgz"),
+            NodePath.join(worktree, "apps/example/deps/pkg.tgz"),
+            NodePath.join(worktree, "apps/example/deps/pkg-v2.tgz"),
           );
           const renamed = yield* commitVibeWorktreeLeftovers(runner, {
             worktree: subdir,
             title: "Subdir tracked archive rename",
           });
           expect(renamed).toEqual({ ok: true, committed: true });
-          expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-v2.tgz");
-          expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+          expect(committedPaths(worktree)).toContain("apps/example/deps/pkg-v2.tgz");
+          expect(committedPaths(worktree)).not.toContain("apps/example/deps/pkg.tgz");
         }),
     );
   });

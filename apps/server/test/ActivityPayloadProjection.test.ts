@@ -10,7 +10,6 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadFeed, type ThreadFeedActivity } from "../../mobile/src/lib/threadActivity.ts";
 import { deriveLatestContextWindowSnapshot } from "../../web/src/lib/contextWindow.ts";
 import { deriveWorkLogEntries } from "../../web/src/session-logic.ts";
 import {
@@ -135,27 +134,6 @@ const fixtures = [
 ] satisfies ReadonlyArray<OrchestrationThreadActivity>;
 
 describe("projectActivityPayload", () => {
-  function comparableActivity(activity: ThreadFeedActivity) {
-    return {
-      ...activity,
-      fullDetail: activity.getFullDetail(),
-      copyText: activity.getCopyText(),
-      getFullDetail: undefined,
-      getCopyText: undefined,
-    };
-  }
-
-  function comparableThreadFeed(activities: ReadonlyArray<OrchestrationThreadActivity>) {
-    return buildThreadFeed(makeThread(activities)).map((entry) =>
-      entry.type === "activity-group"
-        ? {
-            ...entry,
-            activities: entry.activities.map(comparableActivity),
-          }
-        : entry,
-    );
-  }
-
   it("drops unread bulk while retaining command, file, tool, and summary inputs", () => {
     const projected = projectActivityPayload(fixtures[0]!);
     expect(projected.payload).toEqual({
@@ -189,13 +167,11 @@ describe("projectActivityPayload", () => {
     expect(projectActivityPayload(fixtures[4]!)).toBe(fixtures[4]);
   });
 
-  it("preserves both clients' log display while deferring clipped tool output", () => {
+  it("preserves the web log display while deferring clipped tool output", () => {
     for (const activity of fixtures) {
       const projected = projectActivityPayload(activity);
       const webEntry = deriveWorkLogEntries([projected])[0]!;
       const [originalWebEntry] = deriveWorkLogEntries([activity]);
-      const mobileFeed = comparableThreadFeed([projected]);
-      const originalMobileFeed = comparableThreadFeed([activity]);
       if (["command", "dynamic", "collab"].includes(activity.id)) {
         const { fullOutput, hasFullOutput, fullOutputSourceActivityId, ...display } = webEntry;
         const { fullOutput: originalOutput, ...originalDisplay } = originalWebEntry!;
@@ -206,28 +182,6 @@ describe("projectActivityPayload", () => {
         expect(hasFullOutput).toBe(true);
         expect(fullOutputSourceActivityId).toBe(activity.id);
         expect(display).toEqual(originalDisplay);
-        const [group] = mobileFeed;
-        expect(group?.type).toBe("activity-group");
-        if (group?.type !== "activity-group") continue;
-        const [mobileActivity] = group.activities;
-        expect(mobileActivity).toMatchObject({
-          hasFullOutput: true,
-          fullOutputSourceActivityId: activity.id,
-        });
-        expect(mobileFeed).toEqual(
-          originalMobileFeed.map((entry) =>
-            entry.type === "activity-group"
-              ? {
-                  ...entry,
-                  activities: entry.activities.map((item) => ({
-                    ...item,
-                    hasFullOutput: true,
-                    fullOutputSourceActivityId: activity.id,
-                  })),
-                }
-              : entry,
-          ),
-        );
       } else {
         if (activity.id === "search") {
           const { fullOutput, ...originalDisplay } = originalWebEntry!;
@@ -236,7 +190,6 @@ describe("projectActivityPayload", () => {
         } else {
           expect(webEntry).toEqual(originalWebEntry);
         }
-        expect(mobileFeed).toEqual(originalMobileFeed);
       }
     }
   });

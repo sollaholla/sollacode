@@ -1,9 +1,7 @@
-import { extractAgentStopSignoff } from "@t3tools/shared/agentMode";
 import {
   isIncomingMessagesOrigin,
   parseIncomingMessagesText,
 } from "@t3tools/shared/incomingMessagesDisplay";
-import { unwrapProposedPlanBlocks } from "@t3tools/shared/proposedPlans";
 import { hasChatSender, stripSenderIntroduction } from "@t3tools/shared/senderIntroduction";
 import {
   extractInlineSensitiveSegments,
@@ -199,7 +197,7 @@ function buildMatchingUrlParenMap(line: string): ReadonlyMap<number, number> {
 /**
  * Strips server-authored Messages-bridge prompt scaffolding, chat-to-chat sender
  * self-introductions, synthetic settings-update prompt wrappers, and image-only
- * bootstrap prompts from user text so Web and Mobile local chat search index
+ * bootstrap prompts from user text so local chat search indexes
  * only what the user actually sees.
  */
 export function extractVisibleSearchableUserEnvelope(input: {
@@ -228,18 +226,6 @@ export function extractVisibleSearchableUserEnvelope(input: {
         ? stripSenderIntroduction(input.text)
         : input.text;
   return visibleAttachmentMessageText(baseText, Boolean(input.hasImageAttachments));
-}
-
-/**
- * Unwraps `<proposed_plan>` envelope tags and strips trailing `AGENT_STOP`
- * signoff control tokens from assistant text for local chat search parity.
- */
-export function extractVisibleSearchableAssistantText(input: {
-  readonly text: string;
-  readonly streaming?: boolean | undefined;
-}): string {
-  const unwrapped = unwrapProposedPlanBlocks(input.text);
-  return input.streaming ? unwrapped : extractAgentStopSignoff(unwrapped).text;
 }
 
 /**
@@ -1623,7 +1609,7 @@ export function createPendingChatSearchScrollState(input: {
 }
 
 /**
- * Advances the shared Web/Mobile one-shot post-load scroll state machine:
+ * Advances the one-shot post-load scroll state machine:
  * waits while older history is still loading, disarms on failed/no-op/0-new-match
  * outcomes, or selects the first newly uncovered match index.
  */

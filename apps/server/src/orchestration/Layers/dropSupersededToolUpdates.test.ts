@@ -69,8 +69,8 @@ const readRawOutput = (activity: { readonly payload: unknown }): Record<string, 
 
 /**
  * `rawOutput` was 2879 KB of a 4263 KB snapshot on a real thread, and nothing
- * renders it: the web timeline derives one 84-character line, and the mobile
- * and shared clients never read it.
+ * renders it: the web timeline derives one 84-character line, and
+ * nothing else reads it.
  */
 describe("trimSnapshotToolRawOutput", () => {
   it("keeps the first line intact so the client's preview is unchanged", () => {

@@ -186,7 +186,7 @@ export function countPatchLines(patch: string): {
 
 /**
  * Parses a unified diff patch into typed hunk/add/del/context lines with
- * accurate old/new line numbers for fast windowed rendering on web and mobile.
+ * accurate old/new line numbers for fast windowed rendering.
  */
 export function parseUnifiedDiffLines(patch: string): ReadonlyArray<ParsedUnifiedDiffLine> {
   if (patch.trim().length === 0) return [];

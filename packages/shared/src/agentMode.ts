@@ -243,7 +243,7 @@ const NOTIFICATION_AGENT_STOP_TOKEN_PATTERN = new RegExp(
 
 /**
  * Removes any `AGENT_STOP` control token from notification titles or bodies so
- * protocol signoffs never leak into desktop, web push, or mobile alerts while
+ * protocol signoffs never leak into desktop, web push, or Spark alerts while
  * preserving identifiers, paths, balanced punctuation, and Markdown structure.
  */
 export function stripAgentStopToken(text: string): string {

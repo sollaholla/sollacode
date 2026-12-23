@@ -32,9 +32,10 @@ squashfs-root/
 .gstack/
 dist-electron/
 .electron-runtime/
-.showcase/
-apps/mobile/.showcase/
-artifacts/app-store/screenshots/
+# The retired native apps. Their own ignore files went with them, so leftover
+# build output and local signing settings in an old checkout stay uncommitted.
+/apps/mobile/
+/apps/spark-ios/
 native/**/target/
 node_modules/
 .alchemy/

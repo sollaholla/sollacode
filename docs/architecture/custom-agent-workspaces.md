@@ -320,16 +320,9 @@ ended screen, posts `released` for it with `agentCallTransferDetail(<agent>)` as
 to the agent the way `place()` does, posting `held` and `connected`. If the host ends the call
 first (another device's End, the agent deleted), the transfer is dropped. The new call carries
 `transferredFrom`: if the host refuses to place it, the page posts `failed` against the old call id
-at once, before the new session gives up opening the microphone, so the phone screen stays open on
-the reason. A `/call` page showing the old call replaces its route with the new call's. The phone's
-`AgentCallRouteScreen` follows whichever call the page last held; `previousFollowedStatus`
-([agentCallModel.ts](../../apps/mobile/src/features/agentCalls/agentCallModel.ts)) keeps the new
-call's first status from reading as a change. While the release's transfer is in flight
-(`AgentCallScreenHold.transfer`), the old call's ending waits `AGENT_CALL_HOLD_GRACE_MS` (5 s) for
-`held` or `failed` instead of the 1.5 s "Call ended" linger, and leaving the screen cancels the
-outgoing ring to that agent if the host's snapshot shows it (the host allows one open call per
-agent); left before the snapshot shows it, that ring runs out on its own. Leaving after `held` ends
-or cancels the new call.
+at once, before the new session gives up opening the microphone, so an app hosting the page (Spark)
+can stay open on the reason. A `/call` page showing the old call replaces its route with the new
+call's.
 
 **Participants.** `AgentCall.participants` lists the chats added to a call, oldest first; this host
 always sends it (`[]` by default), older hosts omit it. `vmAgent.call.addParticipant` and
@@ -440,7 +433,7 @@ quiet, at the cue policy's volume (none when cues are off): bursts of 1.2 to 3.2
 on a whole word (typos backed out now and then), each followed by a 1 to 4 s pause, or by a click or
 double-click with 0.6 s or more before it and 0.8 s or more before typing resumes. The session's
 100 ms level meter pumps it, scheduling 0.35 s ahead on the context clock, so there is no extra
-timer; each sound is filtered noise from one shared buffer. The phone app's call page is the web
+timer; each sound is filtered noise from one shared buffer. Spark's call screen is the web
 page in a WebView, so it plays the same.
 
 A call the person placed rings out (`startRingback` in

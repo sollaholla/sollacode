@@ -224,7 +224,7 @@ export class HttpRequestSecurityError extends Data.TaggedError("HttpRequestSecur
  * Validates that a cookie-authenticated browser request or WebSocket upgrade
  * originates from the app's own origin (or its configured Vite dev origin /
  * reverse-proxy origin), blocking same-site cross-port CSRF and CSWSH attacks
- * without interfering with desktop, mobile, CLI, or Vite-proxied users.
+ * without interfering with desktop, phone, CLI, or Vite-proxied users.
  */
 export function isAllowedCookieBrowserOrigin(input: {
   readonly originHeader: string | undefined;

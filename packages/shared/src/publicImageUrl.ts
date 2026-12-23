@@ -159,8 +159,8 @@ export function isSafePublicHttpsImageUrl(rawUrl: string | null | undefined): bo
 }
 
 /**
- * Validates a markdown `<img>` source across web and mobile renderers. Allows
- * public `https:` URLs and, when enabled on web, same-origin Solla signed
+ * Validates a markdown `<img>` source. Allows
+ * public `https:` URLs and, when enabled, same-origin Solla signed
  * `/api/assets/` and `/api/view/` paths.
  */
 export function isSafeMarkdownImageSrc(

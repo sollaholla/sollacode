@@ -902,7 +902,7 @@ describe("call page", () => {
     });
   });
 
-  it("offers Call back for a finished call, except inside the phone app's call screen", () => {
+  it("offers Call back for a finished call, except inside Spark's call screen", () => {
     mocks.calls = [{ ...activeCall, status: "ended", endedAt: new Date().toISOString() }];
     render({ route: true });
     expect(container.querySelector('button[aria-label="Call back"]')).not.toBeNull();
@@ -912,7 +912,7 @@ describe("call page", () => {
   });
 });
 
-describe("inside the phone app", () => {
+describe("inside Spark", () => {
   function phoneApp() {
     const postMessage = vi.fn();
     Object.defineProperty(window, "ReactNativeWebView", {
@@ -1126,7 +1126,7 @@ describe("transfer by voice", () => {
       "released:call-1",
       "held:call-2",
     ]);
-    // The release says where the call went, so the phone app waits for it.
+    // The release says where the call went, so Spark waits for it.
     expect(posted[2]?.detail).toBe("transfer:agent-2");
     // The page the person was on follows them to the new call.
     render({ route: true });
@@ -1138,7 +1138,7 @@ describe("transfer by voice", () => {
     });
   });
 
-  it("reports a transfer the host refused against the old call, so the phone app shows why", async () => {
+  it("reports a transfer the host refused against the old call, so Spark shows why", async () => {
     const postMessage = vi.fn();
     Object.defineProperty(window, "ReactNativeWebView", {
       configurable: true,
@@ -1163,7 +1163,7 @@ describe("transfer by voice", () => {
     const messages = () =>
       postMessage.mock.calls.map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>);
     // Said as soon as the host refuses, before the new session gives up
-    // opening the microphone: the phone app's screen is about to close.
+    // opening the microphone: Spark's screen is about to close.
     expect(
       messages().map((message) => `${String(message.event)}:${String(message.callId)}`),
     ).toEqual(["held:call-1", "connected:call-1", "released:call-1", "failed:call-1"]);

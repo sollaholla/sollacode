@@ -197,7 +197,7 @@ export interface DeriveTurnFoldsInput<
   readonly unsettledTurnId: TurnId | null;
   /** The thread is working, or about to: a turn is running or a send is being started. */
   readonly threadIsWorking: boolean;
-  /** Minimum hidden entry count required to emit a fold (web: 2, mobile grouped feed: 1). */
+  /** Minimum hidden entry count required to emit a fold. */
   readonly minHiddenEntries: number;
   /** Whether `latestTurn.state === "incomplete"` uses the "Response ended unexpectedly" label. */
   readonly labelIncompleteTurn?: boolean;

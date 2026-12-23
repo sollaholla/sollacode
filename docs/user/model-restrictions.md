@@ -3,7 +3,7 @@
 Open an existing conversation's model selector and choose **Model restrictions** at the bottom.
 For an agent, do this in the agent's main conversation. Its existing and future side chats
 inherit the rule. From a side chat, **Apply to** lets you edit either that chat's rule or
-its parent's rule. In the native mobile app, use the same action in the model menu.
+its parent's rule.
 
 Choose **Allow all models**, **Block selected models**, or **Allow only selected models**,
 then save. An empty allowlist permits no models. Selections identify the exact model and

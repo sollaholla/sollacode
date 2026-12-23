@@ -362,7 +362,7 @@ export function makeInvocationOperations(runtime: BrokerRuntime) {
       actsOnPage,
     );
     const assignmentKey = hostAssignmentKey(input.scope);
-    // Remote viewer requests (mobile/web framing and taps) belong to the person,
+    // Remote viewer requests (framing and taps) belong to the person,
     // not to the thread's coding agent, so they must never overwrite the agent's
     // pinned browser tab — especially when the person is interacting with a
     // Simulator stream. Likewise, never pin a Simulator session as an agent tab.

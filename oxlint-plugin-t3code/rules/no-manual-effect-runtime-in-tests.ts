@@ -55,9 +55,6 @@ const EFFECT_RUNTIME_METHODS = new Set([
 // promise-shaped `dispatch`, `wakeScheduler`, and `obligationByKey` helpers,
 // and the side-chat fork tests now use them instead of their own runners.
 const LEGACY_BASELINE = new Map<string, number>([
-  ["apps/mobile/src/features/agent-awareness/liveActivityPreferences.test.ts", 1],
-  ["apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts", 2],
-  ["apps/mobile/src/state/use-remote-environment-registry.test.ts", 2],
   ["apps/server/src/orchestration/commandInvariants.test.ts", 6],
   ["apps/server/src/orchestration/Layers/CheckpointReactor.test.ts", 42],
   ["apps/server/src/orchestration/Layers/OrchestrationEngine.test.ts", 5],

@@ -15,13 +15,12 @@ You can keep using the remote page while it waits.
 There are two ways to use it. Both talk to the same desktop host and require the desktop app to
 be running with the tab open.
 
-Long addresses shorten within the address field and never cover the Open Link control.
-On a remote device, opening a localhost, LAN, private IPv6, or tailnet web link in chat,
-terminal output, or a markdown file opens the thread's host preview tab automatically. The
-page loads on the environment's network, so the address does not need to be reachable from
-your phone. Native mobile chat and markdown file links behave the same way. Public web links
-keep opening in your device's browser. If the host preview is unavailable, an error is shown;
-the app does not fall back to opening the private address on your device. You can still choose
+Long addresses shorten within the address field and never cover the Open Link control. On a remote
+device, opening a localhost, LAN, private IPv6, or tailnet web link in chat, terminal output, or a
+markdown file opens the thread's host preview tab automatically. The page loads on the environment's
+network, so the address does not need to be reachable from your phone. Public web links keep opening
+in your device's browser. If the host preview is unavailable, an error is shown; the app does not
+fall back to opening the private address on your device. You can still choose
 **Open in system browser** explicitly from a chat link's context menu.
 
 Open Link and the page menu's **Open link on this device** appear only for public web addresses;
@@ -38,8 +37,6 @@ While you are zoomed in on video, only the part on screen is sent, so it stays s
 data; it sharpens a moment after you move, and the whole page returns when you zoom out.
 
 Browsers without the required video APIs and older hosts use changed JPEG regions where possible.
-Native mobile uses whole changed JPEG pictures. A native viewer makes the shared JPEG capture use
-whole pictures; it does not change the separate video stream used by compatible web viewers.
 
 Slow viewers receive the latest available state rather than replaying every intermediate image.
 A busy video or scrolling page can therefore skip frames. Opening another tab, hiding the panel,
@@ -60,12 +57,11 @@ Open the web app from your phone's browser the way you already do for remote acc
 - Tapping shows a small blue pulsing dot at the target, matching the agent cursor, once the touch is clearly a tap and not the start of a pinch. It stays while the click is
   queued or travelling to the host, then disappears when the browser confirms the action.
   A failed click leaves a red dot until your next gesture. Scrolling, pinching, or cancelling
-  a touch removes the initial tap marker without sending a click. Native mobile uses the same
-  feedback, and reduced-motion settings replace the pulse with a steady dot.
+  a touch removes the initial tap marker without sending a click. Reduced-motion settings replace the pulse with a steady dot.
 - When the page opens a new foreground tab, the viewer follows it if you are still on the
   tab that opened it. Background tabs appear in the tab strip without moving you off the page.
 - Browser-tab labels repair stray `Â` characters caused by misencoded middle dots or nonbreaking
-  spaces in page titles. This applies on web, desktop, and native mobile; custom tab names stay as entered.
+  spaces in page titles. This applies on web and desktop; custom tab names stay as entered.
 - While an agent drives a tab, its blue cursor is drawn on the frame where it last pointed or
   clicked, and the tab's icon in the panel strip turns into the agent cursor (bright while the
   agent works, dimmed while it waits for you). Updated hosts push changed pictures while the
@@ -75,7 +71,7 @@ Open the web app from your phone's browser the way you already do for remote acc
   slows as it settles on the target, and bows slightly on the way, like a hand moving a mouse. It
   always starts from where it is drawn, so it no longer snaps back to an old spot partway through.
   A drag's points flow on without stopping between them. A glide takes at most 180 ms and finishes
-  before the click lands. This applies on web, desktop, and native mobile; reduced-motion settings
+  before the click lands. This applies on web and desktop; reduced-motion settings
   move the cursor at once.
 - A finished download shows a **Downloaded** notice with **Show** and a close button. A notice you
   close stays closed when you switch tabs or chats and after a reload; downloading the same file
@@ -167,7 +163,7 @@ the front of the Mac's screen without taking focus. Each time a phone or agent r
 uncovered again if something has covered it since. macOS draws nothing for a covered window, so
 before this a sign-in started from a phone could sit white on the Mac while the phone showed no
 change. A held download appears as an approval card with Allow once, Allow always,
-and Deny actions on both mobile surfaces.
+and Deny actions, on a phone too.
 
 A download waiting for your answer counts as an approval: the chat shows **Pending Approval** in the
 sidebar on web and desktop, a push notification reaches your devices, and when the chat belongs to
@@ -175,7 +171,7 @@ an agent (or is the orchestrator's) and agents may call you, it rings you like a
 All of it stops once nothing is held. A burst of downloads is one notice, updated with the count,
 and one ring. At most 20 downloads are held at a time: past that, a new unapproved download is
 cancelled before it transfers, so a page or an agent starting downloads in a loop cannot fill the
-disk with files nobody has looked at. The phone app's chat list does not show the status yet.
+disk with files nobody has looked at.
 
 ## Hearing the tab
 
@@ -193,7 +189,7 @@ The sound is Opus-encoded and arrives about a fifth of a second behind the deskt
 
 While a remote device listens, the desktop keeps playing the tab's sound as well. Listening needs
 Safari 26 or later on iPhone and iPad, or a current Chrome, Edge, or Firefox. On an older browser
-the speaker button is greyed out and says so. The native mobile app does not play tab sound yet.
+the speaker button is greyed out and says so.
 
 ## Keyboard focus on the desktop
 
@@ -221,16 +217,6 @@ and the frame shows **Agent controlling · Tap to take over**. Tap once to take 
 goes away and **You're in control** appears with **Give back**. Control returns to the agent 30
 seconds after your last input on the page if the agent is still working there. See
 [Who controls a browser tab](./browser-tab-control.md).
-
-## Native Mobile App
-
-The **Browser** screen (safari icon in a thread's header, or the Browser button on an agent —
-enabled once the agent has a thread) shows the same frames with the same touch controls: tap to
-click, swipe to scroll, hold-then-move to drag, and a typing row with Copy/Paste and
-Enter/Backspace/Tab/Esc.
-"New tab" opens a tab on the desktop host. The agent's cursor is drawn on the frame, and a tab an
-agent is working in carries the agent cursor icon on its tab chip. The app needs a build containing this feature; it is
-a pure JavaScript change, so an over-the-air update or Metro reload is enough.
 
 ## How It Works (and What It Never Touches)
 
@@ -303,16 +289,15 @@ form (`iframe#pay >> internal:control=enter-frame >> #pin`), or by coordinates. 
 site can't be read or edited, so the agent is told it can't fill there and asks you to enter the
 secret on the page.
 
-Saved passwords and PINs live in the desktop app on the environment's own machine, because that is where
-agents' browser tabs run. The Credentials tab is in every client: the desktop app, the web app in
-another browser or on a phone, and the mobile app (**Settings → Accounts**, one list per
-connected environment). A client that is not that desktop app sends its changes through the server
-to it, so the desktop app must be open there; if it is closed or asleep, the tab says the passwords
-could not be loaded and offers **Try again** rather than showing an empty list. A new password
-crosses the connection once, on its way in, and the server does not store, log, or return it.
-Remote clients get the same labels, usernames, and websites the desktop shows, and nothing more.
-Only the desktop app signed in on that machine can answer these requests; another device cannot pose
-as the vault.
+Saved passwords and PINs live in the desktop app on the environment's own machine, because that is
+where agents' browser tabs run. The Credentials tab is in every client: the desktop app, and the web
+app in another browser or on a phone. A client that is not that desktop app sends its changes
+through the server to it, so the desktop app must be open there; if it is closed or asleep, the tab
+says the passwords could not be loaded and offers **Try again** rather than showing an empty list. A
+new password crosses the connection once, on its way in, and the server does not store, log, or
+return it. Remote clients get the same labels, usernames, and websites the desktop shows, and
+nothing more. Only the desktop app signed in on that machine can answer these requests; another
+device cannot pose as the vault.
 
 On a matching password page, **Fill** is available on the desktop and in the remote preview.
 If an agent controls the tab, take over first. For Google Accounts, you choose the login and submit
@@ -322,7 +307,7 @@ and continue.
 
 ## Limitations
 
-- **Fallback feeds can skip motion.** Native mobile and browsers without video support use images;
+- **Fallback feeds can skip motion.** Browsers without video support use images;
   the oldest snapshot fallback refreshes about every 2.5 seconds and after input.
 - **The desktop app must be running** with the environment reachable; there is no host without it.
 - Remote input is treated as automation on the desktop side, so it does not pause an agent
@@ -392,7 +377,7 @@ closes on this same schedule, counted from your last input. See
 [Who controls a browser tab](./browser-tab-control.md).
 
 Closing a browser tab does not archive its chat. Use **+** in the browser tab strip to open the
-page again. The same policy applies to desktop, the remote web client, and the native mobile app.
+page again. The same policy applies to desktop and the remote web client.
 
 On phones and touch-first tablets, swiping the panel tab strip scrolls it without reordering
 tabs, and holding a finger on a tab opens its menu (**Rename**, **Close**, **Close others**, and the

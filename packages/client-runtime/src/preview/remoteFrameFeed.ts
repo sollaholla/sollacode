@@ -8,7 +8,7 @@ import type {
 /**
  * The viewer's side of the remote frame stream (`previewRemoteFrames`):
  * what size of picture to ask for, and how arriving events change the
- * picture on screen. Shared by the web viewer and the native app.
+ * picture on screen.
  */
 
 /** Request sizes are rounded up to this many pixels, so small layout changes do not resubscribe. */

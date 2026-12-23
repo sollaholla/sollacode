@@ -7,10 +7,9 @@ Solla Code retains upstream package names for import and build compatibility. Se
 | `apps/server`                        | Node.js server, HTTP/WebSocket transport, provider adapters, orchestration, persistence, terminals, agents, and MCP tools |
 | `apps/web`                           | React/Vite client used by browsers and the desktop shell                                                                  |
 | `apps/desktop`                       | Electron lifecycle, native integrations, browser surfaces, and bundled backend                                            |
-| `apps/mobile`                        | React Native iOS/Android clients and native modules                                                                       |
 | `apps/marketing`                     | Astro marketing site and release download pages                                                                           |
 | `packages/contracts`                 | Shared Effect schemas and wire contracts                                                                                  |
-| `packages/client-runtime`            | Connection, state, and query logic shared by web and mobile                                                               |
+| `packages/client-runtime`            | Client connection, state, and query logic with no UI in it                                                                |
 | `packages/shared`                    | Runtime utilities with explicit subpath exports                                                                           |
 | `packages/effect-acp`                | Agent Client Protocol runtime                                                                                             |
 | `packages/effect-codex-app-server`   | Codex app-server protocol/runtime                                                                                         |

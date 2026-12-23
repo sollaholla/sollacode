@@ -116,15 +116,3 @@ export function withoutShownProposedPlanBlocks(
     (block, plan: string | undefined) => (shownPlanMarkdowns.has(plan?.trim() ?? "") ? "" : block),
   );
 }
-
-/**
- * A message's text with each completed block's tags dropped and its plan kept,
- * for a surface that draws no plan card beside the message (the phone feed).
- */
-export function unwrapProposedPlanBlocks(text: string): string {
-  if (!text.includes(PROPOSED_PLAN_CLOSING_TAG)) return text;
-  return text.replace(
-    new RegExp(PROPOSED_PLAN_BLOCK_SOURCE, "gmu"),
-    (_block, plan: string | undefined) => plan?.trim() ?? "",
-  );
-}

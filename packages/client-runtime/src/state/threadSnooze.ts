@@ -1,6 +1,6 @@
 // @effect-diagnostics globalDate:off - Pure UI helper operates on injectable local Date values for calendar-day DST-safe snooze presets.
 /**
- * Shared snooze preset resolution and wake-time formatting for web and mobile.
+ * Snooze preset resolution and wake-time formatting.
  *
  * Presets deliberately skew short: agent-thread rhythms are hours (a CI
  * run, a teammate review, the next work session), not days.

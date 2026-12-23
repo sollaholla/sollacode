@@ -15,15 +15,15 @@ Agents send these messages with the `workspace_consult` tool, which every chat h
 The sender is the asking chat’s title, or the agent’s name when an agent, one of its side chats, or one of its delegated workers asks.
 
 The receiving model is told who sent each message: a line naming the sending chat and its thread id
-sits above the message in what the provider reads. The same line tells it that the sender doesn't see
-what it writes in its own chat, except an answer that arrives while the sender is still waiting on its
-question (two minutes at most). It also says how to message the sender back. Replying is the
-receiver's choice; it does so when the sender should be told. It is never stored or shown, so the message keeps
-the text as written and the sender appears only as the name above it. Agents therefore start with the
-point instead of introducing themselves. Messages written before 0.1.898 often open with "From the …
-chat:", "Heads-up from the … chat." or "Ada, from the … chat on the Windows PC."; the web app, desktop,
-phone app and Spark hide that opening clause and keep the rest. Your own messages and texts relayed
-from Messages are never rewritten.
+sits above the message in what the provider reads. The same line tells it that the sender doesn't
+see what it writes in its own chat, except an answer that arrives while the sender is still waiting
+on its question (two minutes at most). It also says how to message the sender back. Replying is the
+receiver's choice; it does so when the sender should be told. It is never stored or shown, so the
+message keeps the text as written and the sender appears only as the name above it. Agents therefore
+start with the point instead of introducing themselves. Messages written before 0.1.898 often open
+with "From the … chat:", "Heads-up from the … chat." or "Ada, from the … chat on the Windows PC.";
+the web app, desktop and Spark hide that opening clause and keep the rest. Your own messages and
+texts relayed from Messages are never rewritten.
 
 A question that lands while the other chat is busy joins its running turn, and that turn’s reply counts as the answer. Kimi, Deep Code and Antigravity can’t take a message in the middle of a turn, so on those a question stops the running turn and runs as the next one, the same as a message you type mid-turn.
 
@@ -59,7 +59,7 @@ What the new chat gets:
 
 It is marked in the sidebar with who created it (see [Chats opened by another chat](#chats-opened-by-another-chat)). Nothing is reported while either chat is archived; restoring them resumes it.
 
-Spark shows the message as one from the new chat, in full. The phone app shows it the same way until its next build, which folds it into the chip.
+Spark shows the message as one from the new chat, in full.
 
 Limits: a chat started this way can't start others, delegated workers can't use the tool, the agents and orchestrator projects aren't valid targets, and the 10 open chats a chat may have created count `ask` and `project_chat` together. It works on this computer only.
 
@@ -116,13 +116,13 @@ Tasks an agent adds, or whose title, prompt, criteria or schedule it changes, in
 
 ## Chats opened by another chat
 
-A chat opened by another chat shows a small icon in the sidebar on web, desktop, and the phone app. Its tooltip, or the row’s accessibility label on the phone, names the creator: the agent’s name when an agent or one of its side chats or workers opened it, “Created by the Orchestrator” when the orchestrator itself opened it, the creating chat’s title (a side chat of the orchestrator included), or “Created by another chat” when that chat is gone or not loaded.
+A chat opened by another chat shows a small icon in the sidebar on web and desktop. Its tooltip, which screen readers also read, names the creator: the agent’s name when an agent or one of its side chats or workers opened it, “Created by the Orchestrator” when the orchestrator itself opened it, the creating chat’s title (a side chat of the orchestrator included), or “Created by another chat” when that chat is gone or not loaded.
 
 ## How the message is shown
 
 Sender attribution is recorded by the server from the sending tool’s thread identity. It survives reloads and works independently of the selected provider. The receiving provider still receives the message through its existing input path. Older messages without recorded sender information are not relabelled by guessing from their text.
 
-This presentation is shared by the web/desktop and native mobile clients. Deleted source threads follow the app’s existing missing-thread navigation behavior.
+This presentation is the same on web and desktop. Deleted source threads follow the app’s existing missing-thread navigation behavior.
 
 Sender messages use a subtle blue tint. The sender name is a chip, and the attribution stays inside the bubble. Opening a sender collapses any visible side-chat panel on the current or destination thread without closing its tabs or stopping its work.
 

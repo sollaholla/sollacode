@@ -54,8 +54,3 @@ Select **Add simulator** to create one:
 
 Simulators and emulators keep running when Solla Code restarts. Shut them down from the Simulator
 toolbar, **Settings → Simulators**, or from Xcode / Android Studio.
-
-## Mobile app
-
-The mobile app does not list local devices. Open a simulator from the desktop or web app, then
-watch and control it live from the phone.

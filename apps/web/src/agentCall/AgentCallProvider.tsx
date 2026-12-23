@@ -164,7 +164,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   const agentsRef = useRef<AgentRegistrySnapshot | null>(null);
   /** The participants the voice was last told about, and the call they were on. */
   const toldParticipantsRef = useRef<ToldParticipantsSnapshot | null>(null);
-  // The phone app's bridge is injected before the page loads; it never comes or goes.
+  // Spark's bridge is injected before the page loads; it never comes or goes.
   const [inPhoneApp] = useState(isPhoneAppWebView);
 
   const commitActive = useCallback(
@@ -245,7 +245,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
         },
         "connecting",
       );
-      // Said before the host confirms, so the phone app never mistakes this
+      // Said before the host confirms, so Spark never mistakes this
       // answer for one taken on another device; a refused claim says "failed".
       postAgentCallNativeMessage("held", call.callId);
       openSession(next, async () => ({

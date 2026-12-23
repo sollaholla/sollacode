@@ -6,7 +6,7 @@ If confirmation does not arrive, the client automatically resumes the subscripti
 
 A dropped network works the same way. When Wi-Fi drops or the phone sleeps, the client closes the dead connection — including a connection that still looks open but has stopped delivering, which a phone on a flaky network can be left with. The conversation then catches up on the next connection without anything from you. If the connection to the conversation ever stops for another reason, the client restarts it from a fresh snapshot about a second later.
 
-This behavior is shared by the web, desktop, and mobile clients. You never need to refresh the page to restart an unfinished synchronization handshake.
+This behavior is shared by the web and desktop clients. You never need to refresh the page to restart an unfinished synchronization handshake.
 
 When a tool finishes, its final result replaces the intermediate output records in the live client's memory. Unfinished tools keep their output, and completed results remain available in the conversation. Workspace consultations that read messages also skip loading the unrelated tool history.
 

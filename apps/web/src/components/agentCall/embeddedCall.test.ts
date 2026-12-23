@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { answersOnOpen, isEmbeddedCallPage } from "./embeddedCall";
 
 describe("embedded call page", () => {
-  it("is the call route hosted by a phone app", () => {
+  it("is the call route hosted by Spark", () => {
     expect(isEmbeddedCallPage("/call/studio-mac/c1", { embedded: 1 })).toBe(true);
     expect(isEmbeddedCallPage("/call/studio-mac/c1", { embedded: "1" })).toBe(true);
     expect(isEmbeddedCallPage("/call/studio-mac/c1", {})).toBe(false);

@@ -27,5 +27,3 @@ merged by session ID, with finality recorded only from a valid `session.closed` 
 client ledger is separate from Realtime token estimates and backend provider usage.
 
 The interface applies to web and Electron, including web clients connected to remote environments.
-Native mobile does not currently host the Orchestrator WebRTC session. Shared contracts and persisted
-settings accept GPT-Live without changing native mobile's existing chat behavior.

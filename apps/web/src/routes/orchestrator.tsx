@@ -20,8 +20,8 @@ import {
  * Deliberately a *web* route rather than a native screen. The voice session is
  * WebRTC talking straight to OpenAI, and it already exists here — tools, thread
  * routing, the language pin, waking on awaited work, ending by voice. Loading
- * this route on a phone, whether in a browser or hosted in the mobile app's
- * WebView, reuses all of it and puts the microphone and the audio on the phone,
+ * this route on a phone, in a browser or from the home
+ * screen, reuses all of it and puts the microphone and the audio on the phone,
  * which is the only arrangement that helps someone wearing headphones.
  */
 export const Route = createFileRoute("/orchestrator")({

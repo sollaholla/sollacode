@@ -1,8 +1,8 @@
 import { BACKGROUND_TASK_STALE_AFTER_MS } from "./backgroundTasks.ts";
 
 /**
- * Whether a thread is working, answered once for every surface: the web
- * sidebar, the mobile thread list, and the server's thread summaries that
+ * Whether a thread is working, answered once for every surface: the
+ * sidebar and the server's thread summaries that
  * agents read (the orchestrator's roster and related-chat listings). Each of
  * those once kept its own copy, and the server's missed background tasks and
  * scheduled work, so a side chat running two background builds read as idle to

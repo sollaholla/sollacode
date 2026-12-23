@@ -11,8 +11,8 @@ import {
 } from "./threadActivity.ts";
 
 /**
- * Canonical status kind for a thread across web, desktop, and mobile clients.
- * Precedence is strict and shared:
+ * Canonical status kind for a thread, on every surface.
+ * Precedence is strict:
  * pending-approval -> awaiting-input -> paused (usage-locked) ->
  * waiting-for-slot -> working -> connecting -> error (when enabled) -> plan-ready -> completed -> null.
  */

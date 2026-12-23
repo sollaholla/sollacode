@@ -1,6 +1,6 @@
 # Shared Backend
 
-Turn on **Settings → General → Shared Backend** to apply one set of choices per provider to all new and existing chats. In the native mobile app, open **Shared Backend** in Settings and choose the environment. The settings apply to all devices connected to that environment.
+Turn on **Settings → General → Shared Backend** to apply one set of choices per provider to all new and existing chats. The settings apply to all devices connected to that environment.
 
 When a shared chat is waiting or working, its timeline shows the current status and elapsed time, even after reconnecting. Progress updates also refresh the activity time on the Vibe board.
 
@@ -14,7 +14,7 @@ Tap the provider icon in a chat to see the provider, model and account for the n
 
 ## Progress during longer tasks
 
-On desktop, web and mobile, the active status shows elapsed time when the turn start is known. The timer runs locally, even if the host loses its connection. Antigravity is asked to give a brief update after about a minute of silence when it can respond. A tool that is still running can delay that update.
+On desktop and web, the active status shows elapsed time when the turn start is known. The timer runs locally, even if the host loses its connection. Antigravity is asked to give a brief update after about a minute of silence when it can respond. A tool that is still running can delay that update.
 
 ## Vibe roles
 

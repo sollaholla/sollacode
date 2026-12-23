@@ -548,7 +548,7 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
   return { saved, failed, switching, resuming };
 }
 
-/** Maps a provider driver identifier to its user-facing display label across web and mobile. */
+/** Maps a provider driver identifier to its user-facing display label. */
 export function formatAssignmentProviderName(driver: string): string {
   switch (driver) {
     case "claudeAgent":

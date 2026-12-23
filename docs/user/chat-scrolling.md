@@ -1,6 +1,6 @@
 # Reading while a response generates
 
-The transcript follows new output while you are at the bottom. Scroll toward older messages to pause following. On web, desktop, and native mobile, the first visible message stays at the same vertical position as older history loads or content above it changes size. When no message is visible, the transcript keeps the first surviving visible row in place.
+The transcript follows new output while you are at the bottom. Scroll toward older messages to pause following. On web and desktop, and on a phone, the first visible message stays at the same vertical position as older history loads or content above it changes size. When no message is visible, the transcript keeps the first surviving visible row in place.
 
 Expanding or collapsing a tool, a turn, a long message, or a file list keeps the control you used in place as the content is measured. If you were following new output and the control remains at the bottom, following continues without showing **Scroll to end**. If the expansion leaves newer content below your view, following pauses so you can read the expanded content. Changing table expansion or code wrapping behaves the same way.
 
@@ -21,10 +21,10 @@ on the right beside the terminal and side-chat indicators. Tap either icon for i
 actions; message counts and status are also available to screen readers and in hover text.
 The connection icon disappears when the connection recovers.
 
-Generic provider “Thinking” and “Generating” receipts without content do not create empty reply boxes or work-log entries. The Working indicator shows active progress; actual reasoning, tool results, and errors remain in the conversation. This also applies to saved conversations and the native mobile feed.
+Generic provider “Thinking” and “Generating” receipts without content do not create empty reply boxes or work-log entries. The Working indicator shows active progress; actual reasoning, tool results, and errors remain in the conversation. This also applies to saved conversations.
 
 OpenCode tool rows show the shell command or affected file paths, with the output available when
 expanded. Tool errors and nonzero command exit codes appear as failures. This applies to new and
-saved activity in web, desktop, and native mobile, including remote connections.
+saved activity on web and desktop, including remote connections.
 
 Side drawers slide in and out from their screen edge, and selecting a chat from the mobile sidebar smoothly folds the drawer back to the edge before switching routes. When switching chats, the current transcript fades out briefly to a blank canvas while the next chat loads and settles its scroll position before fading in; if loading takes longer than one second, a **Loading chat** indicator fades in and automatically clears after at most five seconds so it never sticks. Dialogs and controls use short transitions, with no continuous decorative animation. Drawer, chat-switch, and dialog transitions respect your device's reduced motion setting.

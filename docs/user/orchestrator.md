@@ -844,17 +844,14 @@ undo themselves when the session ends.
 
 ## On your phone
 
-The phone app has the orchestrator as a full screen of its own: one large button, the state in
-words, and the transcript. It is the web client's voice view hosted in the app, so the microphone
-and the audio are on the phone - which is the arrangement that makes it usable on a walk with
-headphones - while the work happens on the Mac it is connected to.
+The web app has a full-screen page for talking to the orchestrator on a phone: one large button, the
+state in words, and the transcript. The microphone and the audio are on the phone - which is the
+arrangement that makes it usable on a walk with headphones - while the work happens on the Mac it is
+connected to.
 
-Open it from **Settings → Orchestrator → Open Orchestrator**.
-
-Calls with your agents use the same arrangement: the web call page shown inside the app. See
-[Calling an agent](./custom-agents.md#calling-an-agent). An agent's call never rings inside the
-orchestrator page. While the orchestrator is open on the phone, the call waits until you close it,
-and the app rings then if the call is still ringing.
+Open your host's HTTPS address in the phone's browser with `/orchestrator` at the end, for example
+`https://studio-mac.example.ts.net/orchestrator`. The page has to be on HTTPS for the browser to
+allow the microphone.
 
 ## GPT-Live
 

@@ -1,8 +1,8 @@
 # Managing projects
 
 **Settings → Projects** lists every project in your connected environments with what it takes on
-disk and how many tokens its chats have used. Rename and remove projects from here, on the web,
-desktop, and phone apps.
+disk and how many tokens its chats have used. Rename and remove projects from here, on web
+and desktop, or on a phone.
 
 Other ways in:
 
@@ -42,11 +42,9 @@ than one environment, each row names the environment it belongs to.
 Only your own projects are listed. Below them, **Agents** shows each agent's storage, counting its
 chats and its own folder. The Orchestrator and Storage cleanup aren't projects, so they don't appear
 here or in the thread list, but the total storage still counts them and a note says how much they
-use. Reach a cleanup chat from **Open last cleanup thread** beside the storage reading, or in Settings
-on the phone. On the phone, the thread list keeps its Agents group.
+use. Reach a cleanup chat from **Open last cleanup thread** beside the storage reading.
 
-The **⋯** menu on a row renames the project in place or removes it. Refresh (↻, or pull down on
-the phone) re-reads the numbers and measures the folders again; what is on screen stays put until
+The **⋯** menu on a row renames the project in place or removes it. Refresh (↻) re-reads the numbers and measures the folders again; what is on screen stays put until
 the new numbers arrive.
 
 ## A project's page
@@ -59,11 +57,10 @@ Select a project to see:
   breakdown by provider, using the names you gave your provider instances.
 - **Storage**: the folder on disk, chat history, attachments, and artifacts, with how much each
   takes and when the folder was last measured.
-- **Chats**: the largest ones (up to 50, or 10 on the phone), with their turns, storage, and
-  tokens. On the web and desktop apps, select one to open it.
+- **Chats**: the largest ones (up to 50), with their turns, storage, and
+  tokens. Select one to open it.
 
-Rename the project with the pencil beside its name (Enter saves, Escape cancels). On the phone,
-edit the **Name** field and tap **Save**.
+Rename the project with the pencil beside its name (Enter saves, Escape cancels).
 
 ## Browse files and review cache cleanup
 

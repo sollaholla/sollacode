@@ -1,7 +1,7 @@
 import { ThreadId, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { formatSnoozeWakeCompact, formatSnoozeWakePhrase } from "./threadSettled.ts";
+import { formatSnoozeWakeCompact } from "./threadSettled.ts";
 import { resolveCanonicalThreadStatus, type CanonicalThreadStatusInput } from "./threadStatus.ts";
 
 function makeThread(
@@ -169,10 +169,5 @@ describe("snooze wake labels", () => {
     expect(formatSnoozeWakeCompact("2026-04-11T14:00:00.000Z", now)).toBe("2d");
     expect(formatSnoozeWakeCompact("2026-04-10T11:59:00.000Z", now)).toBe("now");
     expect(formatSnoozeWakeCompact("not-a-date", now)).toBe("now");
-
-    expect(formatSnoozeWakePhrase("2026-04-10T13:30:00.000Z", now)).toBe("Wakes in 2h");
-    expect(formatSnoozeWakePhrase("2026-04-10T11:59:00.000Z", now)).toBe("Wakes now");
-    expect(formatSnoozeWakePhrase(null, now)).toBe("Snoozed");
-    expect(formatSnoozeWakePhrase("not-a-date", now)).toBe("Snoozed");
   });
 });

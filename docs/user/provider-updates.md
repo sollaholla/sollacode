@@ -53,5 +53,4 @@ them or wait, then try again.
 Afterwards Solla looks for the CLI again. If it is still found, for example because there was a
 second copy, the card says so and where, instead of reporting success.
 
-Uninstalling is available in the web and desktop apps. The phone app has no provider install or
-uninstall controls.
+Uninstalling is available in the web and desktop apps.

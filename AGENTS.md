@@ -19,7 +19,7 @@ The upstream architecture and engineering principles remain valuable; upstream a
 We do not develop a native iOS app. Decided by the maintainer on 2026-12-22, for every agent.
 
 - **"Mobile" and "phone" mean the web app at phone width**, usually saved to the home screen. Build it in `apps/web` and check it at 320 to 430 px.
-- `apps/mobile` and `apps/spark-ios` are retired and waiting to be removed. Do not develop, build, run or test them, start a simulator for them, or file work for them, even when a brief or an older document names them. If a shared change stops `apps/mobile` from compiling before it is gone, make the smallest edit that fixes the types and nothing more.
+- `apps/mobile` and `apps/spark-ios` were removed and must not come back. Do not restore them, start a simulator for them, or file work for them, even when a brief or an older document names them.
 - Do not propose or start another native app.
 
 ## A small glossary

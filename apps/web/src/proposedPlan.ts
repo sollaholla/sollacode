@@ -4,7 +4,6 @@ import {
   type ProposedPlanStatus,
 } from "@t3tools/shared/proposedPlans";
 
-// Shared with mobile so both clients name and implement a plan identically.
 export { buildPlanImplementationPrompt, proposedPlanTitle };
 
 export function stripDisplayedPlanMarkdown(planMarkdown: string): string {

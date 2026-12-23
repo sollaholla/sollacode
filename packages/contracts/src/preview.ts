@@ -1,7 +1,7 @@
 /**
  * Preview - Schemas for the in-app browser preview surface.
  *
- * Desktop owns the interactive Chromium <webview>, while web and mobile clients
+ * Desktop owns the interactive Chromium <webview>, while other clients
  * can list and control its tabs and request bounded rendered frames through the
  * connected server. Per-thread tab metadata survives reconnects and multi-window;
  * the desktop renderer reports navigation and the server fans events to clients.
@@ -393,7 +393,7 @@ export const PreviewRemoteSavedLogins = Schema.Array(PreviewRemoteSavedLogin).ch
 );
 
 /**
- * Mobile only needs the visible browser frame and navigation identity. Keep
+ * A remote viewer only needs the visible browser frame and navigation identity. Keep
  * console/network/accessibility payloads out of this high-frequency path.
  */
 const previewRemoteSnapshotFields = {

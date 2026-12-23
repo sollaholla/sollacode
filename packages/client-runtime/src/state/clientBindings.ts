@@ -162,7 +162,7 @@ export function readEnvironmentThreadState<E>(
 }
 
 /**
- * Shared client-side thread atom and command wiring used by web and mobile
+ * Client-side thread atom and command wiring, in one place
  * so thread state, detail, shell, and history bindings stay in sync.
  */
 export function createClientThreadBindings<R, E>(input: {
@@ -277,8 +277,8 @@ export function createClientPresentationBindings<E>(input: {
 }
 
 /**
- * Single shared factory for all domain environment atom bindings shared across
- * web and mobile clients so neither client maintains drifting wiring copies.
+ * Single factory for all domain environment atom bindings, so their wiring is
+ * never copied and left to drift.
  */
 export function createClientEnvironmentBindings<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | EnvironmentCacheStore | R, E>,

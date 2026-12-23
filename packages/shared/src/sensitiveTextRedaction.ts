@@ -282,7 +282,7 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
 
 /**
  * Resolves how a clone confirmation card displays a repository title and remote
- * URL across Web and Mobile without leaking private hosts, IPs, emails, or SSH
+ * URL without leaking private hosts, IPs, emails, or SSH
  * authorities in plain text.
  */
 export function resolveRemoteProjectDisplayPresentation(input: {

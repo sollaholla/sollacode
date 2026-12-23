@@ -62,7 +62,7 @@ export const AGENT_CALL_HEARTBEAT_SECONDS = 15;
 export const AGENT_CALL_LEASE_SECONDS = 50;
 
 /**
- * Messages the call page posts to the phone app that hosts it in a WebView
+ * Messages the call page posts to Spark, the phone app that hosts it in a WebView
  * (`window.ReactNativeWebView.postMessage(JSON.stringify(message))`). The
  * native screen trusts these, not touches, to know which calls this phone
  * holds: `held` when the page places or answers a call, `connected` once the

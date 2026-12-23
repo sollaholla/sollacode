@@ -86,7 +86,7 @@ export interface ProviderUsageRow {
 
 export type UsageAnalyticsWindowKey = "last30Days" | "allTime";
 
-/** Calibrated palette slots shared by macOS-storage-style bars across web and mobile. */
+/** Calibrated palette slots for the macOS-storage-style bars. */
 export type UsageColorSlot = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface ProviderUsageBarSegment {

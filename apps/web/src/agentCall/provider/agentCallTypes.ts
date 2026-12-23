@@ -84,8 +84,8 @@ export interface AgentCallLive {
 export interface AgentCallApi {
   readonly activeCall: ActiveAgentCall | null;
   /**
-   * The incoming call ringing on this device, if any. Never inside the phone
-   * app's WebViews: the native app rings and presents calls there.
+   * The incoming call ringing on this device, if any. Never inside Spark's
+   * WebViews: the native app rings and presents calls there.
    */
   readonly ringing: { readonly environmentId: EnvironmentId; readonly call: AgentCall } | null;
   readonly ringingInComposer: (
@@ -142,7 +142,7 @@ export interface AgentCallApi {
 
 /**
  * The provider's record of the open call: which one it is, and how this
- * device got it. Until the host gives a transferred call an id, the phone app
+ * device got it. Until the host gives a transferred call an id, Spark
  * still follows the one it replaced (`transferredFrom`), so a failure is
  * reported against that.
  */
@@ -209,7 +209,7 @@ export const MAX_TRANSCRIPT_LINES = 6;
 export const ENDED_LINGER_MS = 2_000;
 /** Opening history is best-effort and must never hold the call up. */
 export const HISTORY_TIMEOUT_MS = 1_500;
-/** How long answering waits for the host's connection, e.g. a phone app just woken by the ring. */
+/** How long answering waits for the host's connection, e.g. Spark just woken by the ring. */
 export const HOST_CONNECTION_TIMEOUT_MS = 15_000;
 
 export const NO_PARTICIPANTS: ReadonlyArray<AgentCallParticipant> = [];

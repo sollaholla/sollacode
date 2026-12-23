@@ -17,8 +17,6 @@ Named themes don't follow the computer's light or dark setting. Pick **System** 
 
 The choice is saved per browser or desktop app, like the light/dark setting, and is applied before the first paint so the app doesn't flash Solla's colors while it loads. Every named theme keeps body text at 7:1 contrast or better (15:1 for the high-contrast themes), secondary text at 4.5:1, and button text at 4.5:1.
 
-The mobile app follows the phone's light or dark setting and doesn't offer named themes yet.
-
 ## Desktop window controls
 
 On Windows and macOS, the system title bar sits above the workspace. Drag the title bar to move the window. The system manages the window buttons when you maximize the window or enter and leave fullscreen.

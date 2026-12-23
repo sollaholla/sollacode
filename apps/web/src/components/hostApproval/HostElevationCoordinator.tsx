@@ -57,7 +57,7 @@ function HostElevationCoordinatorInner(props: { readonly environmentId: Environm
   }, [hostElevation, passkeyApprovalRequired]);
 
   // Forward interactive preview passkey verification prompts to the server broker
-  // so any connected client (web, desktop, mobile) can approve or deny them.
+  // so any connected client (web or desktop) can approve or deny them.
   useEffect(() => {
     if (!passkeyApprovalRequired) return;
     return hostElevation.onPasskeyVerificationRequested((request) => {

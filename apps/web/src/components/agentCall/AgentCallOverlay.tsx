@@ -15,7 +15,7 @@ import { AgentCallPill, AgentCallScreen } from "./AgentCallScreen";
 import { CallQuickReplyDialog } from "./CallQuickReply";
 import { IncomingCallSheet } from "./IncomingCallSheet";
 
-/** `/call/...?embedded=1`: the phone app's call screen, which brings its own chrome. */
+/** `/call/...?embedded=1`: Spark's call screen, which brings its own chrome. */
 function isEmbeddedCallLocation(location: {
   readonly pathname: string;
   readonly search: unknown;
