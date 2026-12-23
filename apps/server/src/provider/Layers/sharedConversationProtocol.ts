@@ -435,25 +435,39 @@ function scanJsonObjects(text: string): {
   };
 }
 
+/** When a message began: its place in line, and the provider's time for it. */
+export interface SharedMessageStart {
+  readonly order: number;
+  readonly at: number;
+}
+
 /** The native stream may split a frame anywhere or repeat its deltas as
- * item detail. Never use unaddressed prose as a fallback. */
+ * item detail. Never use unaddressed prose as a fallback.
+ *
+ * Pass when the event's message began; each reply comes back with when its own did. The two
+ * differ when a follow-up ends a message halfway through a reply that the next one completes. */
 export function sharedReplyReader() {
   let remainder = "";
   let multiline = "";
   let dropping = false;
   let streamed = false;
+  /** Set while `remainder` opens with a reply from a message that has already ended. */
+  let cut: { readonly began: SharedMessageStart | undefined } | undefined;
   function reset() {
     remainder = "";
     multiline = "";
     dropping = false;
     streamed = false;
+    cut = undefined;
   }
-  function read(event: ProviderRuntimeEvent) {
-    const frames: SharedReply[] = [];
-    const emitDecoded = (candidate: string) => {
-      const frame = decode(candidate);
-      if (frame) frames.push(frame);
+  function read(event: ProviderRuntimeEvent, messageBegan?: SharedMessageStart) {
+    const frames: Array<SharedReply & { readonly began?: SharedMessageStart }> = [];
+    const emit = (frame: SharedReply | undefined) => {
+      const began = cut ? cut.began : messageBegan;
+      cut = undefined;
+      if (frame) frames.push(began ? { ...frame, began } : frame);
     };
+    const emitDecoded = (candidate: string) => emit(decode(candidate));
     const consume = (line: string) => {
       if (dropping) {
         dropping = false;
@@ -482,7 +496,7 @@ export function sharedReplyReader() {
       }
       const direct = decode(trimmed);
       if (direct) {
-        frames.push(direct);
+        emit(direct);
         return;
       }
       if (trimmed.startsWith("{")) {
@@ -524,8 +538,13 @@ export function sharedReplyReader() {
       }
     };
     if (event.type === "content.delta" && event.payload.streamKind === "assistant_text") {
-      streamed = true;
       const chunk = event.payload.delta;
+      if (cut && !streamed && chunk.trimStart().startsWith("{")) {
+        // This message starts a reply of its own, so nothing will complete the earlier one.
+        remainder = "";
+        cut = undefined;
+      }
+      streamed ||= chunk.trim().length > 0;
       let start = 0;
       for (
         let newline = chunk.indexOf("\n");
@@ -533,6 +552,11 @@ export function sharedReplyReader() {
         newline = chunk.indexOf("\n", start)
       ) {
         consume(remainder + chunk.slice(start, newline));
+        if (cut) {
+          // The line did not complete it either. Later lines stand on their own.
+          multiline = "";
+          cut = undefined;
+        }
         remainder = "";
         start = newline + 1;
       }
@@ -548,7 +572,12 @@ export function sharedReplyReader() {
         }
       }
     } else if (event.type === "item.completed" && event.payload.itemType === "assistant_message") {
+      const began = cut ? cut.began : messageBegan;
+      const unfinished = streamed
+        ? scanJsonObjects(multiline ? `${multiline}\n${remainder}` : remainder).incomplete
+        : null;
       if (!streamed && event.payload.detail && event.payload.detail.length <= MAX_FRAME_CHARS) {
+        cut = undefined;
         for (const line of event.payload.detail.split("\n")) consume(line);
         if (multiline) {
           const scanned = scanJsonObjects(multiline);
@@ -556,6 +585,10 @@ export function sharedReplyReader() {
         }
       } else flushAll();
       reset();
+      if (unfinished) {
+        remainder = unfinished;
+        cut = { began };
+      }
     } else if (event.type === "turn.completed") {
       flushAll();
       reset();

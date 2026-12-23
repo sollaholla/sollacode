@@ -10,6 +10,7 @@ import {
   type ProviderSendTurnInput,
   type ProviderSession,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -80,6 +81,7 @@ export const makeSharedConversationHarness = (
     let activeTurn: TurnId | undefined;
     let sequence = 0;
     let refusals = 0;
+    let held: Deferred.Deferred<void> | undefined;
 
     const native: Adapter = {
       provider,
@@ -110,23 +112,24 @@ export const makeSharedConversationHarness = (
           return session;
         }),
       sendTurn: (turn) =>
-        Effect.suspend(() => {
+        Effect.gen(function* () {
           prompts.push(turn);
+          const release = held;
+          held = undefined;
+          if (release) yield* Deferred.await(release);
           if (refusals > 0) {
             refusals -= 1;
-            return Effect.fail(
-              new ProviderAdapterRequestError({
-                provider,
-                method: "sendTurn",
-                detail: "The provider did not take the prompt",
-              }),
-            );
+            return yield* new ProviderAdapterRequestError({
+              provider,
+              method: "sendTurn",
+              detail: "The provider did not take the prompt",
+            });
           }
           if (!turn.liveSteerTarget || !activeTurn) {
             hostTurn += 1;
             activeTurn = TurnId.make(`host-turn-${hostTurn}`);
           }
-          return Effect.succeed({ threadId: turn.threadId, turnId: activeTurn });
+          return { threadId: turn.threadId, turnId: activeTurn };
         }),
       interruptTurn: () => Effect.void,
       respondToRequest: () => Effect.void,
@@ -214,6 +217,12 @@ export const makeSharedConversationHarness = (
           : emitHostEvent("turn.completed", { state }),
       refuseNext: (count = 1) => {
         refusals = count;
+      },
+      /** Makes the provider sit on the next prompt until the returned effect runs. */
+      holdNext: () => {
+        const release = Deferred.makeUnsafe<void>();
+        held = release;
+        return Deferred.succeed(release, undefined);
       },
       hostsStarted: () => hostsStarted,
       hostId: () => hostId,

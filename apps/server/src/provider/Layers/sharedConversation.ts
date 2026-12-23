@@ -99,6 +99,7 @@ import {
   sharedHostPrefix,
   sharedProtocolPolicyVersion,
   sharedReplyReader,
+  type SharedMessageStart,
   sharedRequest,
   sharedRestoreFields,
   sharedStatusCheckMessage,
@@ -187,7 +188,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   /** Stopped requests the host still believes in, until its next prompt says otherwise. */
   const missedStops = new Map<TurnId, ThreadId>();
   /** When each assistant message still being written began. */
-  const openMessages = new Map<string, { readonly order: number; readonly at: number }>();
+  const openMessages = new Map<string, SharedMessageStart>();
   let order = 0;
   const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const monitor = new SharedRequestMonitor(options?.policy);
@@ -208,7 +209,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       statusOnly?: boolean;
       lastUpdate?: string;
       /** A reply begun before this was written without seeing the newest message. */
-      followedUp?: { readonly order: number; readonly at: number };
+      followedUp?: SharedMessageStart;
       claimChecked?: boolean;
       continuations?: number;
       toolContinuations?: number;
@@ -1515,9 +1516,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (messageId !== undefined && !openMessages.has(messageId)) {
       openMessages.set(messageId, { order: ++order, at: Date.parse(event.createdAt) });
     }
-    const written = messageId === undefined ? undefined : openMessages.get(messageId);
-    for (const received of reader.read(event)) {
+    const messageBegan = messageId === undefined ? undefined : openMessages.get(messageId);
+    for (const received of reader.read(event, messageBegan)) {
       let frame = received;
+      const { began } = received;
       const threadId = frame.chatId;
       const turnId = pending.get(threadId);
       if (!turnId || frame.requestId !== turnId) continue;
@@ -1544,9 +1546,9 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (info && frame.type === "final" && frame.text) {
         const { followedUp } = info;
         const missedFollowUp =
-          written !== undefined &&
+          began !== undefined &&
           followedUp !== undefined &&
-          (written.order < followedUp.order || written.at < followedUp.at);
+          (began.order < followedUp.order || began.at < followedUp.at);
         const record = contextState.getActiveRecord(threadId, turnId);
         const claimed =
           record && !missedFollowUp && !info.claimChecked

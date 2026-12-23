@@ -8,6 +8,7 @@ import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tool
 import { SHARED_BACKEND_UPDATE } from "@t3tools/shared/settingsPrompt";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -548,6 +549,39 @@ describe("a replaced conversation", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect(
+    "R8: a message still waiting its turn when its chat is let go is refused the same way",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeSharedConversationHarness();
+        const idle = chat("r8-waiting");
+        const busy = chat("r8-sending");
+        yield* h.start(idle);
+        yield* h.start(busy);
+        const first = yield* h.send(idle, "Explain the cache");
+        yield* h.reply(idle, first.turnId, "final", "It is a cache.");
+
+        const release = h.holdNext();
+        const sending = yield* Effect.forkChild(h.send(busy, "Explain the queue"));
+        yield* h.settle;
+        yield* h.emitHostEvent("session.exited", { reason: "restarted", exitKind: "error" });
+        const waiting = yield* h
+          .send(idle, "And how big is it?")
+          .pipe(Effect.result, Effect.forkChild);
+        yield* h.settle;
+        assert.isTrue(yield* h.adapter.hasSession(idle));
+        yield* release;
+        yield* Fiber.join(sending);
+
+        // The dispatcher answers this error by opening the chat again with its history.
+        const refused = yield* Fiber.join(waiting);
+        assert.isTrue(Result.isFailure(refused));
+        if (Result.isFailure(refused)) {
+          assert.equal(refused.failure._tag, "ProviderAdapterSessionNotFoundError");
+        }
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("R8: chats that come back with their history do not each reinstall the rules", () =>
     Effect.gen(function* () {
       const h = yield* makeSharedConversationHarness();
@@ -669,6 +703,91 @@ describe("delivery", () => {
       yield* h.emitText(h.frame(a, turnId, "final", "Ada owns all three."), { itemId: "i2" });
       assert.deepEqual(h.completed(a), ["completed"]);
       assert.deepEqual(h.shown(a), ["Three bugs are open.", "Ada owns all three."]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("R5: a final that only arrives after the follow-up does not answer it either", () =>
+    Effect.gen(function* () {
+      const h = yield* makeSharedConversationHarness();
+      const a = chat("r5-late");
+      yield* TestClock.setTime(Date.parse("2026-12-19T00:01:00.000Z"));
+      yield* h.start(a);
+      const { turnId } = yield* h.send(a, "List the open bugs");
+      yield* h.send(a, "Also say who owns each one");
+      yield* h.emitText(h.frame(a, turnId, "final", "Three bugs are open."), {
+        itemId: "i1",
+        createdAt: "2026-12-19T00:00:59.000Z",
+      });
+      assert.deepEqual(h.completed(a), []);
+      yield* h.emitText(h.frame(a, turnId, "final", "Ada owns all three."), {
+        itemId: "i2",
+        createdAt: "2026-12-19T00:01:02.000Z",
+      });
+      assert.deepEqual(h.completed(a), ["completed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  /** Has the agent stop halfway through a final because a follow-up ended that message. */
+  const cutShort = Effect.fn("cutShort")(function* (name: string) {
+    const h = yield* makeSharedConversationHarness();
+    const a = chat(`${name}-a`);
+    const b = chat(`${name}-b`);
+    yield* h.start(a);
+    yield* h.start(b);
+    const forA = yield* h.send(a, "List the open bugs");
+    const forB = yield* h.send(b, "Name the release");
+    const cut = (threadId: ThreadId, turnId: TurnId, text: string) =>
+      Effect.gen(function* () {
+        const line = h.frame(threadId, turnId, "final", text);
+        yield* h.emitText(line.slice(0, -10), { itemId: "i1" });
+        yield* h.send(a, "Also say who owns each one");
+        yield* h.emitHostEvent(
+          "item.completed",
+          { itemType: "assistant_message" },
+          { itemId: "i1" },
+        );
+        return line.slice(-10);
+      });
+    return { h, a, b, forA: forA.turnId, forB: forB.turnId, cut };
+  });
+
+  it.effect("R20: a follow-up does not lose the answer another chat is halfway through", () =>
+    Effect.gen(function* () {
+      const { h, a, b, forA, forB, cut } = yield* cutShort("r20");
+      const rest = yield* cut(b, forB, "It is called Harbor.");
+      yield* h.emitText(rest, { itemId: "i2" });
+      yield* h.emitText(h.frame(a, forA, "final", "Ada owns all three."), { itemId: "i2" });
+      assert.deepEqual(h.shown(b), ["It is called Harbor."]);
+      assert.deepEqual(h.completed(b), ["completed"]);
+      assert.deepEqual(h.completed(a), ["completed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("R20: an answer completed after the follow-up still predates it", () =>
+    Effect.gen(function* () {
+      const { h, a, forA, cut } = yield* cutShort("r20-old");
+      const rest = yield* cut(a, forA, "Three bugs are open.");
+      yield* h.emitText(rest, { itemId: "i2" });
+      assert.deepEqual(h.shown(a), ["Three bugs are open."]);
+      assert.deepEqual(h.completed(a), []);
+      yield* h.emitText(h.frame(a, forA, "final", "Ada owns all three."), { itemId: "i2" });
+      assert.deepEqual(h.completed(a), ["completed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    ["starts with a reply", ""],
+    ["starts with a remark", "Sure, looking now.\n"],
+  ] as const)("R20: an answer never finished spoils nothing when the next message %s", ([, lead]) =>
+    Effect.gen(function* () {
+      const { h, a, b, forA, forB, cut } = yield* cutShort("r20-dropped");
+      yield* cut(b, forB, "It is called Harbor.");
+      yield* h.emitText(`${lead}${h.frame(a, forA, "final", "Ada owns all three.")}`, {
+        itemId: "i2",
+      });
+      assert.deepEqual(h.shown(a), ["Ada owns all three."]);
+      assert.deepEqual(h.completed(a), ["completed"]);
+      assert.deepEqual(h.shown(b), []);
     }).pipe(Effect.scoped),
   );
 
