@@ -206,6 +206,7 @@ import {
   hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
+  resolveVibeBuilderModel,
   nowIso,
   resumeReviewerStart,
   startQueuedItem,
@@ -654,6 +655,10 @@ function reviewerStartProblem(reason: string | null): string | null {
 
 /** How long a chat may take to stop after its review was cancelled before the owner is asked. */
 const VIBE_CANCELLED_REVIEW_STOP_MS = 5 * 60_000;
+
+/** Whether a reset item has not had its first prompt since the reset. */
+const awaitsFirstPromptAfterReset = (item: VibeItemRecord) =>
+  item.reset !== undefined && item.promptSeq === item.reset.promptSeq;
 
 /**
  * Clears what a cancelled review left on its item once the review reopens. The note told
@@ -2401,24 +2406,13 @@ export const make = Effect.gen(function* () {
     });
 
   const resolveModel = (board: VibeBoard, context: VibeProjectContext) =>
-    Effect.gen(function* () {
-      if (board.modelSelection) return board.modelSelection;
-      if (context.defaultModelSelection) return context.defaultModelSelection;
-      const latest = yield* store
-        .latestProjectModelSelection(context.projectId)
-        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
-      return Option.getOrNull(latest);
-    });
+    resolveVibeBuilderModel(store, null, board, context);
 
   const resolveItemBuilderModel = (
     item: VibeItemRecord,
     board: VibeBoard,
     context: VibeProjectContext,
-  ) =>
-    Effect.gen(function* () {
-      if (item.builderModelSelection) return item.builderModelSelection;
-      return yield* resolveModel(board, context);
-    });
+  ) => resolveVibeBuilderModel(store, item, board, context);
 
   const resolveItemAdvisorModel = (item: VibeItemRecord, board: VibeBoard): ModelSelection | null =>
     item.advisorModelSelection ?? board.advisorModelSelection ?? null;
@@ -3155,7 +3149,7 @@ export const make = Effect.gen(function* () {
               return;
             }
           }
-          const workspaceKey = current.deployRecovery
+          const runKey = current.deployRecovery
             ? NodeCrypto.createHash("sha256")
                 .update(
                   `${current.itemId}:${current.reviewRound}:${current.deployRecovery.deployThreadId ?? current.deployRecovery.failedAt}`,
@@ -3166,6 +3160,12 @@ export const make = Effect.gen(function* () {
                   .update(`${current.itemId}:run:${current.scheduleRunCount}`)
                   .digest("hex")
               : current.itemId;
+          // The checkout from before a reset may still be waiting for removal.
+          const resets = current.reset?.count ?? 0;
+          const workspaceKey =
+            resets > 0
+              ? NodeCrypto.createHash("sha256").update(`${runKey}:reset:${resets}`).digest("hex")
+              : runKey;
           const branch = vibeBranchName(current.title, workspaceKey);
           const claimStillHeld = store.getItem(item.itemId).pipe(
             Effect.mapError(storeFailure("checking the worktree claim")),
@@ -3362,6 +3362,12 @@ export const make = Effect.gen(function* () {
         }
       }
 
+      // A reset item already has its chat; `bindResetChat` moves it into this workspace.
+      if (current.workerThreadId !== null) {
+        yield* boards.wake;
+        return;
+      }
+
       const modelSelection = yield* resolveItemBuilderModel(current, board, context);
       if (modelSelection === null) {
         yield* needsYou(
@@ -3401,6 +3407,40 @@ export const make = Effect.gen(function* () {
       // waiting for the next periodic poll interval.
       yield* boards.wake;
     });
+
+  /**
+   * Moves the chat a reset opened into the workspace the item got when it started. Returns
+   * false while the chat cannot take the first prompt yet.
+   */
+  const bindResetChat = Effect.fn("VibeScheduler.bindResetChat")(function* (
+    item: VibeItemRecord,
+    shell: OrchestrationThreadShell,
+  ) {
+    if (
+      !awaitsFirstPromptAfterReset(item) ||
+      (shell.branch === item.branch && shell.worktreePath === item.worktreePath)
+    ) {
+      return true;
+    }
+    // The owner is using the new chat. Its workspace must not change under a running turn.
+    if (vibeThreadHasActiveTurn(shell)) return false;
+    const moved = yield* engine
+      .dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make(`vibe-reset-workspace:${shell.id}:${randomSuffix()}`),
+        threadId: shell.id,
+        branch: item.branch,
+        worktreePath: item.worktreePath,
+      })
+      .pipe(Effect.result);
+    if (moved._tag === "Success") return true;
+    yield* needsYou(
+      item,
+      "setup-failed",
+      `Could not move the item's chat into its worktree: ${moved.failure.message}`,
+    );
+    return false;
+  });
 
   const verifyRevisionCheckout = (item: VibeItemRecord, context: VibeProjectContext) =>
     Effect.gen(function* () {
@@ -3443,7 +3483,8 @@ export const make = Effect.gen(function* () {
         yield* boards.wake;
         return;
       }
-      const isFreshThread = workerShell.value.latestTurn === null;
+      const isFreshThread =
+        workerShell.value.latestTurn === null || awaitsFirstPromptAfterReset(item);
       const openFindings =
         item.promptSeq > 0
           ? yield* store.latestReview(item.itemId).pipe(
@@ -4965,7 +5006,10 @@ export const make = Effect.gen(function* () {
         if (!restored) return;
         item = restored;
       }
-      if (item.workerThreadId === null) {
+      if (
+        item.workerThreadId === null ||
+        (item.workspaceKind === null && item.promptMessageId === null)
+      ) {
         yield* setUpWorker(item, board, context);
         return;
       }
@@ -5047,6 +5091,7 @@ export const make = Effect.gen(function* () {
         yield* handleMissingBuilder(item, workerState);
         return;
       }
+      if (!(yield* bindResetChat(item, shell.value))) return;
       if (item.advisorThreadId !== null) {
         yield* stepAdvisor(item, board, context);
         return;
@@ -5116,7 +5161,9 @@ export const make = Effect.gen(function* () {
       }
       if (item.promptMessageId === null) {
         if (
-          (item.promptSeq === 0 || shell.value.latestTurn === null) &&
+          (item.promptSeq === 0 ||
+            shell.value.latestTurn === null ||
+            awaitsFirstPromptAfterReset(item)) &&
           (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote)) &&
           item.promptText === null &&
           item.mergeResolution == null &&
@@ -8843,6 +8890,7 @@ export const make = Effect.gen(function* () {
 
     const claimed = yield* boards.withLock(
       Effect.gen(function* () {
+        for (const itemId of yield* boards.resettingItems) waitingForSpace.add(itemId);
         // Merges parked behind a hold give their slots back, so a queued blocker
         // can always start while the merges it holds wait for it.
         const active = (yield* boards.slotHolders()).filter((item) =>
@@ -8923,7 +8971,8 @@ export const make = Effect.gen(function* () {
               }
               const now = yield* nowIso;
               const { summary, granted, off } = describeGrantedLeases(itemLeases, deviceResources);
-              const isPreStartWait = waiting.workerThreadId === null;
+              const isPreStartWait =
+                waiting.workerThreadId === null || waiting.workspaceKind === null;
               const resumed: VibeItemRecord = {
                 ...waiting,
                 status: "working",
@@ -8934,7 +8983,7 @@ export const make = Effect.gen(function* () {
                 promptDispatchedAt: null,
                 promptAttempts: 0,
                 resumeNote: isPreStartWait
-                  ? null
+                  ? extractQueuedSteeringSection(waiting.resumeNote)
                   : [
                       ...(granted
                         ? [

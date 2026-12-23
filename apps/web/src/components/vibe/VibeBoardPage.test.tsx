@@ -259,6 +259,20 @@ const fixture = vi.hoisted(() => ({
     _tag: "Success" as const,
     value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
   })),
+  previewItemReset: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: {
+      refusal: null,
+      uncommittedFiles: 0,
+      unmergedCommits: 0,
+      worktreeBytes: 4096,
+      keepWorktree: false,
+    },
+  })),
+  resetItem: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { worktreeRemoved: true, savedWorkRef: null, notes: [] },
+  })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   navigate: vi.fn(),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
@@ -590,6 +604,8 @@ vi.mock("../../state/vibe", () => ({
     clearDone: { _tag: "clearDone" },
     cleanupStorage: { _tag: "cleanupStorage" },
     decideHold: { _tag: "decideHold" },
+    previewItemReset: { _tag: "previewItemReset" },
+    resetItem: { _tag: "resetItem" },
   },
 }));
 
@@ -616,6 +632,8 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "deployRelease") return fixture.deployRelease;
     if (cmd?._tag === "clearDone") return fixture.clearDone;
     if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
+    if (cmd?._tag === "previewItemReset") return fixture.previewItemReset;
+    if (cmd?._tag === "resetItem") return fixture.resetItem;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
     if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
     if (cmd?._tag === "terminalWrite") return fixture.terminalWrite;
@@ -7533,6 +7551,107 @@ describe("VibeBoardPage", () => {
         (btn) => btn.textContent?.trim() === "Discard worktree",
       );
       expect(discardBtns).toHaveLength(1);
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("resets a queued item from its storage row and labels what a reset left behind", async () => {
+    const queued: VibeItem = {
+      ...makeItem("abcd1234-aaaa-bbbb-cccc-000000000003", "queued"),
+      workspaceKind: "worktree",
+      worktreePath: "/worktrees/acme/vibe-settings-page-abcd1234",
+      branch: "vibe/settings-page-abcd1234",
+    };
+    const working: VibeItem = {
+      ...makeItem("dcba4321-aaaa-bbbb-cccc-000000000004", "working"),
+      workspaceKind: "worktree",
+      worktreePath: "/worktrees/acme/vibe-busy-dcba4321",
+      branch: "vibe/busy-dcba4321",
+    };
+    // The folder of an earlier attempt, named after the queued item that let go of it.
+    const leftover = {
+      itemId: null,
+      title: "Settings page",
+      worktreePath: "/worktrees/acme/vibe-settings-old-abcd1234",
+      deletedItemId: queued.itemId,
+      deletedCheckoutId: "checkout-1",
+      leftByReset: true,
+      keepWorktree: false,
+      discardable: true,
+      discardToken: "token-left",
+      branch: "vibe/settings-old-abcd1234",
+      mergedCommit: null,
+      reason: "uncommitted-changes",
+      detail: "1 uncommitted change.",
+      dirtyFileCount: 1,
+      dirtyFiles: ["app.ts"],
+      removableCleanly: false,
+    };
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: {
+        removedWorktrees: 0,
+        removedBranches: 0,
+        keptWorktrees: 1,
+        cleanRemovableCount: 0,
+        notes: [],
+        keptDetails: [leftover],
+        usage: [queued, working].map((item) => ({
+          worktreePath: item.worktreePath,
+          itemId: item.itemId,
+          title: item.title,
+          state: "protected",
+          bytes: 4096,
+        })),
+      },
+    }));
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [queued, working] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    const buttonIn = (scope: ParentNode, label: string) =>
+      Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === label,
+      );
+    try {
+      await render();
+      await act(async () => buttonIn(container, "Clean up")!.click());
+      const rows = Array.from(document.querySelectorAll('[role="dialog"] details'));
+      const rowOf = (path: string) => rows.find((row) => row.textContent?.includes(path))!;
+      expect(buttonIn(rowOf(working.worktreePath!), "Reset…")).toBeUndefined();
+      const left = rowOf(leftover.worktreePath);
+      expect(left.textContent).toContain("Left by a reset");
+      expect(left.textContent).toContain("Its item was reset and no longer uses this worktree.");
+      expect(left.textContent).not.toContain("Orphaned");
+      expect(buttonIn(left, "Reset…")).toBeUndefined();
+      expect(buttonIn(left, "Discard worktree")).toBeDefined();
+
+      await act(async () => buttonIn(rowOf(queued.worktreePath!), "Reset…")!.click());
+      const confirm = document.querySelector('[role="alertdialog"]')!;
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
+      await act(async () => buttonIn(confirm, "Reset item")!.click());
+      expect(fixture.resetItem).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "env-1",
+        input: { itemId: queued.itemId },
+      });
+      // The list and its sizes are read again.
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(2);
+      expect(fixture.cleanupStorage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ input: expect.objectContaining({ dryRun: true }) }),
+      );
     } finally {
       fixture.cleanupStorage.mockReset();
       fixture.cleanupStorage.mockImplementation(async () => ({

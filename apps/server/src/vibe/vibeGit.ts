@@ -238,7 +238,7 @@ const MAX_LAND_FAST_FORWARD_ATTEMPTS = 3;
 
 const firstLine = (text: string) => text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
 /** One line of git's own words for a note: escapes stripped, secrets and the home folder redacted. */
-const brief = (result: GitRunResult) => {
+export const brief = (result: GitRunResult) => {
   const raw = sanitizeGitOutput(result.stderr.trim() || result.stdout.trim());
   const lines = raw
     .split("\n")
@@ -875,7 +875,7 @@ export const workspaceFingerprint = (
   options?: { readonly persistObjects?: boolean },
 ) => snapshotVibeCheckout(git, cwd, options).pipe(Effect.map(checkoutFingerprint));
 
-const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+export const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 async function copyGitIndexPreservingTimestamps(source: string, destination: string) {
   const stat = await NodeFSP.stat(source);
@@ -3332,7 +3332,7 @@ const MAX_SAMPLE_PATH_BYTES = 512;
 // hide working-tree changes (`assume-unchanged`) and "S" skips the worktree
 // (`skip-worktree` / sparse checkout). Never buffer normal paths; sample only a
 // small bounded prefix of flagged entries for diagnostics.
-const inspectIndexFlags = Effect.fn("vibeGit.inspectIndexFlags")(function* (
+export const inspectIndexFlags = Effect.fn("vibeGit.inspectIndexFlags")(function* (
   git: VibeGitRunner,
   worktree: string,
 ): Effect.fn.Return<IndexFlagInspection, VibeGitError> {

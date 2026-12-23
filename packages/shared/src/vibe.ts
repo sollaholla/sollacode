@@ -1798,6 +1798,18 @@ export function isVibeReleaseOpen(status: VibeReleaseHistoryEntry["status"]): bo
   return status === "shipping" || status === "changes-requested";
 }
 
+/**
+ * Whether Reset applies to an item: it is queued and holds a worktree. The server can
+ * still refuse, for example while a deploy or one of the item's chats uses the worktree.
+ */
+export function vibeItemCanReset(
+  item: Pick<VibeItem, "status" | "workspaceKind" | "worktreePath">,
+): boolean {
+  return (
+    item.status === "queued" && item.workspaceKind === "worktree" && item.worktreePath !== null
+  );
+}
+
 /** Whether the workflow is running. Capacity also includes paused Needs you items. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";

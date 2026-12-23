@@ -105,6 +105,15 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemDelete,
       scheduler: mutationScheduler,
     }),
+    previewItemReset: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-reset-preview",
+      tag: WS_METHODS.vibeItemResetPreview,
+    }),
+    resetItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-reset",
+      tag: WS_METHODS.vibeItemReset,
+      scheduler: mutationScheduler,
+    }),
     cancelMerge: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-cancel-merge",
       tag: WS_METHODS.vibeItemCancelMerge,

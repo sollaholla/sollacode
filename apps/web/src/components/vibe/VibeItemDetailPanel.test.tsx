@@ -120,6 +120,8 @@ vi.mock("../../state/vibe", () => ({
     updateItem: { _tag: "updateItem" },
     moveItem: { _tag: "moveItem" },
     deleteItem: { _tag: "deleteItem" },
+    previewItemReset: { _tag: "previewItemReset" },
+    resetItem: { _tag: "resetItem" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
@@ -521,6 +523,25 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       );
       expect(resume.disabled).toBe(false);
       expect(cancel.disabled).toBe(false);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("offers Reset only while the item is queued with a worktree", async () => {
+    const queued = makeItem({ status: "queued" });
+    const { container, rerender, unmount } = await renderPanel({ item: queued });
+    const actions = () => container.querySelector('[aria-label="Item actions"]')?.textContent ?? "";
+    try {
+      expect(actions()).toContain("Reset…");
+      for (const status of ["working", "reviewing", "merging", "needs-you", "done"] as const) {
+        await rerender({ item: makeItem({ status }) });
+        expect(actions()).not.toContain("Reset…");
+      }
+      await rerender({
+        item: makeItem({ status: "queued", workspaceKind: null, worktreePath: null, branch: null }),
+      });
+      expect(actions()).not.toContain("Reset…");
     } finally {
       await unmount();
     }

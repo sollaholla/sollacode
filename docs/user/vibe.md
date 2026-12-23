@@ -495,6 +495,27 @@ Pausing or retiring an item stops its owned processes, including detached tools 
 - **Staged cleanup & archive**: Use the single **Clean up** button in the **Staged** column to inspect and manage both leftover worktrees and finished items from one place. Opening **Clean up** inspects kept worktrees read-only: clean worktrees can be removed safely in one click, while worktrees kept due to uncommitted or unmerged changes explain _why_ they were kept (including sample modified/untracked files) with actions to open the item, copy its path, or explicitly discard finished worktrees after confirmation. From the same dialog (or `vibe_board` `clear_done`), you can clear finished items to reclaim board capacity (500-item limit), remove unreferenced attachments and clean worktrees, and archive idle chats. Cleanup never touches active merges, deployments, queued or in-progress worktrees, deploy-held items, Git commits, or Release History.
 - **Chat & history retention**: The Auto-route chat is archived as soon as routing finishes. If you restore it from the archive, it stays in your list until the next Auto-route request finishes. Settled `Auto-tag` chats from older versions auto-archive after 24 hours, and finished item chats auto-archive after 7 days (after preserving summaries on the item card). Shared Release Agent chats rotate cleanly every 40 audits so history stays bounded without losing prompt-cache reuse, and finished Vibe chats can also be cleaned up in **Settings → Storage → Delete old chats**.
 
+### Reset a queued item
+
+**Reset…** throws away a queued item's worktree and starts it over from the current target branch. Use it to free the disk space of an item that waits in the queue, or when an earlier attempt went the wrong way. You find it in the item's details, next to **Start now**, and when you expand the item's row in **Storage & archive**. It only shows while the item is queued and has a worktree, and only you can use it; agents can't.
+
+A confirmation first says how many uncommitted files and unmerged commits go, how much space the worktree uses when that is known, and whether you had chosen to keep it.
+
+- **Stays**: the title, description, attachments, your notes and answers, tags, priority, schedule, model and Fast mode choices, and the item's place in the queue. Messages you queued with **Steer** go to the next Builder.
+- **Goes**: the worktree, its `vibe/*` branch and the state of the build. The next start gets a fresh checkout and a full set of review rounds. If **Keep worktree** was on, this worktree is removed anyway.
+- **Chats**: the Builder, Reviewer and Advisor chats and their side chats move to the archive, where you can restore them. The item gets a new, empty chat and starts in it.
+- **Reviews**: earlier rounds stay in the history but can no longer be accepted.
+
+**Get the work back.** Before anything is removed, Vibe saves the unmerged commits and uncommitted changes, including new files, as a hidden Git ref in the project's repository. The item's activity shows the command that turns it into a branch: `git branch recovered-work <ref>`. Run it in the project folder. The newest commit on that branch holds the uncommitted changes. The ref is dropped when the item is done or deleted, so make the branch before then. Files Git ignores, such as `.env`, installed packages and build output, are not saved.
+
+**When it says no.** Nothing changes, and the dialog gives the reason, when:
+
+- the item has a failed deploy to settle, or a deploy or [durable verification job](#keep-a-verification-job-running-during-updates) still uses it;
+- one of its chats is still running or waiting for an answer, or another chat works in the same folder;
+- Git can't remove the worktree safely, or the work can't be saved in full, for example because the folder holds another Git repository or the disk is full.
+
+The item can't start or be deleted while it is being reset. Closing the dialog or the app's window doesn't stop a reset. If Solla restarts in the middle, the item either still has its old worktree or is already reset, and maintenance finishes the rest. An old worktree that can't be removed yet, for example because a program has a file open, is listed in **Storage & archive** as **Left by a reset**.
+
 ### Optional owner storage policy
 
 Leave `T3CODE_VIBE_STORAGE` unset for the usual emergency reserve and cleanup. To opt in, set this JSON in the Solla server's launch environment outside the repository and restart the server. Replace the example key with the project's ID and use its absolute repository path. Board edits, item text, repository files and agent submissions cannot set these values.

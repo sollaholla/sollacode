@@ -94,6 +94,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           ),
           { "rpc.aggregate": "vibe-item" },
         ),
+      [WS_METHODS.vibeItemResetPreview]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemResetPreview, boards.previewItemReset(input.itemId), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeItemReset]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemReset, thenWake(boards.resetItem(input.itemId)), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeItemCancelMerge]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemCancelMerge,

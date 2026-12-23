@@ -1807,6 +1807,32 @@ export const VibeItemDeleteInput = Schema.Struct({
 });
 export type VibeItemDeleteInput = typeof VibeItemDeleteInput.Type;
 
+/** What resetting a queued item would remove, for the owner's confirmation. */
+export const VibeItemResetPreview = Schema.Struct({
+  /** Why the item cannot be reset right now, or null when it can. */
+  refusal: Schema.NullOr(Schema.String),
+  /** Changed and new files that are not committed; null when refused before counting. */
+  uncommittedFiles: Schema.NullOr(NonNegativeInt),
+  /** Commits the target branch does not have; null when refused before counting. */
+  unmergedCommits: Schema.NullOr(NonNegativeInt),
+  /** Last measured size of the worktree; null when unknown. */
+  worktreeBytes: Schema.NullOr(NonNegativeInt),
+  /** The owner marked this worktree as kept. */
+  keepWorktree: Schema.Boolean,
+});
+export type VibeItemResetPreview = typeof VibeItemResetPreview.Type;
+
+export const VibeItemResetResult = Schema.Struct({
+  item: VibeItem,
+  /** False when the old worktree is still on disk; Storage lists it and cleanup retries. */
+  worktreeRemoved: Schema.Boolean,
+  /** Hidden Git ref with the removed work; null when there was nothing to save. */
+  savedWorkRef: Schema.NullOr(Schema.String),
+  /** Why the worktree or its branch is still there. */
+  notes: Schema.Array(Schema.String),
+});
+export type VibeItemResetResult = typeof VibeItemResetResult.Type;
+
 export const VibeItemRetryInput = Schema.Struct({
   itemId: VibeItemId,
   /**
@@ -2234,8 +2260,10 @@ export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
 export const VibeKeptWorktreeDetail = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Present only when the checkout still matches a recorded item deletion. */
+  /** Present only when the checkout still matches a recorded item deletion or reset. */
   deletedItemId: Schema.optionalKey(VibeItemId),
+  /** Left over from a reset: `deletedItemId` names an item that still exists. */
+  leftByReset: Schema.optionalKey(Schema.Boolean),
   /** False for incomplete metadata or an unsafe checkout. */
   discardable: Schema.optionalKey(Schema.Boolean),
   /** Fingerprint of the checkout and losses presented for confirmation. */
@@ -2294,6 +2322,8 @@ export const VibeStorageCleanupResult = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         worktreePath: Schema.String,
+        /** The item whose current checkout this is. */
+        itemId: Schema.optionalKey(VibeItemId),
         title: Schema.NullOr(Schema.String),
         bytes: Schema.NullOr(NonNegativeInt),
         state: Schema.Literals(["protected", "clean", "review", "unverified"]),

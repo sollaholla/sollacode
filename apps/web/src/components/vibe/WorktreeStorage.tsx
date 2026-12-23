@@ -246,7 +246,7 @@ export function WorktreeRow({
               {statusLabel(row)}
             </span>
             {detail?.deletedItemId ? (
-              <span>Orphaned</span>
+              <span>{detail.leftByReset ? "Left by a reset" : "Orphaned"}</span>
             ) : detail?.mergedCommit ? (
               <span>Shipped</span>
             ) : null}
@@ -285,9 +285,11 @@ export function WorktreeRow({
         ) : null}
         {detail?.itemId === null && state !== "clean" ? (
           <p>
-            {detail.deletedItemId
-              ? "The owning item was deleted. Its worktree remains on disk."
-              : "No verified ownership record. This directory is excluded from cleanup."}
+            {detail.leftByReset
+              ? "Its item was reset and no longer uses this worktree. Cleanup tries to remove it again."
+              : detail.deletedItemId
+                ? "The owning item was deleted. Its worktree remains on disk."
+                : "No verified ownership record. This directory is excluded from cleanup."}
           </p>
         ) : null}
         {detail?.detail ? (

@@ -72,6 +72,7 @@ export function vibeItemSteerWillQueue(item: VibeItem): boolean {
     item.status === "waiting-merge" ||
     item.status === "waiting-resource" ||
     item.workerThreadId === null ||
+    item.workspaceKind === null ||
     (item.status === "working" && item.advisorThreadId !== null && item.reviewRound === 0) ||
     item.attention?.kind === "chat-deleted"
   );

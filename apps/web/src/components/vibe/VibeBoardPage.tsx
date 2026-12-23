@@ -80,6 +80,7 @@ import {
   TurnId,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { VibeItemReset } from "./VibeItemReset";
 import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
@@ -2804,6 +2805,7 @@ export function VibeBoardPage({
     [],
   );
 
+  const storageDialogRef = useRef<HTMLDivElement>(null);
   const inspectStorage = useCallback(async () => {
     const seq = ++storageInspectSeqRef.current;
     setInspectingStorage(true);
@@ -8919,7 +8921,7 @@ export function VibeBoardPage({
       </Dialog>
 
       <Dialog open={cleanupDialogOpen} onOpenChange={setCleanupDialogOpen}>
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent ref={storageDialogRef} className="sm:max-w-2xl">
           {(() => {
             const inspectedDetails = storageInspection?.keptDetails ?? [];
             const isInitialInspecting = inspectingStorage && storageInspection === null;
@@ -8928,6 +8930,8 @@ export function VibeBoardPage({
               (item) => item.status !== "done" || deployHoldItemIds.has(item.itemId),
             );
             const isOwnedByProtectedBoardItem = (entry: VibeKeptWorktreeDetail): boolean => {
+              // Its folder is named after a live item that no longer uses it.
+              if (entry.leftByReset) return false;
               if (entry.itemId !== null) {
                 return protectedBoardItems.some((item) => item.itemId === entry.itemId);
               }
@@ -8987,7 +8991,7 @@ export function VibeBoardPage({
                 canDiscardEntry(entry) && entry.itemId !== null && entry.mergedCommit !== null,
             );
             const orphanedEntries = dirtyKeptDetails.filter(
-              (entry) => canDiscardEntry(entry) && entry.itemId === null,
+              (entry) => canDiscardEntry(entry) && entry.itemId === null && !entry.leftByReset,
             );
             // An inspection refresh must close any prompt whose targets changed.
             const shippedKey =
@@ -9122,6 +9126,9 @@ export function VibeBoardPage({
                                 entryItemId ??
                                 (entry?.deletedCheckoutId ? entry.deletedItemId : undefined);
                               const canDiscard = entry && canDiscardEntry(entry);
+                              const checkedOutItem = row.itemId
+                                ? snapshot?.items.find((item) => item.itemId === row.itemId)
+                                : undefined;
                               const confirmingThis =
                                 canDiscard && confirmDiscardWorktree === entry.discardToken;
                               return (
@@ -9139,6 +9146,16 @@ export function VibeBoardPage({
                                     if (confirmingThis) setConfirmDiscardWorktree(null);
                                   }}
                                 >
+                                  {checkedOutItem ? (
+                                    <VibeItemReset
+                                      environmentId={environmentId}
+                                      item={checkedOutItem}
+                                      disabled={busy}
+                                      className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                                      returnFocusRef={storageDialogRef}
+                                      onReset={() => void inspectStorage()}
+                                    />
+                                  ) : null}
                                   {ownerId && entry?.keepWorktree !== undefined ? (
                                     <KeepWorktreeSwitch
                                       checked={entry.keepWorktree}

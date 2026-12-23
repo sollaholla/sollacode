@@ -38,6 +38,8 @@ import {
   VibeItemImagesResult,
   VibeItemMoveInput,
   VibeItemDeleteInput,
+  VibeItemResetPreview,
+  VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemStartInput,
@@ -114,6 +116,24 @@ export const WsVibeItemMoveRpc = Rpc.make(WS_METHODS.vibeItemMove, {
 
 export const WsVibeItemDeleteRpc = Rpc.make(WS_METHODS.vibeItemDelete, {
   payload: VibeItemDeleteInput,
+  error: VibeRpcError,
+});
+
+/** Reads what `vibe.item.reset` would remove. Changes nothing. */
+export const WsVibeItemResetPreviewRpc = Rpc.make(WS_METHODS.vibeItemResetPreview, {
+  payload: VibeItemRef,
+  success: VibeItemResetPreview,
+  error: VibeRpcError,
+});
+
+/**
+ * Removes a queued item's worktree and branch and gives the item a new chat, so it
+ * starts over from the current target branch. Unmerged and uncommitted work is saved
+ * under a hidden Git ref first.
+ */
+export const WsVibeItemResetRpc = Rpc.make(WS_METHODS.vibeItemReset, {
+  payload: VibeItemRef,
+  success: VibeItemResetResult,
   error: VibeRpcError,
 });
 

@@ -55,6 +55,7 @@ import {
   vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
+  vibeItemCanReset,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
   vibeHoldDecisionRefusal,
@@ -124,6 +125,7 @@ import {
 } from "../chat/ExpandedImagePreview";
 import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
+import { VibeItemReset } from "./VibeItemReset";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
 import { DurableJobs } from "./DurableJobs";
 import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
@@ -2199,7 +2201,8 @@ export function VibeItemDetailPanel({
   );
   const steer = useVibeItemSteer({ item, environmentId, onSteer: handleSteerItem });
 
-  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible;
+  const hasItemActions =
+    canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible || vibeItemCanReset(item);
   const hasChatLinks = workflowChats.chats.length > 0;
   const hasGitMetadata = Boolean(
     item.branch || item.mergedCommit || item.worktreeBytes !== undefined,
@@ -2902,6 +2905,14 @@ export function VibeItemDetailPanel({
                           Return to queue
                         </Button>
                       ) : null}
+                      <VibeItemReset
+                        key={item.itemId}
+                        environmentId={environmentId}
+                        item={item}
+                        disabled={saving || decisionBusy || savingRetention}
+                        className={detailActionNeutralClass}
+                        returnFocusRef={panelRef}
+                      />
                       <VibeItemSteerTrigger
                         item={item}
                         steer={steer}

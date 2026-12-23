@@ -111,8 +111,21 @@ export const VibeReleaseAudit = Schema.Struct({
   acknowledgedCheckout: Schema.optionalKey(VibeCheckoutSnapshot),
 });
 
+/** What an item remembers about its resets. Never sent to clients. */
+export const VibeItemResetState = Schema.Struct({
+  /** Resets so far. Gives each fresh checkout its own branch and folder. */
+  count: NonNegativeInt,
+  /** `promptSeq` at the last reset; while they match, the new chat has had no prompt. */
+  promptSeq: NonNegativeInt,
+  /** Chats from before the last reset that are not archived yet. */
+  archiving: Schema.Array(ThreadId),
+});
+export type VibeItemResetState = typeof VibeItemResetState.Type;
+
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
+  /** Written only by `saveItemReset`; `saveItem` never changes it. */
+  reset: Schema.optionalKey(VibeItemResetState),
   inspection: Schema.optionalKey(Inspection),
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   /**
@@ -157,6 +170,8 @@ export type VibeItemRecord = typeof VibeItemRecord.Type;
 
 export interface DeletedWorktree {
   readonly keepWorktree?: boolean;
+  /** Left by a reset: the item still exists and works in another checkout. */
+  readonly reset?: boolean;
   readonly projectId: ProjectId;
   readonly itemId: VibeItemId;
   readonly repositoryRoot: string;
@@ -164,6 +179,14 @@ export interface DeletedWorktree {
   readonly branch: string;
   readonly baseBranch: string;
   readonly checkoutId: string;
+}
+
+/** A hidden Git ref holding work that a reset removed from an item's checkout. */
+export interface VibeSavedWork {
+  readonly ref: string;
+  readonly itemId: VibeItemId;
+  readonly repositoryRoot: string;
+  readonly commit: string;
 }
 
 /**
@@ -638,6 +661,41 @@ export interface VibeStoreShape {
   readonly setWorktreeRetention: (
     input: VibeWorktreeRetentionInput,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Saves an item's reset state. Kept out of `saveItem` so a stale item cannot undo it. */
+  readonly saveItemReset: (
+    itemId: VibeItemId,
+    reset: VibeItemResetState,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Items with chats from before a reset that still have to be archived. */
+  readonly listItemsWithUnfinishedReset: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  /** Recorded before the ref is created, so an interrupted reset never leaks one. */
+  readonly rememberSavedWork: (
+    saved: VibeSavedWork & { readonly createdAt: string },
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Saved work of one item, or of every item that is deleted or Done. */
+  readonly listSavedWork: (
+    scope: { readonly itemId: VibeItemId } | "finished",
+  ) => Effect.Effect<ReadonlyArray<VibeSavedWork>, ProjectionRepositoryError>;
+  readonly forgetSavedWork: (ref: string) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * The given chats with all their side chats, plus open chats working in or below
+   * `worktreePath`. `ownChat` is false for a chat that is only on that path.
+   */
+  readonly listCheckoutChats: (input: {
+    readonly threadIds: ReadonlyArray<ThreadId>;
+    readonly worktreePath: string | null;
+  }) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly title: string;
+      readonly worktreePath: string | null;
+      readonly ownChat: boolean;
+    }>,
+    ProjectionRepositoryError
+  >;
   readonly rememberDeletedWorktree: (
     record: DeletedWorktree,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

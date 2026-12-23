@@ -135,6 +135,8 @@ import {
   type DurableJobSnapshot,
   type DurableJobControl,
   type VibeItemDetailResult,
+  type VibeItemResetPreview,
+  type VibeItemResetResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
   type VibeItemSteerInput,
@@ -307,12 +309,14 @@ import {
 } from "@t3tools/shared/vibeSchedule";
 import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Ref from "effect/Ref";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -438,7 +442,15 @@ import {
   workspaceFingerprint,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
+  type VibeGitError,
 } from "./vibeGit.ts";
+import {
+  captureUnsavedWork,
+  countUnsavedWork,
+  dropSavedWorkRef,
+  savedWorkRef,
+  writeSavedWorkRef,
+} from "./vibeSavedWork.ts";
 import { identityWithoutDevice, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import {
   checkVibeRepository,
@@ -894,6 +906,16 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     options?: { readonly abandonDeploy?: boolean },
   ) => Effect.Effect<void, VibeError>;
+  /** What `resetItem` would remove from a queued item, and why it cannot run now. */
+  readonly previewItemReset: (itemId: VibeItemId) => Effect.Effect<VibeItemResetPreview, VibeError>;
+  /**
+   * Removes a queued item's worktree and branch and gives it a new chat, so its next
+   * start begins from the current target branch. Unmerged and uncommitted work is saved
+   * under a hidden Git ref first; when that fails, nothing changes.
+   */
+  readonly resetItem: (itemId: VibeItemId) => Effect.Effect<VibeItemResetResult, VibeError>;
+  /** Items being reset. Read under `withLock`: none of them may start. */
+  readonly resettingItems: Effect.Effect<ReadonlySet<VibeItemId>>;
   /**
    * Stops a merging item's merge and returns it to Needs you with Retry merge.
    * Nothing on the target branch changes; a merge that already landed finishes.
@@ -1368,6 +1390,22 @@ function reviewerEditPause(item: VibeItemRecord) {
     }
   );
 }
+
+/** The model that runs an item's Builder: its own, the board's, the project's, or the last one used. */
+export const resolveVibeBuilderModel = (
+  store: Pick<VibeStoreShape, "latestProjectModelSelection">,
+  item: Pick<VibeItemRecord, "builderModelSelection"> | null,
+  board: Pick<VibeBoard, "modelSelection">,
+  context: Pick<VibeProjectContext, "projectId" | "defaultModelSelection">,
+): Effect.Effect<ModelSelection | null> => {
+  const chosen =
+    item?.builderModelSelection ?? board.modelSelection ?? context.defaultModelSelection;
+  if (chosen) return Effect.succeed(chosen);
+  return store.latestProjectModelSelection(context.projectId).pipe(
+    Effect.map(Option.getOrNull),
+    Effect.orElseSucceed(() => null),
+  );
+};
 
 export function nextInvalidatedReviewRound(
   item: Pick<VibeItemRecord, "reviewRound" | "reviewInvalidatedThroughRound">,
@@ -2144,6 +2182,8 @@ export function positionBefore(
   return (previous.position + before.position) / 2;
 }
 
+const RESETTING_REFUSAL = "This item is being reset. Try again in a moment.";
+
 /** Shared field-reset bundles to keep state transitions consistent across board actions. */
 const CLEARED_PROMPT_FIELDS = {
   promptText: null,
@@ -2899,12 +2939,9 @@ export const make = Effect.gen(function* () {
     });
   };
 
-  const archiveDeletedItemThreads = (
-    item: VibeItemRecord,
-    reviews: ReadonlyArray<VibeReviewRecord>,
-  ) =>
+  /** Every chat that belongs to an item alone; the board's shared Release chat is left out. */
+  const itemThreadIds = (item: VibeItemRecord, reviews: ReadonlyArray<VibeReviewRecord>) =>
     Effect.gen(function* () {
-      if (Option.isNone(engine)) return;
       const threadIds = new Set<ThreadId>();
       if (item.workerThreadId) threadIds.add(item.workerThreadId);
       if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
@@ -2922,14 +2959,20 @@ export const make = Effect.gen(function* () {
       }
       // Include rotated worker chats, past per-round advisors, and past per-item
       // release chats whose thread IDs were cleared or replaced on the item row.
-      const discovered = yield* store
-        .listItemThreads(item.itemId, item.projectId)
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
-      for (const threadId of discovered) {
+      for (const threadId of yield* store.listItemThreads(item.itemId, item.projectId)) {
         threadIds.add(threadId);
       }
-      yield* archiveIdleThreads([...threadIds], "vibe-archive-deleted");
+      return [...threadIds];
     });
+
+  const archiveDeletedItemThreads = (
+    item: VibeItemRecord,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) return;
+      yield* archiveIdleThreads(yield* itemThreadIds(item, reviews), "vibe-archive-deleted");
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const archiveOrphanedItemThreads: VibeBoardsShape["archiveOrphanedItemThreads"] = (projectId) =>
     Effect.gen(function* () {
@@ -3095,6 +3138,17 @@ export const make = Effect.gen(function* () {
     };
   };
 
+  /**
+   * Whether a branch belongs to an item that has no checkout yet. The checkout a reset
+   * left behind carries its own item's suffix, which must not protect it.
+   */
+  const branchAwaitsCheckout = (item: CleanupCandidate, prefixes: ReadonlySet<string>) => {
+    const ownSuffix = "checkoutId" in item && item.reset ? vibeItemIdSuffix(item.itemId) : null;
+    return [...prefixes].some(
+      (prefix) => prefix !== ownSuffix && item.branch?.endsWith(`-${prefix}`) === true,
+    );
+  };
+
   const stillInactive = Effect.fn("vibe.stillInactive")(
     function* (
       item: CleanupCandidate,
@@ -3108,7 +3162,7 @@ export const make = Effect.gen(function* () {
       if (
         ownership.deploying.has(item.itemId) ||
         ownership.protectedBranches.has(branch) ||
-        [...ownership.protectedItemIdPrefixes].some((prefix) => branch.endsWith(`-${prefix}`))
+        branchAwaitsCheckout(item, ownership.protectedItemIdPrefixes)
       )
         return false;
       const matcher = yield* buildWorktreePathMatcher(
@@ -6858,6 +6912,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const resettingItems = new Set<VibeItemId>();
   const spaceWaits = new Map<
     VibeItemId,
     {
@@ -9931,6 +9986,9 @@ export const make = Effect.gen(function* () {
             detail: "An agent is working on this item. Stop it in its chat first.",
           });
         }
+        if (resettingItems.has(itemId)) {
+          return yield* new VibeInvalidRequestError({ detail: RESETTING_REFUSAL });
+        }
         const heldReleases = yield* deployHeldReleases(item);
         if (heldReleases.length > 0 && !options?.abandonDeploy && !options?.dropHolds) {
           return yield* new VibeInvalidRequestError({
@@ -9997,6 +10055,7 @@ export const make = Effect.gen(function* () {
       yield* archiveDeletedItemThreads(item, itemReviews);
       yield* cleanUpItemReviewWorktreeBestEffort(item);
       if (record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(record));
+      yield* dropSavedWork({ itemId: item.itemId });
     });
   const deleteItem: VibeBoardsShape["deleteItem"] = (itemId, options) =>
     withLock(
@@ -10005,6 +10064,482 @@ export const make = Effect.gen(function* () {
       Effect.tap(afterItemDeleted),
       Effect.flatMap(({ item }) => finishChange(item.projectId)),
     );
+
+  /** Drops the hidden refs of work saved by resets, once their item is deleted or Done. */
+  const dropSavedWork = (scope: { readonly itemId: VibeItemId } | "finished") =>
+    Effect.gen(function* () {
+      for (const saved of yield* store.listSavedWork(scope)) {
+        const dropped = yield* dropSavedWorkRef(git, {
+          root: saved.repositoryRoot,
+          ref: saved.ref,
+          commit: saved.commit,
+        });
+        if (dropped) yield* store.forgetSavedWork(saved.ref);
+      }
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  type ResetCheckout = VibeItemRecord & {
+    readonly repositoryRoot: string;
+    readonly worktreePath: string;
+    readonly branch: string;
+    readonly baseBranch: string;
+  };
+  type ResetCheck =
+    | { readonly refusal: string }
+    | {
+        readonly refusal: null;
+        readonly item: ResetCheckout;
+        /** The item's open chats, side chats included. */
+        readonly chats: ReadonlyArray<ThreadId>;
+      };
+
+  const resetGitFailure = (error: VibeGitError) =>
+    new VibeOperationError({ operation: "Resetting the item", detail: error.message });
+
+  /** Why a queued item cannot be reset, apart from what Git says about its checkout. */
+  const checkItemReset = Effect.fn("VibeBoards.checkItemReset")(function* (
+    item: VibeItemRecord,
+  ): Effect.fn.Return<ResetCheck, VibeError> {
+    if (item.status !== "queued") {
+      return {
+        refusal: `Only queued items can be reset (status: ${formatVibeItemStatusLabel(item.status)}).`,
+      };
+    }
+    const { repositoryRoot, worktreePath, branch, baseBranch } = item;
+    if (item.workspaceKind !== "worktree" || worktreePath === null) {
+      return { refusal: "This item has no worktree to reset." };
+    }
+    if (
+      !repositoryRoot ||
+      !branch ||
+      !baseBranch ||
+      !isManagedCheckout(item, yield* loadManagedWorktreesDirs)
+    ) {
+      return { refusal: "This worktree is outside the folders Vibe manages, so it is left alone." };
+    }
+    if (item.deployRecovery) {
+      const heldReleases = yield* deployHeldReleases(item);
+      return {
+        refusal:
+          heldReleases.length > 0
+            ? `This item holds the failed deploy of ${formatHeldReleaseLabels(heldReleases)}. Settle that deploy first.`
+            : "This item repairs a failed deploy, so its worktree has to stay.",
+      };
+    }
+    const deploys = yield* store
+      .listActiveDeploys()
+      .pipe(Effect.mapError(storeFailure("checking active deploys")));
+    if (deploys.some((release) => release.itemIds.includes(item.itemId))) {
+      return { refusal: "A deploy with this item is queued or running. Wait for it to finish." };
+    }
+    if ((yield* durableJobHolds(item.projectId)).has(item.itemId)) {
+      return {
+        refusal: "A durable verification job still uses this worktree. Cancel it or let it finish.",
+      };
+    }
+    const steps = yield* Ref.get(activeSchedulerSteps);
+    if ([...steps.values()].some((step) => step.itemId === item.itemId)) {
+      return { refusal: "Vibe is finishing a step on this item. Try again in a moment." };
+    }
+
+    const chats = yield* Effect.gen(function* () {
+      const threadIds = yield* itemThreadIds(item, yield* store.listItemReviews(item.itemId));
+      return yield* store.listCheckoutChats({ threadIds, worktreePath });
+    }).pipe(Effect.mapError(storeFailure("checking the item's chats")));
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const chat of chats) {
+      if (!chat.ownChat) {
+        if (
+          chat.worktreePath !== null &&
+          isWithinDirectory(chat.worktreePath, worktreePath, hostPlatform === "win32")
+        ) {
+          return {
+            refusal: `The chat "${chat.title}" also uses this worktree. Archive that chat first.`,
+          };
+        }
+        continue;
+      }
+      const shell = yield* projections
+        .getThreadShellById(chat.threadId)
+        .pipe(Effect.mapError(storeFailure("checking the item's chats")));
+      if (
+        hasActiveSharedBuilder(chat.threadId) ||
+        (Option.isSome(shell) && !vibeIntakeChatIsIdle(shell.value, nowMs))
+      ) {
+        return {
+          refusal: `The chat "${chat.title}" is still running or waiting for an answer. Stop it first.`,
+        };
+      }
+    }
+    return {
+      refusal: null,
+      item: { ...item, repositoryRoot, worktreePath, branch, baseBranch },
+      chats: chats.flatMap((chat) => (chat.ownChat ? [chat.threadId] : [])),
+    };
+  });
+
+  /** Asks Git whether the checkout can be removed, as the removal itself will. */
+  const inspectResetCheckout = (item: ResetCheckout) =>
+    inspectVibeWorktreeCleanupStatus(git, {
+      root: item.repositoryRoot,
+      worktree: item.worktreePath,
+      baseBranch: item.baseBranch,
+      branch: item.branch,
+      ownerId: item.itemId,
+      requireMergedAncestor: true,
+    }).pipe(
+      Effect.map((inspection) => ({
+        discardToken: inspection.discard?.token ?? null,
+        refusal: inspection.checkoutMissing
+          ? "The worktree folder is missing. Start the item to restore it from its branch, then reset it."
+          : inspection.reason === "remove-failed" || inspection.reason === "unregistered"
+            ? `The worktree cannot be removed safely. ${inspection.detail}`
+            : null,
+      })),
+      Effect.mapError(resetGitFailure),
+    );
+
+  const previewItemReset: VibeBoardsShape["previewItemReset"] = (itemId) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      const preview = {
+        refusal: null,
+        uncommittedFiles: null,
+        unmergedCommits: null,
+        worktreeBytes:
+          item.worktreePath === null ? null : (worktreeSizes.get(item.worktreePath)?.bytes ?? null),
+        keepWorktree: item.keepWorktree === true,
+      } satisfies VibeItemResetPreview;
+      if (resettingItems.has(itemId)) return { ...preview, refusal: RESETTING_REFUSAL };
+      const check = yield* checkItemReset(item);
+      if (check.refusal !== null) return { ...preview, refusal: check.refusal };
+      const { refusal } = yield* inspectResetCheckout(check.item);
+      if (refusal !== null) return { ...preview, refusal };
+      const { uncommittedFiles, unmergedCommits } = yield* countUnsavedWork(git, {
+        worktree: check.item.worktreePath,
+        baseBranch: check.item.baseBranch,
+      }).pipe(Effect.mapError(resetGitFailure));
+      return {
+        ...preview,
+        uncommittedFiles: NonNegativeInt.make(uncommittedFiles),
+        unmergedCommits: NonNegativeInt.make(unmergedCommits),
+      };
+    });
+
+  /** Opens the chat a reset gave its item. Repeating it is safe: the command runs once. */
+  const openResetChat = Effect.fn("VibeBoards.openResetChat")(function* (
+    item: VibeItemRecord,
+    modelSelection: ModelSelection,
+  ) {
+    if (Option.isNone(engine) || item.workerThreadId === null) return;
+    const threadId = item.workerThreadId;
+    const opened = yield* engine.value
+      .dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`vibe-thread:${threadId}`),
+        threadId,
+        projectId: item.projectId,
+        title: item.title,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        branch: null,
+        worktreePath: null,
+        createdAt: yield* nowIso,
+      })
+      .pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS)),
+        Effect.as(true),
+        // When the app is stopping the item keeps its chat, which the start then creates.
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("vibe.reset.chat_not_opened", { itemId: item.itemId, cause }).pipe(
+                Effect.as(false),
+              ),
+        ),
+      );
+    if (opened) return;
+    // Without a chat the item simply gets one when it starts.
+    yield* withLock(
+      Effect.gen(function* () {
+        const latest = yield* store.getItem(item.itemId);
+        if (
+          Option.isNone(latest) ||
+          latest.value.status !== "queued" ||
+          latest.value.workerThreadId !== threadId
+        )
+          return;
+        yield* store.saveItem({ ...latest.value, workerThreadId: null, updatedAt: yield* nowIso });
+      }),
+    ).pipe(Effect.ignoreCause({ log: true }));
+  });
+
+  /**
+   * Archives the chats an item had before its reset. The worktree path goes first, so a
+   * restored chat opens in the project folder. Chats that are still open stay recorded
+   * for the next maintenance pass.
+   */
+  const archiveResetChats = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const item = Option.getOrNull(yield* store.getItem(itemId));
+      if (!item?.reset || item.reset.archiving.length === 0) return;
+      const open = (threadIds: ReadonlyArray<ThreadId>) =>
+        store
+          .listCheckoutChats({ threadIds, worktreePath: null })
+          .pipe(Effect.map((chats) => chats.filter((chat) => threadIds.includes(chat.threadId))));
+      const before = yield* open(item.reset.archiving);
+      for (const chat of before) {
+        if (chat.worktreePath !== null) yield* clearThreadWorktreePath(chat.threadId);
+      }
+      yield* archiveIdleThreads(
+        before.map((chat) => chat.threadId),
+        "vibe-archive-reset",
+      );
+      const left = (yield* open(item.reset.archiving)).map((chat) => chat.threadId);
+      yield* withLock(
+        Effect.gen(function* () {
+          const latest = Option.getOrNull(yield* store.getItem(itemId));
+          if (latest?.reset?.count !== item.reset?.count || !latest?.reset) return;
+          yield* store.saveItemReset(itemId, { ...latest.reset, archiving: left });
+        }),
+      );
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  /** Removes the checkout a reset released. Maintenance retries what cannot go now. */
+  const removeResetCheckout = (record: DeletedWorktree, discardToken: string | null) =>
+    withWorktreeDisk(
+      Effect.gen(function* () {
+        const result = yield* cleanUpItemWorktreeBestEffort(record);
+        if (result.worktreeRemoved || discardToken === null) return result;
+        // The owner confirmed losing ignored files such as .env, which automatic
+        // cleanup keeps. The token only fits the checkout as it was inspected.
+        return yield* cleanUpItemWorktreeBestEffort(record, {
+          discardTokens: new Set([discardToken]),
+        });
+      }),
+    );
+
+  /** Archives chats that a reset left open because the app stopped or a chat was busy. */
+  const finishInterruptedResets = Effect.gen(function* () {
+    for (const item of yield* store.listItemsWithUnfinishedReset()) {
+      if (resettingItems.has(item.itemId)) continue;
+      yield* archiveResetChats(item.itemId);
+      yield* changed(item.projectId);
+    }
+  }).pipe(Effect.ignoreCause({ log: true }));
+
+  /**
+   * Saves the checkout's work under a new hidden ref. The ref is recorded first, so one
+   * left by a crash is still dropped with its item. `null` when there is nothing to save.
+   */
+  const saveResetWork = Effect.fn("VibeBoards.saveResetWork")(function* (
+    item: ResetCheckout,
+    attempt: number,
+  ) {
+    const { fingerprint, commit } = yield* captureUnsavedWork(git, {
+      worktree: item.worktreePath,
+      baseBranch: item.baseBranch,
+      title: item.title,
+    }).pipe(Effect.mapError(resetGitFailure));
+    if (commit === null) return { fingerprint, ref: null, forget: Effect.void };
+    const ref = savedWorkRef(
+      item.itemId,
+      `${attempt}-${NodeCrypto.randomBytes(4).toString("hex")}`,
+    );
+    const root = item.repositoryRoot;
+    const forget = dropSavedWorkRef(git, { root, ref, commit }).pipe(
+      Effect.flatMap((dropped) => (dropped ? store.forgetSavedWork(ref) : Effect.void)),
+      Effect.ignoreCause({ log: true }),
+    );
+    yield* store
+      .rememberSavedWork({
+        ref,
+        itemId: item.itemId,
+        repositoryRoot: root,
+        commit,
+        createdAt: yield* nowIso,
+      })
+      .pipe(Effect.mapError(storeFailure("saving the item's work")));
+    yield* writeSavedWorkRef(git, { root, ref, commit }).pipe(
+      Effect.mapError(resetGitFailure),
+      Effect.tapError(() => forget),
+    );
+    return { fingerprint, ref, forget };
+  });
+
+  /** Releases the item from its checkout and chats in one transaction, or refuses. */
+  const commitItemReset = (
+    itemId: VibeItemId,
+    expected: { readonly worktreePath: string; readonly fingerprint: string },
+    modelSelection: ModelSelection | null,
+  ) =>
+    Effect.gen(function* () {
+      const check = yield* checkItemReset(yield* requireItem(itemId));
+      if (check.refusal !== null) {
+        return yield* new VibeInvalidRequestError({ detail: check.refusal });
+      }
+      const { item, chats } = check;
+      const board = yield* ensureBoard(item.projectId);
+      const inspected = yield* inspectResetCheckout(item);
+      if (inspected.refusal !== null) {
+        return yield* new VibeInvalidRequestError({ detail: inspected.refusal });
+      }
+      const record = yield* deletionRecord(item);
+      const fingerprint = yield* workspaceFingerprint(git, item.worktreePath).pipe(
+        Effect.mapError(resetGitFailure),
+      );
+      if (
+        record === null ||
+        item.worktreePath !== expected.worktreePath ||
+        fingerprint !== expected.fingerprint
+      ) {
+        return yield* new VibeInvalidRequestError({
+          detail: "The worktree changed while its work was being saved. Nothing was removed.",
+        });
+      }
+
+      const now = yield* nowIso;
+      const next: VibeItemRecord = {
+        ...item,
+        ...CLEARED_REVIEW_FIELDS,
+        ...CLEARED_PROMPT_FIELDS,
+        ...CLEARED_ADVISOR_FIELDS,
+        ...CLEARED_RELEASE_STATE,
+        acceptedReleaseId: null,
+        releaseTargetBranch: null,
+        mergedCommit: null,
+        submittedSummary: null,
+        attention: null,
+        workspaceKind: null,
+        repositoryRoot: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        workerThreadId:
+          Option.isSome(engine) && modelSelection !== null
+            ? ThreadId.make(
+                `${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+              )
+            : null,
+        // Earlier rounds stay in the history but can no longer be accepted, and the
+        // fresh start gets a full set of rounds. A limit of 0 means unlimited.
+        reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item),
+        reviewRoundLimit: NonNegativeInt.make(
+          board.maxReviewRounds > 0 ? item.reviewRound + board.maxReviewRounds : 0,
+        ),
+        // The owner's messages for the next start; what the old attempt left is dropped.
+        resumeNote: extractQueuedSteeringSection(item.resumeNote),
+        workerActivityState: "queued",
+        lastWorkerActivityAt: IsoDateTime.make(now),
+        consecutiveInterruptCount: NonNegativeInt.make(0),
+        updatedAt: IsoDateTime.make(now),
+      };
+      delete (next as { inspection?: unknown }).inspection;
+      yield* store
+        .withTransaction(
+          Effect.gen(function* () {
+            // Reads the item's row, so it comes before the save that clears it.
+            yield* store.rememberDeletedWorktree({ ...record, keepWorktree: false, reset: true });
+            yield* abandonActiveReview(item, now, "The item was reset.");
+            yield* store.saveItem(next);
+            yield* store.saveItemReset(itemId, {
+              count: NonNegativeInt.make((item.reset?.count ?? 0) + 1),
+              promptSeq: item.promptSeq,
+              archiving: [...chats],
+            });
+            yield* recordReleaseMember(next, { itemId, status: "cancelled" }, now);
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("resetting the item")));
+      spaceWaits.delete(itemId);
+      return {
+        previous: item,
+        next,
+        record: { ...record, keepWorktree: false, reset: true } satisfies DeletedWorktree,
+        discardToken: inspected.discardToken,
+      };
+    });
+
+  const runItemReset = (item: ResetCheckout) =>
+    Effect.gen(function* () {
+      const { itemId } = item;
+      const context = yield* requireProject(item.projectId);
+      const modelSelection = yield* resolveVibeBuilderModel(
+        store,
+        item,
+        yield* ensureBoard(item.projectId),
+        context,
+      );
+      const saved = yield* saveResetWork(item, (item.reset?.count ?? 0) + 1);
+      // Uninterruptible, so the saved work is never dropped after the item let go of it.
+      const { previous, next, record, discardToken } = yield* withLock(
+        commitItemReset(
+          itemId,
+          { worktreePath: item.worktreePath, fingerprint: saved.fingerprint },
+          modelSelection,
+        ),
+      ).pipe(
+        Effect.onError(() => saved.forget),
+        Effect.uninterruptible,
+      );
+
+      // The item is reset from here on; everything below can be finished later.
+      if (modelSelection !== null) yield* openResetChat(next, modelSelection);
+      yield* changed(item.projectId);
+      yield* archiveResetChats(itemId);
+      yield* cleanUpItemReviewWorktreeBestEffort(previous);
+      const removed = yield* removeResetCheckout(record, discardToken);
+      if (removed.worktreeRemoved) worktreeSizes.delete(record.worktreePath);
+      yield* reconcileResourceLeases();
+      yield* addNoteAfterSave({
+        item: next,
+        kind: "system",
+        text: [
+          removed.worktreeRemoved
+            ? `Reset: removed the worktree${removed.branchDeleted ? ` and branch ${record.branch}` : ""}.`
+            : "Reset: the old worktree could not be removed yet, so it is still listed under Storage.",
+          "The next start begins from the current target branch in a new chat.",
+          saved.ref === null
+            ? "There was no unsaved work."
+            : `Earlier work is saved until this item is done or deleted. To get it back, run: git branch recovered-work ${saved.ref}`,
+        ].join(" "),
+      });
+      yield* finishChange(item.projectId);
+      const latest = yield* store.getItem(itemId).pipe(Effect.orElseSucceed(Option.none));
+      return {
+        item: toVibeItem(Option.getOrElse(latest, () => next)),
+        worktreeRemoved: removed.worktreeRemoved,
+        savedWorkRef: saved.ref,
+        notes: [...removed.notes],
+      } satisfies VibeItemResetResult;
+    });
+
+  // Runs in the service's own scope: a client that disconnects never stops a reset halfway.
+  // Awaited, not joined: joining a fiber that shutdown interrupts makes Effect skip its next
+  // observer, which is the closing scope, and the app would never finish stopping.
+  const resetItem: VibeBoardsShape["resetItem"] = (itemId) =>
+    Effect.acquireUseRelease(
+      withLock(
+        Effect.gen(function* () {
+          if (resettingItems.has(itemId)) {
+            return yield* new VibeInvalidRequestError({ detail: RESETTING_REFUSAL });
+          }
+          const check = yield* checkItemReset(yield* requireItem(itemId));
+          if (check.refusal !== null) {
+            return yield* new VibeInvalidRequestError({ detail: check.refusal });
+          }
+          resettingItems.add(itemId);
+          return check.item;
+        }),
+      ),
+      runItemReset,
+      () =>
+        Effect.andThen(
+          Effect.sync(() => resettingItems.delete(itemId)),
+          wake,
+        ),
+    ).pipe(Effect.forkIn(serviceScope), Effect.flatMap(Fiber.await), Effect.flatten);
 
   // Called while holding the board lock so direct transitions and queue pickup
   // share the same capacity check.
@@ -10626,6 +11161,9 @@ export const make = Effect.gen(function* () {
               detail: "Only queued items can be started manually.",
             });
           }
+          if (resettingItems.has(itemId)) {
+            return yield* new VibeInvalidRequestError({ detail: RESETTING_REFUSAL });
+          }
           if (vibeItemHoldVetoed(item)) {
             return yield* new VibeInvalidRequestError({ detail: VETOED_HOLD_REFUSAL });
           }
@@ -11013,6 +11551,7 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-merge" ||
             item.status === "waiting-resource" ||
             item.workerThreadId === null ||
+            item.workspaceKind === null ||
             (item.status === "working" && item.promptMessageId === null) ||
             item.attention?.kind === "chat-deleted");
 
@@ -11965,6 +12504,7 @@ export const make = Effect.gen(function* () {
             yield* cleanUpItemReviewWorktreeBestEffort(entry.item);
             if (entry.record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(entry.record));
           }
+          yield* dropSavedWork("finished");
           yield* finishChange(input.projectId);
         }),
       ),
@@ -11981,6 +12521,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if (landed) {
         const item = landed.done;
+        yield* dropSavedWork({ itemId: item.itemId });
         // An automatic deploy reserves the checkout in the landing transaction.
         // Leave the two Done notes for the merge and release version decision.
         if (landed.autoDeployQueued) {
@@ -12003,6 +12544,8 @@ export const make = Effect.gen(function* () {
         return result.notes;
       }
 
+      yield* finishInterruptedResets;
+      yield* dropSavedWork("finished");
       if (!recoveryChecked && Option.isSome(serverConfig) && serverConfig.value.stateDir) {
         recoveryChecked = true;
         const pending = yield* Effect.tryPromise(() =>
@@ -12379,9 +12922,7 @@ export const make = Effect.gen(function* () {
             !(yield* cleanupRoots.matches(record.repositoryRoot)) ||
             !isManagedCheckout(record, managedDirsForCleanup) ||
             ownership.protectedBranches.has(record.branch) ||
-            [...ownership.protectedItemIdPrefixes].some((prefix) =>
-              record.branch.endsWith(`-${prefix}`),
-            ) ||
+            branchAwaitsCheckout(record, ownership.protectedItemIdPrefixes) ||
             (yield* excluded.matches(record.worktreePath)) ||
             (yield* checkDeletion(record, dryRun)) !== "current"
           )
@@ -12465,11 +13006,21 @@ export const make = Effect.gen(function* () {
             policy.eligible
           );
           const canDiscard = !!(!item.keepWorktree && ownerVerified && inspection?.discard);
+          const leftByReset = deleted && item.reset === true;
+          const title = leftByReset
+            ? yield* store.getItem(item.itemId).pipe(
+                Effect.map((owner) => (Option.isSome(owner) ? owner.value.title : null)),
+                Effect.orElseSucceed(() => null),
+              )
+            : deleted
+              ? null
+              : item.title;
           return {
             ...(deleted ? { deletedItemId: item.itemId, deletedCheckoutId: item.checkoutId } : {}),
+            ...(leftByReset ? { leftByReset } : {}),
             keepWorktree: !!item.keepWorktree,
             itemId: deleted ? null : item.itemId,
-            title: deleted ? null : item.title,
+            title,
             worktreePath: item.worktreePath,
             branch: item.branch,
             mergedCommit: deleted ? null : item.mergedCommit,
@@ -12823,6 +13374,7 @@ export const make = Effect.gen(function* () {
         if (item.status === "done" && rows.has(item.worktreePath)) continue;
         rows.set(item.worktreePath, {
           worktreePath: item.worktreePath,
+          itemId: item.itemId,
           title: item.title,
           state: "protected",
         });
@@ -17317,30 +17869,12 @@ export const make = Effect.gen(function* () {
   const settleIdleRetiredItemThreads = (item: VibeItemRecord) =>
     Effect.gen(function* () {
       if (Option.isNone(engine)) return;
-      const threadIds = new Set<ThreadId>();
-      if (item.workerThreadId) threadIds.add(item.workerThreadId);
-      if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
-      const canonicalReleasePrefix = `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`;
-      const isSharedReleaseThread =
-        item.releaseThreadId !== null &&
-        (item.releaseThreadId === canonicalReleasePrefix ||
-          (item.releaseThreadId.startsWith(`${canonicalReleasePrefix}:e`) &&
-            /^e\d+$/u.test(item.releaseThreadId.slice(canonicalReleasePrefix.length + 1))));
-      if (item.releaseThreadId && !isSharedReleaseThread) {
-        threadIds.add(item.releaseThreadId);
-      }
       const reviews = yield* store
         .listItemReviews(item.itemId)
         .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-      for (const review of reviews) {
-        threadIds.add(review.reviewerThreadId);
-      }
-      const discovered = yield* store
-        .listItemThreads(item.itemId, item.projectId)
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
-      for (const threadId of discovered) {
-        threadIds.add(threadId);
-      }
+      const threadIds = yield* itemThreadIds(item, reviews).pipe(
+        Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
+      );
       for (const threadId of threadIds) {
         const shell = yield* projections
           .getThreadShellById(threadId)
@@ -18050,6 +18584,9 @@ export const make = Effect.gen(function* () {
     updateItem,
     moveItem,
     deleteItem,
+    previewItemReset,
+    resetItem,
+    resettingItems: Effect.sync(() => resettingItems),
     cancelMerge,
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,

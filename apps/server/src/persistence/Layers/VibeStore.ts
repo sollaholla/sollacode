@@ -109,6 +109,7 @@ import {
   VibeAdvisorReason,
   VibeCheckoutSnapshot,
   VibeDeployExecution,
+  VibeItemResetState,
   VibeReleaseAudit,
   VibeStoredDeployStatus,
   VibeDeployReservation,
@@ -123,6 +124,7 @@ import {
   type VibeImageRow,
   type VibeItemRecord,
   type DeletedWorktree,
+  type VibeSavedWork,
   type VibeLatestDeployedRelease,
   type VibePendingInterrupt,
   type VibeReleaseRecord,
@@ -418,6 +420,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
 
 const ItemDbRow = Schema.Struct({
   keepWorktree: Schema.Number,
+  reset: Schema.NullOr(Schema.fromJsonString(VibeItemResetState)),
   repositoryRoot: NullableString,
   releaseTargetBranch: NullableString,
   itemId: VibeItemId,
@@ -619,6 +622,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     projectId: row.projectId,
     title: row.title as VibeItemRecord["title"],
     keepWorktree: !!row.keepWorktree,
+    ...(row.reset === null ? {} : { reset: row.reset }),
     description: row.description,
     ...(row.deployRecovery === null ? {} : { deployRecovery: row.deployRecovery }),
     ...(row.mergeResolution === null ? {} : { mergeResolution: row.mergeResolution }),
@@ -738,6 +742,7 @@ const ITEM_COLUMNS = `
   base_branch AS "baseBranch",
   worktree_path AS "worktreePath",
   keep_worktree AS "keepWorktree",
+  reset_json AS "reset",
   review_round AS "reviewRound",
   review_round_limit AS "reviewRoundLimit",
   review_invalidated_through_round AS "reviewInvalidatedThroughRound",
@@ -1016,6 +1021,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
       )`;
 
+    // A deleted item's checkout is up for cleanup once no item uses it. After a reset
+    // the item lives on, so only its current folder and branch still protect a checkout.
+    const ownerReleasedCheckout = sql`NOT EXISTS (SELECT 1 FROM vibe_items i
+      WHERE (i.item_id = d.item_id AND (d.reset = 0 OR i.worktree_path = d.worktree_path))
+        OR (i.repository_root = d.repository_root AND i.branch = d.branch))`;
+
     // Allocate in the same SQLite write as the queue transition. Repeated saves,
     // worker starts, late completions and acknowledgments must retain this order.
     const nextAttemptOrder = (projectId: ProjectId) => sql`(
@@ -1259,6 +1270,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE status IN ('done', 'ready-to-release')
       ORDER BY completed_at DESC, updated_at DESC
+    `,
+    });
+
+    const listItemsWithUnfinishedResetRows = SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: ItemDbRow,
+      execute: () => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE json_array_length(reset_json, '$.archiving') > 0
+      ORDER BY item_id
     `,
     });
 
@@ -3072,10 +3093,67 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.length === 1),
           Effect.mapError(mapStoreError("VibeStore.setWorktreeRetention")),
         ),
+      saveItemReset: (itemId, reset) =>
+        sql`UPDATE vibe_items SET reset_json = ${JSON.stringify(reset)}
+            WHERE item_id = ${itemId}`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.saveItemReset")),
+        ),
+      listItemsWithUnfinishedReset: () =>
+        listItemsWithUnfinishedResetRows(undefined).pipe(
+          Effect.map((rows) => rows.map(toItemRecord)),
+          Effect.mapError(mapStoreError("VibeStore.listItemsWithUnfinishedReset")),
+        ),
+      rememberSavedWork: (saved) =>
+        sql`INSERT INTO vibe_item_saved_work (ref, item_id, repository_root, commit_id, created_at)
+            VALUES (${saved.ref}, ${saved.itemId}, ${saved.repositoryRoot}, ${saved.commit},
+              ${saved.createdAt})`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.rememberSavedWork")),
+        ),
+      listSavedWork: (scope) =>
+        sql<VibeSavedWork>`SELECT s.ref, s.item_id AS "itemId",
+          s.repository_root AS "repositoryRoot", s.commit_id AS "commit"
+        FROM vibe_item_saved_work s LEFT JOIN vibe_items i ON i.item_id = s.item_id
+        WHERE ${scope === "finished" ? sql`(i.item_id IS NULL OR i.status = 'done')` : sql`s.item_id = ${scope.itemId}`}
+        ORDER BY s.created_at, s.ref`.pipe(
+          Effect.mapError(mapStoreError("VibeStore.listSavedWork")),
+        ),
+      forgetSavedWork: (ref) =>
+        sql`DELETE FROM vibe_item_saved_work WHERE ref = ${ref}`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.forgetSavedWork")),
+        ),
+      listCheckoutChats: ({ threadIds, worktreePath }) =>
+        sql<{
+          readonly threadId: ThreadId;
+          readonly title: string;
+          readonly worktreePath: string | null;
+          readonly ownChat: number;
+        }>`
+        WITH RECURSIVE own(thread_id) AS (
+          SELECT value FROM json_each(${JSON.stringify(threadIds)})
+          UNION
+          SELECT t.thread_id FROM projection_threads t
+          JOIN own ON t.side_chat_parent_thread_id = own.thread_id
+          WHERE t.is_side_chat = 1
+        )
+        SELECT t.thread_id AS "threadId", t.title, t.worktree_path AS "worktreePath",
+          t.thread_id IN (SELECT thread_id FROM own) AS "ownChat"
+        FROM projection_threads t
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND (t.thread_id IN (SELECT thread_id FROM own)
+            OR substr(t.worktree_path, 1, length(${worktreePath})) = ${worktreePath})
+        ORDER BY t.thread_id
+      `.pipe(
+          Effect.map((rows) => rows.map((row) => ({ ...row, ownChat: !!row.ownChat }))),
+          Effect.mapError(mapStoreError("VibeStore.listCheckoutChats")),
+        ),
       rememberDeletedWorktree: (record) =>
         sql`INSERT INTO vibe_deleted_worktrees
-        (item_id, project_id, repository_root, worktree_path, branch, base_branch, checkout_id, keep_worktree, helper_ids)
-        SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId}, keep_worktree,
+        (item_id, project_id, repository_root, worktree_path, branch, base_branch, checkout_id, keep_worktree, reset, helper_ids)
+        SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId},
+          ${record.reset ? sql`0` : sql`keep_worktree`}, ${record.reset ? 1 : 0},
           json_array(worker_thread_id, advisor_thread_id, release_thread_id,
             json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastAdvisor})),
             json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastItemLifecycleChat})),
@@ -3087,27 +3165,28 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       listDeletedWorktrees: (projectId, page) =>
         sql<
-          Omit<DeletedWorktree, "keepWorktree"> & {
+          Omit<DeletedWorktree, "keepWorktree" | "reset"> & {
             readonly rowId: number;
             readonly keepWorktree: number;
+            readonly reset: number;
           }
-        >`SELECT d.rowid AS "rowId", keep_worktree AS "keepWorktree",item_id AS "itemId", project_id AS "projectId",
+        >`SELECT d.rowid AS "rowId", keep_worktree AS "keepWorktree", reset, item_id AS "itemId", project_id AS "projectId",
         repository_root AS "repositoryRoot", worktree_path AS "worktreePath", branch,
         base_branch AS "baseBranch", checkout_id AS "checkoutId"
         FROM vibe_deleted_worktrees d
-        WHERE NOT EXISTS (SELECT 1 FROM vibe_items i WHERE i.item_id = d.item_id
-          OR (i.repository_root = d.repository_root AND i.branch = d.branch))
+        WHERE ${ownerReleasedCheckout}
         ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
         AND d.rowid > ${page?.after ?? 0}
         ORDER BY d.rowid LIMIT ${page?.limit ?? -1}`.pipe(
-          Effect.map((rows) => rows.map((row) => ({ ...row, keepWorktree: !!row.keepWorktree }))),
+          Effect.map((rows) =>
+            rows.map((row) => ({ ...row, keepWorktree: !!row.keepWorktree, reset: !!row.reset })),
+          ),
           Effect.mapError(mapStoreError("VibeStore.listDeletedWorktrees")),
         ),
       isCurrentDeletion: (record) =>
         sql`SELECT 1 FROM vibe_deleted_worktrees d WHERE d.item_id = ${record.itemId}
         AND d.checkout_id = ${record.checkoutId} AND d.keep_worktree = 0
-        AND NOT EXISTS (SELECT 1 FROM vibe_items i WHERE i.item_id = d.item_id
-          OR (i.repository_root = d.repository_root AND i.branch = d.branch))`.pipe(
+        AND ${ownerReleasedCheckout}`.pipe(
           Effect.map((rows) => rows.length === 1),
           Effect.mapError(mapStoreError("VibeStore.isCurrentDeletion")),
         ),
