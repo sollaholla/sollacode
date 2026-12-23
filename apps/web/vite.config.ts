@@ -297,6 +297,7 @@ export default defineConfig(({ command, mode }) => {
     ],
     optimizeDeps: {
       include: [
+        "@formkit/auto-animate",
         "@pierre/diffs",
         "@pierre/diffs/editor",
         "@pierre/diffs/react",
