@@ -49,6 +49,6 @@ If the provider refuses work because of a usage limit, every chat on that accoun
 
 To try sooner, choose **Send now** on a queued message, or pick another model or account in Settings.
 
-If the provider doesn't say when the limit clears, Solla tries again after 1, 5 and 15 minutes. A brief "too many requests" error passes this way, even when the account's usage is nearly full.
+If the provider doesn't say when the limit clears, Solla tries again after 1, 5 and 15 minutes. A brief "too many requests" error passes this way, even when the account's usage is nearly full, or when a Claude plan is used up and extra usage is paying.
 
 Solla only waits when the limit should clear within six hours. For a longer limit, or when it still applies after those tries, the chats stop with the provider's message and wait for you.

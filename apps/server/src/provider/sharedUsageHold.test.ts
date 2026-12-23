@@ -1,10 +1,12 @@
+import type { ServerProvider } from "@t3tools/contracts";
 import { ANTIGRAVITY_QUOTA_WARNINGS, isTerminalProviderRefusal } from "@t3tools/shared/agentMode";
 import { isUsageLockedError } from "@t3tools/shared/threadPause";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  clearestReset,
-  reportedLimitReset,
+  limitReset,
+  saysWhichLimit,
   usageHoldNotice,
   usageHoldUntil,
   usageLimitFailure,
@@ -14,6 +16,26 @@ import {
 const NOW = 1_760_000_000_000;
 const HOUR = 60 * 60_000;
 const seconds = (ms: number) => ms / 1_000;
+const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+/** The reset to go by, from a live report, the account's stored usage, or both. */
+const resetFrom = (
+  driver: string,
+  sources: { readonly report?: unknown; readonly stored?: unknown },
+): UsageReset | null =>
+  limitReset({
+    driver,
+    report: "report" in sources ? { raw: sources.report, at: NOW } : undefined,
+    account:
+      "stored" in sources
+        ? ({
+            driver,
+            accountUsage: sources.stored,
+            accountUsageReportedAt: iso(NOW),
+          } as unknown as ServerProvider)
+        : undefined,
+    model: driver === "codex" ? "gpt" : undefined,
+    nowMs: NOW,
+  });
 
 describe("shared usage hold", () => {
   it("reads when Claude's refused window resets", () => {
@@ -25,15 +47,15 @@ describe("shared usage hold", () => {
         ...extra,
       },
     });
-    expect(reportedLimitReset("claudeAgent", report({}), undefined, NOW)).toEqual({
+    expect(resetFrom("claudeAgent", { report: report({}) })).toEqual({
       at: NOW + HOUR,
       certain: true,
     });
     // A reset that already passed explains nothing.
     const stale = report({ resetsAt: seconds(NOW - HOUR) });
-    expect(reportedLimitReset("claudeAgent", stale, undefined, NOW)).toBeNull();
+    expect(resetFrom("claudeAgent", { report: stale })).toBeNull();
     const fine = report({ status: "allowed", utilization: 0.4 });
-    expect(reportedLimitReset("claudeAgent", fine, undefined, NOW)).toBeNull();
+    expect(resetFrom("claudeAgent", { report: fine })).toBeNull();
   });
 
   it("reads Codex's spent window, unless the account runs on credits", () => {
@@ -48,18 +70,18 @@ describe("shared usage hold", () => {
         ...extra,
       },
     });
-    expect(reportedLimitReset("codex", report({}), "gpt", NOW)).toEqual({
+    expect(resetFrom("codex", { report: report({}) })).toEqual({
       at: NOW + 2 * HOUR,
       certain: true,
     });
     const paid = report({ credits: { hasCredits: true, unlimited: false, balance: "12.50" } });
-    expect(reportedLimitReset("codex", paid, "gpt", NOW)).toBeNull();
+    expect(resetFrom("codex", { report: paid })).toBeNull();
   });
 
   it("ignores reports it cannot read", () => {
     for (const raw of [null, "text", [], {}, { rate_limit_info: { status: "rejected" } }]) {
-      expect(reportedLimitReset("claudeAgent", raw, undefined, NOW)).toBeNull();
-      expect(reportedLimitReset("codex", raw, undefined, NOW)).toBeNull();
+      expect(resetFrom("claudeAgent", { report: raw })).toBeNull();
+      expect(resetFrom("codex", { report: raw })).toBeNull();
     }
   });
 
@@ -75,20 +97,89 @@ describe("shared usage hold", () => {
         },
       },
     });
-    const read = (...used: [number, number]) =>
-      reportedLimitReset("codex", report(...used), "gpt", NOW);
+    const read = (...used: [number, number]) => resetFrom("codex", { report: report(...used) });
     expect(read(100, 96)).toEqual({ at: NOW + HOUR, certain: true });
     expect(read(40, 96)).toEqual({ at: NOW + 70 * HOUR, certain: false });
     expect(read(40, 94)).toBeNull();
   });
 
-  it("goes by a reset that is certain before one that is not", () => {
-    const likely = { at: NOW + 3 * HOUR, certain: false };
+  it("goes by a reset that is certain before one that is not, else by the live report", () => {
+    const usage = (usedPercent: number, resetsAt: number) => ({
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent, windowDurationMins: 10_080, resetsAt: seconds(resetsAt) },
+      },
+    });
+    const near = usage(96, NOW + 3 * HOUR);
+    const spent = usage(100, NOW + HOUR);
     const certain = { at: NOW + HOUR, certain: true };
-    expect(clearestReset([likely, certain], NOW)).toBe(certain);
-    expect(clearestReset([null, likely], NOW)).toBe(likely);
-    expect(clearestReset([{ at: NOW - 1, certain: true }, likely], NOW)).toBe(likely);
-    expect(clearestReset([null, null], NOW)).toBeNull();
+    expect(resetFrom("codex", { report: near, stored: spent })).toEqual(certain);
+    expect(resetFrom("codex", { report: spent, stored: near })).toEqual(certain);
+    const both = { report: near, stored: usage(97, NOW + 2 * HOUR) };
+    expect(resetFrom("codex", both)).toEqual({ at: NOW + 3 * HOUR, certain: false });
+    const past = { report: usage(100, NOW - 1), stored: near };
+    expect(resetFrom("codex", past)).toEqual({ at: NOW + 3 * HOUR, certain: false });
+    expect(resetFrom("codex", {})).toBeNull();
+  });
+
+  it("does not blame a used-up Claude plan while extra usage pays", () => {
+    const at = NOW + HOUR;
+    const stored = (extra_usage?: object) => ({
+      rate_limits: {
+        five_hour: { utilization: 100, resets_at: iso(at) },
+        ...(extra_usage ? { extra_usage } : {}),
+      },
+    });
+    const report = (status: string, extra: object = {}) => ({
+      rate_limit_info: {
+        status,
+        rateLimitType: "five_hour",
+        utilization: 1,
+        resetsAt: seconds(at),
+        ...extra,
+      },
+    });
+    const on = { is_enabled: true, spend_limit_reached: false, disabled_reason: null };
+    const certain = (sources: Parameters<typeof resetFrom>[1]) => {
+      const reset = resetFrom("claudeAgent", sources);
+      expect(reset?.at).toBe(at);
+      return reset?.certain;
+    };
+    // The stored reading says whether extra usage is on, unless a live report does.
+    expect(certain({ stored: stored(on) })).toBe(false);
+    expect(certain({ stored: stored() })).toBe(true);
+    expect(certain({ stored: stored({ ...on, is_enabled: false }) })).toBe(true);
+    expect(certain({ stored: stored({ ...on, spend_limit_reached: true }) })).toBe(true);
+    expect(certain({ stored: stored({ ...on, disabled_reason: "out_of_credits" }) })).toBe(true);
+    expect(certain({ report: report("allowed"), stored: stored(on) })).toBe(false);
+    expect(certain({ report: report("allowed"), stored: stored() })).toBe(true);
+    for (const pays of [
+      { overageStatus: "allowed" },
+      { overageStatus: "allowed_warning" },
+      { isUsingOverage: true },
+      { overageInUse: true },
+    ]) {
+      expect(certain({ report: report("allowed", pays) })).toBe(false);
+      expect(certain({ report: report("rejected", pays), stored: stored() })).toBe(false);
+    }
+    // Refused by the plan with nothing to pay past it.
+    expect(certain({ report: report("rejected"), stored: stored(on) })).toBe(true);
+    const spent = report("rejected", { overageStatus: "rejected", overageInUse: true });
+    expect(certain({ report: spent, stored: stored(on) })).toBe(true);
+  });
+
+  it("keeps the last report when Claude sends one that names no limit", () => {
+    const says = (rate_limit_info: object) => saysWhichLimit("claudeAgent", { rate_limit_info });
+    expect(says({ status: "rejected", isUsingOverage: false })).toBe(false);
+    expect(says({ status: "rejected", rateLimitType: "five_hour" })).toBe(true);
+    expect(says({ status: "rejected", resetsAt: seconds(NOW) })).toBe(true);
+    expect(says({ status: "rejected", overageStatus: "rejected" })).toBe(true);
+    expect(says({ status: "rejected", unifiedWindows: { five_hour: { utilization: 1 } } })).toBe(
+      true,
+    );
+    // Back to normal is news too.
+    expect(says({ status: "allowed", isUsingOverage: false })).toBe(true);
+    expect(saysWhichLimit("codex", { rateLimits: {} })).toBe(true);
   });
 
   it("waits for a certain reset within one session window, and no longer", () => {

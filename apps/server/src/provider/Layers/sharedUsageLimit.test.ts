@@ -130,6 +130,58 @@ const nearlyFullFleet = Effect.fn("nearlyFullFleet")(function* (options: {
   return { fleet, clearsAt, sent: () => fleet.prompts.slice(before) };
 });
 
+const EXTRA_USAGE = { is_enabled: true, spend_limit_reached: false, disabled_reason: null };
+const claudeLimits = (rate_limits: object, reportedAt: number) =>
+  ({
+    driver: "claudeAgent",
+    accountUsage: { rate_limits },
+    accountUsageReportedAt: DateTime.formatIso(DateTime.makeUnsafe(reportedAt)),
+  }) as unknown as ServerProvider;
+
+/**
+ * Three Claude chats on a plan whose window is used up, refused with a plain 429 that
+ * clears after 40 seconds. `stored` is the account's reading and `live` what Claude reported
+ * while it worked, both given the window's reset.
+ */
+const spentPlanFleet = Effect.fn("spentPlanFleet")(function* (options: {
+  readonly resetAt: number;
+  readonly stored: (resetsAt: string) => object;
+  readonly live?: ReadonlyArray<(resetsAt: number) => object>;
+}) {
+  const start = yield* Clock.currentTimeMillis;
+  const resetAt = start + options.resetAt;
+  const clearsAt = MINUTE + 40_000;
+  const message = "API Error: Request rejected (429) · rate limited";
+  const fleet: Fleet = yield* makeFleet({
+    provider: "claudeAgent",
+    shared: {
+      accountSnapshot: Effect.map(Clock.currentTimeMillis, (now) =>
+        claudeLimits(options.stored(DateTime.formatIso(DateTime.makeUnsafe(resetAt))), now),
+      ),
+    },
+    onPrompt: ({ at, envelope }) => {
+      if (at < MINUTE) return;
+      if (at < clearsAt) return refuse(fleet, { message });
+      for (const { chatId, requestId } of envelope.pending ?? []) {
+        fleet.reply(chatId, requestId, "final", "Done");
+      }
+    },
+  });
+  for (const n of [1, 2, 3]) {
+    fleet.reply(chat(n), yield* fleet.start(chat(n), `Do task ${n}`), "working");
+  }
+  yield* fleet.advance(MINUTE);
+  const before = fleet.prompts.length;
+  for (const live of options.live ?? []) {
+    fleet.emitHost("account.rate-limits.updated", {
+      rateLimits: { type: "rate_limit_event", rate_limit_info: live(resetAt / 1_000) },
+    });
+  }
+  refuse(fleet, { message });
+  yield* settle;
+  return { fleet, clearsAt, sent: () => fleet.prompts.slice(before) };
+});
+
 describe("Shared mode usage limits", () => {
   it.effect("stays silent while a limit lasts, then resumes every chat with one prompt", () =>
     Effect.gen(function* () {
@@ -296,6 +348,98 @@ describe("Shared mode usage limits", () => {
       assert.isTrue(isTerminalProviderRefusal(failures(fleet)[0]!.payload.errorMessage!));
     }).pipe(Effect.scoped),
   );
+
+  const onPlan = { is_enabled: false, spend_limit_reached: false, disabled_reason: null };
+  const spentPlans = [
+    ["five_hour", "in five hours", 5 * 60 * MINUTE],
+    ["seven_day", "in three days", 3 * 24 * 60 * MINUTE],
+  ] as const;
+  for (const [window, when, resetAt] of spentPlans) {
+    const full = (resetsAt: string) => ({ [window]: { utilization: 100, resets_at: resetsAt } });
+    const allowed = (resetsAt: number) => ({
+      status: "allowed",
+      rateLimitType: window,
+      utilization: 1,
+      resetsAt,
+    });
+    // What Claude reports with every reply once extra usage pays: the plan refused it, extra
+    // usage did not.
+    const paidByExtraUsage = (resetsAt: number) => ({
+      status: "rejected",
+      rateLimitType: window,
+      resetsAt,
+      overageStatus: "allowed",
+      isUsingOverage: true,
+    });
+    for (const [source, stored, live] of [
+      ["its stored usage", (at: string) => ({ ...full(at), extra_usage: EXTRA_USAGE }), []],
+      ["a live report", () => ({ extra_usage: EXTRA_USAGE }), [allowed]],
+      ["a live report that extra usage pays", full, [paidByExtraUsage]],
+      [
+        "a live report, then one of the 429 itself",
+        full,
+        [paidByExtraUsage, () => ({ status: "rejected", isUsingOverage: false })],
+      ],
+    ] as const) {
+      it.effect(`rides out a short 429 on extra usage, plan resets ${when}, by ${source}`, () =>
+        Effect.gen(function* () {
+          const { fleet, sent, clearsAt } = yield* spentPlanFleet({ resetAt, stored, live });
+          yield* fleet.advance(59_000);
+          assert.lengthOf(sent(), 0);
+          for (const n of [1, 2, 3]) {
+            assert.deepEqual(notices(fleet, chat(n)), [
+              "Usage limit reached on this account. Tries again by itself in about 1 min.",
+            ]);
+          }
+          yield* fleet.advance(5 * MINUTE);
+          assert.lengthOf(sent(), 1);
+          assert.isAtLeast(sent()[0]!.at, clearsAt);
+          assert.lengthOf(failures(fleet), 0);
+          assert.lengthOf(of(fleet, "turn.completed"), 3);
+        }).pipe(Effect.scoped),
+      );
+    }
+
+    const capped = { ...EXTRA_USAGE, spend_limit_reached: true };
+    const named = (resetsAt: number) => ({ status: "rejected", rateLimitType: window, resetsAt });
+    for (const [reason, stored, live] of [
+      ["extra usage is off", (at: string) => ({ ...full(at), extra_usage: onPlan }), []],
+      ["extra usage is off, by a live report", () => ({ extra_usage: onPlan }), [allowed]],
+      ["extra usage reached its cap", (at: string) => ({ ...full(at), extra_usage: capped }), []],
+      [
+        "extra usage ran out since the stored reading",
+        (at: string) => ({ ...full(at), extra_usage: EXTRA_USAGE }),
+        [
+          paidByExtraUsage,
+          (at: number) => ({
+            ...named(at),
+            overageStatus: "rejected",
+            overageDisabledReason: "out_of_credits",
+            isUsingOverage: false,
+          }),
+        ],
+      ],
+      ["Claude named the limit", () => ({ extra_usage: EXTRA_USAGE }), [named]],
+    ] as const) {
+      it.effect(`goes by a used-up plan that resets ${when} when ${reason}`, () =>
+        Effect.gen(function* () {
+          const { fleet, sent } = yield* spentPlanFleet({ resetAt, stored, live });
+          yield* fleet.advance(30 * MINUTE, 5_000);
+          assert.lengthOf(sent(), 0);
+          if (window === "seven_day") {
+            assert.lengthOf(failures(fleet), 3);
+            return;
+          }
+          assert.lengthOf(failures(fleet), 0);
+          assert.match(notices(fleet, chat(1))[0]!, /continues by itself in about 4 h 59 min/i);
+          yield* fleet.advance(resetAt - 30 * MINUTE, 30_000);
+          assert.lengthOf(sent(), 1);
+          assert.isAtLeast(sent()[0]!.at, resetAt);
+          assert.lengthOf(of(fleet, "turn.completed"), 3);
+        }).pipe(Effect.scoped),
+      );
+    }
+  }
 
   it.effect("keeps to the time it gave when the account never read as full", () =>
     Effect.gen(function* () {

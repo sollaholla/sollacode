@@ -10,13 +10,19 @@ import { isTerminalProviderRefusal } from "@t3tools/shared/agentMode";
 import {
   accountUsageWindowsForDriver,
   asRecord,
+  claudeWindows,
   epochMilliseconds,
   type ProviderUsageWindow,
 } from "@t3tools/shared/providerUsageWindows";
 import { classifyThreadPause, isUsageLockedError } from "@t3tools/shared/threadPause";
 import * as DateTime from "effect/DateTime";
 
-import { hasFallbackBalance, isBlockingWindowForModel } from "./providerUsagePolicy.ts";
+import {
+  claudeExtraUsageEnabled,
+  claudeReportedExtraUsage,
+  hasFallbackBalance,
+  isBlockingWindowForModel,
+} from "./providerUsagePolicy.ts";
 
 export interface SharedUsageHold {
   readonly startedAt: number;
@@ -26,6 +32,8 @@ export interface SharedUsageHold {
   /** Chats that already have the notice. */
   readonly told: Set<ThreadId>;
   readonly resumeAt: number;
+  /** Whether `resumeAt` is when the limit resets, and not just the next short try. */
+  readonly untilReset: boolean;
   /** Whether the account's usage has read as used up, so that a lower reading means it is back. */
   readSpent: boolean;
 }
@@ -35,9 +43,16 @@ export interface UsageReset {
   readonly at: number;
   /**
    * The provider named this limit, or its window reads 100% used. Otherwise the window is only
-   * nearly full, and the refusal may be a brief "too many requests" that has nothing to do with it.
+   * nearly full or extra usage pays past it, and the refusal may be a brief "too many requests"
+   * that has nothing to do with it.
    */
   readonly certain: boolean;
+}
+
+/** A rate-limit report the provider sent while the conversation ran, and when it came. */
+export interface UsageReport {
+  readonly raw: unknown;
+  readonly at: number;
 }
 
 /** A session window is at most five hours long. Anything longer is for the person to decide. */
@@ -55,6 +70,7 @@ export const SHARED_USAGE_HOLD_CHECK_MS = 5 * 60_000;
 function windowsReset(
   driver: string,
   windows: ReadonlyArray<ProviderUsageWindow>,
+  extraUsage: boolean,
   model: string | undefined,
   nowMs: number,
 ): UsageReset | null {
@@ -71,23 +87,35 @@ function windowsReset(
     );
   const spent = resetsAfter(100);
   const resets = spent.length > 0 ? spent : resetsAfter(NEARLY_SPENT_PERCENT);
-  return resets.length > 0 ? { at: Math.max(...resets), certain: spent.length > 0 } : null;
+  return resets.length > 0
+    ? { at: Math.max(...resets), certain: spent.length > 0 && !extraUsage }
+    : null;
 }
 
-/** The reset in a report that arrived with a refused request. */
-export function reportedLimitReset(
-  driver: string,
-  raw: unknown,
-  model: string | undefined,
-  nowMs: number,
-): UsageReset | null {
-  // Claude names the window it refused on, which its percentages may not show yet.
-  const info = driver === "claudeAgent" ? asRecord(asRecord(raw)?.rate_limit_info) : null;
-  const named = info?.status === "rejected" ? epochMilliseconds(info.resetsAt) : null;
-  if (named !== null && named > nowMs) return { at: named, certain: true };
-  const reportedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-  return windowsReset(driver, accountUsageWindowsForDriver(driver, raw, reportedAt), model, nowMs);
+const claudeLimitInfo = (driver: string, raw: unknown) =>
+  driver === "claudeAgent" ? asRecord(asRecord(raw)?.rate_limit_info) : null;
+
+/**
+ * Whether a report says anything about the account's limits. Claude also sends one for a
+ * brief 429, with only "rejected" in it, and the report before that one still holds.
+ */
+export function saysWhichLimit(driver: string, raw: unknown): boolean {
+  const info = claudeLimitInfo(driver, raw);
+  return (
+    info?.status !== "rejected" ||
+    info.rateLimitType !== undefined ||
+    info.resetsAt !== undefined ||
+    claudeReportedExtraUsage(info) !== null ||
+    claudeWindows(raw).length > 0
+  );
 }
+
+const reportWindows = (driver: string, report: UsageReport) =>
+  accountUsageWindowsForDriver(
+    driver,
+    report.raw,
+    DateTime.formatIso(DateTime.makeUnsafe(report.at)),
+  );
 
 const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageWindow> =>
   provider.accountUsage === undefined || provider.accountUsageReportedAt === undefined
@@ -98,20 +126,35 @@ const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageW
         provider.accountUsageReportedAt,
       );
 
-export const snapshotLimitReset = (
-  provider: ServerProvider,
-  model: string | undefined,
-  nowMs: number,
-): UsageReset | null =>
-  windowsReset(String(provider.driver), snapshotWindows(provider), model, nowMs);
+/**
+ * The reset to go by after a refusal, from the last live report and the account's stored
+ * usage: one that is certain, else the report's.
+ */
+export function limitReset(input: {
+  readonly driver: string;
+  readonly report: UsageReport | undefined;
+  readonly account: ServerProvider | undefined;
+  readonly model: string | undefined;
+  readonly nowMs: number;
+}): UsageReset | null {
+  const { driver, report, account, model, nowMs } = input;
+  const info = claudeLimitInfo(driver, report?.raw);
+  const reportedExtraUsage = claudeReportedExtraUsage(info);
+  // The live report is the newer source, and covers readings that leave extra usage out.
+  const extraUsage =
+    reportedExtraUsage ??
+    (driver === "claudeAgent" && claudeExtraUsageEnabled(account?.accountUsage));
+  const read = (windows: ReadonlyArray<ProviderUsageWindow>) =>
+    windowsReset(driver, windows, extraUsage, model, nowMs);
 
-/** The reset to go by: one that is certain, else the first. Those already past say nothing. */
-export function clearestReset(
-  resets: ReadonlyArray<UsageReset | null>,
-  nowMs: number,
-): UsageReset | null {
-  const ahead = resets.filter((reset) => reset !== null && reset.at > nowMs);
-  return ahead.find((reset) => reset?.certain) ?? ahead[0] ?? null;
+  // Claude names the window it refused on, which its percentages may not show yet.
+  const named = info?.status === "rejected" ? epochMilliseconds(info.resetsAt) : null;
+  const reported =
+    named !== null && named > nowMs
+      ? { at: named, certain: reportedExtraUsage !== true }
+      : read(report ? reportWindows(driver, report) : []);
+  const stored = read(account ? snapshotWindows(account) : []);
+  return stored?.certain && !reported?.certain ? stored : (reported ?? stored);
 }
 
 /** How full the fullest window that can stop `model` reads, leaving out those since reset. */
