@@ -177,11 +177,11 @@ Tap **Filter** to narrow the board by type, priority, or tag. The pencil beside 
 
 Pausing the board, stopping the Reviewer in its chat, choosing **Stop**, returning an **In review** item to **Queue** and swapping it out with **Start** all cancel its review. The item waits in **Queue** with a **Review next** tag. When it starts again, a new review opens on the same work without another Builder turn. It uses a slot like any other item, continues in the same Reviewer chat if the board reuses chats, and the cancelled round does not count against the review limit. Grades that arrive late from the cancelled review are ignored. The tag survives a restart.
 
-The Builder gets the item first when something changed while it waited:
+The Builder gets the item first when something changed after it handed the work in:
 
 - a file in its checkout changed
 - you steered it or sent a message in its Builder chat
-- you edited its title, description or attachments
+- you edited its title or description, or added or removed an attachment, including during the review
 
 It also goes to the Builder when Vibe cannot compare the files, such as in a folder without Git. The item's notes say why. If the cancelled Reviewer has not stopped five minutes after the item starts, the item moves to **Needs you**. Stop that chat and choose **Retry now** to carry on with the review.
 

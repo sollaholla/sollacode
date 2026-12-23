@@ -1946,6 +1946,63 @@ describe("interrupted reviewer", () => {
     );
   }
 
+  for (const [name, leave] of Object.entries(waysOutOfReview)) {
+    it.effect(`gives the Builder an image added during review first after ${name}`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { boards, itemId, review, workerThreadId } = yield* startCancellable(world);
+          const builderPrompts = builderTurns(world, workerThreadId);
+          yield* boards.updateItem({ itemId, addAttachments: [mockupUpload] });
+          const limit = (yield* getItem(itemId)).reviewRoundLimit;
+
+          const restart = yield* leave(world, itemId, review);
+          const waiting = yield* getItem(itemId);
+          assert.strictEqual(waiting.status, "queued");
+          assert.isUndefined(waiting.resumeReviewId);
+          assert.strictEqual(waiting.reviewRoundLimit, limit + 1);
+
+          yield* restart;
+          yield* openReview;
+          const item = yield* getItem(itemId);
+          assert.strictEqual(item.status, "working");
+          assert.strictEqual(item.reviewRound, 1);
+          assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts + 1);
+          assert.deepStrictEqual(
+            lastTurnStart(world).message.attachments.map((entry) => entry.name),
+            ["mockup.png"],
+          );
+
+          // The next hand-in covers the image, so cancelling its review resumes it as usual.
+          const next = yield* handInAndOpenReview(world, itemId);
+          yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+          assert.strictEqual((yield* getItem(itemId)).resumeReviewId, next.reviewId);
+        }),
+      ),
+    );
+  }
+
+  it.effect("gives the Builder the item first when an image was removed during review", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, itemId, workerThreadId } = yield* startCancellable(world);
+        yield* boards.updateItem({ itemId, addAttachments: [mockupUpload] });
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        yield* handInAndOpenReview(world, itemId);
+        const { attachments } = yield* getItem(itemId);
+        const builderPrompts = builderTurns(world, workerThreadId);
+        yield* boards.updateItem({ itemId, removeAttachmentIds: [attachments![0]!.id] });
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        assert.isUndefined((yield* getItem(itemId)).resumeReviewId);
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts + 1);
+      }),
+    ),
+  );
+
   for (const change of ["steer", "edit"] as const) {
     it.effect(`gives the Builder an interrupted item first after a ${change} under Needs you`, () =>
       withReviewerEditRepo((world) =>

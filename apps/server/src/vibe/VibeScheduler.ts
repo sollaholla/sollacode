@@ -212,6 +212,7 @@ import {
   storeFailure,
   VibeBoards,
   displayDeployRef,
+  builderGoesFirst,
   dropResumableReview,
   limitWithoutCancelledRound,
   vibeItemTargetBranch,
@@ -5411,7 +5412,7 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     review: VibeReviewRecord,
     detail: string,
-    /** `interrupted` is `human` for a round that ended early: Retry may resume it as is. */
+    /** `interrupted` is `human` for a round that ended early: Retry may resume unchanged work. */
     action: "retest" | "human" | "interrupted" = "retest",
   ) {
     const saved = yield* boards
@@ -5446,7 +5447,9 @@ export const make = Effect.gen(function* () {
               activeReviewId: null,
               ...(action === "interrupted"
                 ? {
-                    resumeReviewId: review.reviewId,
+                    ...(current.briefChangedAt == null
+                      ? { resumeReviewId: review.reviewId }
+                      : builderGoesFirst()),
                     reviewRoundLimit: limitWithoutCancelledRound(current, true),
                   }
                 : { submittedAt: now }),

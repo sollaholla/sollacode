@@ -136,6 +136,11 @@ export const VibeItemRecord = Schema.Struct({
    * or instructions changed. Dropped whenever `submittedAt` is cleared.
    */
   resumeReviewId: Schema.optionalKey(Schema.NullOr(VibeReviewId)),
+  /**
+   * When the brief changed after this hand-in, so a cancelled review of it is not
+   * resumed. Dropped whenever `submittedAt` is cleared.
+   */
+  briefChangedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,

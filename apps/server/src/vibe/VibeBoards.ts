@@ -1652,10 +1652,11 @@ const resumableReview = (
       : vibeReviewIsNext(item)
         ? item.resumeReviewId
         : null;
-  // Steering that was never delivered is for the Builder, so it goes first.
+  // A brief changed since the hand-in and undelivered steering are both for the Builder.
   if (
     reviewId === null ||
     item.submittedAt === null ||
+    item.briefChangedAt != null ||
     extractQueuedSteeringSection(item.resumeNote) !== null
   )
     return {};
@@ -1671,9 +1672,15 @@ const resumableReview = (
 
 /** New instructions reached an item waiting to resume its review, so the Builder goes first. */
 export const dropResumableReview = (item: VibeItemRecord): Partial<VibeItemRecord> =>
-  item.resumeReviewId == null
-    ? {}
-    : { ...CLEARED_PROMPT_FIELDS, submittedAt: null, resumeReviewId: null };
+  item.resumeReviewId == null ? {} : builderGoesFirst();
+
+/** Withdraws a hand-in whose review was cancelled, so the next pickup prompts the Builder. */
+export const builderGoesFirst = (): Partial<VibeItemRecord> => ({
+  ...CLEARED_PROMPT_FIELDS,
+  submittedAt: null,
+  resumeReviewId: null,
+  briefChangedAt: null,
+});
 
 /** A limit of 0 means unlimited, so a cancelled round never raises it into a cap. */
 export const limitWithoutCancelledRound = (item: VibeItemRecord, reviewCancelled: boolean) =>
@@ -2158,6 +2165,7 @@ const CLEARED_REVIEW_FIELDS = {
   reviewAcknowledgment: null,
   submittedAt: null,
   resumeReviewId: null,
+  briefChangedAt: null,
 } as const satisfies Partial<VibeItemRecord>;
 
 const CLEARED_RELEASE_AUDIT_FIELDS = {
@@ -8236,14 +8244,15 @@ export const make = Effect.gen(function* () {
           attachments: nextAttachments,
           updatedAt: now,
         };
-        // A changed brief is a new instruction, so a cancelled review no longer resumes.
+        // A changed brief is a new instruction, so a cancelled review no longer resumes,
+        // and neither does one that is cancelled later.
         if (
           next.title !== item.title ||
           next.description !== item.description ||
           addedAttachments.length > 0 ||
           removedAttachments.length > 0
         ) {
-          next = { ...next, ...dropResumableReview(item) };
+          next = { ...next, briefChangedAt: now, ...dropResumableReview(item) };
         }
 
         const builderModelChanged =
@@ -15288,6 +15297,7 @@ export const make = Effect.gen(function* () {
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
           resumeReviewId: null,
+          briefChangedAt: null,
           workerActivityState: stillAsking ? "queued" : "running",
           lastWorkerActivityAt: now,
           consecutiveInterruptCount: 0,
