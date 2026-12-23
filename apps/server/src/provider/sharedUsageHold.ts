@@ -26,26 +26,38 @@ export interface SharedUsageHold {
   /** Chats that already have the notice. */
   readonly told: Set<ThreadId>;
   readonly resumeAt: number;
+  /** Whether the account's usage has read as used up, so that a lower reading means it is back. */
+  readSpent: boolean;
+}
+
+/** When a limit clears, going by one source. */
+export interface UsageReset {
+  readonly at: number;
+  /**
+   * The provider named this limit, or its window reads 100% used. Otherwise the window is only
+   * nearly full, and the refusal may be a brief "too many requests" that has nothing to do with it.
+   */
+  readonly certain: boolean;
 }
 
 /** A session window is at most five hours long. Anything longer is for the person to decide. */
 const MAX_HOLD_MS = 6 * 60 * 60_000;
 /** Reset times are rounded, so ask a little later than the provider said. */
 const RESET_MARGIN_MS = 30_000;
-/** Waits when the provider gives no reset time: one request each, then the person decides. */
+/** Waits while no source is certain of a reset time. Each ends with one request. */
 const UNKNOWN_RESET_WAITS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
-/** Usage readings are cached and rounded; a refusal explains one that is nearly full. */
+/** Usage readings are cached and rounded, so a spent window can read a little under full. */
 const NEARLY_SPENT_PERCENT = 95;
 /** How often held chats show a sign of life and the account's usage is read again. */
 export const SHARED_USAGE_HOLD_CHECK_MS = 5 * 60_000;
 
-/** When the limit on `model` clears, or null when no reading says. */
-export function usageLimitResetAt(
+/** When the limit on `model` clears, or null when every window has allowance to spare. */
+function windowsReset(
   driver: string,
   windows: ReadonlyArray<ProviderUsageWindow>,
   model: string | undefined,
   nowMs: number,
-): number | null {
+): UsageReset | null {
   // An account running on credits was refused for something else, such as sending too fast.
   if (hasFallbackBalance(windows, nowMs)) return null;
   const resetsAfter = (percent: number) =>
@@ -59,27 +71,22 @@ export function usageLimitResetAt(
     );
   const spent = resetsAfter(100);
   const resets = spent.length > 0 ? spent : resetsAfter(NEARLY_SPENT_PERCENT);
-  return resets.length > 0 ? Math.max(...resets) : null;
+  return resets.length > 0 ? { at: Math.max(...resets), certain: spent.length > 0 } : null;
 }
 
-/** The reset time in a report that arrived with a refused request. */
-export function reportedLimitResetAt(
+/** The reset in a report that arrived with a refused request. */
+export function reportedLimitReset(
   driver: string,
   raw: unknown,
   model: string | undefined,
   nowMs: number,
-): number | null {
+): UsageReset | null {
   // Claude names the window it refused on, which its percentages may not show yet.
   const info = driver === "claudeAgent" ? asRecord(asRecord(raw)?.rate_limit_info) : null;
   const named = info?.status === "rejected" ? epochMilliseconds(info.resetsAt) : null;
-  if (named !== null && named > nowMs) return named;
+  if (named !== null && named > nowMs) return { at: named, certain: true };
   const reportedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-  return usageLimitResetAt(
-    driver,
-    accountUsageWindowsForDriver(driver, raw, reportedAt),
-    model,
-    nowMs,
-  );
+  return windowsReset(driver, accountUsageWindowsForDriver(driver, raw, reportedAt), model, nowMs);
 }
 
 const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageWindow> =>
@@ -91,49 +98,83 @@ const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageW
         provider.accountUsageReportedAt,
       );
 
-export const snapshotLimitResetAt = (
+export const snapshotLimitReset = (
   provider: ServerProvider,
   model: string | undefined,
   nowMs: number,
-): number | null =>
-  usageLimitResetAt(String(provider.driver), snapshotWindows(provider), model, nowMs);
+): UsageReset | null =>
+  windowsReset(String(provider.driver), snapshotWindows(provider), model, nowMs);
 
-/**
- * Whether a usage reading taken during the hold shows allowance again, for example after
- * the account was switched, topped up or reset early.
- */
-export function usageCameBack(provider: ServerProvider, hold: SharedUsageHold): boolean {
-  const reportedAt = epochMilliseconds(provider.accountUsageReportedAt);
-  if (reportedAt === null || reportedAt <= hold.startedAt) return false;
+/** The reset to go by: one that is certain, else the first. Those already past say nothing. */
+export function clearestReset(
+  resets: ReadonlyArray<UsageReset | null>,
+  nowMs: number,
+): UsageReset | null {
+  const ahead = resets.filter((reset) => reset !== null && reset.at > nowMs);
+  return ahead.find((reset) => reset?.certain) ?? ahead[0] ?? null;
+}
+
+/** How full the fullest window that can stop `model` reads, leaving out those since reset. */
+function highestUse(
+  provider: ServerProvider,
+  model: string | undefined,
+  nowMs: number,
+): number | null {
   const used = snapshotWindows(provider).flatMap((window) =>
     window.usedPercent !== null &&
-    isBlockingWindowForModel(String(provider.driver), window, hold.model)
+    (window.resetAt === null || window.resetAt > nowMs) &&
+    isBlockingWindowForModel(String(provider.driver), window, model)
       ? [window.usedPercent]
       : [],
   );
-  return used.length > 0 && Math.max(...used) < NEARLY_SPENT_PERCENT;
+  return used.length > 0 ? Math.max(...used) : null;
+}
+
+export const accountReadsSpent = (
+  provider: ServerProvider,
+  model: string | undefined,
+  nowMs: number,
+): boolean => (highestUse(provider, model, nowMs) ?? 0) >= NEARLY_SPENT_PERCENT;
+
+/**
+ * Whether a usage reading taken during the hold shows allowance again, for example after
+ * the account was switched, topped up or reset early. An account that never read as used up
+ * was refused for a reason its usage doesn't show, so a healthy reading says nothing.
+ */
+export function usageCameBack(
+  provider: ServerProvider,
+  hold: SharedUsageHold,
+  nowMs: number,
+): boolean {
+  const reportedAt = epochMilliseconds(provider.accountUsageReportedAt);
+  if (!hold.readSpent || reportedAt === null || reportedAt <= hold.startedAt) return false;
+  const used = highestUse(provider, hold.model, nowMs);
+  return used !== null && used < NEARLY_SPENT_PERCENT;
 }
 
 /**
  * When to ask the provider again after it refused with `detail`, or null when waiting
  * cannot help: it was no usage limit, the limit lasts for days, or the tries are spent.
+ * `known` says that the time is the limit's own reset. A reset that isn't certain is only
+ * believed once the short tries were refused too.
  */
 export function usageHoldUntil(input: {
   readonly detail: string;
-  readonly resetAt: number | null;
+  readonly reset: UsageReset | null;
   /** Times a hold ended without the provider answering since. */
   readonly attempts: number;
   readonly nowMs: number;
-}): number | null {
-  if (input.attempts >= UNKNOWN_RESET_WAITS_MS.length || !isUsageLockedError(input.detail)) {
-    return null;
+}): { readonly at: number; readonly known: boolean } | null {
+  const { reset, attempts, nowMs } = input;
+  if (attempts > UNKNOWN_RESET_WAITS_MS.length || !isUsageLockedError(input.detail)) return null;
+  const shortWait = UNKNOWN_RESET_WAITS_MS[attempts];
+  if (reset !== null && (reset.certain || shortWait === undefined)) {
+    return reset.at - nowMs <= MAX_HOLD_MS ? { at: reset.at + RESET_MARGIN_MS, known: true } : null;
   }
-  if (input.resetAt !== null) {
-    return input.resetAt - input.nowMs <= MAX_HOLD_MS ? input.resetAt + RESET_MARGIN_MS : null;
-  }
-  // Without a reset time, spent credits only come back when somebody buys more.
-  if (classifyThreadPause(input.detail) !== "usage-limit") return null;
-  return input.nowMs + UNKNOWN_RESET_WAITS_MS[input.attempts]!;
+  if (shortWait === undefined) return null;
+  // Without any sign of a reset, spent credits only come back when somebody buys more.
+  if (reset === null && classifyThreadPause(input.detail) !== "usage-limit") return null;
+  return { at: nowMs + shortWait, known: false };
 }
 
 function duration(ms: number): string {

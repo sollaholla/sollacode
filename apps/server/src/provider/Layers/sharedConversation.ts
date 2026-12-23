@@ -67,14 +67,17 @@ import {
 } from "../sharedContextState.ts";
 import type { SharedConversationCheckpointStoreShape } from "../../persistence/Services/SharedConversationCheckpoints.ts";
 import {
-  reportedLimitResetAt,
+  accountReadsSpent,
+  clearestReset,
+  reportedLimitReset,
   SHARED_USAGE_HOLD_CHECK_MS,
-  snapshotLimitResetAt,
+  snapshotLimitReset,
   type SharedUsageHold,
   usageCameBack,
   usageHoldNotice,
   usageHoldUntil,
   usageLimitFailure,
+  type UsageReset,
 } from "../sharedUsageHold.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
@@ -284,7 +287,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let usageHoldAttempts = 0;
   /** A hold ended and the provider has not answered yet, so only one prompt may be out. */
   let testingUsage = false;
-  let limitResetAt: number | null = null;
+  /** From the newest rate-limit report. */
+  let reportedReset: UsageReset | null = null;
   /** What each chat asked that no reply has acknowledged, for the prompt that ends a hold. */
   const unanswered = new Map<ThreadId, SharedUnansweredMessage[]>();
   const hostTurnDefaults = (turnOptions?: {
@@ -524,7 +528,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const forgetUsageHold = () => {
     usageHoldAttempts = 0;
     testingUsage = false;
-    limitResetAt = null;
+    reportedReset = null;
     if (usageHold) changeUsageHold(undefined);
     notifyWaiters();
   };
@@ -562,18 +566,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     if (!detail || !isUsageLockedError(detail)) return false;
     const nowMs = yield* Clock.currentTimeMillis;
     const model = host?.selection?.model;
-    let resetAt = limitResetAt !== null && limitResetAt > nowMs ? limitResetAt : null;
-    if (resetAt === null && options?.accountSnapshot) {
-      resetAt = snapshotLimitResetAt(yield* options.accountSnapshot, model, nowMs);
-    }
-    const resumeAt = usageHoldUntil({ detail, resetAt, attempts: usageHoldAttempts, nowMs });
-    if (resumeAt === null) return false;
+    const account = options?.accountSnapshot ? yield* options.accountSnapshot : undefined;
+    const reset = clearestReset(
+      [reportedReset, account ? snapshotLimitReset(account, model, nowMs) : null],
+      nowMs,
+    );
+    const until = usageHoldUntil({ detail, reset, attempts: usageHoldAttempts, nowMs });
+    if (until === null) return false;
     changeUsageHold({
       startedAt: nowMs,
-      resumeAt,
+      resumeAt: until.at,
       model,
-      notice: usageHoldNotice(resumeAt - nowMs, resetAt !== null),
+      notice: usageHoldNotice(until.at - nowMs, until.known),
       told: new Set(),
+      readSpent: account !== undefined && accountReadsSpent(account, model, nowMs),
     });
     contextState.invalidateProtocol("unconfirmed_delivery");
     for (const threadId of [...pending.keys(), ...waiting.map((ticket) => ticket.threadId)]) {
@@ -1137,7 +1143,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     changeUsageHold(undefined);
     usageHoldAttempts += 1;
     testingUsage = true;
-    limitResetAt = null;
+    // A limit that was waited out is over. A nearly full window still reads the same.
+    if (reportedReset?.certain) reportedReset = null;
     if (host && pending.size) {
       const nowMs = yield* Clock.currentTimeMillis;
       for (const chatId of pending.keys()) {
@@ -1173,11 +1180,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         Effect.gen(function* () {
           const hold = usageHold;
           if (!hold || usageHoldChanged !== changed) return;
-          if (
-            hold.resumeAt <= (yield* Clock.currentTimeMillis) ||
-            (options?.accountSnapshot && usageCameBack(yield* options.accountSnapshot, hold))
-          ) {
-            return yield* releaseUsageHold;
+          const nowMs = yield* Clock.currentTimeMillis;
+          if (hold.resumeAt <= nowMs) return yield* releaseUsageHold;
+          if (options?.accountSnapshot) {
+            const account = yield* options.accountSnapshot;
+            if (usageCameBack(account, hold, nowMs)) return yield* releaseUsageHold;
+            hold.readSpent ||= accountReadsSpent(account, hold.model, nowMs);
           }
           // The server restarts a chat that shows no sign of life for 15 minutes.
           for (const [threadId, turnId] of pending) {
@@ -1195,7 +1203,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
     if (event.type === "account.rate-limits.updated") {
-      limitResetAt = reportedLimitResetAt(
+      reportedReset = reportedLimitReset(
         provider,
         event.payload.rateLimits,
         host.selection?.model,

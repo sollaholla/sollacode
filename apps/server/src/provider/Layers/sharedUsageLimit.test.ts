@@ -66,7 +66,7 @@ const notices = (fleet: Fleet, threadId?: ThreadId) =>
 const limitedFleet = Effect.fn("limitedFleet")(function* (
   count: number,
   refusal: Parameters<typeof refuse>[1],
-  options: Omit<Parameters<typeof makeFleet>[0], "provider"> = {},
+  options: Partial<Parameters<typeof makeFleet>[0]> = {},
 ) {
   const fleet = yield* makeFleet({ provider: "claudeAgent", ...options });
   const turns: TurnId[] = [];
@@ -80,6 +80,54 @@ const limitedFleet = Effect.fn("limitedFleet")(function* (
   refuse(fleet, refusal);
   yield* settle;
   return { fleet, turns, before, sent: () => fleet.prompts.slice(before) };
+});
+
+const codexUsage = (usedPercent: number, resetsAt: number) => ({
+  rateLimits: {
+    limitId: "codex",
+    primary: { usedPercent, windowDurationMins: 10_080, resetsAt: resetsAt / 1_000 },
+  },
+});
+const codexAccount = (usedPercent: number, resetsAt: number, reportedAt: number) =>
+  ({
+    driver: "codex",
+    accountUsage: codexUsage(usedPercent, resetsAt),
+    accountUsageReportedAt: DateTime.formatIso(DateTime.makeUnsafe(reportedAt)),
+  }) as unknown as ServerProvider;
+
+/** Three Codex chats at 96% of the week, refused with a plain 429 until `clearsAfter`. */
+const nearlyFullFleet = Effect.fn("nearlyFullFleet")(function* (options: {
+  readonly resetAt: number;
+  readonly clearsAfter: number;
+}) {
+  const clearsAt = MINUTE + options.clearsAfter;
+  const refuseNow = () => {
+    fleet.emitHost("account.rate-limits.updated", {
+      rateLimits: codexUsage(96, fleet.startedAt + options.resetAt),
+    });
+    fleet.emitHost("turn.completed", {
+      state: "failed",
+      errorMessage: "exceeded retry limit, last status: 429 Too Many Requests",
+    });
+  };
+  const fleet: Fleet = yield* makeFleet({
+    provider: "codex",
+    onPrompt: ({ at, envelope }) => {
+      if (at < MINUTE) return;
+      if (at < clearsAt) return refuseNow();
+      for (const { chatId, requestId } of envelope.pending ?? []) {
+        fleet.reply(chatId, requestId, "final", "Done");
+      }
+    },
+  });
+  for (const n of [1, 2, 3]) {
+    fleet.reply(chat(n), yield* fleet.start(chat(n), `Do task ${n}`), "working");
+  }
+  yield* fleet.advance(MINUTE);
+  const before = fleet.prompts.length;
+  refuseNow();
+  yield* settle;
+  return { fleet, clearsAt, sent: () => fleet.prompts.slice(before) };
 });
 
 describe("Shared mode usage limits", () => {
@@ -192,6 +240,103 @@ describe("Shared mode usage limits", () => {
         failures(fleet)[0]!.payload.errorMessage,
         "You've hit your weekly limit · resets Monday",
       );
+    }).pipe(Effect.scoped),
+  );
+
+  for (const [when, resetAt] of [
+    ["in three days", 3 * 24 * 60 * MINUTE],
+    ["in five hours", 5 * 60 * MINUTE],
+  ] as const) {
+    it.effect(`rides out a short 429 on a nearly full account that resets ${when}`, () =>
+      Effect.gen(function* () {
+        const { fleet, sent, clearsAt } = yield* nearlyFullFleet({ resetAt, clearsAfter: 40_000 });
+        yield* fleet.advance(59_000);
+        assert.lengthOf(sent(), 0);
+        for (const n of [1, 2, 3]) {
+          assert.deepEqual(notices(fleet, chat(n)), [
+            "Usage limit reached on this account. Tries again by itself in about 1 min.",
+          ]);
+        }
+        yield* fleet.advance(5 * MINUTE);
+        assert.lengthOf(sent(), 1);
+        assert.isAtLeast(sent()[0]!.at, clearsAt);
+        assert.lengthOf(failures(fleet), 0);
+        assert.lengthOf(of(fleet, "turn.completed"), 3);
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.effect("waits for a nearly full account's reset once three tries were refused", () =>
+    Effect.gen(function* () {
+      const { fleet, sent } = yield* nearlyFullFleet({
+        resetAt: 5 * 60 * MINUTE,
+        clearsAfter: 290 * MINUTE,
+      });
+      yield* fleet.advance(30 * MINUTE, 5_000);
+      const tries = sent().map(({ at }) => Math.round(at / MINUTE));
+      assert.deepEqual(tries, [2, 7, 22]);
+      assert.match(notices(fleet, chat(1)).at(-1)!, /continues by itself in about 4 h 38 min/i);
+      yield* fleet.advance(5 * 60 * MINUTE, 30_000);
+      assert.lengthOf(sent(), 4);
+      assert.isAtLeast(sent()[3]!.at, 5 * 60 * MINUTE);
+      assert.lengthOf(failures(fleet), 0);
+      assert.lengthOf(of(fleet, "turn.completed"), 3);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops for the person after three tries when that reset is days away", () =>
+    Effect.gen(function* () {
+      const { fleet, sent } = yield* nearlyFullFleet({
+        resetAt: 3 * 24 * 60 * MINUTE,
+        clearsAfter: Number.POSITIVE_INFINITY,
+      });
+      yield* fleet.advance(40 * MINUTE, 5_000);
+      assert.lengthOf(sent(), 3);
+      assert.lengthOf(failures(fleet), 3);
+      assert.isTrue(isTerminalProviderRefusal(failures(fleet)[0]!.payload.errorMessage!));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps to the time it gave when the account never read as full", () =>
+    Effect.gen(function* () {
+      const start = yield* Clock.currentTimeMillis;
+      const message = "API Error: Request rejected (429) · rate limited";
+      // Refreshed every minute, and healthy throughout.
+      const accountSnapshot = Effect.map(Clock.currentTimeMillis, (now) =>
+        codexAccount(60, start + 60 * 60 * MINUTE, now),
+      );
+      const { fleet, sent } = yield* limitedFleet(
+        2,
+        { message },
+        {
+          provider: "codex",
+          shared: { accountSnapshot },
+          onPrompt: ({ at }) => at > MINUTE && refuse(fleet, { message }),
+        },
+      );
+      yield* fleet.advance(40 * MINUTE, 5_000);
+      assert.deepEqual(
+        sent().map(({ at }) => Math.round(at / MINUTE)),
+        [2, 7, 22],
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("waits for the reset the provider named, whatever the usage reading says", () =>
+    Effect.gen(function* () {
+      const start = yield* Clock.currentTimeMillis;
+      const accountSnapshot = Effect.map(Clock.currentTimeMillis, (now) =>
+        codexAccount(60, start + 60 * 60 * MINUTE, now),
+      );
+      const { fleet, sent } = yield* limitedFleet(
+        1,
+        { resetAt: 3 * 60 * MINUTE },
+        { shared: { accountSnapshot } },
+      );
+      yield* fleet.advance(170 * MINUTE, 30_000);
+      assert.lengthOf(sent(), 0);
+      yield* fleet.advance(12 * MINUTE, 5_000);
+      assert.isAtLeast(sent()[0]!.at, 3 * 60 * MINUTE);
     }).pipe(Effect.scoped),
   );
 
