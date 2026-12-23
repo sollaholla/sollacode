@@ -6,9 +6,9 @@ This follows the [2026-12-14 pipeline audit](2026-12-14-vibe-pipeline-efficiency
 
 - **Building is the largest stage, at about a third of a ticket's time.** Reviews come next at about a fifth, and roughly a quarter of that is re-review. Waiting in the queue comes on top: 160 hours, against 197 from start to done.
 - **Two waits stand out.** Items sent back to the queue lost 14% of the time, most of it in a few long waits. Holds after a failed deploy lost 8%, and 15% in the last three days.
-- **Tickets with a failed round take much longer:** a median of 99 minutes, against 38 without one. Some of that is because harder tickets fail more often. Most failed rounds had a real defect, and none failed on nits alone.
-- **Fixed here:** checks whose results were lost after 60 seconds, repeated checks within a round, a review step that was refused almost every time, and hand-ins without a typecheck after the last edit.
-- **These fixes shorten reviews. They do not touch the largest stage.** They act on a small part of a ticket, and their effect on real rounds is not measured yet.
+- **Tickets with a failed round take much longer:** a median of 99 minutes, against 38 without one. Part of that is probably that harder tickets fail more often. Most failed rounds had a real defect, and none failed on nits alone.
+- **Changed here:** checks whose results were lost after 60 seconds, repeated checks within a round, a review step that was refused almost every time, and hand-ins without a typecheck after the last edit.
+- **These changes are aimed at reviews and failed rounds, not at the largest stage.** They act on a small part of a ticket, and their effect on real tickets is not measured yet.
 - **The biggest levers left are the owner's:** how many agents run at once, and whether a failed deploy should stop unrelated work. No board setting was changed.
 
 ## How it was measured
