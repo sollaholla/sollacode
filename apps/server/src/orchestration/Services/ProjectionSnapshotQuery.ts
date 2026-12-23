@@ -341,6 +341,17 @@ export interface ProjectionSnapshotQueryShape {
     turnId: TurnId,
   ) => Effect.Effect<Option.Option<ProjectionProviderTurnForMessage>, ProjectionRepositoryError>;
 
+  /**
+   * Whether the last thing anyone did to the thread was press Stop: no turn has
+   * been requested since. Read from the event log because the turn and session
+   * rows can't tell it from an idle chat (a stopped turn can settle as
+   * `completed`). Interrupts the server makes itself, such as for a question
+   * card, don't count.
+   */
+  readonly isThreadStoppedByPerson?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+
   /** Resolve delegation provenance from the active turn's exact input message. */
   readonly getActiveTurnDelegation?: (
     threadId: ThreadId,

@@ -16,6 +16,7 @@ import {
   type ProjectionSnapshotQueryShape,
   type ProjectionProviderTurnForMessage,
 } from "../../Services/ProjectionSnapshotQuery.ts";
+import { interruptIsPersonStop } from "../../turnInterrupts.ts";
 import {
   type ProjectionTurnInputRowSchema,
   TURN_PROVENANCE_TURN_LIMIT,
@@ -405,8 +406,32 @@ export function makeThreadTurnProvenanceQueries(deps: {
       ),
     );
 
+  const isThreadStoppedByPerson: NonNullable<
+    ProjectionSnapshotQueryShape["isThreadStoppedByPerson"]
+  > = (threadId) =>
+    sql<{ stopped: number }>`
+      SELECT EXISTS (
+        SELECT 1 FROM orchestration_events AS stop
+        WHERE stop.aggregate_kind = 'thread' AND stop.stream_id = ${threadId}
+          AND stop.event_type = 'thread.turn-interrupt-requested'
+          AND stop.actor_kind = 'client'
+          AND ${interruptIsPersonStop(sql, "stop")}
+          AND stop.sequence > COALESCE((
+            SELECT MAX(start.sequence) FROM orchestration_events AS start
+            WHERE start.aggregate_kind = 'thread' AND start.stream_id = ${threadId}
+              AND start.event_type = 'thread.turn-start-requested'
+          ), 0)
+      ) AS "stopped"
+    `.pipe(
+      Effect.map(([row]) => row?.stopped === 1),
+      Effect.mapError(
+        toPersistenceSqlError("ProjectionSnapshotQuery.isThreadStoppedByPerson:query"),
+      ),
+    );
+
   return {
     listOpenBackgroundTasksBefore: listOpenBackgroundTasksBeforeQuery,
+    isThreadStoppedByPerson,
     getThreadLatestTurnStartContext,
     getMessageDeliveryReceipt,
     getThreadQuestionHistory: (threadId: ThreadId) =>
