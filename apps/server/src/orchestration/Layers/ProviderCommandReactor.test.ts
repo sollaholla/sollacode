@@ -12508,6 +12508,7 @@ describe("ProviderCommandReactor", () => {
       setSession,
       endTurn,
       work,
+      sends,
       sent,
       messageOfTurn,
       chatShell,
@@ -12547,6 +12548,7 @@ describe("ProviderCommandReactor", () => {
     await harness.drain();
     expect(await messageOfTurn(turnOf(typed[0]))).toBe(typed[0]);
     expect(sent()).toEqual([busyTask, typed[0]]);
+    expect(sends().some((input) => input.input?.includes(`Text of ${task}`))).toBe(false);
     expect(await work(chat, task)).toMatchObject(withdrawn);
   });
 

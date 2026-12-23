@@ -1828,6 +1828,10 @@ it.effect("runs a task normally after its prompt waited for a provider slot", ()
     yield* Effect.gen(function* () {
       yield* start;
       yield* pass("10 minutes");
+      // The time it was held does not count as being stuck once it is not.
+      state.row = { state: "pending", blockedReason: null };
+      yield* pass("1 minute");
+      assert.deepStrictEqual(log, []);
       // The slot frees while another turn has the chat, then the prompt is
       // handed over by a provider that is slow to start.
       state.row = BEHIND_TURN;
