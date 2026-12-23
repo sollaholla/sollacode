@@ -213,6 +213,10 @@ export interface VoiceSessionCallbacks {
    * microphone through this entire window.
    */
   readonly onWorkingChange?: (working: boolean) => void;
+  /** GPT-Live: the person asked something, or has now heard the first thing back. */
+  readonly onAwaitingAnswer?: (awaiting: boolean) => void;
+  /** GPT-Live: whether the person wants news of other chats on this call. */
+  readonly onOtherNews?: (wanted: boolean) => void;
   /** The session closed itself after the configured silence. */
   readonly onIdleTimeout?: () => void;
   /**

@@ -230,6 +230,8 @@ export interface OrchestratorToolContext {
    * answer.
    */
   readonly endVoiceSession: (mode: "stop" | "hush") => void;
+  /** Turns spoken news of other chats off or on until the call ends. */
+  readonly setOtherNews: (wanted: boolean) => void;
   /**
    * Persists a new voice. Takes effect on the next session, because the voice
    * is minted with the session token rather than being changeable in flight.

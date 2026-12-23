@@ -31,6 +31,8 @@ export interface CallFacts {
   readonly done: ReadonlyArray<string>;
   /** The chat it asked whether to stop, waiting for a yes. */
   readonly askedToStop: string | null;
+  /** The person turned news of other chats off for this call. */
+  readonly otherNewsOff: boolean;
 }
 
 export function describeCallFacts(facts: CallFacts): string {
@@ -62,5 +64,6 @@ export function describeCallFacts(facts: CallFacts): string {
     lines.push(
       `You asked the person whether to stop "${facts.askedToStop}". If their latest words say yes, call stop_chat for it now.`,
     );
+  if (facts.otherNewsOff) lines.push("News of the person's other chats is off for this call.");
   return lines.join("\n");
 }

@@ -287,6 +287,7 @@ export const request = (
   authority: "full",
   confirmStops: true,
   canWorkAlongside: true,
+  tellsOtherNews: false,
   transcript: "user [0-900ms]: Hello?",
   ...over,
 });

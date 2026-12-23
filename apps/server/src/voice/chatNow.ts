@@ -5,7 +5,12 @@
  * Asked "what's taking so long?", a voice without this says it is on it. All of
  * it comes from what the chat's provider reported, so nothing has to be made up.
  */
-import type { OrchestrationThreadActivity, ThreadId } from "@t3tools/contracts";
+import type {
+  OrchestrationMessage,
+  OrchestrationThreadActivity,
+  OrchestrationThreadShell,
+  ThreadId,
+} from "@t3tools/contracts";
 import { isToolLifecycleItemType } from "@t3tools/shared/providerRuntime";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import {
@@ -20,6 +25,7 @@ import * as Schema from "effect/Schema";
 
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { detectThreadUsageLimit } from "../provider/usageLimitStatus.ts";
+import { openRequest } from "../vm/agentCall/requestsAndApprovals.ts";
 
 /** Enough to reach the latest step past usage and checkpoint reports. */
 const STEP_WINDOW = 24;
@@ -38,7 +44,8 @@ export interface ChatStep {
   readonly running: boolean;
 }
 
-export interface ChatNow {
+/** Where a chat's work stands. */
+export interface ChatWork {
   readonly working: boolean;
   /** When the running turn began. */
   readonly workingSince: string | null;
@@ -46,6 +53,9 @@ export interface ChatNow {
   readonly tasks: ReadonlyArray<{ readonly words: string; readonly startedAt: string }>;
   /** What stops it going on: an approval, an answer, a limit, an error. */
   readonly heldUpBy: string | null;
+}
+
+export interface ChatNow extends ChatWork {
   /** What it last wrote, oldest first, without what was said on a call. */
   readonly wrote: ReadonlyArray<{ readonly text: string; readonly at: string }>;
 }
@@ -127,57 +137,48 @@ export function latestStep(activities: ReadonlyArray<StepActivity>): ChatStep | 
   return { ...step, at: first?.createdAt ?? step.at };
 }
 
-/** Reads what a chat is doing now, or none when it can't be read. */
-export const readChatNow = Effect.fn("voice.readChatNow")(function* (threadId: ThreadId) {
-  const projection = yield* ProjectionSnapshotQuery;
-  const { listRunningBackgroundTasks } = projection;
-  const [shell, detail, tasks] = yield* Effect.all(
-    [
-      projection.getThreadShellById(threadId),
-      projection.getThreadDetailById(threadId, {
-        messageLimit: 6,
-        activityLimit: STEP_WINDOW,
-        excludeVoiceTranscripts: true,
-      }),
-      listRunningBackgroundTasks === undefined
-        ? Effect.succeed([])
-        : listRunningBackgroundTasks(threadId, MAX_TASKS),
-    ],
-    { concurrency: "unbounded" },
-  );
-  if (Option.isNone(shell) || Option.isNone(detail)) return Option.none<ChatNow>();
-  const chat = shell.value;
-  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const working = isThreadWorking(chat, nowMs);
+/** The background work a chat has running, longest first. */
+export const readRunningTasks = (
+  projection: Pick<ProjectionSnapshotQuery["Service"], "listRunningBackgroundTasks">,
+  threadId: ThreadId,
+) => projection.listRunningBackgroundTasks?.(threadId, MAX_TASKS) ?? Effect.succeed([]);
+
+type RunningTasks = Effect.Success<ReturnType<typeof readRunningTasks>>;
+
+/**
+ * What a chat waits for from the person. A question an earlier turn left open
+ * keeps its flag, though nothing waits for its answer any more.
+ */
+function waitsForPerson(
+  chat: OrchestrationThreadShell,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): string | null {
+  if (chat.hasPendingApprovals) return "an approval from the person, on a card in Solla Code";
+  if (!chat.hasPendingUserInput) return null;
+  const leftOver =
+    openRequest(activities, "user-input") !== undefined &&
+    openRequest(activities, "user-input", { latestTurnId: chat.latestTurn?.turnId }) === undefined;
+  return leftOver ? null : "an answer from the person to a question card in Solla Code";
+}
+
+/**
+ * Where a chat's work stands, from what was read of it. What it waits for from
+ * the person is not in it: a call reads that out by itself.
+ */
+export function chatWork(
+  chat: OrchestrationThreadShell,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  tasks: RunningTasks,
+  nowMs: number,
+): ChatWork {
   const turnRunning = chat.latestTurn?.state === "running";
-  const step = latestStep(
-    detail.value.activities.filter((activity) => activity.turnId === chat.latestTurn?.turnId),
-  );
   const limit = detectThreadUsageLimit(chat, [], nowMs);
-  const heldUpBy = chat.hasPendingApprovals
-    ? "an approval from the person, on a card in Solla Code"
-    : chat.hasPendingUserInput
-      ? "an answer from the person to a question card in Solla Code"
-      : limit !== null
-        ? `a usage limit on ${limit.providerName}`
-        : chat.pendingWork?.waitingFor === "provider-capacity"
-          ? "a free slot with its provider"
-          : chat.session?.status === "error"
-            ? `an error: ${oneLine(chat.session.lastError ?? "it did not say which")}`
-            : null;
-  const written = detail.value.messages
-    .filter((message) => message.role === "assistant" && message.text.trim().length > 0)
-    .slice(-WRITTEN_CHARS.length)
-    .toReversed()
-    .map((message, index) => ({
-      text: oneLine(message.text, WRITTEN_CHARS[index]),
-      at: message.updatedAt,
-    }))
-    .toReversed();
-  return Option.some<ChatNow>({
-    working,
+  return {
+    working: isThreadWorking(chat, nowMs),
     workingSince: turnRunning ? (chat.latestTurn?.startedAt ?? null) : null,
-    step: turnRunning ? step : null,
+    step: turnRunning
+      ? latestStep(activities.filter((activity) => activity.turnId === chat.latestTurn?.turnId))
+      : null,
     // A stopped session has no process left to run anything.
     tasks:
       chat.session?.status === "stopped"
@@ -186,8 +187,50 @@ export const readChatNow = Effect.fn("voice.readChatNow")(function* (threadId: T
             words: oneLine(task.detail ?? "a background task"),
             startedAt: task.startedAt,
           })),
-    heldUpBy,
-    wrote: written,
+    heldUpBy:
+      limit !== null
+        ? `a usage limit on ${limit.providerName}`
+        : chat.pendingWork?.waitingFor === "provider-capacity"
+          ? "a free slot with its provider"
+          : chat.session?.status === "error"
+            ? `an error: ${oneLine(chat.session.lastError ?? "it did not say which")}`
+            : null,
+  };
+}
+
+const lastWritten = (messages: ReadonlyArray<OrchestrationMessage>) =>
+  messages
+    .filter((message) => message.role === "assistant" && message.text.trim().length > 0)
+    .slice(-WRITTEN_CHARS.length)
+    .toReversed()
+    .map((message, index) => ({
+      text: oneLine(message.text, WRITTEN_CHARS[index]),
+      at: message.updatedAt,
+    }))
+    .toReversed();
+
+/** Reads what a chat is doing now, or none when it can't be read. */
+export const readChatNow = Effect.fn("voice.readChatNow")(function* (threadId: ThreadId) {
+  const projection = yield* ProjectionSnapshotQuery;
+  const [shell, detail, tasks] = yield* Effect.all(
+    [
+      projection.getThreadShellById(threadId),
+      projection.getThreadDetailById(threadId, {
+        messageLimit: 6,
+        activityLimit: STEP_WINDOW,
+        excludeVoiceTranscripts: true,
+      }),
+      readRunningTasks(projection, threadId),
+    ],
+    { concurrency: "unbounded" },
+  );
+  if (Option.isNone(shell) || Option.isNone(detail)) return Option.none<ChatNow>();
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const work = chatWork(shell.value, detail.value.activities, tasks, nowMs);
+  return Option.some<ChatNow>({
+    ...work,
+    heldUpBy: waitsForPerson(shell.value, detail.value.activities) ?? work.heldUpBy,
+    wrote: lastWritten(detail.value.messages),
   });
 });
 
@@ -206,22 +249,57 @@ export function spokenAge(iso: string, nowMs: number): string {
   return rest === 0 ? many(hours, "hour") : `${many(hours, "hour")} ${many(rest, "minute")}`;
 }
 
-/** One short sentence on what the chat is doing, for a voice to say: "" when it is idle. */
-export function spokenChatNow(now: ChatNow, nowMs: number): string {
-  const parts = [
-    ...(now.heldUpBy === null ? [] : [`Waiting for ${now.heldUpBy}.`]),
-    ...(now.step === null
+/** What the chat is doing, step by step, with each age as `age` words it. */
+const describeWork = (work: ChatWork, age: (iso: string) => string): string =>
+  [
+    ...(work.heldUpBy === null ? [] : [`Waiting for ${work.heldUpBy}.`]),
+    ...(work.step === null
       ? []
-      : now.step.running
-        ? [`Current step: ${now.step.words}, for ${spokenAge(now.step.at, nowMs)}.`]
-        : [`Last step: ${now.step.words}. Working out the next one.`]),
-    ...(now.tasks.length === 0
+      : work.step.running
+        ? [`Current step: ${work.step.words}${age(work.step.at)}.`]
+        : [`Last step: ${work.step.words}. Working out the next one.`]),
+    ...(work.tasks.length === 0
       ? []
       : [
-          `Running in the background: ${now.tasks
-            .map((task) => `${task.words}, for ${spokenAge(task.startedAt, nowMs)}`)
+          `Running in the background: ${work.tasks
+            .map((task) => `${task.words}${age(task.startedAt)}`)
             .join("; ")}.`,
         ]),
-  ];
-  return parts.join(" ");
+  ].join(" ");
+
+/** One short sentence on what the chat is doing, for a voice to say: "" when it is idle. */
+export const spokenChatNow = (work: ChatWork, nowMs: number): string =>
+  describeWork(work, (iso) => `, for ${spokenAge(iso, nowMs)}`);
+
+/** New words about running work reach a voice at most this often. */
+const PROGRESS_EVERY_MS = 15_000;
+/** The same step is told again after this long, so how long it has run stays right. */
+const PROGRESS_REFRESH_MS = 2 * MINUTE_MS;
+
+/**
+ * What a call tells its voice of work still running: told in silence as it
+ * changes, so that "what's taking so long?" has a true answer waiting. Call it
+ * at every read of the chat; it repeats its last words until there is something
+ * new to tell, and is "" when nothing is known. `note` is what the chat last
+ * wrote about its own work.
+ */
+export function workProgress() {
+  let told = { words: "", facts: "", at: Number.NEGATIVE_INFINITY };
+  return (work: ChatWork, note: string, nowMs: number): string => {
+    const doing = describeWork(work, () => "");
+    const facts = `${work.working} ${note} ${doing}`;
+    const age = nowMs - told.at;
+    if (age < (facts === told.facts ? PROGRESS_REFRESH_MS : PROGRESS_EVERY_MS)) return told.words;
+    const since =
+      work.workingSince === null ? "" : `Working for ${spokenAge(work.workingSince, nowMs)}.`;
+    const words = [
+      note,
+      work.working ? since : "",
+      spokenChatNow(work, nowMs) || (work.working ? "No step of the work reported yet." : ""),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    told = { words, facts, at: nowMs };
+    return words;
+  };
 }

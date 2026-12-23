@@ -7,6 +7,7 @@ import * as Stream from "effect/Stream";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
 import { ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
 import { chatReads, startCallSpeech } from "../../voice/callSpeech.ts";
+import { chatWork, readRunningTasks, workProgress } from "../../voice/chatNow.ts";
 import { FULL_REPLY_IN_CHAT } from "./instructionsAndSpeech.ts";
 import {
   CALL_MESSAGE_WINDOW,
@@ -104,8 +105,10 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
         activityLimit: 80,
       });
       if (Option.isNone(thread)) return Option.some(null);
+      const tasks = yield* readRunningTasks(projections, threadId);
       return Option.some<AgentCallThreadView | null>({
         thread: thread.value,
+        work: chatWork(shell.value, thread.value.activities, tasks, yield* nowMs),
         hasPendingApprovals: shell.value.hasPendingApprovals,
         hasPendingUserInput: shell.value.hasPendingUserInput,
         delivery: yield* deliveryOf(threadId, target),
@@ -134,6 +137,7 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
           wakesCallWatch(event, threadId),
         );
         const steerConfirmed = yield* Queue.sliding<void>(1);
+        const progress = workProgress();
         // A provider without delivery receipts (Cursor) has its steer confirmed
         // by the reactor only once the merged turn ends, with no domain event.
         // While the last read saw an unconfirmed steer, one fiber re-reads the
@@ -179,6 +183,7 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
             target,
             view,
             speech: speechFor(session, threadId, target, view),
+            progress: (note) => progress(view.work, note, at),
             listener: session.newest?.delegationId === delegationId ? { delegationId, at } : null,
             maxChars: options.maxChars,
             step,
@@ -280,7 +285,11 @@ export function makeCallWatchStream(rt: AgentCallLiveRuntime) {
           if (event.onTheWay === true) {
             const name = targets[index]?.name ?? "";
             const { status, text } = event;
-            const said = { delegationId, status, text: `${name}: ${text}` };
+            const said: OrchestratorLiveWorkEvent = {
+              delegationId,
+              status,
+              text: `${name}: ${text}`,
+            };
             const { requests } = state;
             return [state, [{ events: [said], reported: [], asked: [], requests }]] as const;
           }

@@ -618,6 +618,7 @@ export function makeCallDelegation(
       speakerName: session.agentName,
       transcript: input.context,
       canWorkAlongside: true,
+      tellsOtherNews: false,
       authority:
         Option.isSome(shell) && shell.value.runtimeMode === "full-access" ? "full" : "read-only",
       confirmStops: true,

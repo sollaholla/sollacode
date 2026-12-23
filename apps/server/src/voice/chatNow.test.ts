@@ -4,7 +4,14 @@ import * as Option from "effect/Option";
 import { TestClock } from "effect/testing";
 
 import { describeCallFacts } from "./callFacts.ts";
-import { type ChatNow, latestStep, readChatNow, spokenAge, spokenChatNow } from "./chatNow.ts";
+import {
+  type ChatNow,
+  latestStep,
+  readChatNow,
+  spokenAge,
+  spokenChatNow,
+  workProgress,
+} from "./chatNow.ts";
 import { at, running, SCOUT, thread, voiceWorld } from "./voiceWorld.test-fixture.ts";
 
 const step = (kind: string, minutes: number, payload: Record<string, unknown>) => ({
@@ -95,6 +102,38 @@ describe("spokenChatNow", () => {
   });
 });
 
+describe("workProgress", () => {
+  const SECOND = 1_000;
+  const doing = (words: string, minutes: number) =>
+    now({ step: { words, detail: null, at: at(minutes), running: true } });
+
+  it("tells the step with how long it has run, and keeps to it until something is new", () => {
+    const progress = workProgress();
+    const first = "Working for 2 minutes. Current step: Build the models, for 1 minute.";
+    expect(progress(doing("Build the models", 1), "", 120 * SECOND)).toBe(first);
+    // Read again a minute later on the same step: nothing to tell.
+    expect(progress(doing("Build the models", 1), "", 180 * SECOND)).toBe(first);
+    // After a while the times are told again, so they are never far off.
+    expect(progress(doing("Build the models", 1), "", 240 * SECOND)).toBe(
+      "Working for 4 minutes. Current step: Build the models, for 3 minutes.",
+    );
+  });
+
+  it("does not tell every one of many quick steps", () => {
+    const progress = workProgress();
+    const first = progress(doing("Read the scene", 0), "", 0);
+    expect(progress(doing("Read the notes", 0), "", 5 * SECOND)).toBe(first);
+    expect(progress(doing("Build the models", 0), "", 16 * SECOND)).toContain("Build the models");
+  });
+
+  it("says so when no step is known, and gives the chat's own note first", () => {
+    expect(workProgress()(now(), "I'll check the scene first.", 60 * SECOND)).toBe(
+      "I'll check the scene first. Working for 1 minute. No step of the work reported yet.",
+    );
+    expect(workProgress()(now({ working: false, workingSince: null }), "", 0)).toBe("");
+  });
+});
+
 describe("readChatNow", () => {
   const read = (set: (world: ReturnType<typeof voiceWorld>["world"]) => void) => {
     const { world, layer } = voiceWorld();
@@ -149,6 +188,14 @@ describe("readChatNow", () => {
       expect(yield* heldUp({})).toBeNull();
       expect(yield* heldUp({ hasPendingApprovals: true })).toContain("an approval");
       expect(yield* heldUp({ hasPendingUserInput: true })).toContain("an answer");
+      // A question from a turn that is over keeps its flag; nobody waits for it.
+      const leftOver = yield* read((world) => {
+        world.threads[0] = scout({ ...running(0), hasPendingUserInput: true });
+        world.activities = [
+          { ...step("user-input.requested", 0, { requestId: "old" }), turnId: "turn-0" },
+        ];
+      });
+      expect(leftOver.heldUpBy).toBeNull();
       expect(
         yield* heldUp({
           session: {
@@ -173,6 +220,7 @@ describe("describeCallFacts", () => {
     moreAtWork: 0,
     done: [],
     askedToStop: null,
+    otherNewsOff: false,
   };
 
   it("says so when nothing is known, rather than leaving it out", () => {

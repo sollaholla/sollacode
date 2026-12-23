@@ -246,6 +246,7 @@ export function createLiveVoiceSession(
     reportUsage();
     releaseSession();
     setWorking(false);
+    callbacks.onAwaitingAnswer?.(false);
     callbacks.onLevels?.({ mic: 0, assistant: 0 });
     setState("idle");
   };
@@ -370,6 +371,7 @@ export function createLiveVoiceSession(
     const abort = new AbortController();
     workStreams.add(abort);
     setWorking(true);
+    callbacks.onAwaitingAnswer?.(true);
     let terminal = false;
     const heard = userFragments;
     try {
@@ -419,6 +421,7 @@ export function createLiveVoiceSession(
             if (!line.trim()) continue;
             const event = decodeWork(JSON.parse(line));
             terminal = terminalWork.has(event.status);
+            if (event.otherNews !== undefined) callbacks.onOtherNews?.(event.otherNews);
             setWorking(
               !terminal && event.status !== "waiting-input" && event.status !== "pending-approval",
             );
@@ -432,7 +435,9 @@ export function createLiveVoiceSession(
               );
               lastText = event.text;
               if (event.text.trim()) spoke = true;
+              if (audible && event.text.trim()) callbacks.onAwaitingAnswer?.(false);
             }
+            if (terminal) callbacks.onAwaitingAnswer?.(false);
           }
           if (chunk.done || terminal) break;
         }
@@ -472,6 +477,7 @@ export function createLiveVoiceSession(
             ? cause.message
             : "Delegated work could not be confirmed. Check agent activity.";
         setWorking(false);
+        callbacks.onAwaitingAnswer?.(false);
         callbacks.onError?.(message);
         append("session.commentary.append", message, delegationId);
       }

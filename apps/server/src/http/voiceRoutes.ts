@@ -149,10 +149,18 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         const attach = <E>(stream: Stream.Stream<Uint8Array, E>) =>
           revocation.attachToStream(session.sessionId, stream);
         const outcome = yield* quickWork(yield* service.quickRequest(input));
+        const { otherNews } = outcome;
+        const respond = (events: Stream.Stream<OrchestratorLiveWorkEvent>) =>
+          liveWorkResponse(
+            otherNews === undefined
+              ? events
+              : events.pipe(Stream.map((event) => ({ ...event, otherNews }))),
+            attach,
+          );
         if (outcome.kind === "answer")
-          return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
+          return respond(yield* service.spokenBeside(input, outcome.text));
         const id = yield* service.delegate(input, outcome.alreadyDone);
-        return liveWorkResponse(service.watch(id, input), attach);
+        return respond(service.watch(id, input));
       }),
     ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),

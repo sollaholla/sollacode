@@ -277,6 +277,34 @@ describe("quickAnswer", () => {
     ),
   );
 
+  it.effect("turns news of other chats off for the rest of the call when the person asks", () =>
+    onCall((quick, world) =>
+      Effect.gen(function* () {
+        const ask = (id: string) => quick(request(id, { tellsOtherNews: true }));
+        world.model.push(
+          [calls("set_other_news", { wanted: false }), calls("start_work", { reason: "A game." })],
+          [says("It is sunny.")],
+          [calls("set_other_news", { wanted: true })],
+          [says("You'll hear about them again.")],
+        );
+        // Said along with a request, the request still goes ahead.
+        expect(yield* ask("r1")).toEqual({ ...chatTakesIt, otherNews: false });
+        expect(yield* ask("r2")).toEqual({
+          kind: "answer",
+          text: "It is sunny.",
+          otherNews: false,
+        });
+        expect(told(world.asked[1])).toContain("News of the person's other chats is off");
+        expect(yield* ask("r3")).toMatchObject({ kind: "answer", otherNews: true });
+        expect(told(world.asked[3])).toContain("News of other chats is on for this call.");
+        // A call that tells no such news has nothing to turn off.
+        world.model.push([says("Hello.")]);
+        yield* quick(request("r4"));
+        expect(toolNames(world.asked[4])).not.toContain("set_other_news");
+      }),
+    ),
+  );
+
   it.effect("a device's lookup only ever reads", () =>
     onCall((_quick, world, voice) =>
       Effect.gen(function* () {

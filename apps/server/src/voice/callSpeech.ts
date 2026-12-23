@@ -33,6 +33,9 @@ export const TEXT_SETTLES_AFTER = Duration.millis(1_500);
  */
 export const HEARD_GRACE_MS = 2_500;
 
+/** A long step sends nothing for minutes, so the chat is read again this often for how it stands. */
+const READ_AGAIN_EVERY = Duration.seconds(30);
+
 /** A message the chat wrote, oldest first. */
 export interface WrittenMessage {
   readonly id: MessageId;
@@ -58,6 +61,8 @@ export interface CallSpeech {
   note: string;
   /** Nothing was said since the chat was last asked something: even a note is worth saying. */
   owed: boolean;
+  /** The approval or question the call last read out, and to whom. */
+  asked: (SpeechListener & { readonly requestId: string }) | null;
   /** Who heard that the chat's work for the call is over; null while it is not. */
   ended: SpeechListener | null;
 }
@@ -68,6 +73,7 @@ export const startCallSpeech = (written: ReadonlyArray<WrittenMessage>): CallSpe
   said: [],
   note: "",
   owed: true,
+  asked: null,
   ended: null,
 });
 
@@ -91,7 +97,15 @@ export const takeBackUnheard = (speech: CallSpeech, delegationId: string, arrive
     speech.owed = true;
   }
   speech.said = speech.said.filter(heard);
+  if (speech.asked !== null && !heard(speech.asked)) speech.asked = null;
   if (speech.ended !== null && !heard(speech.ended)) speech.ended = null;
+};
+
+/** Whether an approval or question is still to be read out: each is, once. */
+export const askOnce = (speech: CallSpeech, requestId: string, listener: SpeechListener) => {
+  if (speech.asked?.requestId === requestId) return false;
+  speech.asked = { ...listener, requestId };
+  return true;
 };
 
 const unsaidParts = (speech: CallSpeech, messages: ReadonlyArray<WrittenMessage>) =>
@@ -187,9 +201,10 @@ export function speakWhenDone(
 
 /**
  * When to read a chat again to speak for it: at once on an event `wakes` picks,
- * on a message it closes and on each step of its work, and once its text has
- * settled. Each value is whether a step happened since the last one. The first
- * comes at once. Subscribes before returning, so nothing in between is missed.
+ * on a message it closes and on each step of its work, once its text has
+ * settled, and every so often through a long step. Each value is whether a step
+ * happened since the last one. The first comes at once. Subscribes before
+ * returning, so nothing in between is missed.
  */
 export const chatReads = Effect.fnUntraced(function* (
   events: Stream.Stream<OrchestrationEvent>,
@@ -224,6 +239,11 @@ export const chatReads = Effect.fnUntraced(function* (
   yield* Stream.fromQueue(written).pipe(
     Stream.debounce(TEXT_SETTLES_AFTER),
     Stream.runForEach(() => read),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  yield* read.pipe(
+    Effect.delay(READ_AGAIN_EVERY),
+    Effect.forever,
     Effect.forkScoped({ startImmediately: true }),
   );
   yield* read;

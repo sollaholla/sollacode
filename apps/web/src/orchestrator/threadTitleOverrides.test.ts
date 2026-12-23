@@ -27,6 +27,8 @@ const thread = (title: string): ThreadSnapshot => ({
   effort: "high",
   isSideChat: false,
   sideChatParentThreadId: null,
+  startedByThreadId: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
   backgroundAgentName: null,
   projectId: "project-1",
   projectName: "Sample Project",

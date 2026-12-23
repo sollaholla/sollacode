@@ -69,6 +69,8 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
     });
   };
   const requests: unknown[] = [];
+  let activities: ReadonlyArray<Record<string, unknown>> = [];
+  let waits: { hasPendingApprovals?: boolean; hasPendingUserInput?: boolean } = {};
   const publish = (type: string, payload: object) =>
     events === undefined
       ? Effect.die("this fixture sends no events")
@@ -105,10 +107,15 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
             runtimeMode: "full-access",
             interactionMode: "default",
             latestTurn,
+            session: latestTurn === null ? null : { status: "running", lastError: null },
+            hasPendingApprovals: false,
+            hasPendingUserInput: false,
+            ...waits,
           } as never),
         ),
       getThreadDetailById: () =>
-        Effect.sync(() => Option.some({ messages: [...replies] } as never)),
+        Effect.sync(() => Option.some({ messages: [...replies], activities } as never)),
+      listRunningBackgroundTasks: () => Effect.succeed([]),
     }),
     FetchHttpClient.layer,
   );
@@ -169,6 +176,39 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
     }),
     /** The chat starts a step of its work. */
     step: publish("thread.activity-appended", { activity: { kind: "tool.started" } }),
+    /** The chat starts the step `description`. */
+    begin: Effect.fnUntraced(function* (description: string) {
+      const activity = {
+        kind: "tool.started",
+        turnId: latestTurn?.turnId ?? null,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+        payload: {
+          itemType: "command_execution",
+          title: "Bash",
+          data: { input: { description } },
+        },
+      };
+      activities = [...activities, activity];
+      yield* publish("thread.activity-appended", { activity });
+    }),
+    /** The chat stops for a card, or carries on once it is answered. */
+    card: Effect.fnUntraced(function* (
+      card: { readonly kind: "approval" | "user-input"; readonly payload: object } | null,
+    ) {
+      waits = {
+        hasPendingApprovals: card?.kind === "approval",
+        hasPendingUserInput: card?.kind === "user-input",
+      };
+      const activity = {
+        kind: card === null ? "approval.resolved" : `${card.kind}.requested`,
+        summary: "Command approval requested",
+        turnId: latestTurn?.turnId ?? null,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+        payload: { requestId: "card", ...card?.payload },
+      };
+      activities = [...activities, activity];
+      yield* publish("thread.activity-appended", { activity });
+    }),
     /** The chat's turn ends. */
     endTurn: Effect.suspend(() => {
       if (latestTurn !== null) latestTurn = { ...latestTurn, state: "completed" };
@@ -195,6 +235,8 @@ const listen = Effect.fnUntraced(function* (service: Effect.Success<typeof makeO
       Stream.runForEach((event) => Queue.offer(events, event)),
       Effect.forkScoped({ startImmediately: true }),
     );
+    /** What this stream sent since the last look, said or not. */
+    const seen = Queue.clear(events);
     /** The next thing said out loud on this stream, waiting for it; "" is a quiet end. */
     const hears: Effect.Effect<string> = Queue.take(events).pipe(
       Effect.flatMap((event) =>
@@ -203,7 +245,7 @@ const listen = Effect.fnUntraced(function* (service: Effect.Success<typeof makeO
           : Effect.succeed(event.text),
       ),
     );
-    return { hears };
+    return { hears, seen };
   });
 });
 
@@ -352,7 +394,7 @@ it("tells the voice its backend is always there, and what it can reach", () => {
   expect(full).toContain("never turn a request down yourself");
   expect(full).toContain("including creating new agents");
   expect(full).toContain("the orchestrator's chat");
-  expect(full).toContain("say the latest progress you were given");
+  expect(full).toContain("name the actual step");
   expect(liveVoiceInstructions({ ...settings, authority: "send" })).not.toContain(
     "creating new agents",
   );
@@ -464,6 +506,64 @@ it.effect("keeps working notes quiet once the person has heard something back", 
       yield* f.write("result", "The login page works again.");
       yield* f.endTurn;
       expect(yield* request.hears).toBe("The login page works again.");
+    }),
+  ),
+);
+
+it.effect("knows in silence which step the work is at, even through a long one", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const request = yield* ask("Build me a game.");
+      yield* TestClock.adjust("20 seconds");
+      yield* f.begin("Build the models");
+      yield* TestClock.adjust("20 seconds");
+      const texts = (events: ReadonlyArray<OrchestratorLiveWorkEvent>) =>
+        events.filter(({ status }) => status === "running").map(({ text }) => text);
+      expect(texts(yield* request.seen)).toEqual([
+        "No step of the work reported yet.",
+        "Current step: Build the models, for less than a minute.",
+      ]);
+      // Nothing happens for minutes: the time it has run is kept right.
+      yield* TestClock.adjust("150 seconds");
+      expect(texts(yield* request.seen)).toEqual([
+        "Current step: Build the models, for 2 minutes.",
+      ]);
+    }),
+  ),
+);
+
+it.effect("says at once that the work waits for an approval, and only once", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const first = yield* ask("Publish the game.");
+      yield* f.card({ kind: "approval", payload: { detail: "npm publish" } });
+      expect(yield* first.hears).toBe(
+        "I need your approval for Command approval requested: npm publish. The card for it is in Solla Code.",
+      );
+      // The next words follow the same work: the card is not read out again.
+      yield* TestClock.adjust("10 seconds");
+      const second = yield* ask("What about the trailer?");
+      expect(yield* second.hears).toBe("");
+      yield* f.card(null);
+      yield* f.write("done", "It is published, and the trailer is up.");
+      expect(yield* second.hears).toBe("It is published, and the trailer is up.");
+    }),
+  ),
+);
+
+it.effect("asks what the chat asks, and points to its card", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const request = yield* ask("Build me a game.");
+      yield* f.write("before", "The models are ready.");
+      expect(yield* request.hears).toBe("The models are ready.");
+      yield* f.card({
+        kind: "user-input",
+        payload: { questions: [{ id: "q", question: "One player or two?" }] },
+      });
+      expect(yield* request.hears).toBe(
+        "I need to ask you: One player or two? Please answer on the card in Solla Code.",
+      );
     }),
   ),
 );

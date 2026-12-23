@@ -288,6 +288,40 @@ describe("GPT-Live transport", () => {
     f.event({ type: "session.closed", usage: { seconds: 2 } });
   });
 
+  it("reports when the person first hears something back, and that they want no other news", async () => {
+    const awaiting = vi.fn();
+    const otherNews = vi.fn();
+    const f = fixture({ onAwaitingAnswer: awaiting, onOtherNews: otherNews });
+    await f.ready();
+    f.event({
+      type: "session.input_transcript.delta",
+      delta: "Build me a game, and no other updates",
+      start_ms: 0,
+      end_ms: 800,
+    });
+    f.event({ type: "session.delegation.created", delegation: { target: "client", id: "one" } });
+    await vi.advanceTimersByTimeAsync(350);
+    const controller = await f.workController.promise;
+    const says = async (status: string, text: string) => {
+      controller.enqueue(
+        new TextEncoder().encode(
+          `${JSON.stringify({ delegationId: "work", status, text, otherNews: false })}\n`,
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    // What the work is on is told in silence: the person is still waiting.
+    await says("running", "Current step: Build the models.");
+    expect(awaiting.mock.calls).toEqual([[true]]);
+    await says("waiting-input", "It should take 20 minutes.");
+    expect(awaiting).toHaveBeenLastCalledWith(false);
+    await says("running", "Current step: Light the scene.");
+    expect(awaiting).toHaveBeenCalledTimes(2);
+    expect(otherNews).toHaveBeenCalledWith(false);
+    f.session.stop();
+    f.event({ type: "session.closed", usage: { seconds: 2 } });
+  });
+
   it("does not speak late task results after Stop and never fabricates a final usage receipt", async () => {
     const usage = vi.fn();
     const f = fixture({ onLiveUsage: usage });

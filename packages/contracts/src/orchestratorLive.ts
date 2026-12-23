@@ -63,5 +63,7 @@ export const OrchestratorLiveWorkEvent = Schema.Struct({
     "expired",
   ]),
   text: Schema.String,
+  /** Whether the person wants news of other chats, once they have said so on this call. */
+  otherNews: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestratorLiveWorkEvent = typeof OrchestratorLiveWorkEvent.Type;

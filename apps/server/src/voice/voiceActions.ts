@@ -187,12 +187,15 @@ export interface VoiceCallLog {
     readonly requestId: string;
     readonly at: number;
   } | null;
+  /** Whether the person wants news of other chats; null until they say. */
+  otherNews: boolean | null;
 }
 
 export const startCallLog = (now: number): VoiceCallLog => ({
   startedAt: now,
   done: [],
   asked: null,
+  otherNews: null,
 });
 
 /** The stop still waiting for a yes, or null. */
