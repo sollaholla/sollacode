@@ -3743,6 +3743,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       const withdrawn = asMessageId("vm-task:withdrawn");
       const waiting = asMessageId("vm-task:waiting");
       const ordinary = asMessageId("message-ordinary");
+      const held = asMessageId("held-user-message:delivered");
 
       yield* sql`DELETE FROM projection_thread_activities`;
       yield* sql`DELETE FROM projection_thread_messages`;
@@ -3772,7 +3773,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           )
         `;
       }
-      for (const [index, messageId] of [withdrawn, waiting, ordinary].entries()) {
+      for (const [index, messageId] of [withdrawn, waiting, ordinary, held].entries()) {
         yield* sql`
           INSERT INTO projection_thread_messages (
             message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at
@@ -3803,6 +3804,16 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         { messageId: withdrawn },
         "2026-08-02T00:01:00.000Z",
       );
+      // Only a held message is read from its delivery receipt.
+      for (const messageId of [waiting, ordinary, held]) {
+        yield* insertActivity(
+          `delivered-${messageId}`,
+          threadId,
+          "message.delivered",
+          { messageId },
+          "2026-08-02T00:01:00.000Z",
+        );
+      }
       // Another chat's removal says nothing about this one.
       yield* insertActivity(
         "removal-elsewhere",
@@ -3827,6 +3838,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         { id: withdrawn, queueState: "removed" },
         { id: waiting, queueState: undefined },
         { id: ordinary, queueState: undefined },
+        { id: held, queueState: "delivered" },
       ];
 
       const snapshot = Option.getOrThrow(yield* snapshotQuery.getThreadDetailSnapshot(threadId));
@@ -3852,7 +3864,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       const reactorView = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
       assert.deepEqual(
         reactorView.messages.map(({ queueState }) => queueState),
-        [undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
       );
     }),
   );
