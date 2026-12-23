@@ -211,6 +211,7 @@ import {
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
 import { boardUpdates, VibeBoardChangeLogs } from "./boardUpdates.ts";
+import { makeBackgroundCounts, makeSharedReads } from "./sharedReads.ts";
 import {
   attachCi,
   inspectCi,
@@ -819,6 +820,15 @@ export interface VibeBoardsShape {
     item: VibeItemRecord,
     message: string,
   ) => Effect.Effect<void, VibeError>;
+  /**
+   * Sends an item whose Builder or Reviewer turn was stopped to the back of the
+   * queue. Pass the open review when its Reviewer was stopped. Succeeds with
+   * false, changing nothing, when the item or that review has moved on.
+   */
+  readonly requeueStopped: (
+    item: VibeItemRecord,
+    review: VibeReviewRecord | null,
+  ) => Effect.Effect<boolean, VibeError>;
   readonly reconcilePendingInterrupts: Effect.Effect<void>;
   readonly ensureBoard: (projectId: ProjectId) => Effect.Effect<VibeStoredBoard, VibeError>;
   readonly scopedBoard: (
@@ -1063,7 +1073,7 @@ export interface VibeBoardsShape {
   /** Replaces the waits of a board's queued items; `null` keeps an item's current one. */
   readonly syncQueuedSpaceWaits: (
     projectId: ProjectId,
-    waits: ReadonlyMap<VibeItemId, WorktreePause | null>,
+    waits: ReadonlyMap<VibeItemId, Omit<WorktreePause, "kind"> | null>,
   ) => Effect.Effect<void>;
   /** Every folder that may hold Vibe worktrees, the default one first. */
   readonly loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
@@ -2281,6 +2291,7 @@ const cancelledHold = (
 };
 
 export const make = Effect.gen(function* () {
+  const serviceScope = yield* Effect.scope;
   const store = yield* VibeStore;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
@@ -5941,7 +5952,74 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
+  /**
+   * Finished and orphaned worktrees still on disk, for the board's cleanup
+   * hint. It resolves every tracked folder, which takes many seconds on a busy
+   * disk, so nothing a person is waiting to see should wait for it.
+   */
+  const countKeptWorktrees = Effect.fn("VibeBoards.countKeptWorktrees")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly items: ReadonlyArray<Pick<VibeItemRecord, "worktreePath">>;
+    readonly deployHolds: ReadonlyArray<{ readonly itemId: VibeItemId }>;
+    /** Null when this board does not use worktrees, so it has no orphans. */
+    readonly repositoryRoot: string | null;
+  }) {
+    const ownershipOpt = yield* loadWorktreeOwnershipState.pipe(
+      Effect.map(Option.some),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    const trackedKeptDoneCount = yield* Effect.gen(function* () {
+      const doneWithWorktrees = yield* store.listDoneItemsWithWorktrees(input.projectId);
+      if (doneWithWorktrees.length === 0) return 0;
+      if (Option.isNone(ownershipOpt)) return doneWithWorktrees.length;
+      const ownership = ownershipOpt.value;
+      const protectedItemIds = new Set([
+        ...ownership.deploying,
+        ...input.deployHolds.map((hold) => hold.itemId),
+      ]);
+      const protectedMatcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
+        matchDescendants: true,
+      });
+      let count = 0;
+      for (const entry of doneWithWorktrees) {
+        if (entry.worktreePath === null) continue;
+        if (protectedItemIds.has(entry.itemId)) continue;
+        if (yield* protectedMatcher.matches(entry.worktreePath)) continue;
+        count += 1;
+      }
+      return count;
+    }).pipe(Effect.orElseSucceed(() => 0));
+    const { repositoryRoot } = input;
+    if (repositoryRoot === null || Option.isNone(serverConfig)) return trackedKeptDoneCount;
+    const orphanedWorktreeCount = yield* Effect.gen(function* () {
+      const ownership = Option.isSome(ownershipOpt)
+        ? ownershipOpt.value
+        : yield* loadWorktreeOwnershipState;
+      const trackedPaths = new Set<string>(ownership.orphanExcludedPaths);
+      for (const entry of input.items) {
+        if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
+      }
+      const existingDirs = yield* loadExistingManagedWorktreesDirs;
+      let orphanCount = 0;
+      for (const worktreesDir of existingDirs) {
+        orphanCount += yield* countOrphanedVibeWorktreeDirs({
+          root: repositoryRoot,
+          worktreesDir,
+          trackedWorktreePaths: trackedPaths,
+          protectedBranches: ownership.protectedBranches,
+          protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
+        });
+      }
+      return orphanCount;
+    }).pipe(Effect.orElseSucceed(() => 0));
+    return trackedKeptDoneCount + orphanedWorktreeCount;
+  });
+
+  /** `keptWorktrees` decides whether the cleanup count is awaited or taken from the last scan. */
+  const readBoard = (
+    projectId: ProjectId,
+    keptWorktrees: (projectId: ProjectId, count: Effect.Effect<number>) => Effect.Effect<number>,
+  ) =>
     Effect.gen(function* () {
       yield* reconcileResourceLeases();
       const storedBoard = yield* ensureBoard(projectId);
@@ -6016,56 +6094,18 @@ export const make = Effect.gen(function* () {
       const doneItemIds = new Set(
         items.filter((entry) => entry.status === "done").map((entry) => entry.itemId),
       );
-      const ownershipOpt = yield* loadWorktreeOwnershipState.pipe(
-        Effect.map(Option.some),
-        Effect.orElseSucceed(() => Option.none()),
+      const keptWorktreeCount = NonNegativeInt.make(
+        yield* keptWorktrees(
+          projectId,
+          countKeptWorktrees({
+            projectId,
+            items,
+            deployHolds,
+            repositoryRoot:
+              usesWorktrees && Option.isSome(context) ? context.value.workspaceRoot : null,
+          }),
+        ),
       );
-      const trackedKeptDoneCount = yield* Effect.gen(function* () {
-        const doneWithWorktrees = yield* store.listDoneItemsWithWorktrees(projectId);
-        if (doneWithWorktrees.length === 0) return 0;
-        if (Option.isNone(ownershipOpt)) return doneWithWorktrees.length;
-        const ownership = ownershipOpt.value;
-        const protectedItemIds = new Set([
-          ...ownership.deploying,
-          ...deployHolds.map((hold) => hold.itemId),
-        ]);
-        const protectedMatcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
-          matchDescendants: true,
-        });
-        let count = 0;
-        for (const entry of doneWithWorktrees) {
-          if (entry.worktreePath === null) continue;
-          if (protectedItemIds.has(entry.itemId)) continue;
-          if (yield* protectedMatcher.matches(entry.worktreePath)) continue;
-          count += 1;
-        }
-        return count;
-      }).pipe(Effect.orElseSucceed(() => 0));
-      const orphanedWorktreeCount =
-        usesWorktrees && Option.isSome(context) && Option.isSome(serverConfig)
-          ? yield* Effect.gen(function* () {
-              const ownership = Option.isSome(ownershipOpt)
-                ? ownershipOpt.value
-                : yield* loadWorktreeOwnershipState;
-              const trackedPaths = new Set<string>(ownership.orphanExcludedPaths);
-              for (const entry of items) {
-                if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
-              }
-              const existingDirs = yield* loadExistingManagedWorktreesDirs;
-              let orphanCount = 0;
-              for (const worktreesDir of existingDirs) {
-                orphanCount += yield* countOrphanedVibeWorktreeDirs({
-                  root: context.value.workspaceRoot,
-                  worktreesDir,
-                  trackedWorktreePaths: trackedPaths,
-                  protectedBranches: ownership.protectedBranches,
-                  protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
-                });
-              }
-              return orphanCount;
-            }).pipe(Effect.orElseSucceed(() => 0))
-          : 0;
-      const keptWorktreeCount = NonNegativeInt.make(trackedKeptDoneCount + orphanedWorktreeCount);
       const allLeases = yield* store
         .listResourceLeases()
         .pipe(Effect.mapError(storeFailure("reading host resource leases")));
@@ -6103,12 +6143,10 @@ export const make = Effect.gen(function* () {
         ]);
         const projectNames = new Map<ProjectId, string>();
         for (const pid of projectIdsToName) {
-          const ctx = yield* projectContext(pid).pipe(
-            Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
-          );
-          if (Option.isSome(ctx)) {
-            projectNames.set(pid, ctx.value.title);
-          }
+          const project = yield* projections
+            .getProjectShellById(pid)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(project)) projectNames.set(pid, project.value.title);
         }
         for (const lease of allLeases) {
           if (!itemTitles.has(lease.itemId)) {
@@ -6278,6 +6316,9 @@ export const make = Effect.gen(function* () {
         ...(cancelledAutoIntakeRuns.length > 0 ? { cancelledAutoIntakeRuns } : {}),
       } satisfies VibeBoardSnapshot;
     });
+
+  const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
+    readBoard(projectId, (_, count) => count);
 
   const isAutoIntakeShellStillActive = (
     shell: Pick<
@@ -6570,11 +6611,12 @@ export const make = Effect.gen(function* () {
   /**
    * A full snapshot first, then a fresh one after every batch of changes. The
    * subscription opens before the first snapshot is read, so a change landing
-   * in between is never missed.
+   * in between is never missed. `initial` may send an older snapshot ahead of it.
    */
   const changeStream = <A>(
     relevant: (projectId: ProjectId) => boolean,
     read: Effect.Effect<A, VibeError>,
+    initial: Stream.Stream<A, VibeError> = Stream.fromEffect(read),
   ): Stream.Stream<A, VibeError> =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -6589,9 +6631,16 @@ export const make = Effect.gen(function* () {
           Stream.filter((batch) => batch.length > 0),
           Stream.mapEffect(() => read),
         );
-        return Stream.concat(Stream.fromEffect(read), updates);
+        return Stream.concat(initial, updates);
       }),
     );
+
+  const lastKeptWorktrees = makeBackgroundCounts<ProjectId>(changed, serviceScope);
+  /** One read of a board serves every window and chat following it. */
+  const boardReads = makeSharedReads(
+    (projectId: ProjectId) => readBoard(projectId, lastKeptWorktrees),
+    serviceScope,
+  );
 
   const boardStream: VibeBoardsShape["boardStream"] = (projectId, canOperate = false) =>
     Stream.unwrap(
@@ -6599,10 +6648,9 @@ export const make = Effect.gen(function* () {
         Effect.as(
           changeStream(
             (changedId) => changedId === projectId,
-            snapshot(projectId).pipe(
-              Effect.map((value) => ({ kind: "snapshot" as const, snapshot: value })),
-            ),
-          ),
+            boardReads.read(projectId),
+            boardReads.initial(projectId),
+          ).pipe(Stream.map((value) => ({ kind: "snapshot" as const, snapshot: value }))),
         ),
       ),
     );
@@ -6669,10 +6717,12 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const overviewReads = makeSharedReads((_: "overview") => overview, serviceScope);
   const overviewStream: VibeBoardsShape["overviewStream"] = changeStream(
     () => true,
-    overview.pipe(Effect.map((value) => ({ kind: "snapshot" as const, overview: value }))),
-  );
+    overviewReads.read("overview"),
+    overviewReads.initial("overview"),
+  ).pipe(Stream.map((value) => ({ kind: "snapshot" as const, overview: value })));
 
   /** Tells streams and the scheduler about a saved change; it never fails the action that made it. */
   const finishChange = (projectId: ProjectId) =>
@@ -6745,7 +6795,7 @@ export const make = Effect.gen(function* () {
     }
   >();
   /** Free space moves constantly; only a visible difference is worth a board update. */
-  const spaceWaitChanged = (current: VibeItemSpaceWait, next: WorktreePause) => {
+  const spaceWaitChanged = (current: VibeItemSpaceWait, next: Omit<WorktreePause, "kind">) => {
     const rounded = (bytes: number | null) =>
       bytes === null ? null : Math.floor(bytes / SPACE_WAIT_UPDATE_STEP_BYTES);
     return (
@@ -6758,7 +6808,7 @@ export const make = Effect.gen(function* () {
   const putSpaceWait = (
     item: Pick<VibeItemRecord, "itemId" | "projectId">,
     stage: "queued" | "reviewing",
-    wait: WorktreePause | null,
+    wait: Omit<WorktreePause, "kind"> | null,
   ) => {
     const current = spaceWaits.get(item.itemId);
     if (wait === null) return current?.stage === stage && spaceWaits.delete(item.itemId);
@@ -15357,10 +15407,21 @@ export const make = Effect.gen(function* () {
       readonly only?: VibeItemId;
       readonly activity: string;
     } & (
-      | { readonly resumeNote: string; readonly lowDisk?: boolean; readonly boardPause?: never }
+      | {
+          readonly resumeNote: string;
+          readonly lowDisk?: boolean;
+          /**
+           * The turn was stopped already. The item goes to the back of the queue, and its
+           * Builder and Reviewer chats are left alone: an interrupt could only hit a
+           * message typed since.
+           */
+          readonly alreadyStopped?: boolean;
+          readonly boardPause?: never;
+        }
       | {
           readonly resumeNote: (item: VibeItemRecord) => string | null;
           readonly lowDisk?: never;
+          readonly alreadyStopped?: never;
           readonly boardPause: true;
         }
     ),
@@ -15374,12 +15435,16 @@ export const make = Effect.gen(function* () {
           item.status === "reviewing" ||
           (options.boardPause === true && BOARD_PAUSE_EXTRA_STATUSES.has(item.status))),
     );
-    const firstQueued = items.find((item) => item.status === "queued")?.position ?? 1;
-    const firstPosition = firstQueued - active.length;
+    const queued = items.filter((item) => item.status === "queued");
+    const firstPosition = options.alreadyStopped
+      ? (queued.at(-1)?.position ?? 0) + 1
+      : (queued[0]?.position ?? 1) - active.length;
     const threads = new Set<ThreadId>();
     const stopped: Array<{ readonly before: VibeItemRecord; readonly after: VibeItemRecord }> = [];
     for (const [index, item] of active.entries()) {
-      if (item.workerThreadId !== null) threads.add(item.workerThreadId);
+      if (item.workerThreadId !== null && !options.alreadyStopped) {
+        threads.add(item.workerThreadId);
+      }
       if (item.advisorThreadId !== null) threads.add(item.advisorThreadId);
       if (item.status === "merging" && item.releaseThreadId !== null) {
         threads.add(item.releaseThreadId);
@@ -15395,7 +15460,7 @@ export const make = Effect.gen(function* () {
         if (abandoned.invalidated && item.reviewRoundLimit > 0) {
           bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
         }
-        if (abandoned.reviewerThreadId !== null) {
+        if (abandoned.reviewerThreadId !== null && !options.alreadyStopped) {
           threads.add(abandoned.reviewerThreadId);
         }
       }
@@ -15522,6 +15587,48 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(storeFailure("pausing builder for low disk space"))),
     ).pipe(Effect.flatMap((saved) => (saved ? finishChange(item.projectId) : Effect.void)));
+
+  const requeueStopped: VibeBoardsShape["requeueStopped"] = (item, review) =>
+    withLock(
+      store
+        .withTransaction(
+          Effect.gen(function* () {
+            // A hand-in, a verdict or an owner's move may have landed since the stop was read.
+            const latest = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (
+              latest?.status !== (review === null ? "working" : "reviewing") ||
+              latest.updatedAt !== item.updatedAt ||
+              latest.workerThreadId !== item.workerThreadId ||
+              latest.promptMessageId !== item.promptMessageId ||
+              latest.activeReviewId !== (review?.reviewId ?? null)
+            )
+              return false;
+            if (review !== null) {
+              const current = Option.getOrNull(yield* store.getReview(review.reviewId));
+              if (
+                current?.status !== review.status ||
+                current.promptMessageId !== review.promptMessageId ||
+                current.grades.length !== review.grades.length
+              )
+                return false;
+            }
+            yield* pauseActiveItems(item.projectId, yield* nowIso, {
+              only: item.itemId,
+              alreadyStopped: true,
+              activity:
+                review === null
+                  ? "The builder was stopped, so this item went to the back of the queue."
+                  : "The reviewer was stopped before it submitted grades, so this item went to the back of the queue.",
+              resumeNote:
+                review === null
+                  ? "Your last turn was stopped. Check this chat for newer instructions, then pick up where you left off."
+                  : "This item's review was stopped before it finished. Check this chat for newer instructions, verify your changes still hold, and call vibe_submit_work when ready for review.",
+            });
+            return true;
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("returning a stopped item to the queue"))),
+    ).pipe(Effect.tap((saved) => (saved ? finishChange(item.projectId) : Effect.void)));
 
   const submitReleaseDecision: VibeBoardsShape["submitReleaseDecision"] = (input) =>
     withLock(
@@ -17821,6 +17928,7 @@ export const make = Effect.gen(function* () {
     slotHolders,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,
+    requeueStopped,
     addNote,
     snapshot,
     overview,

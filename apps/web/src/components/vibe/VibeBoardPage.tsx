@@ -164,7 +164,10 @@ import {
   XIcon,
 } from "lucide-react";
 import {
+  memo,
+  startTransition,
   useCallback,
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -388,6 +391,7 @@ import {
   formatWorkerActivityPresentation,
   isStalledEscalation,
 } from "./vibeWorkerActivity";
+import { SteppedCards, useRowsByItem, useSameWhileEqual } from "./vibeCardLists";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
@@ -528,6 +532,11 @@ function writeRememberedAutoIntakeModel(
   map[mapKey] = selection;
   writeAutoIntakeModelMap(map);
 }
+// Kept outside the component: new objects here make every draggable card redraw.
+const DRAG_POINTER_OPTIONS = { activationConstraint: { distance: 6 } };
+const DRAG_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
+const NO_RELEASES: ReadonlyArray<VibeReleaseHistoryEntry> = [];
+
 const COLUMN_BODY_CLASS =
   "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
 
@@ -1993,94 +2002,192 @@ function VibeItemCard({
   );
 }
 
-function SortableQueuedCard({
-  environmentId,
-  item,
-  latestNote,
-  notes,
-  latestReview,
-  recentReleases,
-  workflowChats,
-  tagStyles,
-  selected,
-  onSelect,
-  onStart,
-  startDisabled,
-  startTooltip,
-  swapOptions,
-  swapCapacityLabel,
-  onSwapStart,
-  onSteer,
-  roleModelConfig,
-  mobileActions,
-  scheduleNowMs,
-}: {
-  readonly environmentId?: EnvironmentId | undefined;
+const QUEUED_DRAG_DATA: VibeDragItemData = { kind: "queued" };
+const NO_SWAP_OPTIONS: ReadonlyArray<SwappableActiveOption> = [];
+
+/** What cards in long lists can do. The board passes one unchanging object to all of them. */
+interface VibeCardActions {
+  readonly open: (itemId: VibeItemId, trigger: HTMLButtonElement) => void;
+  readonly start: (item: VibeItem, replaceItem?: SwappableActiveOption) => void;
+  readonly chooseSwap: (item: VibeItem) => void;
+  readonly move: (itemId: VibeItemId, to: "top" | "up" | "down" | "bottom") => void;
+  readonly steer: (
+    item: VibeItem,
+    ...args: Parameters<VibeItemSteerHandler>
+  ) => ReturnType<VibeItemSteerHandler>;
+  readonly retry: (item: VibeItem) => void;
+}
+
+interface VibeListCardProps {
+  readonly environmentId: EnvironmentId;
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly notes?: ReadonlyArray<VibeNote> | undefined;
-  readonly latestReview: VibeReview | undefined;
-  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
-  readonly workflowChats?: VibeItemWorkflowChats | undefined;
-  readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly reviews: ReadonlyArray<VibeReview> | undefined;
+  readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly tagStyles: VibeTagStylesMap | undefined;
   readonly selected: boolean;
-  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  readonly onStart?: (() => void) | undefined;
-  readonly startDisabled?: boolean | undefined;
-  readonly startTooltip?: string | undefined;
-  readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
-  readonly swapCapacityLabel?: string | undefined;
-  readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
-  readonly onSteer?: VibeItemSteerHandler | undefined;
-  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
-  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
-  readonly scheduleNowMs?: number | undefined;
+  readonly roleModelConfig: VibeItemRoleModelConfig | undefined;
+  readonly scheduleNowMs: number;
+  readonly actions: VibeCardActions;
+}
+
+/**
+ * A card in a list that can grow long. It redraws only when its own data changes, so every prop has
+ * to keep its identity between board updates: no inline functions, objects or arrays.
+ */
+const BoardListCard = memo(function BoardListCard({
+  reviews,
+  actions,
+  canSteer = false,
+  canRetry = false,
+  ...card
+}: VibeListCardProps & {
+  readonly canSteer?: boolean;
+  readonly canRetry?: boolean;
+  readonly retryPending?: boolean;
+  readonly mergeHoldTooltip?: string | null;
 }) {
+  const { item, recentReleases } = card;
+  return (
+    <VibeItemCard
+      {...card}
+      latestReview={reviews?.at(-1)}
+      workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
+      onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onSteer={canSteer ? (...args) => actions.steer(item, ...args) : undefined}
+      onRetry={canRetry ? () => actions.retry(item) : undefined}
+    />
+  );
+});
+
+interface QueuedCardProps extends VibeListCardProps {
+  readonly isFirst: boolean;
+  readonly isLast: boolean;
+  /** Why the board's priority blocker keeps this item waiting, or `null` when it can start. */
+  readonly holdMessage: string | null;
+  readonly busy: boolean;
+  /** Slots used, such as `2/2`, while every agent slot is taken; otherwise `null`. */
+  readonly capacityLabel: string | null;
+  /** The active items this one could replace. Empty while a slot is free. */
+  readonly swapOptions: ReadonlyArray<SwappableActiveOption>;
+}
+
+/** The queued card itself. Separate from its drag wrapper, which redraws on every drag movement. */
+const QueuedCard = memo(function QueuedCard({
+  reviews,
+  actions,
+  isFirst,
+  isLast,
+  holdMessage,
+  busy,
+  capacityLabel,
+  swapOptions,
+  ...card
+}: QueuedCardProps & { readonly dragHandleProps: Record<string, unknown> }) {
+  const { item, recentReleases, scheduleNowMs } = card;
+  const held = holdMessage !== null;
+  // A vetoed hold is parked; Escalate or Reinstate resumes it.
+  const parked = vibeItemHoldVetoed(item);
+  const slotsFull = capacityLabel !== null;
+  const nothingToSwap = slotsFull && swapOptions.length === 0;
+  const canSwapStart = !held && !parked && slotsFull && swapOptions.length > 0;
+  const mobileActions: ReadonlyArray<MobileCardAction> = [
+    {
+      id: "move-top",
+      label: "Move to top",
+      icon: <ArrowUpToLineIcon className="size-4" />,
+      disabled: isFirst,
+      onSelect: () => actions.move(item.itemId, "top"),
+    },
+    {
+      id: "move-up",
+      label: "Move up",
+      icon: <ArrowUpIcon className="size-4" />,
+      disabled: isFirst,
+      onSelect: () => actions.move(item.itemId, "up"),
+    },
+    {
+      id: "move-down",
+      label: "Move down",
+      icon: <ArrowDownIcon className="size-4" />,
+      disabled: isLast,
+      onSelect: () => actions.move(item.itemId, "down"),
+    },
+    {
+      id: "move-bottom",
+      label: "Move to bottom",
+      icon: <ArrowDownToLineIcon className="size-4" />,
+      disabled: isLast,
+      onSelect: () => actions.move(item.itemId, "bottom"),
+    },
+    {
+      id: "start-now",
+      label:
+        slotsFull && swapOptions.length === 1
+          ? `Swap with "${swapOptions[0]!.title}"`
+          : slotsFull && swapOptions.length > 1
+            ? "Swap into active slot…"
+            : "Start now",
+      icon: <PlayIcon className="size-4" />,
+      separatorBefore: true,
+      disabled: held || busy || nothingToSwap,
+      onSelect: () => {
+        if (slotsFull && swapOptions.length > 1) actions.chooseSwap(item);
+        else if (!nothingToSwap) actions.start(item, swapOptions[0]);
+      },
+    },
+  ];
+  const startTooltip = parked
+    ? "The hold is vetoed. Open the item to escalate or reinstate it."
+    : held
+      ? holdMessage
+      : nothingToSwap
+        ? "All agent slots are currently busy with items that cannot be swapped."
+        : slotsFull
+          ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
+          : isVibeItemHeldBySchedule(item, scheduleNowMs)
+            ? "Start immediately ahead of schedule"
+            : "Start this item now";
+  return (
+    <VibeItemCard
+      {...card}
+      latestReview={reviews?.at(-1)}
+      workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
+      onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onStart={canSwapStart ? undefined : () => actions.start(item)}
+      startDisabled={held || parked || busy || nothingToSwap}
+      startTooltip={startTooltip}
+      swapOptions={canSwapStart ? swapOptions : undefined}
+      swapCapacityLabel={canSwapStart ? capacityLabel : undefined}
+      onSwapStart={canSwapStart ? (replaceItem) => actions.start(item, replaceItem) : undefined}
+      onSteer={(...args) => actions.steer(item, ...args)}
+      dragHandleLabel={`Reorder ${item.title}`}
+      mobileActions={mobileActions}
+    />
+  );
+});
+
+const SortableQueuedCard = memo(function SortableQueuedCard(props: QueuedCardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: item.itemId,
-    data: { kind: "queued" } satisfies VibeDragItemData,
+    id: props.item.itemId,
+    data: QUEUED_DRAG_DATA,
   });
-  const style = {
-    transform: CSS.Translate.toString(transform),
-    transition,
-  };
+  const dragHandleProps = useMemo(() => ({ ...attributes, ...listeners }), [attributes, listeners]);
   return (
     <div
       ref={setNodeRef}
-      style={style}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
       data-dragging={isDragging ? "true" : undefined}
       className={cn(
         isDragging &&
           "opacity-30 [&>div]:border-dashed [&>div]:border-primary/45 [&>div]:bg-primary/[0.03]",
       )}
     >
-      <VibeItemCard
-        environmentId={environmentId}
-        item={item}
-        latestNote={latestNote}
-        notes={notes}
-        latestReview={latestReview}
-        recentReleases={recentReleases}
-        workflowChats={workflowChats}
-        tagStyles={tagStyles}
-        selected={selected}
-        onSelect={onSelect}
-        onStart={onStart}
-        startDisabled={startDisabled}
-        startTooltip={startTooltip}
-        swapOptions={swapOptions}
-        swapCapacityLabel={swapCapacityLabel}
-        onSwapStart={onSwapStart}
-        onSteer={onSteer}
-        roleModelConfig={roleModelConfig}
-        dragHandleProps={{ ...attributes, ...listeners }}
-        dragHandleLabel={`Reorder ${item.title}`}
-        mobileActions={mobileActions}
-        scheduleNowMs={scheduleNowMs}
-      />
+      <QueuedCard {...props} dragHandleProps={dragHandleProps} />
     </div>
   );
-}
+});
 
 export function selectVibeAttentionItem(items: readonly VibeItem[]): VibeItem | null {
   return (
@@ -3139,27 +3246,10 @@ export function VibeBoardPage({
     onActionConsumed?.();
   }, [boardLoaded, onActionConsumed, requestedAction]);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const sensors = useSensors(useSensor(PointerSensor, DRAG_POINTER_OPTIONS));
 
-  const notesByItem = useMemo(() => {
-    const map = new Map<VibeItemId, VibeNote[]>();
-    for (const note of snapshot?.notes ?? []) {
-      const list = map.get(note.itemId) ?? [];
-      list.push(note);
-      map.set(note.itemId, list);
-    }
-    return map;
-  }, [snapshot?.notes]);
-
-  const reviewsByItem = useMemo(() => {
-    const map = new Map<VibeItemId, VibeReview[]>();
-    for (const review of snapshot?.reviews ?? []) {
-      const list = map.get(review.itemId) ?? [];
-      list.push(review);
-      map.set(review.itemId, list);
-    }
-    return map;
-  }, [snapshot?.reviews]);
+  const notesByItem = useRowsByItem(snapshot?.notes);
+  const reviewsByItem = useRowsByItem(snapshot?.reviews);
 
   /** Items with a role's question open, for the board's Questions filter. */
   const openQuestionItemCount = useMemo(
@@ -4361,7 +4451,10 @@ export function VibeBoardPage({
   useEffect(() => {
     if (!hasLiveBoardClock) return;
     setScheduleClockMs(Date.now());
-    const timer = window.setInterval(() => setScheduleClockMs(Date.now()), 30_000);
+    const timer = window.setInterval(
+      () => startTransition(() => setScheduleClockMs(Date.now())),
+      30_000,
+    );
     return () => window.clearInterval(timer);
   }, [hasLiveBoardClock]);
 
@@ -4440,12 +4533,14 @@ export function VibeBoardPage({
   );
   const slotsFull = activeAgents >= effectiveCapacity;
   const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
-  const swappableActiveItems = useMemo<ReadonlyArray<SwappableActiveOption>>(
-    () =>
-      (snapshot?.items ?? [])
-        .filter(isVibeItemSwappable)
-        .map((item) => ({ itemId: item.itemId, title: item.title, status: item.status })),
-    [snapshot?.items],
+  const swappableActiveItems = useSameWhileEqual(
+    useMemo<ReadonlyArray<SwappableActiveOption>>(
+      () =>
+        (snapshot?.items ?? [])
+          .filter(isVibeItemSwappable)
+          .map((item) => ({ itemId: item.itemId, title: item.title, status: item.status })),
+      [snapshot?.items],
+    ),
   );
   useEffect(() => {
     if (!pendingSwapItem) return;
@@ -4572,7 +4667,7 @@ export function VibeBoardPage({
     manualDeployBannerStatus === "pending" ||
     manualDeployBannerStatus === "queued" ||
     manualDeployBannerStatus === "running";
-  const recentReleases = snapshot?.recentReleases ?? [];
+  const recentReleases = snapshot?.recentReleases ?? NO_RELEASES;
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
@@ -5109,15 +5204,21 @@ export function VibeBoardPage({
     },
     [environmentId, updateItem],
   );
+  const boardRoleDefaults = useSameWhileEqual(
+    board
+      ? {
+          builderModelSelection: board.modelSelection,
+          reviewerModelSelection: board.reviewerModelSelection ?? null,
+          advisorModelSelection: board.advisorModelSelection ?? null,
+        }
+      : null,
+  );
+  const cardTagStyles = useSameWhileEqual(board?.tagStyles);
   const itemRoleModelConfig = useMemo<VibeItemRoleModelConfig | undefined>(() => {
-    if (!board) return undefined;
+    if (!boardRoleDefaults) return undefined;
     return {
       environmentId,
-      boardDefaults: {
-        builderModelSelection: board.modelSelection,
-        reviewerModelSelection: board.reviewerModelSelection ?? null,
-        advisorModelSelection: board.advisorModelSelection ?? null,
-      },
+      boardDefaults: boardRoleDefaults,
       projectDefaultSelection,
       instanceEntries,
       envProviders,
@@ -5125,7 +5226,7 @@ export function VibeBoardPage({
       onUpdateRoleModels: handleUpdateItemRoleModels,
     };
   }, [
-    board,
+    boardRoleDefaults,
     envProviders,
     environmentId,
     environmentSettings,
@@ -5133,6 +5234,47 @@ export function VibeBoardPage({
     instanceEntries,
     projectDefaultSelection,
   ]);
+  const latestCardActions = useLatestRef<VibeCardActions>({
+    open: openItem,
+    start: (item, replaceItem) => void handleStartQueuedItem(item, replaceItem),
+    chooseSwap: setPendingSwapItem,
+    move: (itemId, to) => {
+      const ids = columns.queued.map((item) => item.itemId);
+      const index = ids.indexOf(itemId);
+      if (index === -1) return;
+      const before = { top: ids[0], up: ids[index - 1], down: ids[index + 2], bottom: null }[to];
+      if (before === itemId || (to === "up" && index === 0)) return;
+      void handleReorderQueuedItem(itemId, before ?? null);
+    },
+    steer: handleSteerItem,
+    retry: (item) => void handleRetryItem(item),
+  });
+  // One object for the life of the board, so passing it to a card never makes the card redraw.
+  const cardActions = useMemo<VibeCardActions>(
+    () => ({
+      open: (...args) => latestCardActions.current.open(...args),
+      start: (...args) => latestCardActions.current.start(...args),
+      chooseSwap: (...args) => latestCardActions.current.chooseSwap(...args),
+      move: (...args) => latestCardActions.current.move(...args),
+      steer: (...args) => latestCardActions.current.steer(...args),
+      retry: (...args) => latestCardActions.current.retry(...args),
+    }),
+    [latestCardActions],
+  );
+  // A provider or settings change reaches every card at once, so the long lists follow in the background.
+  const listRoleModelConfig = useDeferredValue(itemRoleModelConfig);
+  const queuedItemIds = useMemo(() => columns.queued.map((item) => item.itemId), [columns.queued]);
+  /** What every card in a long list needs. Each value keeps its identity until it really changes. */
+  const cardData = (item: VibeItem) => ({
+    environmentId,
+    item,
+    reviews: reviewsByItem.get(item.itemId),
+    latestNote: notesByItem.get(item.itemId)?.at(-1),
+    recentReleases,
+    tagStyles: cardTagStyles,
+    selected: selectedItemId === item.itemId,
+    roleModelConfig: listRoleModelConfig,
+  });
   const projectRefs = useMemo(
     () => [scopeProjectRef(environmentId, projectId)],
     [environmentId, projectId],
@@ -7521,7 +7663,7 @@ export function VibeBoardPage({
           <DndContext
             sensors={sensors}
             collisionDetection={collisionDetection}
-            measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+            measuring={DRAG_MEASURING}
             onDragStart={handleDragStart}
             onDragCancel={() => setDraggingItemId(null)}
             onDragEnd={handleBoardDragEnd}
@@ -7759,149 +7901,24 @@ export function VibeBoardPage({
                         ))}
                       </section>
                     ) : null}
-                    <SortableContext
-                      items={columns.queued.map((item) => item.itemId)}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      {columns.queued.map((item, index) => {
-                        const isFirst = index === 0;
-                        const isLast = index === columns.queued.length - 1;
-                        const topTargetId = columns.queued[0]?.itemId ?? null;
-                        const prevTargetId =
-                          index > 0 ? (columns.queued[index - 1]?.itemId ?? null) : null;
-                        const afterNextTargetId =
-                          index + 2 < columns.queued.length
-                            ? (columns.queued[index + 2]?.itemId ?? null)
-                            : null;
-                        const queuedMobileActions: ReadonlyArray<MobileCardAction> = [
-                          {
-                            id: "move-top",
-                            label: "Move to top",
-                            icon: <ArrowUpToLineIcon className="size-4" />,
-                            disabled: isFirst,
-                            onSelect: () => {
-                              if (isFirst || !topTargetId || topTargetId === item.itemId) return;
-                              void handleReorderQueuedItem(item.itemId, topTargetId);
-                            },
-                          },
-                          {
-                            id: "move-up",
-                            label: "Move up",
-                            icon: <ArrowUpIcon className="size-4" />,
-                            disabled: isFirst,
-                            onSelect: () => {
-                              if (isFirst || !prevTargetId) return;
-                              void handleReorderQueuedItem(item.itemId, prevTargetId);
-                            },
-                          },
-                          {
-                            id: "move-down",
-                            label: "Move down",
-                            icon: <ArrowDownIcon className="size-4" />,
-                            disabled: isLast,
-                            onSelect: () => {
-                              if (isLast) return;
-                              void handleReorderQueuedItem(item.itemId, afterNextTargetId);
-                            },
-                          },
-                          {
-                            id: "move-bottom",
-                            label: "Move to bottom",
-                            icon: <ArrowDownToLineIcon className="size-4" />,
-                            disabled: isLast,
-                            onSelect: () => {
-                              if (isLast) return;
-                              void handleReorderQueuedItem(item.itemId, null);
-                            },
-                          },
-                          {
-                            id: "start-now",
-                            label:
-                              slotsFull && swappableActiveItems.length === 1
-                                ? `Swap with "${swappableActiveItems[0]!.title}"`
-                                : slotsFull && swappableActiveItems.length > 1
-                                  ? "Swap into active slot…"
-                                  : "Start now",
-                            icon: <PlayIcon className="size-4" />,
-                            separatorBefore: true,
-                            disabled:
-                              heldByBlocker(item) ||
-                              pendingItemIds.has(item.itemId) ||
-                              (slotsFull && swappableActiveItems.length === 0),
-                            onSelect: () => {
-                              if (slotsFull) {
-                                if (swappableActiveItems.length === 1) {
-                                  void handleStartQueuedItem(item, swappableActiveItems[0]);
-                                } else if (swappableActiveItems.length > 1) {
-                                  setPendingSwapItem(item);
-                                }
-                                return;
-                              }
-                              void handleStartQueuedItem(item);
-                            },
-                          },
-                        ];
-                        const itemHeld = heldByBlocker(item);
-                        // A vetoed hold is parked; Escalate or Reinstate resumes it.
-                        const itemParked = vibeItemHoldVetoed(item);
-                        const itemBusy = pendingItemIds.has(item.itemId);
-                        const canSwapStart =
-                          !itemHeld && !itemParked && slotsFull && swappableActiveItems.length > 0;
-                        const startDisabled =
-                          itemHeld ||
-                          itemParked ||
-                          itemBusy ||
-                          (slotsFull && swappableActiveItems.length === 0);
-                        const isFutureScheduled = isVibeItemHeldBySchedule(item, scheduleClockMs);
-                        const startTooltip = itemParked
-                          ? "The hold is vetoed. Open the item to escalate or reinstate it."
-                          : itemHeld
-                            ? namedHoldMessage
-                            : slotsFull && swappableActiveItems.length === 0
-                              ? "All agent slots are currently busy with items that cannot be swapped."
-                              : slotsFull
-                                ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
-                                : isFutureScheduled
-                                  ? "Start immediately ahead of schedule"
-                                  : "Start this item now";
-                        return (
+                    <SortableContext items={queuedItemIds} strategy={verticalListSortingStrategy}>
+                      <SteppedCards key={projectId} items={columns.queued}>
+                        {(item, index) => (
                           <SortableQueuedCard
                             key={item.itemId}
-                            environmentId={environmentId}
-                            item={item}
-                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            {...cardData(item)}
                             notes={notesByItem.get(item.itemId)}
-                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                            recentReleases={recentReleases}
-                            workflowChats={resolveVibeItemWorkflowChats({
-                              item,
-                              reviews: reviewsByItem.get(item.itemId),
-                              recentReleases,
-                            })}
-                            tagStyles={board?.tagStyles}
-                            selected={selectedItemId === item.itemId}
-                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                            onStart={
-                              canSwapStart ? undefined : () => void handleStartQueuedItem(item)
-                            }
-                            startDisabled={startDisabled}
-                            startTooltip={startTooltip}
-                            swapOptions={canSwapStart ? swappableActiveItems : undefined}
-                            swapCapacityLabel={canSwapStart ? capacityLabel : undefined}
-                            onSwapStart={
-                              canSwapStart
-                                ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
-                                : undefined
-                            }
-                            onSteer={(message, attachments) =>
-                              handleSteerItem(item, message, attachments)
-                            }
-                            roleModelConfig={itemRoleModelConfig}
-                            mobileActions={queuedMobileActions}
+                            actions={cardActions}
+                            isFirst={index === 0}
+                            isLast={index === columns.queued.length - 1}
+                            holdMessage={heldByBlocker(item) ? namedHoldMessage : null}
+                            busy={pendingItemIds.has(item.itemId)}
+                            capacityLabel={slotsFull ? capacityLabel : null}
+                            swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
                             scheduleNowMs={scheduleClockMs}
                           />
-                        );
-                      })}
+                        )}
+                      </SteppedCards>
                     </SortableContext>
                     {columns.queued.length === 0 &&
                     activeAutoIntakeThreads.length === 0 &&
@@ -8021,27 +8038,18 @@ export function VibeBoardPage({
                                 Cancelled ({cancelledItems.length})
                               </h3>
                             ) : null}
-                            {cancelledItems.map((item) => (
-                              <VibeItemCard
-                                key={item.itemId}
-                                environmentId={environmentId}
-                                item={item}
-                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                latestReview={undefined}
-                                recentReleases={recentReleases}
-                                workflowChats={resolveVibeItemWorkflowChats({
-                                  item,
-                                  reviews: reviewsByItem.get(item.itemId),
-                                  recentReleases,
-                                })}
-                                tagStyles={board?.tagStyles}
-                                selected={selectedItemId === item.itemId}
-                                roleModelConfig={itemRoleModelConfig}
-                                onRetry={() => void handleRetryItem(item)}
-                                retryPending={pendingItemIds.has(item.itemId)}
-                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                              />
-                            ))}
+                            <SteppedCards key={projectId} items={cancelledItems}>
+                              {(item) => (
+                                <BoardListCard
+                                  key={item.itemId}
+                                  {...cardData(item)}
+                                  actions={cardActions}
+                                  canRetry
+                                  retryPending={pendingItemIds.has(item.itemId)}
+                                  scheduleNowMs={scheduleClockMs}
+                                />
+                              )}
+                            </SteppedCards>
                           </section>
                         ) : null}
                       </div>
@@ -8607,33 +8615,23 @@ export function VibeBoardPage({
                         ) : null}
                       </div>
                     ) : null}
-                    {columns.done.map((item) => (
-                      <VibeItemCard
-                        key={item.itemId}
-                        environmentId={environmentId}
-                        item={item}
-                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                        notes={notesByItem.get(item.itemId)}
-                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                        recentReleases={recentReleases}
-                        workflowChats={resolveVibeItemWorkflowChats({
-                          item,
-                          reviews: reviewsByItem.get(item.itemId),
-                          recentReleases,
-                        })}
-                        tagStyles={board?.tagStyles}
-                        selected={selectedItemId === item.itemId}
-                        mergeHoldTooltip={
-                          item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
-                        }
-                        onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                        onSteer={(message, attachments) =>
-                          handleSteerItem(item, message, attachments)
-                        }
-                        roleModelConfig={itemRoleModelConfig}
-                        scheduleNowMs={scheduleClockMs}
-                      />
-                    ))}
+                    <SteppedCards key={projectId} items={columns.done}>
+                      {(item) => (
+                        <BoardListCard
+                          key={item.itemId}
+                          {...cardData(item)}
+                          notes={notesByItem.get(item.itemId)}
+                          actions={cardActions}
+                          canSteer
+                          mergeHoldTooltip={
+                            item.status === "merging" && heldByBlocker(item)
+                              ? namedHoldMessage
+                              : null
+                          }
+                          scheduleNowMs={scheduleClockMs}
+                        />
+                      )}
+                    </SteppedCards>
                     {columns.done.length === 0 ? (
                       <ColumnEmptyState
                         icon={<LayersIcon className="size-4" />}
@@ -8727,25 +8725,16 @@ export function VibeBoardPage({
                         ) : null}
                         {columns.shippedArchive.length > 0 && showShippedArchive ? (
                           <div className="mt-1.5 flex flex-col gap-2">
-                            {columns.shippedArchive.map((item) => (
-                              <VibeItemCard
-                                key={item.itemId}
-                                environmentId={environmentId}
-                                item={item}
-                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                                recentReleases={recentReleases}
-                                workflowChats={resolveVibeItemWorkflowChats({
-                                  item,
-                                  reviews: reviewsByItem.get(item.itemId),
-                                  recentReleases,
-                                })}
-                                tagStyles={board?.tagStyles}
-                                selected={selectedItemId === item.itemId}
-                                roleModelConfig={itemRoleModelConfig}
-                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                              />
-                            ))}
+                            <SteppedCards items={columns.shippedArchive}>
+                              {(item) => (
+                                <BoardListCard
+                                  key={item.itemId}
+                                  {...cardData(item)}
+                                  actions={cardActions}
+                                  scheduleNowMs={scheduleClockMs}
+                                />
+                              )}
+                            </SteppedCards>
                           </div>
                         ) : null}
                       </div>

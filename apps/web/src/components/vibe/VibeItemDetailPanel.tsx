@@ -2955,7 +2955,7 @@ export function VibeItemDetailPanel({
 
           {item.spaceWait ? (
             <section
-              aria-label="Waiting for disk space"
+              aria-label="Waiting to start"
               data-testid="vibe-detail-space-wait"
               className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3"
             >

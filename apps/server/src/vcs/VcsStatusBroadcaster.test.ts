@@ -637,6 +637,19 @@ describe("VcsStatusBroadcaster", () => {
     }).pipe(Effect.provide(Layer.merge(makeTestLayer(state), TestClock.layer())));
   });
 
+  it("rests longer after a refresh that ran slowly", () => {
+    const interval = Duration.seconds(30);
+    const seconds = (elapsedMs: number) =>
+      Duration.toSeconds(VcsStatusBroadcaster.remoteRefreshDelay(elapsedMs, interval));
+    assert.equal(seconds(300), 30);
+    assert.equal(seconds(16_000), 144);
+    assert.equal(seconds(120_000), 300);
+    assert.equal(
+      Duration.toMinutes(VcsStatusBroadcaster.remoteRefreshDelay(120_000, Duration.minutes(10))),
+      10,
+    );
+  });
+
   it("backs off remote refresh failures exponentially and honors larger configured intervals", () => {
     assert.equal(
       Duration.toMillis(VcsStatusBroadcaster.remoteRefreshFailureDelay(1, Duration.seconds(1))),

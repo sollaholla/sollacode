@@ -105,6 +105,7 @@ import {
   VibeVerification,
   makeWith as makeVibeVerification,
 } from "./vibe/verification/VibeVerification.ts";
+import { HostMemoryProbeLive } from "./vibe/hostMemory.ts";
 import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
@@ -514,6 +515,7 @@ const VibeVerificationWithReclaimLive = Layer.effect(
 // stays small enough for the compiler to resolve.
 const VibeBoardsWithPersistenceLive = VibeBoardsLive.pipe(Layer.provideMerge(VibePersistenceLive));
 const VibeLayerLive = VibeSchedulerLive.pipe(
+  Layer.provide(HostMemoryProbeLive),
   Layer.provideMerge(VibeVerificationWithReclaimLive),
   Layer.provideMerge(VibeBoardsWithPersistenceLive),
   Layer.provide(

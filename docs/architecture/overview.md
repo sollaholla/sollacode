@@ -53,10 +53,11 @@ The [checkpoint reactor](../../apps/server/src/orchestration/Layers/CheckpointRe
 
 The durable work scheduler limits automatic work to twelve active turns globally and
 six per provider by default, with a separate authentication recovery throttle. Explicit
-user-message deliveries bypass the global and provider caps, but still acquire the
-thread's exclusive runtime lease and contribute to the active counts. This prevents
-long-running turns in other threads from indefinitely delaying a user send while
-keeping automatic work from adding load when the provider is already busy. Vibe board
+user-message deliveries bypass the global and provider caps and take up no place under
+them, but still acquire the thread's exclusive runtime lease and show in the active
+counts. Long-running turns in other threads therefore never delay a user send, and user
+sends never fill the caps for scheduled work. Turns a restart cut off (`startup-resume`)
+are exempt in the same way, because they were already running side by side. Vibe board
 prompts (`vibe:` message ids) are explicit deliveries too: item chats run only while
 their item holds one of its board's concurrency slots, and the rest are one-off board
 work. Scheduled VM-agent prompts and synthetic continuation prompts do

@@ -8,7 +8,7 @@ import { type AdmissionState, describeSlotWait, emptyAdmissionState } from "./ad
 const codex = ProviderInstanceId.make("codex");
 const claude = ProviderInstanceId.make("claudeAgent");
 
-/** Admits one turn per `[chat, provider]`, parking the chats named in `parked`. */
+/** Admits one automatic turn per `[chat, provider]`, parking the chats named in `parked`. */
 const running = (
   chats: ReadonlyArray<readonly [string, ProviderInstanceId]>,
   parked: ReadonlyArray<string> = [],
@@ -21,6 +21,7 @@ const running = (
         reservationAttempt: 0,
         providerKey: String(provider),
         recovery: false,
+        capped: true,
       },
     ]),
   );
@@ -118,6 +119,26 @@ describe("describeSlotWait", () => {
     const wait = describeSlotWait(state, task, { maxGlobal: 12, maxPerProvider: 6 });
     expect(wait?.holderThreadIds).toHaveLength(12);
     expect(wait).toMatchObject({ limit: 6, holderCount: 15 });
+  });
+
+  it("counts only work the limits apply to", () => {
+    const state = running([
+      ["chat-vibe", codex],
+      ["chat-a", codex],
+    ]);
+    const vibe = state.activeAdmissions.get("chat-vibe")!;
+    const exempt = {
+      ...state,
+      activeAdmissions: new Map([
+        ...state.activeAdmissions,
+        ["chat-vibe", { ...vibe, capped: false }],
+      ]),
+    };
+    expect(describeSlotWait(exempt, task, { maxGlobal: 2, maxPerProvider: 2 })).toBeNull();
+    expect(describeSlotWait(exempt, task, { maxGlobal: 2, maxPerProvider: 1 })).toMatchObject({
+      holderCount: 1,
+      holderThreadIds: ["chat-a"],
+    });
   });
 
   it("is null for work the limits do not hold", () => {

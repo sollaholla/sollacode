@@ -38,7 +38,7 @@ import {
   TERMINAL_RETENTION_DAYS,
   describeSlotWait,
   emptyAdmissionState,
-  isUserDelivery,
+  isCapacityExempt,
   makeAdmissionController,
   type ActiveRuntimeObservation,
   type AdmissionState,
@@ -280,7 +280,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
           const handler = (yield* Ref.get(handlers)).get(candidate.kind);
           if (handler === undefined) continue;
           if (offeredBefore === "blocking") continue;
-          if (offeredBefore === "held" && !isUserDelivery(candidate)) {
+          if (offeredBefore === "held" && !isCapacityExempt(candidate)) {
             yield* noteCapacityWait(candidate);
             continue;
           }
