@@ -52,7 +52,12 @@ import {
   receiptProves,
   saveReceipt,
 } from "./receipts.ts";
-import { type VerificationConfigReport, checkVerificationConfig, hostCheck } from "./check.ts";
+import {
+  type ConfigCheckStep,
+  type VerificationConfigReport,
+  checkVerificationConfig,
+  hostCheck,
+} from "./check.ts";
 import { reapProcessesReferencing } from "./reap.ts";
 import { removeRunFolder } from "./removal.ts";
 import { repoPathProblem } from "./repoPaths.ts";
@@ -1759,17 +1764,31 @@ export const makeWith = (options: VerificationOptions = {}) =>
       };
     };
 
-    const check: VibeVerificationShape["check"] = Effect.promise((signal) =>
-      checkVerificationConfig({ stateDir, runsDirectory, signal }).catch(
-        (): VerificationConfigReport => ({
-          file: "error",
-          host: hostCheck(),
-          projects: [],
-          problems: 1,
-          reason: "The check could not complete; try again.",
-        }),
-      ),
-    );
+    const check: VibeVerificationShape["check"] = Effect.gen(function* () {
+      const steps: ConfigCheckStep[] = [];
+      const report = yield* Effect.promise((signal) =>
+        checkVerificationConfig({
+          stateDir,
+          runsDirectory,
+          signal,
+          onStep: (step) => steps.push(step),
+        }).catch(
+          (): VerificationConfigReport => ({
+            file: "error",
+            host: hostCheck(),
+            projects: [],
+            problems: 1,
+            reason: "The check could not complete; try again.",
+          }),
+        ),
+      );
+      // Names the slow step when an owner reports a slow check.
+      yield* Effect.logInfo("vibe.verification.config-checked", {
+        notChecked: report.notChecked?.length ?? 0,
+        steps,
+      });
+      return report;
+    });
 
     return VibeVerification.of({ list, get, run, runAdHoc, check, gate });
   });

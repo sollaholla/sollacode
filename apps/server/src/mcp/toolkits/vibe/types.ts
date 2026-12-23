@@ -758,6 +758,8 @@ export const VibeVerificationConfigReport = Schema.Struct({
     }),
   ),
   problems: NonNegativeInt,
+  /** Checks the time limit cut off. Absent when every check ran. */
+  notChecked: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export const VibeBoardToolResult = Schema.Struct({
