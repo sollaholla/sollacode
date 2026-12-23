@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@t3tools/contracts";
 
+import type { McpProviderSessionConfig } from "../mcp/McpProviderSession.ts";
 import {
   SOLLA_INITIALIZATION_CLOSE,
   SOLLA_INITIALIZATION_OPEN,
@@ -15,6 +16,9 @@ import { briefMcpShellBridgeInstructions } from "../mcp/McpShellBridge.ts";
  * says when it compacted, so the full text goes out again now and then regardless.
  */
 export const REPEAT_FULL_TEXT_AFTER_MESSAGES = 18;
+
+/** The chat's MCP session: its exact tool-client text, and what decides its set of tools. */
+type ChatTools = Pick<McpProviderSessionConfig, "shellBridgeInstructions" | "capabilities">;
 
 interface MessageParts {
   /** What the chat itself says, without the standing text Solla put after it. */
@@ -65,32 +69,34 @@ export class SharedRepeatedText {
    */
   shorten(
     message: string,
-    helper: string | undefined,
+    tools: ChatTools | undefined,
     inPrompt: Set<string> = new Set(),
   ): { readonly message: string; readonly carries: ReadonlyArray<string> } {
-    const parts = splitStandingText(message, helper);
+    const parts = splitStandingText(message, tools?.shellBridgeInstructions);
     const carries: string[] = [];
-    const once = (ref: string, full: string, short: string) => {
+    const isHeld = (ref: string) => {
       const entry = this.held.get(ref);
       const inView =
         entry?.confirmed === true && this.messages - entry.sentAt < REPEAT_FULL_TEXT_AFTER_MESSAGES;
-      if (inView || inPrompt.has(ref)) return short;
+      if (inView || inPrompt.has(ref)) return true;
       inPrompt.add(ref);
       carries.push(ref);
-      return full;
+      return false;
     };
 
     let { introduction, helper: client } = parts;
     if (introduction) {
-      const ref = refOf(introduction.trimEnd());
-      introduction = once(
-        ref,
-        sollaInitializationWithRef(introduction, ref),
-        `${sollaInitializationReference(ref)}${introduction.slice(introduction.trimEnd().length)}`,
-      );
+      const text = introduction.trimEnd();
+      const ref = refOf(text);
+      const held = isHeld(ref);
+      // An introduction also has the agent fetch the chat's tool list.
+      const sameTools = isHeld(refOf(`tools:${[...(tools?.capabilities ?? [])].sort().join()}`));
+      introduction = `${
+        held ? sollaInitializationReference(ref, sameTools) : sollaInitializationWithRef(text, ref)
+      }${introduction.slice(text.length)}`;
     }
     const brief = client ? briefMcpShellBridgeInstructions(client) : undefined;
-    if (brief) client = once(refOf(brief.rules), client, brief.text);
+    if (brief && isHeld(refOf(brief.rules))) client = brief.text;
     return { message: `${parts.own}${introduction}${client}${parts.rest}`, carries };
   }
 

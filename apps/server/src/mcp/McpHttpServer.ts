@@ -274,7 +274,7 @@ function boundSharedToolResultEntry(
  * so in the result itself costs no extra prompt.
  */
 const SHARED_RECEIPT_REMINDER =
-  "Recorded for this chat: do NOT repeat or re-submit it. Emit this chat's addressed final now.";
+  "Recorded for this chat: do NOT repeat or re-submit it. Emit this chat's addressed final now, ending with AGENT_STOP on its own last line only when required.";
 
 function remindSharedAgentOfReceipt(
   entry: unknown,

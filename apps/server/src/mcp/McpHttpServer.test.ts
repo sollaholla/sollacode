@@ -34,6 +34,7 @@ import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import {
   registerSharedHostChat,
   setSharedBackendMaxSubagents,
+  subscribeSharedHostObservations,
   unregisterSharedHostChat,
 } from "../provider/sharedConversationRegistry.ts";
 import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
@@ -309,7 +310,35 @@ it("tells a shared chat's agent to close the chat once its hand-in is recorded",
     expect(result.content).toHaveLength(2);
     expect(result.content[0]).toEqual(plain[0]);
     expect(result.content[1]?.text).toMatch(/do NOT repeat or re-submit.*final now/u);
+    expect(result.content[1]?.text).toContain("AGENT_STOP on its own last line only when required");
     expect(answer("ask_user_question", { status: "pending" }).content).toHaveLength(2);
+
+    // A result with only text still reaches the shared conversation as a receipt.
+    const seen: unknown[] = [];
+    const unsubscribe = subscribeSharedHostObservations(host, (chatId, observation) => {
+      seen.push({ chatId, ...observation });
+    });
+    const textOnly = McpHttpServer.normalizeMcpHttpResponse(
+      HttpServerResponse.jsonUnsafe({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { content: [{ type: "text", text: JSON.stringify(recorded) }] },
+      }),
+      invocation,
+      new Map([[7, { toolName: "vibe_submit_work", args: undefined }]]),
+      new Map([["7", "vibe_submit_work"]]),
+    );
+    unsubscribe();
+    if (textOnly.body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
+    expect(new TextDecoder().decode(textOnly.body.body)).toContain("final now");
+    expect(seen).toMatchObject([
+      {
+        chatId: threadId,
+        kind: "tool.receipt",
+        receiptId: "submission-1",
+        answeredTo: invocation.providerInstanceId,
+      },
+    ]);
 
     // Work goes on after these.
     expect(answer("vibe_report_progress", { status: "recorded" }).content).toEqual(plain);

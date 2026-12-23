@@ -189,7 +189,7 @@ export function briefMcpShellBridgeInstructions(
   return {
     rules: full.replaceAll(command, "<client>"),
     text: `[Solla host tools]
-This chat's own MCP client, under the rules already given for it in this conversation. Without native t3-code tools, run it in your shell with \`list\`, \`describe <tool>\` (before a tool's first call), \`call <tool> '<json>'\` or \`instructions\`:
+This chat's own MCP client, under the rules already given for it in this conversation (if you no longer have them, run \`instructions\`). Without native t3-code tools, run it in your shell with \`list\`, \`describe <tool>\` (before a tool's first call) or \`call <tool> '<json>'\`:
 ${command} list${suffix}
 [/Solla host tools]`,
   };

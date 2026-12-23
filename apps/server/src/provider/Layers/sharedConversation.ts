@@ -1067,12 +1067,12 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const carriedBy = new Map<ThreadId, ReadonlyArray<string>>();
     const resent = new Map<ThreadId, ReadonlyArray<SharedUnansweredMessage>>();
     for (const [chatId, messages] of resume.resend ? unanswered : []) {
-      const helper = readMcpProviderSession(chatId)?.shellBridgeInstructions;
+      const chatTools = readMcpProviderSession(chatId);
       const shortened = messages.map((entry) => ({
         ...entry,
         ...(legacy
           ? { carries: [] }
-          : contextState.repeatedText.shorten(entry.message, helper, inPrompt)),
+          : contextState.repeatedText.shorten(entry.message, chatTools, inPrompt)),
       }));
       resent.set(
         chatId,
@@ -1848,7 +1848,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     .hasLiveTrackedCommand(threadId)
                     .pipe(Effect.orElseSucceed(() => false))
                 : false;
-            const helper = readMcpProviderSession(threadId)?.shellBridgeInstructions;
+            const chatTools = readMcpProviderSession(threadId);
             const beforeFollowUp = previous
               ? contextState.getActiveRecord(threadId, previous)
               : undefined;
@@ -1857,7 +1857,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               requestId: turnId,
               workingDirectory: cwd,
               mode: input.interactionMode ?? "default",
-              message: splitStandingText(input.input ?? "", helper).own.trimEnd(),
+              message: splitStandingText(
+                input.input ?? "",
+                chatTools?.shellBridgeInstructions,
+              ).own.trimEnd(),
               followUp: !!previous,
               images: images.map((image, index) => ({
                 position: index + 1,
@@ -1893,7 +1896,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
               : undefined;
             const shortened = options?.legacyFullProtocol
               ? { message: input.input, carries: [] }
-              : contextState.repeatedText.shorten(input.input ?? "", helper);
+              : contextState.repeatedText.shorten(input.input ?? "", chatTools);
             const maxSubagents = currentMaxSubagents();
             const activeRequestCount = pending.has(threadId) ? pending.size : pending.size + 1;
             const request = sharedRequest(

@@ -28,7 +28,7 @@ Every prompt makes the provider read the whole shared conversation again, so the
 
 ### Text the conversation already holds
 
-The introduction and tool-client rules that the server attaches to messages are the same for every chat. [`SharedRepeatedText`](../../apps/server/src/provider/sharedRepeatedText.ts) sends each once and then a short form that points back to it. Every message still carries its own chat's client command. A text counts as held once the agent has answered a chat that carried it. It goes out in full again after a compaction, restart, model change or failed turn, and after 18 messages, because some providers compact without saying so. A follow-up's `activeContext` leaves out what that same message adds.
+The introduction and tool-client rules that the server attaches to messages are the same for every chat. [`SharedRepeatedText`](../../apps/server/src/provider/sharedRepeatedText.ts) sends each once and then a short form that points back to it. Every message still carries its own chat's client command. The short forms name the `instructions` command as the way back, and a chat whose tools differ from the earlier ones is still told to list its own. A text counts as held once the agent has answered a chat that carried it. It goes out in full again after a compaction, restart, model change or failed turn, and after 18 messages, because some providers compact without saying so. A follow-up's `activeContext` leaves out what that same message adds.
 
 ### Usage limits
 

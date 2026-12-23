@@ -123,11 +123,17 @@ export const SOLLA_INITIALIZATION_CLOSE = "</solla_initialization>";
 export const sollaInitializationWithRef = (introduction: string, ref: string) =>
   introduction.replace(SOLLA_INITIALIZATION_OPEN, `<solla_initialization ref="${ref}">`);
 
-/** Stands in for an introduction the same conversation already holds under this ref. */
-export const sollaInitializationReference = (ref: string) =>
+/**
+ * Stands in for an introduction the same conversation already holds under this ref.
+ * `sameTools` says that it also holds the tool list of a chat with the same tools.
+ */
+export const sollaInitializationReference = (ref: string, sameTools: boolean) =>
   [
     `<solla_initialization ref="${ref}">`,
-    "Solla's instructions given under this ref earlier in this conversation apply to this chat in full. Tool lists and schemas you already fetched stay valid: run `list` or `describe` only for a tool you have not seen, or when this chat's client does not know one.",
+    "Solla's instructions given under this ref earlier in this conversation apply to this chat in full. If you no longer have them, run `instructions` on this chat's `[Solla host tools]` client before anything else.",
+    sameTools
+      ? "This chat has the same tools as an earlier one: reuse the list and schemas you fetched, and `describe` only a tool you have not checked."
+      : "This chat's tools differ from the earlier ones: run `list` once on its client, and `describe` a tool you have not checked.",
     SOLLA_INITIALIZATION_CLOSE,
   ].join("\n");
 
