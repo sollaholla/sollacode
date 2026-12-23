@@ -401,7 +401,9 @@ for (const ownership of ["worker", "legacy-owned", "legacy-unrelated"] as const)
  */
 const makePostedDelegation = (input: {
   readonly chat: "worker" | "legacy-main";
-  readonly row: Pick<ThreadWorkObligation, "state" | "blockedReason">;
+  readonly row: Pick<ThreadWorkObligation, "state" | "blockedReason"> | null;
+  /** The scheduler claims the run and posts its prompt just before the cancel is stored. */
+  readonly postedMeanwhile?: boolean;
   readonly activeTurn?: boolean;
   readonly withdrawalFails?: boolean;
 }) => {
@@ -414,7 +416,7 @@ const makePostedDelegation = (input: {
       ...makeDelegation(),
       status: "running",
       completedAt: null,
-      runId,
+      runId: input.postedMeanwhile ? null : runId,
       target: { kind: "agent", vmAgentId: agentId },
       targetVmAgentId: agentId,
       workerThreadId: input.chat === "worker" ? threadId : null,
@@ -431,7 +433,8 @@ const makePostedDelegation = (input: {
           cancel: () =>
             Effect.sync(() => {
               order.push("cancel");
-              state.delegation = { ...state.delegation, status: "cancelled" };
+              if (input.postedMeanwhile) state.row = HELD;
+              state.delegation = { ...state.delegation, runId, status: "cancelled" };
             }),
         }),
         Layer.mock(ProjectionSnapshotQuery)({
@@ -448,7 +451,7 @@ const makePostedDelegation = (input: {
           getByKey: (key) =>
             Effect.sync(() => {
               assert.strictEqual(key.threadId, threadId);
-              return Option.some(state.row as ThreadWorkObligation);
+              return Option.fromNullOr(state.row as ThreadWorkObligation | null);
             }),
         }),
         Layer.mock(OrchestrationEngineService)({
@@ -485,7 +488,19 @@ it.effect("withdraws the held prompt of delegated work before cancelling it", ()
     const receipt = yield* cancel;
     assert.strictEqual(receipt.status, "cancelled");
     assert.deepStrictEqual(order, ["thread.queued-message.remove", "cancel"]);
-    assert.strictEqual(state.row.blockedReason, QUEUED_MESSAGE_REMOVED_REASON);
+    assert.strictEqual(state.row?.blockedReason, QUEUED_MESSAGE_REMOVED_REASON);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("withdraws a prompt that was posted while its delegated work was being cancelled", () => {
+  const { layer, order, cancel } = makePostedDelegation({
+    chat: "worker",
+    row: null,
+    postedMeanwhile: true,
+  });
+  return Effect.gen(function* () {
+    yield* cancel;
+    assert.deepStrictEqual(order, ["cancel", "thread.queued-message.remove"]);
   }).pipe(Effect.provide(layer));
 });
 

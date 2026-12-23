@@ -2153,15 +2153,19 @@ it.effect("withdraws a prompt that was being posted when its delegated work was 
 
 it.effect("never posts the prompt of delegated work cancelled while it was being prepared", () =>
   Effect.gen(function* () {
-    const { layer, state, log, pass, start, cancelDelegation } = makePostedRun();
+    const { layer, state, log, completions, pass, start } = makePostedRun();
     state.row = { state: "pending", blockedReason: null };
     state.delegation = { completedAt: null };
-    state.preparing = cancelDelegation;
+    // The run is still live: this cancel came before the two were linked.
+    state.preparing = Effect.sync(() => {
+      state.delegation = { completedAt: iso };
+    });
     yield* Effect.gen(function* () {
       yield* start;
       yield* pass("2 minutes");
       yield* pass("1 second");
-      assert.deepStrictEqual(log, ["restart"]);
+      assert.deepStrictEqual(log, ["restart", "complete-run"]);
+      assert.strictEqual(completions[0]?.status, "cancelled");
     }).pipe(Effect.provide(layer), Effect.scoped);
   }),
 );

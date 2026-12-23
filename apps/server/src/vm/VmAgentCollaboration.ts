@@ -871,6 +871,17 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  /** Takes back the prompt of a delegation's current run, if it is still queued. */
+  const withdrawQueuedPrompt = Effect.fn("VmAgentCollaboration.withdrawQueuedPrompt")(function* (
+    delegation: VmAgentDelegation,
+  ) {
+    if (delegation.runId === null) return;
+    const threadId = yield* targetThread(delegation).pipe(Effect.orElseSucceed(() => null));
+    yield* withdrawRunMessage(delegation.runId, runMessageId(delegation.runId), threadId).pipe(
+      Effect.mapError(operationError("withdrawing the queued prompt")),
+    );
+  });
+
   const cancel: VmAgentCollaborationShape["cancel"] = Effect.fn("VmAgentCollaboration.cancel")(
     function* (actor, delegationId) {
       const delegation = yield* requireDelegation(delegationId);
@@ -893,14 +904,9 @@ export const make = Effect.gen(function* () {
           operation: "cancel",
         });
       }
-      const threadId = yield* targetThread(delegation).pipe(Effect.orElseSucceed(() => null));
       // Before anything is recorded: a prompt still waiting for a slot would
       // otherwise start later, and once the work is cancelled a retry is refused.
-      if (delegation.runId !== null) {
-        yield* withdrawRunMessage(delegation.runId, runMessageId(delegation.runId), threadId).pipe(
-          Effect.mapError(operationError("withdrawing the queued prompt")),
-        );
-      }
+      yield* withdrawQueuedPrompt(delegation);
       const completedAt = yield* nowIso;
       yield* store
         .cancel({
@@ -910,6 +916,13 @@ export const make = Effect.gen(function* () {
           completedAt,
         })
         .pipe(Effect.mapError(operationError("cancelling delegated work")));
+      // Again, for a prompt the scheduler posted between the two. From here on
+      // the scheduler sees the cancellation and takes back what it posts itself.
+      yield* requireDelegation(delegationId).pipe(
+        Effect.flatMap(withdrawQueuedPrompt),
+        Effect.ignoreCause({ log: true }),
+      );
+      const threadId = yield* targetThread(delegation).pipe(Effect.orElseSucceed(() => null));
       if (threadId !== null) {
         const thread = yield* projections
           .getThreadShellById(threadId)

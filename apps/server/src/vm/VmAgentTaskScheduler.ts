@@ -735,7 +735,20 @@ export const make = Effect.gen(function* () {
         ? yield* agents.getById(delegated.value.sourceVmAgentId)
         : Option.none();
       // Forking the worker chat takes long enough to be cancelled meanwhile.
-      if (Option.isSome(delegated) && (yield* delegationHasEnded(run))) return;
+      if (Option.isSome(delegated) && (yield* delegationHasEnded(run))) {
+        // Usually settled by the cancel already. Not if that came before the run
+        // was linked to its delegation, and a live run blocks the agent's next.
+        yield* store.completeRun({
+          runId: run.runId,
+          status: "cancelled",
+          turnId: null,
+          resultSummary: null,
+          error: "Its delegated work ended before the prompt was sent.",
+          completedAt: yield* nowIso,
+        });
+        yield* workspace.refresh(run.vmAgentId);
+        return;
+      }
       yield* engine.dispatch({
         type: "thread.turn.start",
         commandId: runCommandId(run.runId, attempt),
