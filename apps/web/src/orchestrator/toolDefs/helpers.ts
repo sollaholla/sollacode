@@ -7,7 +7,7 @@ import {
   resolveProjectReference,
   resolveThreadReference,
   type ProjectReference,
-} from "../threadRouting";
+} from "@t3tools/shared/threadRouting";
 import {
   compactTerminals,
   terminalsForThread,

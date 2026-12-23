@@ -139,6 +139,14 @@
       "types": "./src/agentCallVoice.ts",
       "import": "./src/agentCallVoice.ts"
     },
+    "./phonetics": {
+      "types": "./src/phonetics.ts",
+      "import": "./src/phonetics.ts"
+    },
+    "./threadRouting": {
+      "types": "./src/threadRouting.ts",
+      "import": "./src/threadRouting.ts"
+    },
     "./voiceLookups": {
       "types": "./src/voiceLookups.ts",
       "import": "./src/voiceLookups.ts"

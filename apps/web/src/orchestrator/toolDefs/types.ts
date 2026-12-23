@@ -6,7 +6,7 @@ import type {
 
 import type { ThreadSnapshot } from "../events";
 import type { ThreadHistoryActivityInput, ThreadHistoryMessageInput } from "../threadHistory";
-import type { ProjectReference } from "../threadRouting";
+import type { ProjectReference } from "@t3tools/shared/threadRouting";
 import type { OrchestratorToolLogEntry } from "../toolRegistry";
 import type { OrchestratorTerminalRecord } from "../terminals";
 import type { ProposedPlanInput } from "../proposedPlan";

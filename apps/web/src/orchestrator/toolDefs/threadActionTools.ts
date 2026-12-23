@@ -2,7 +2,7 @@ import {
   describeProjectReference,
   resolveProjectReference,
   type ProjectReference,
-} from "../threadRouting";
+} from "@t3tools/shared/threadRouting";
 import { buildPlanImplementationPrompt } from "../../proposedPlan";
 import { findActionablePlan, summarizeProposedPlan } from "../proposedPlan";
 import { readEnum, readOptionalString, readTitle, resolveTarget } from "./helpers";
