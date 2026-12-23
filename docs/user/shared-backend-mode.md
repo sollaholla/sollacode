@@ -43,6 +43,14 @@ Turn off Shared Backend to restore each chat’s saved account, model, effort an
 
 Stopping a chat removes its pending request. When others are active Solla asks the agent to stop that request and keeps the conversation running. A tool call already underway may finish.
 
+## How a chat keeps its place
+
+Solla remembers what each chat asked for, your latest instructions, its folder and images, and which actions were recorded. If the provider shortens the conversation, restarts, or you change the account or model, the agent gets this back with its next prompt. Writing "continue" picks up where the chat left off. A new request starts clean.
+
+If you write while the agent is finishing a reply, that reply appears but the chat stays open until your new message is answered. When a Vibe chat says its work was submitted and Solla has no record of it, Solla asks the agent to check once before the chat closes.
+
+These checks cover what Solla sends and records. The agent can still misunderstand a request or get a fact wrong, so check important results.
+
 ## When the account runs out of usage
 
 If the provider refuses work because of a usage limit, every chat on that account waits and says why, once. Solla sends the provider nothing during the wait. When the limit clears, the chats carry on by themselves, and submissions already recorded are not repeated. Messages you send in the meantime are kept and delivered then.
