@@ -125,6 +125,7 @@ import {
   PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
   providerSilenceRestartSummary,
   FRESH_SESSION_OVERFLOW_REASON,
+  CLOSING_INTERRUPTED_TURN_REASON,
   PENDING_FORK_DELIVERY_REASON,
 } from "./ProviderCommandReactor.logic.ts";
 import { makeProviderCommandReactorLive } from "./ProviderCommandReactor.ts";
@@ -15809,6 +15810,146 @@ describe("ProviderCommandReactor", () => {
       status: "stopped",
       activeTurnId: null,
     });
+  });
+
+  /**
+   * A run's turn, with the owner's message queued behind it, that is interrupted
+   * the way an ended run is: only its own turn goes, the queue stays. The
+   * provider settles that turn at once but takes its time to close the session.
+   * `failedSends` counts sends of the owner's message, the first of which is the
+   * try at joining the running turn.
+   */
+  const interruptRunKeepingQueue = async (options: { readonly failedSends: number }) => {
+    const threadId = ThreadId.make("thread-1");
+    const turnId = asTurnId("turn-run");
+    const runMessageId = asMessageId("vm-task:run-kept-queue");
+    const ownerMessageId = asMessageId("message-owner-kept");
+    const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+    const releaseRun = Deferred.makeUnsafe<void>();
+    const releaseStop = Deferred.makeUnsafe<void>();
+    let runSent = false;
+    let ownerSends = 0;
+    const setSession = (sessions: Array<ProviderSession>, status: "ready" | "running") => {
+      const { activeTurnId: _, ...session } = sessions[0]!;
+      sessions[0] = {
+        ...session,
+        status,
+        ...(status === "running" ? { activeTurnId: turnId } : {}),
+      };
+    };
+    const harness = await createHarness({
+      sendTurnEffect: (_input, sessions) =>
+        Effect.gen(function* () {
+          if (!runSent) {
+            runSent = true;
+            yield* Deferred.await(releaseRun);
+            setSession(sessions, "running");
+            return { threadId, turnId };
+          }
+          ownerSends += 1;
+          // It cannot join the run's turn, so it stays queued behind it.
+          if (ownerSends <= options.failedSends) {
+            return yield* new ProviderAdapterRequestError({
+              provider: "codex",
+              method: "turn/start",
+              detail: "the provider is overloaded",
+              failureKind: "retryable-upstream",
+            });
+          }
+          return { threadId, turnId: asTurnId("turn-owner") };
+        }),
+      interruptTurnEffect: () => Effect.sync(() => setSession(harness.runtimeSessions, "ready")),
+      stopSessionEffect: () => Deferred.await(releaseStop),
+    });
+    const send = (messageId: MessageId, second: number) =>
+      harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make(`cmd-${messageId}`),
+        threadId,
+        message: { messageId, role: "user", text: String(messageId), attachments: [] },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(second),
+      });
+    const delivery = (messageId: MessageId) =>
+      harness.obligationByKey({
+        threadId,
+        sourceTurnId: activeTurnWorkSourceId(messageId),
+        kind: "active-turn-recovery",
+      });
+
+    await send(runMessageId, 1);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await send(ownerMessageId, 2);
+    // Settled as queued before the turn runs, or it would join that turn.
+    await harness.drain();
+    Deferred.doneUnsafe(releaseRun, Effect.void);
+    await waitFor(() => harness.runtimeSessions[0]?.status === "running");
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-run-running"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        runtimeMode: "approval-required",
+        activeTurnId: turnId,
+        lastError: null,
+        updatedAt: at(3),
+      },
+      createdAt: at(3),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await harness.drain();
+    expect((await delivery(ownerMessageId))?.state).toBe("pending");
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: CommandId.make("cmd-run-interrupt"),
+      threadId,
+      turnId,
+      keepQueuedMessages: true,
+      createdAt: at(4),
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    return {
+      harness,
+      delivery: () => delivery(ownerMessageId),
+      finishStop: () => Deferred.doneUnsafe(releaseStop, Effect.void),
+    };
+  };
+
+  it("holds a kept message until the interrupted turn's session has closed", async () => {
+    const { harness, delivery, finishStop } = await interruptRunKeepingQueue({ failedSends: 1 });
+    await waitFor(async () => {
+      await harness.wakeScheduler();
+      return (await delivery())?.state === "sleeping";
+    });
+    expect((await delivery())?.blockedReason).toBe(CLOSING_INTERRUPTED_TURN_REASON);
+    expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+
+    finishStop();
+    await waitFor(async () => {
+      await harness.wakeScheduler();
+      return harness.sendTurn.mock.calls.length === 3;
+    });
+    expect(harness.sendTurn.mock.calls[2]?.[0]).toMatchObject({
+      input: expect.stringContaining("message-owner-kept"),
+    });
+    await waitFor(async () => (await delivery())?.state === "completed");
+  });
+
+  it("retries a kept message whose first send after the interrupt fails", async () => {
+    const { harness, delivery, finishStop } = await interruptRunKeepingQueue({ failedSends: 2 });
+    finishStop();
+    await waitFor(async () => {
+      await harness.wakeScheduler();
+      // Taken for part of the interrupt, it would be cancelled here for good.
+      expect((await delivery())?.state).not.toBe("cancelled");
+      return harness.sendTurn.mock.calls.length === 4;
+    });
+    await waitFor(async () => (await delivery())?.state === "completed");
   });
 
   it("promotes the queued Grok batch and records the durable cutoff", async () => {

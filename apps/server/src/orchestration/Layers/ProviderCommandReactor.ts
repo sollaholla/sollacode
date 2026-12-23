@@ -81,6 +81,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       wakeDeliveryStateWaiters,
       threadModelSelections,
       noteManualStopRequested,
+      queueKeepingInterrupts,
+      noteQueueKeepingInterrupt,
       deferredSteerRetries,
       pendingForks,
       providerSessionModelSelections,
@@ -453,9 +455,20 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         case "thread.turn-start-requested":
           yield* processTurnStartRequested(event, liveSteerDispatchStarted);
           return;
-        case "thread.turn-interrupt-requested":
-          yield* processTurnInterruptRequested(event);
+        case "thread.turn-interrupt-requested": {
+          const interrupt =
+            event.payload.keepQueuedMessages === true
+              ? queueKeepingInterrupts.get(event.payload.threadId)
+              : undefined;
+          yield* processTurnInterruptRequested(event).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (interrupt !== undefined) interrupt.closing = false;
+              }),
+            ),
+          );
           return;
+        }
         case "thread.queued-message-send-now-requested":
           yield* processQueuedMessageSendNowRequested(event);
           return;
@@ -861,6 +874,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           historyRecoveriesByThread.delete(threadKey);
           messagesFollowingThreadSelection.delete(threadKey);
           forceSendBursts.delete(threadKey);
+          queueKeepingInterrupts.delete(event.payload.threadId);
           threadModelSelections.delete(event.payload.threadId);
           providerSessionModelSelections.delete(event.payload.threadId);
           deferredSteerRetries.delete(event.payload.threadId);
@@ -937,6 +951,11 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           event.type === "thread.queued-message-send-now-requested"
         ) {
           if (
+            event.type === "thread.turn-interrupt-requested" &&
+            event.payload.keepQueuedMessages === true
+          ) {
+            noteQueueKeepingInterrupt(event.payload);
+          } else if (
             event.type === "thread.turn-interrupt-requested" ||
             event.type === "thread.session-stop-requested"
           ) {

@@ -188,6 +188,32 @@ export const makeProviderCommandReactorBase = () =>
         if (oldest !== undefined) manualStopRequestedAt.delete(oldest);
       }
     };
+    /**
+     * Latest interrupt per thread that kept the messages queued behind it
+     * (`keepQueuedMessages`). It ends one turn and is not a person's Stop, so
+     * those messages wait while `closing`, as the session they would be sent to
+     * is being shut down, and a failed send of theirs is not blamed on it.
+     */
+    const queueKeepingInterrupts = new Map<
+      ThreadId,
+      { readonly turnId: TurnId | undefined; readonly createdAt: string; closing: boolean }
+    >();
+    const noteQueueKeepingInterrupt = (input: {
+      readonly threadId: ThreadId;
+      readonly turnId?: TurnId | undefined;
+      readonly createdAt: string;
+    }) => {
+      queueKeepingInterrupts.delete(input.threadId);
+      queueKeepingInterrupts.set(input.threadId, {
+        turnId: input.turnId,
+        createdAt: input.createdAt,
+        closing: true,
+      });
+      if (queueKeepingInterrupts.size > 2_000) {
+        const oldest = queueKeepingInterrupts.keys().next().value;
+        if (oldest !== undefined) queueKeepingInterrupts.delete(oldest);
+      }
+    };
     const noteHeldMessageDispatched = (messageId: MessageId | undefined) => {
       if (messageId === undefined || !isHeldMessageId(messageId)) return;
       dispatchedHeldMessageIds.delete(String(messageId));
@@ -895,6 +921,8 @@ export const makeProviderCommandReactorBase = () =>
       noteHeldMessageDispatched,
       manualStopRequestedAt,
       noteManualStopRequested,
+      queueKeepingInterrupts,
+      noteQueueKeepingInterrupt,
       awaitPendingFork,
       settlePendingFork,
       modelSelectionsEqual,

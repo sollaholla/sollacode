@@ -160,7 +160,10 @@ export const makeRunDelivery = Effect.gen(function* () {
     if (turn?.state !== "running") return;
     // Interrupting stops whatever the chat is running, so it must be this turn.
     const thread = Option.getOrNull(yield* projections.getThreadShellById(threadId));
-    if (thread?.session?.activeTurnId !== turn.turnId) return;
+    const activeTurnId =
+      thread?.session?.activeTurnId ??
+      (thread?.latestTurn?.state === "running" ? thread.latestTurn.turnId : null);
+    if (activeTurnId !== turn.turnId) return;
     yield* engine.dispatch({
       type: "thread.turn.interrupt",
       commandId: CommandId.make(`vm-task-interrupt:${runId}:${turn.turnId}`),

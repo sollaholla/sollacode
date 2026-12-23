@@ -341,6 +341,8 @@ export const turnStartKeyForEvent = (event: ProviderIntentEvent): string =>
 
 export const HANDLED_TURN_START_KEY_MAX = 10_000;
 export const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
+/** Why a queued message is waiting: the turn ahead of it was interrupted and is shutting down. */
+export const CLOSING_INTERRUPTED_TURN_REASON = "waiting for the interrupted turn to close";
 /** Why a side chat's first delivery is waiting: its fork is still copying the conversation. */
 export const PENDING_FORK_DELIVERY_REASON = "waiting for the conversation fork to finish copying";
 /** Opens the reason a queued delivery gives when the turn it waited behind ended first. */

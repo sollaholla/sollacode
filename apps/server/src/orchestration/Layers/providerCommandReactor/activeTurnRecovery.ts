@@ -39,6 +39,7 @@ import {
 import { browserTabCleanupSourceTurnId } from "@t3tools/shared/browserTabCleanup";
 import {
   type TurnStartRequestedPayload,
+  CLOSING_INTERRUPTED_TURN_REASON,
   PENDING_FORK_DELIVERY_REASON,
   BLOCKING_TURN_ENDED_REASON_PREFIX,
   BLOCKING_TURN_STILL_LISTED_RETRY_SECONDS,
@@ -81,6 +82,7 @@ export function makeActiveTurnRecovery(
     pendingForks,
     forkHeldDeliveries,
     manualStopRequestedAt,
+    queueKeepingInterrupts,
     appendProviderFailureActivity,
     appendQueuedTurnPromotionActivity,
     appendQueuedTurnHandoffActivity,
@@ -198,12 +200,28 @@ export function makeActiveTurnRecovery(
       // the provider session was initializing), cancel cleanly instead of
       // writing a provider error that triggers the usage/failure pause card.
       const manualStopAt = manualStopRequestedAt.get(input.context.threadId);
+      // An interrupt that kept the queue stopped only the turn it named, so what
+      // it left behind on the thread says nothing about any other message.
+      const endedTurn = queueKeepingInterrupts.get(input.context.threadId);
+      const ownTurn =
+        endedTurn?.turnId === undefined
+          ? undefined
+          : yield* getPersistedProviderTurnForMessage(
+              input.context.threadId,
+              input.context.messageId,
+            ).pipe(
+              Effect.map(Option.getOrUndefined),
+              Effect.orElseSucceed(() => undefined),
+            );
       const stoppedByUser =
         (manualStopAt !== undefined && manualStopAt >= input.context.createdAt) ||
+        (ownTurn !== undefined && ownTurn.turnId === endedTurn?.turnId) ||
         (thread?.session?.status === "stopped" &&
           thread.session.lastError === null &&
+          thread.session.updatedAt !== endedTurn?.createdAt &&
           thread.session.updatedAt >= input.context.createdAt) ||
         (thread?.latestTurn?.state === "interrupted" &&
+          thread.latestTurn.turnId !== endedTurn?.turnId &&
           thread.latestTurn.requestedAt >= input.context.createdAt);
       if (stoppedByUser) {
         return {
@@ -326,6 +344,14 @@ export function makeActiveTurnRecovery(
           state: "sleeping" as const,
           nextAttemptAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 1 })),
           reason: PENDING_FORK_DELIVERY_REASON,
+        };
+      }
+      if (queueKeepingInterrupts.get(obligation.threadId)?.closing === true) {
+        // Sent now, the message would go to a session that is about to close.
+        return {
+          state: "sleeping" as const,
+          nextAttemptAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 1 })),
+          reason: CLOSING_INTERRUPTED_TURN_REASON,
         };
       }
       const recoveryMessageId = MessageId.make(

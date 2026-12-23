@@ -130,7 +130,8 @@ export function makeTurnInterruptAndTaskStopHandlers(
     if (!thread && commandId === null) return;
     // Explicit Stop parks undelivered queued messages rather than hiding or
     // resending them. Send now can release that parked work deliberately;
-    // provider handoff uses turn-interrupt mode and returns it to pending.
+    // provider handoff uses turn-interrupt mode and returns it to pending, and so
+    // does an interrupt with `keepQueuedMessages`.
     const session = thread?.session;
     const liveSessions = yield* providerService
       .listSessions(commandId === null ? undefined : { includeStale: true })

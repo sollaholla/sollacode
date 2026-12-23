@@ -74,6 +74,7 @@ export function makeTurnStartHandlers(
     serverCommandId,
     hasHandledTurnStartRecently,
     threadModelSelections,
+    queueKeepingInterrupts,
     deferredSteerRetries,
     modelSelectionStillRequested,
     appendProviderFailureActivity,
@@ -327,6 +328,8 @@ export function makeTurnStartHandlers(
     // A provider can announce its own running turn before accepting its input.
     // Its pending receipt must never steer or interrupt that same dispatch.
     if (dispatchingMessages.has(message.id)) return;
+    // The turn it could join is being shut down. Its work row delivers it after.
+    if (queueKeepingInterrupts.get(thread.id)?.closing === true) return;
 
     // A message sent while this thread's turn is running is a steer. Try to
     // inject it into the live turn immediately (Claude queues it in its prompt
