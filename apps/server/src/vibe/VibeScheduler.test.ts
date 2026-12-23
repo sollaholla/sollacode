@@ -2012,10 +2012,13 @@ describe("interrupted reviewer", () => {
     ),
   );
 
-  it.effect("asks the owner when a cancelled Reviewer never stops", () =>
+  it.effect("asks the owner when a cancelled Reviewer never stops, then resumes on Retry", () =>
     withReviewerEditRepo((world) =>
       Effect.gen(function* () {
-        const { boards, scheduler, itemId, review } = yield* startCancellable(world);
+        const { boards, scheduler, itemId, review, workerThreadId } =
+          yield* startCancellable(world);
+        const builderPrompts = builderTurns(world, workerThreadId);
+        const idle = world.shells.get(review.reviewerThreadId)!;
         yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
         resumeBuilderChat(world, review.reviewerThreadId);
         yield* boards.startItem(itemId);
@@ -2025,9 +2028,78 @@ describe("interrupted reviewer", () => {
         const item = yield* getItem(itemId);
         assert.strictEqual(item.status, "needs-you");
         assert.include(item.attention?.message ?? "", "Reviewer chat did not stop");
+
+        // Retrying too early waits for that chat again instead of starting anything.
+        yield* boards.retryItem(itemId, "front");
+        yield* boards.startItem(itemId);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(itemId)).reviewRound, 1);
+
+        world.shells.set(review.reviewerThreadId, idle);
+        yield* openReview;
+        const resumed = yield* getItem(itemId);
+        assert.strictEqual(resumed.status, "reviewing");
+        assert.strictEqual(resumed.reviewRound, 2);
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
       }),
     ),
   );
+
+  for (const state of ["queued", "working"] as const) {
+    it.effect(`keeps the review next when the board restarts while the item is ${state}`, () => {
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-review-restart-")),
+      );
+      const world = newWorld();
+      world.workspaceRoot = NodePath.join(scratch, "repo");
+      makeRepository(world.workspaceRoot);
+      const layer = () =>
+        makeLayer(world, { realGit: true, databasePath: NodePath.join(scratch, "board.sqlite") });
+      return Effect.gen(function* () {
+        const before = yield* Effect.gen(function* () {
+          const context = yield* startCancellable(world);
+          const { boards, scheduler, itemId, review } = context;
+          const idle = world.shells.get(review.reviewerThreadId)!;
+          yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+          if (state === "working") {
+            // Picked up while the cancelled Reviewer is still stopping.
+            resumeBuilderChat(world, review.reviewerThreadId);
+            yield* boards.startItem(itemId);
+            yield* scheduler.drain;
+          }
+          assert.strictEqual((yield* getItem(itemId)).status, state);
+          return { ...context, idle, prompts: builderTurns(world, context.workerThreadId) };
+        }).pipe(Effect.provide(layer()));
+
+        // The database is closed and opened again with new services.
+        yield* Effect.gen(function* () {
+          const { itemId, review, workerThreadId } = before;
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* scheduler.drain;
+          const waiting = yield* getItem(itemId);
+          assert.strictEqual(waiting.status, state);
+          assert.strictEqual(waiting.resumeReviewId, review.reviewId);
+          const card = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.itemId === itemId,
+          );
+          assert.isTrue(card?.reviewNext);
+
+          world.shells.set(review.reviewerThreadId, before.idle);
+          if (state === "queued") yield* boards.startItem(itemId);
+          yield* openReview;
+          const resumed = yield* getItem(itemId);
+          assert.strictEqual(resumed.status, "reviewing");
+          assert.strictEqual(resumed.reviewRound, 2);
+          assert.strictEqual(builderTurns(world, workerThreadId), before.prompts);
+        }).pipe(Effect.provide(layer()));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    });
+  }
 
   it.effect("sends a failed resumed review to the Builder with only its findings", () =>
     withReviewerEditRepo((world) =>

@@ -183,7 +183,7 @@ The Builder gets the item first when something changed while it waited:
 - you steered it or sent a message in its Builder chat
 - you edited its title, description or attachments
 
-It also goes to the Builder when Vibe cannot compare the files, such as in a folder without Git. The item's notes say why. If the cancelled Reviewer has not stopped five minutes after the item starts, the item moves to **Needs you**.
+It also goes to the Builder when Vibe cannot compare the files, such as in a folder without Git. The item's notes say why. If the cancelled Reviewer has not stopped five minutes after the item starts, the item moves to **Needs you**. Stop that chat and choose **Retry now** to carry on with the review.
 
 An item that had not been handed in yet carries on with its Builder, as before.
 

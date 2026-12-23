@@ -1599,6 +1599,8 @@ export const make = Effect.gen(function* () {
       readonly reviewId?: VibeReviewId;
       /** Stage to restore automatically once a transient pause (such as low-disk) clears. */
       readonly resumeStatus?: "queued" | "reviewing" | "merging";
+      /** The work is still ready for review, so Retry resumes a cancelled review. */
+      readonly keepResumableReview?: boolean;
       /** Markdown for the item's notes when `message` (plain text) would render badly there. */
       readonly noteText?: string;
     },
@@ -1622,7 +1624,9 @@ export const make = Effect.gen(function* () {
               ...current,
               status: "needs-you",
               reviewAcknowledgment: null,
-              ...(kind === "low-disk" ? {} : { resumeReviewId: null }),
+              ...(kind === "low-disk" || options?.keepResumableReview
+                ? {}
+                : { resumeReviewId: null }),
               ...(options?.invalidateReviews
                 ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current) }
                 : {}),
@@ -4005,8 +4009,9 @@ export const make = Effect.gen(function* () {
       if ((yield* Clock.currentTimeMillis) - pickedUpAt >= VIBE_CANCELLED_REVIEW_STOP_MS) {
         yield* needsYou(
           item,
-          "stopped",
+          "review-not-submitted",
           `The ${threadId === item.workerThreadId ? "Builder" : "Reviewer"} chat did not stop after its review was cancelled. Stop that chat, then choose Retry now.`,
+          { keepResumableReview: true },
         );
       }
       return null;
