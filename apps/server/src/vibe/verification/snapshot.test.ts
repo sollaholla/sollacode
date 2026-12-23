@@ -6,10 +6,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, beforeEach, describe, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 
 import { isWindows, sha256Hex } from "./files.ts";
 import {
+  type ReceiptCommits,
   type ReceiptStore,
   type VerificationReceipt,
   openReceiptStore,
@@ -869,6 +870,96 @@ describe("receipts", () => {
       ["1", "2", "5"],
     );
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(store.artifacts, "3".repeat(32))), false);
+  });
+
+  describe("looking up one commit", () => {
+    const wanted = "c".repeat(40);
+    const other = "d".repeat(40);
+    const path = (id: string) => NodePath.join(store.receipts, id + ".json");
+    const save = (digit: string, commit: string, age = 0) => {
+      const id = digit.repeat(32);
+      saveReceipt(store, { ...base(), receiptId: id, commit });
+      const when = 1_767_225_600 - age;
+      NodeFS.utimesSync(path(id), when, when);
+      return id;
+    };
+    /** The ids found for `wanted`, and the ids whose files were opened to find them. */
+    const lookUp = async (known: ReceiptCommits) => {
+      const open = vi.spyOn(NodeFS.promises, "open");
+      try {
+        const found = await listReceipts(store, { commit: wanted, known });
+        return {
+          found: found.map((receipt) => receipt.receiptId[0]).join(""),
+          opened: open.mock.calls.map(([file]) => NodePath.basename(String(file))[0]).join(""),
+        };
+      } finally {
+        open.mockRestore();
+      }
+    };
+
+    it("opens only that commit's receipts once the others are known", async () => {
+      save("1", wanted, 1);
+      save("2", other, 2);
+      save("3", wanted, 3);
+      const known: ReceiptCommits = new Map();
+      NodeAssert.deepEqual(await lookUp(known), { found: "13", opened: "123" });
+      NodeAssert.deepEqual(await lookUp(known), { found: "13", opened: "13" });
+      // Startup reads every receipt anyway, and leaves the same knowledge behind.
+      const fromStartup: ReceiptCommits = new Map();
+      NodeAssert.equal((await listReceipts(store, { known: fromStartup })).length, 3);
+      NodeAssert.deepEqual(await lookUp(fromStartup), { found: "13", opened: "13" });
+    });
+
+    it("finds a receipt added, replaced or repaired since the last look", async () => {
+      const replaced = save("1", other, 1);
+      const damaged = save("2", wanted, 2);
+      const known: ReceiptCommits = new Map();
+      const whole = NodeFS.readFileSync(path(damaged));
+      NodeFS.writeFileSync(path(damaged), "{ half");
+      NodeAssert.equal((await lookUp(known)).found, "");
+      save("3", wanted, 3);
+      NodeAssert.equal((await lookUp(known)).found, "3");
+      // The replacement has the same size and the same modified time.
+      save("1", wanted, 1);
+      NodeAssert.equal(known.get(replaced)?.commit, other);
+      NodeFS.writeFileSync(path(damaged), whole);
+      NodeAssert.equal((await lookUp(known)).found.split("").toSorted().join(""), "123");
+    });
+
+    it("never returns a receipt the lookup only claims to have", async () => {
+      const removed = save("1", wanted, 1);
+      save("2", wanted, 2);
+      const mislabelled = save("3", other, 3);
+      const known: ReceiptCommits = new Map();
+      await lookUp(known);
+      NodeFS.rmSync(path(removed));
+      save("2", other, 2);
+      known.set(mislabelled, { ...known.get(mislabelled)!, commit: wanted });
+      NodeAssert.equal((await lookUp(known)).found, "");
+      NodeAssert.equal(known.has(removed), false);
+    });
+
+    it("stops at an abort and keeps what it had learned", async () => {
+      save("1", other, 1);
+      save("2", other, 2);
+      const known: ReceiptCommits = new Map();
+      const stop = new AbortController();
+      const open = NodeFS.promises.open.bind(NodeFS.promises);
+      const spy = vi.spyOn(NodeFS.promises, "open").mockImplementation((...input) => {
+        stop.abort();
+        return open(...input);
+      });
+      try {
+        await NodeAssert.rejects(
+          listReceipts(store, { commit: wanted, known, signal: stop.signal }),
+          { name: "AbortError" },
+        );
+        NodeAssert.equal(spy.mock.calls.length, 1);
+      } finally {
+        spy.mockRestore();
+      }
+      NodeAssert.deepEqual(await lookUp(known), { found: "", opened: "2" });
+    });
   });
 
   it("never removes an artifact it did not write", async () => {

@@ -152,7 +152,7 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         if (outcome.kind === "answer")
           return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
         const id = yield* service.delegate(input);
-        return liveWorkResponse(service.watch(id), attach);
+        return liveWorkResponse(service.watch(id, input), attach);
       }),
     ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),

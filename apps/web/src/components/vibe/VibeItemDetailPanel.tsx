@@ -45,6 +45,7 @@ import {
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
+  isVibeComputerBusyPause,
   isVibeMergeCancelled,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
@@ -2737,7 +2738,7 @@ export function VibeItemDetailPanel({
                       Stash local changes &amp; retry
                     </Button>
                   ) : null}
-                  {awaitsRedeploy ? null : (
+                  {awaitsRedeploy || isVibeComputerBusyPause(item) ? null : (
                     <Button
                       type="button"
                       size="xs"

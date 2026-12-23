@@ -7,6 +7,7 @@ import {
   type ProviderUserInputAnswers,
 } from "@t3tools/contracts";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { lowerSpawnedJob } from "../../process/processPriority.ts";
 import { ownedCommand } from "../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -143,6 +144,7 @@ export const makeCodexSessionRuntime = (
         }),
       )
       .pipe(
+        Effect.tap(lowerSpawnedJob(spawnCommand)),
         Effect.provideService(Scope.Scope, runtimeScope),
         Effect.mapError(
           (cause) =>

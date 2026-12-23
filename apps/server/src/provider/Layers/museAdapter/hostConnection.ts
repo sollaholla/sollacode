@@ -7,6 +7,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Ndjson from "effect/unstable/encoding/Ndjson";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import { lowerSpawnedJob } from "../../../process/processPriority.ts";
 import type { ProviderAdapterRequestError } from "../../Errors.ts";
 import {
   encodeMuseFrame,
@@ -112,6 +113,7 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
         }),
       )
       .pipe(
+        Effect.tap(lowerSpawnedJob(command)),
         // Own the subprocess and its I/O fibers in a per-connection child scope
         // so recycling tears them down cleanly without leaking onto adapter scope.
         Effect.provideService(Scope.Scope, connScope),

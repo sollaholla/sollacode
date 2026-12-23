@@ -45,6 +45,7 @@ import {
   type ProjectId,
   type TurnId,
   type VibeAttentionKind,
+  type VibeAttentionResumeStatus,
   type VibeBoard,
   type VibeDeployDrain,
   type VibeDisciplineGrade,
@@ -75,7 +76,7 @@ import {
   reviewRevision,
   reviewCriteria,
 } from "./reviewEvidence.ts";
-import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -95,6 +96,7 @@ import {
   compareVibeReleaseOrder,
   lowestVibeGrade,
   sameVibeWorkspacePath,
+  VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
@@ -106,6 +108,7 @@ import {
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
+  isVibeComputerBusyPause,
   isVibeMergeCancelled,
   VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
@@ -346,6 +349,17 @@ export const VIBE_MERGE_STALL_MS = 30 * 60_000;
 /** Consecutive failed merge steps before the item goes to Needs you with the error. */
 export const VIBE_MERGE_STEP_FAILURE_LIMIT = 3;
 
+/**
+ * How long an item waits before it asks a verification gate that gave no
+ * answer again. It doubles up to the maximum, so a busy computer is not made
+ * busier. After `VIBE_MERGE_WAIT_NOTE_MS` one note names the wait, and after
+ * `VIBE_MERGE_STALL_MS` the owner is asked.
+ */
+export const VIBE_RUNNER_RETRY_MS = 15_000;
+export const VIBE_RUNNER_RETRY_MAX_MS = 5 * 60_000;
+/** Unanswered attempts before the owner is asked, so one after a sleep is not enough. */
+const VIBE_RUNNER_WAIT_MIN_ATTEMPTS = 5;
+
 /** Why a merging item's step returned without moving its merge forward. */
 type VibeMergeWaitReason =
   | "merge-lock-busy"
@@ -409,7 +423,6 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
 
 /** Bound leaf provider/runner/dispatch waits so a hung dependency cannot wedge the drain loop. */
 const VIBE_PROVIDER_BUSY_TIMEOUT_MS = 15_000;
-const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
 const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_DISK_PROBE_TIMEOUT_MS = 30_000;
 const VIBE_STORAGE_RECLAIM_TIMEOUT_MS = 60_000;
@@ -762,18 +775,6 @@ export const make = Effect.gen(function* () {
         }),
       ),
   };
-  const boundedRunnerGate = (input: Parameters<typeof runnerGateFor>[0]) =>
-    runnerGateFor(input).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
-        orElse: () =>
-          Effect.succeed({
-            provenReceipts: new Map<string, ProvenReceipt>(),
-            blockers: ["Verification runner check timed out; approvals wait until it responds"],
-            available: false,
-          }),
-      }),
-    );
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const sql = yield* SqlClient.SqlClient;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
@@ -1112,6 +1113,18 @@ export const make = Effect.gen(function* () {
   const mergeWaitedThisStep = new Set<VibeItemId>();
   /** Per merging item: consecutive failed steps. */
   const mergeStepFailures = new Map<VibeItemId, number>();
+  /** Per item: how long its verification gate has given no answer, and when to ask again. */
+  const runnerWaits = new Map<
+    VibeItemId,
+    {
+      /** The hand-in, review or merge that waits; any other starts its own wait. */
+      readonly key: string;
+      readonly sinceMs: number;
+      readonly attempts: number;
+      readonly retryAtMs: number;
+      readonly noted: boolean;
+    }
+  >();
   const MAX_DONE_SETTLE_ATTEMPTS = 5;
   const VIBE_ARCHIVED_CHAT_SUMMARY_MAX_LENGTH = 1_200;
 
@@ -1715,6 +1728,106 @@ export const make = Effect.gen(function* () {
         "merge-blocked",
         `Merging into ${mergeTargetLabel(item)} failed ${failures} times in a row: ${detail.replace(/\s+/gu, " ").slice(0, 400)}. Retry merge, or delete the item.`,
       );
+    });
+
+  const runnerWaitKey = (item: VibeItemRecord) =>
+    JSON.stringify([item.status, item.submittedAt, item.activeReviewId]);
+
+  /**
+   * Asks the owner about a gate that stayed unanswered. The item keeps its
+   * review, grades and round, so Retry repeats the same check.
+   */
+  const pauseForBusyComputer = Effect.fn("VibeScheduler.pauseForBusyComputer")(function* (
+    item: VibeItemRecord,
+    waitedMs: number,
+  ) {
+    const resumeStatus: VibeAttentionResumeStatus | null =
+      item.status === "reviewing" ? "reviewing" : item.status === "merging" ? "merging" : null;
+    const kept =
+      resumeStatus === "merging"
+        ? "The review still stands and nothing was merged."
+        : resumeStatus === "reviewing"
+          ? "The review and its grades are saved."
+          : "The finished work is saved.";
+    const message = `${VIBE_COMPUTER_BUSY_PREFIX} to check this item's verification receipts. Vibe tried for ${Math.round(waitedMs / 60_000)} minutes. ${kept} Close heavy programs or wait until it is quieter, then choose Retry now.`;
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (current === null || runnerWaitKey(current) !== runnerWaitKey(item)) return null;
+            const review =
+              current.status === "reviewing" && current.activeReviewId !== null
+                ? Option.getOrNull(
+                    yield* store.getReview(VibeReviewId.make(current.activeReviewId)),
+                  )
+                : null;
+            if (review?.status === "running")
+              yield* store.saveReview({ ...review, status: "paused", completedAt: null });
+            const now = yield* nowIso;
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              attention: {
+                kind: "scheduler-timeout",
+                message,
+                at: now,
+                ...(resumeStatus === null ? {} : { resumeStatus }),
+              },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("pausing for a busy computer")));
+    if (saved === null) return;
+    yield* note(saved, `Needs you: ${message}`);
+    yield* boards.changed(item.projectId);
+  });
+
+  /**
+   * The verification gate gave no answer, which says nothing about the work:
+   * the item stays where it is and asks again later. One note names the wait,
+   * and only a gate that stays silent brings in the owner.
+   */
+  const waitForRunner = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const key = runnerWaitKey(item);
+      const prior = runnerWaits.get(item.itemId);
+      const wait = prior?.key === key ? prior : { sinceMs: nowMs, attempts: 0, noted: false };
+      const attempts = wait.attempts + 1;
+      const waitedMs = nowMs - wait.sinceMs;
+      if (waitedMs >= VIBE_MERGE_STALL_MS && attempts >= VIBE_RUNNER_WAIT_MIN_ATTEMPTS) {
+        yield* pauseForBusyComputer(item, waitedMs);
+        runnerWaits.delete(item.itemId);
+        return;
+      }
+      const noteNow = !wait.noted && waitedMs >= VIBE_MERGE_WAIT_NOTE_MS;
+      runnerWaits.set(item.itemId, {
+        key,
+        sinceMs: wait.sinceMs,
+        attempts,
+        retryAtMs:
+          nowMs +
+          Math.min(VIBE_RUNNER_RETRY_MAX_MS, VIBE_RUNNER_RETRY_MS * 2 ** Math.min(attempts - 1, 8)),
+        noted: wait.noted || noteNow,
+      });
+      yield* Effect.logWarning("vibe.scheduler.runner-gate-unanswered", {
+        itemId: item.itemId,
+        status: item.status,
+        attempts,
+        waitedMs,
+      });
+      if (noteNow) {
+        yield* note(
+          item,
+          "This computer is busy, so checking the verification receipts is taking a while. Nothing is wrong with the work. Vibe keeps trying.",
+        );
+        yield* boards.changed(item.projectId);
+      }
     });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
@@ -3628,7 +3741,7 @@ export const make = Effect.gen(function* () {
   const reviewProofCarriesOver = (item: VibeItemRecord, review: VibeReviewRecord) =>
     Effect.gen(function* () {
       if (reviewProofBoundToCommit(item, review)) return false;
-      const runner = yield* boundedRunnerGate({
+      const runner = yield* runnerGateFor({
         repositoryRoot: item.repositoryRoot,
         worktreePath: item.worktreePath,
         commit: review.reviewedCommit,
@@ -5609,7 +5722,7 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const runner = yield* boundedRunnerGate({
+        const runner = yield* runnerGateFor({
           repositoryRoot: item.repositoryRoot,
           worktreePath: item.worktreePath,
           commit: review.reviewedCommit,
@@ -5996,19 +6109,20 @@ export const make = Effect.gen(function* () {
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
 
-      const runnerForFailure = yield* boundedRunnerGate({
-        repositoryRoot: item.repositoryRoot,
-        worktreePath: item.worktreePath,
-        commit: review.reviewedCommit,
-      });
-      const attestationAvailable =
-        runnerForFailure.available === true || attestedCiAvailableFor(item, review);
-      const verificationStop = classifyVerificationOnlyFailure({
-        item,
-        review,
-        previousFailed,
-        attestationAvailable,
-      });
+      // Most failed reviews go back to the Builder whatever the runner says, so a
+      // busy computer holds up only the ones its answer decides.
+      const ciAvailable = attestedCiAvailableFor(item, review);
+      const stopWhen = (attestationAvailable: boolean) =>
+        classifyVerificationOnlyFailure({ item, review, previousFailed, attestationAvailable });
+      const needsRunner = !ciAvailable && stopWhen(false)?.kind === "unattestable-host";
+      const attestationAvailable = needsRunner
+        ? (yield* runnerGateFor({
+            repositoryRoot: item.repositoryRoot,
+            worktreePath: item.worktreePath,
+            commit: review.reviewedCommit,
+          })).available === true
+        : ciAvailable;
+      const verificationStop = stopWhen(attestationAvailable);
       if (verificationStop !== null) {
         const saved = yield* finalizeFailedReview((latest, now) => ({
           ...latest,
@@ -7253,7 +7367,7 @@ export const make = Effect.gen(function* () {
           const blockers = releaseBlockers(
             item,
             latest,
-            yield* boundedRunnerGate({
+            yield* runnerGateFor({
               repositoryRoot: item.repositoryRoot,
               worktreePath: item.worktreePath,
               commit: latest?.reviewedCommit,
@@ -7831,7 +7945,7 @@ export const make = Effect.gen(function* () {
                 .at(-1) ?? null;
             // The fast path rechecks the runner gate like every other release path.
             const fastRunner = latestGradedReview
-              ? yield* boundedRunnerGate({
+              ? yield* runnerGateFor({
                   repositoryRoot: item.repositoryRoot,
                   worktreePath: item.worktreePath,
                   commit: latestGradedReview.reviewedCommit,
@@ -8679,6 +8793,11 @@ export const make = Effect.gen(function* () {
         mergeStepFailures.delete(record.itemId);
       }
       mergeWaitedThisStep.delete(record.itemId);
+      const runnerWait = runnerWaits.get(record.itemId);
+      if (runnerWait) {
+        if (runnerWait.key !== runnerWaitKey(record)) runnerWaits.delete(record.itemId);
+        else if ((yield* Clock.currentTimeMillis) < runnerWait.retryAtMs) return;
+      }
       if (record.mergePriority && (yield* store.hasPendingInterrupts(record.projectId))) {
         if (record.status === "merging") {
           yield* waitToMerge(
@@ -8724,29 +8843,43 @@ export const make = Effect.gen(function* () {
           paused.kind === "low-disk" ? "low-disk" : "setup-failed",
           paused.message,
         );
-      switch (item.status) {
-        case "working":
-          return yield* stepWorking(item, board, context);
-        case "reviewing":
-          return yield* stepReviewing(item, board, context);
-        case "merging": {
-          const ran = yield* tryWithMergeLock(
-            mergeLockKeys(item.projectId, repositoryRoot),
-            stepMerging(item, board, context),
-          );
-          if (!ran) {
-            yield* waitToMerge(
-              item,
-              "merge-lock-busy",
-              "another merge into this repository is still running",
+      const stepped = yield* Effect.gen(function* () {
+        switch (item.status) {
+          case "working":
+            yield* stepWorking(item, board, context);
+            return;
+          case "reviewing":
+            yield* stepReviewing(item, board, context);
+            return;
+          case "merging": {
+            const ran = yield* tryWithMergeLock(
+              mergeLockKeys(item.projectId, repositoryRoot),
+              stepMerging(item, board, context),
             );
+            if (!ran) {
+              yield* waitToMerge(
+                item,
+                "merge-lock-busy",
+                "another merge into this repository is still running",
+              );
+            }
+            mergeStepFailures.delete(item.itemId);
+            if (!mergeWaitedThisStep.has(item.itemId)) mergeWaits.delete(item.itemId);
+            return;
           }
-          mergeStepFailures.delete(item.itemId);
-          if (!mergeWaitedThisStep.has(item.itemId)) mergeWaits.delete(item.itemId);
-          return;
+          default:
+            return;
         }
-        default:
-          return;
+      }).pipe(
+        Effect.as("done" as const),
+        Effect.catchTag("RunnerGateUnanswered", () => Effect.succeed("unanswered" as const)),
+      );
+      if (stepped === "unanswered") {
+        // The step had the merge lock, so any earlier merge wait is over.
+        mergeWaits.delete(item.itemId);
+        yield* waitForRunner(item);
+      } else if (!mergeWaitedThisStep.has(item.itemId)) {
+        runnerWaits.delete(item.itemId);
       }
     }).pipe(
       Effect.withSpan("VibeScheduler.stepItem", {
@@ -9252,6 +9385,7 @@ export const make = Effect.gen(function* () {
     item.attention?.kind !== "reviewer-edit-cancelled" &&
     item.attention?.kind !== "owner-attestation" &&
     !vibeItemHasBlockedCheckoutCommit(item) &&
+    !isVibeComputerBusyPause(item) &&
     !item.deployRecovery?.manual &&
     !vibeItemHoldVetoed(item);
 
@@ -9496,7 +9630,8 @@ export const make = Effect.gen(function* () {
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
     item.attention?.kind !== "owner-attestation" &&
-    !vibeItemHasBlockedCheckoutCommit(item);
+    !vibeItemHasBlockedCheckoutCommit(item) &&
+    !isVibeComputerBusyPause(item);
 
   /**
    * Moves an item that a role's question parked under Needs you (before
@@ -11598,6 +11733,9 @@ export const make = Effect.gen(function* () {
     }
     for (const itemId of mergeStepFailures.keys()) {
       if (!activeItemIds.has(itemId)) mergeStepFailures.delete(itemId);
+    }
+    for (const itemId of runnerWaits.keys()) {
+      if (!activeItemIds.has(itemId)) runnerWaits.delete(itemId);
     }
     yield* stepPhaseNow("settle", settleRemainingDoneThreads);
   }).pipe(

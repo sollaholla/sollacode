@@ -375,10 +375,18 @@ text are as before. A retried delegation id reattaches to the chats it first fol
 that refuses the dispatch reads "<Name> couldn't answer: I didn't catch that request."; the delegation
 fails with 502 only when no target got the words.
 
-**Replies.** A delegation that follows only the called agent streams that chat's events unchanged.
+**Replies.** What a chat writes is said as soon as it is written, by the rules in
+[Orchestrator live](./orchestrator-live.md) (`voice/callSpeech.ts`), kept per chat in
+`CallSession.speech`. Everything the chat writes from the words that start work until the call hears
+that work end is for the call. The one exception is a turn that was already running when it started:
+its text answers someone else until one of the call's messages joins it (`ChatSpeech.otherTurnId`). A
+turn the words joined stays the call's when it ends and Agent mode starts the next one.
+
+A delegation that follows only the called agent streams that chat's events unchanged.
 Otherwise each target has its own `watch`, merged by `mergeCallWorkEvents` into one
 `OrchestratorLiveWorkEvent` stream, and each reply is read out as it lands:
 
+- What a target says on the way is read out at once as "Name: …".
 - A target that finishes while others still work is read out at once in an audible `waiting-input`
   event, "Name: …" ending "Not done yet: <names>.", followed by a quiet progress event (`running`
   or `queued`).
@@ -401,8 +409,9 @@ reads only its newest delegation's stream. A reply or request counts as heard (`
 the stream that sent it was the newest delegation to reach the host; and a newer delegation
 arriving within `HEARD_GRACE_MS` (2.5 s) takes back what older streams sent just before, because
 the device switches streams as soon as GPT-Live starts a delegation, before it reaches the host. A
-repeat is preferred to a drop. Before dispatching newer words to the same chat, a finished
-unheard answer is captured and emitted as commentary on the new stream, before its new work.
+repeat is preferred to a drop. A delegation counts as arrived before its fast-path lookup starts
+(`arrive`). Newer words to the same chat never lose an unheard answer, since `CallSession.speech` still
+holds it; a failure nobody heard is captured before the words go out and said first.
 A delegation whose words have not arrived yet ends quietly
 (`completed`, empty text) so the device asks again once the transcript settles. Asked again still
 without words, or arriving out of order, it follows only targets nobody has heard from yet (no

@@ -9,6 +9,7 @@ import {
   type OrchestrationThreadShell,
   type OrchestratorLiveDelegationInput,
   type OrchestratorLiveWorkEvent,
+  type TurnId,
 } from "@t3tools/contracts";
 import {
   ACTION_APPROVAL_CHOICE,
@@ -21,6 +22,7 @@ import * as Stream from "effect/Stream";
 
 import { startedChatInteractionModeFrom } from "../../agentMode/agentModeSettings.ts";
 import { OrchestratorLiveError } from "../../orchestrator/OrchestratorLive.ts";
+import { expectReply, HEARD_GRACE_MS, takeBackUnheard } from "../../voice/callSpeech.ts";
 import type { QuickAnswerRequest } from "../../voice/VoiceLookups.ts";
 import { callAddressing, groupCallNote, type CallDelegationTarget } from "../agentCallGroup.ts";
 import { extractCallDelta, forwardedCallMessage, plainSpoken } from "./instructionsAndSpeech.ts";
@@ -37,9 +39,9 @@ import {
 } from "./requestsAndApprovals.ts";
 import type { SessionLifecycle } from "./sessionLifecycle.ts";
 import {
+  CALL_MESSAGE_WINDOW,
   ended,
   forwardIdFor,
-  HEARD_GRACE_MS,
   runningTurnOf,
   type AgentCallLiveRuntime,
   type CallSession,
@@ -49,11 +51,12 @@ import {
   type SpokenAnswer,
   type SpokenReply,
 } from "./sessionTypes.ts";
-import type { CallWatchStream } from "./watchStream.ts";
+import { chatSpeech, type CallWatchStream } from "./watchStream.ts";
 import {
+  agentCallWorkEvent,
+  FAILED_WORK,
   failedWork,
   PARTICIPANT_GONE,
-  TERMINAL_WORK,
   type AgentCallWatchTarget,
 } from "./workEvents.ts";
 
@@ -63,7 +66,7 @@ export function makeCallDelegation(
   watchStream: CallWatchStream,
 ) {
   const { settingsService, calls, engine, projections, semaphore, sessions, nowMs } = rt;
-  const { readView, workEvent, leave, follow } = watchStream;
+  const { readView, leave, follow } = watchStream;
 
   /**
    * The person's yes or no to an approval, or null unless the call said that
@@ -142,12 +145,18 @@ export function makeCallDelegation(
       Effect.orElseSucceed(() => ({ answer: null, dismissedRequestId: null })),
     );
 
+  const takeBackSpeech = (session: CallSession, delegationId: string, arrivedAt: number) => {
+    for (const { heard } of session.speech.values())
+      takeBackUnheard(heard, delegationId, arrivedAt);
+  };
+
   /**
    * Takes back what older delegations' streams sent in the HEARD_GRACE_MS
    * before a newer delegation arrived: the device had likely dropped them
    * already, so those chats are followed again and their requests repeated.
    */
   const reopenUnheard = (session: CallSession, delegationId: string, arrivedAt: number) => {
+    takeBackSpeech(session, delegationId, arrivedAt);
     const recent = (hearing: Hearing | null) =>
       hearing !== null &&
       hearing.delegationId !== delegationId &&
@@ -159,11 +168,45 @@ export function makeCallDelegation(
   };
 
   /**
+   * Notes a delegation as it reaches the host, before a fast-path lookup or
+   * its turn in line: from now on the device reads its stream, not an older
+   * one's.
+   */
+  const arrive = Effect.fnUntraced(function* (input: OrchestratorLiveDelegationInput) {
+    const session = sessions.get(input.sessionId);
+    if (session === undefined || input.sequence <= (session.newest?.sequence ?? 0)) return;
+    session.newest = { delegationId: input.delegationId, sequence: input.sequence };
+    reopenUnheard(session, input.delegationId, yield* nowMs);
+  });
+
+  /**
+   * The person's words are about to go to this chat: what it writes from now
+   * on is said on the call. `busyTurnId` is a turn already running on it,
+   * which is someone else's unless the call still follows its work.
+   */
+  const expectReplyFrom = Effect.fnUntraced(function* (
+    session: CallSession,
+    threadId: ThreadId,
+    busyTurnId: TurnId | null,
+  ) {
+    const thread = yield* projections
+      .getThreadDetailById(threadId, { messageLimit: CALL_MESSAGE_WINDOW, activityLimit: 0 })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isNone(thread)) return;
+    const written = thread.value.messages.filter((message) => message.role === "assistant");
+    const speech = session.speech.get(threadId);
+    if (speech === undefined || speech.heard.ended !== null)
+      session.speech.set(threadId, chatSpeech(written, busyTurnId));
+    else expectReply(speech.heard, written);
+  });
+
+  /**
    * Starts a new job from a call in a side chat of the agent's busy chat, so it
    * runs now instead of queueing behind that chat's turn. The side chat has
    * the conversation so far and acts as the agent.
    */
   const startAlongside = Effect.fnUntraced(function* (
+    session: CallSession,
     source: OrchestrationThreadShell,
     job: {
       readonly id: string;
@@ -191,6 +234,7 @@ export function makeCallDelegation(
       sideChatParentThreadId: source.id,
       createdAt: job.sentAt,
     });
+    yield* expectReplyFrom(session, threadId, null);
     yield* engine.dispatch({
       type: "thread.turn.start",
       commandId: CommandId.make(`agent-call:${job.id}:alongside`),
@@ -228,19 +272,20 @@ export function makeCallDelegation(
    * its retry reads the transcript again once the person's words have
    * arrived.
    */
-  const delegateInOrder = Effect.fnUntraced(function* (
-    input: OrchestratorLiveDelegationInput,
-    arrivedAt: number,
-  ) {
+  const delegateInOrder = Effect.fnUntraced(function* (input: OrchestratorLiveDelegationInput) {
     const session = yield* liveSession(input.sessionId);
     const answer = (work: DelegationAnswer) =>
       "status" in work
         ? Stream.make({ ...work, delegationId: input.delegationId })
         : follow(session, work, input.delegationId);
     const existing = session.requests.get(input.delegationId);
-    if (existing) return answer(existing);
+    if (existing) {
+      // Asked again: its stream broke, so what it said may not have been heard.
+      if (session.newest?.delegationId === input.delegationId)
+        takeBackSpeech(session, input.delegationId, yield* nowMs);
+      return answer(existing);
+    }
     const inOrder = input.sequence > session.lastSequence;
-    if (inOrder) reopenUnheard(session, input.delegationId, arrivedAt);
     const delta = extractCallDelta(input.context, session.forwardedFragments);
     if (inOrder && !delta.userText && !session.awaitingWords.has(input.delegationId)) {
       // The person's words can trail GPT-Live's delegation: end quietly
@@ -366,7 +411,7 @@ export function makeCallDelegation(
         !shell.value.hasPendingUserInput &&
         runningTurnOf(shell.value) !== null
       ) {
-        const side = yield* startAlongside(shell.value, {
+        const side = yield* startAlongside(session, shell.value, {
           id,
           sentAt,
           text: messageFor(target),
@@ -390,6 +435,11 @@ export function makeCallDelegation(
               busyTurnId: runningTurnOf(shell.value),
             }
           : { messageId: null, answeredRequestId: question.requestId, sentAt, busyTurnId: null };
+      yield* expectReplyFrom(session, target.threadId, work.busyTurnId);
+      const speech = session.speech.get(target.threadId);
+      if (question === null) speech?.messageIds.add(messageId);
+      // The turn whose question the words answer is the call's from here.
+      else if (speech !== undefined) speech.otherTurnId = null;
       const sent = (
         question === null
           ? // The person spoke to this chat directly: no sender chat.
@@ -459,27 +509,34 @@ export function makeCallDelegation(
       if (work.answeredRequestId !== null) session.answeredRequestIds.add(work.answeredRequestId);
       return { ...target, work, reported: null, heardRequest: null };
     });
-    // Read finished answers before dispatching more words to the same chat:
-    // the newer turn can replace its projection before the old stream is read.
-    const previousReplies = new Map<ThreadId, string>();
+    // Read how earlier words failed before dispatching more to the same chat:
+    // the newer turn can replace it before the old stream is read. What the
+    // chat wrote stays with `session.speech` until it is said.
+    const previousFailures = new Map<ThreadId, string>();
     for (const previous of session.active ?? []) {
       if (previous.reported !== null || !chosen.some((next) => next.threadId === previous.threadId))
         continue;
-      const work = previous.work;
-      const event =
-        "sentAt" in work
-          ? Option.map(yield* readView(previous.threadId, work), (view) =>
-              workEvent(work, input.delegationId, view),
-            )
-          : Option.some(work);
-      if (Option.isSome(event) && TERMINAL_WORK.has(event.value.status) && event.value.text)
-        previousReplies.set(previous.threadId, event.value.text);
+      let event = "sentAt" in previous.work ? null : previous.work;
+      if ("sentAt" in previous.work) {
+        const view = Option.getOrNull(yield* readView(previous.threadId, previous.work));
+        const speech = session.speech.get(previous.threadId);
+        if (view !== null && speech !== undefined)
+          event = agentCallWorkEvent({
+            delegationId: input.delegationId,
+            target: previous.work,
+            view,
+            speech,
+            listener: null,
+          });
+      }
+      if (event !== null && FAILED_WORK.has(event.status) && event.text)
+        previousFailures.set(previous.threadId, event.text);
     }
     const delivered = yield* Effect.forEach(chosen, (target) =>
       sendTo(target).pipe(
         Effect.map((sent) => {
-          const previousReply = previousReplies.get(target.threadId);
-          return previousReply === undefined ? sent : { ...sent, previousReply };
+          const previousFailure = previousFailures.get(target.threadId);
+          return previousFailure === undefined ? sent : { ...sent, previousFailure };
         }),
       ),
     );
@@ -510,13 +567,8 @@ export function makeCallDelegation(
   const delegate = Effect.fn("AgentCallLive.delegate")(function* (
     input: OrchestratorLiveDelegationInput,
   ) {
-    // Noted as it arrives, before waiting its turn: from now on the device
-    // reads this delegation's stream, not an older one's.
-    const arrivedAt = yield* nowMs;
-    const session = sessions.get(input.sessionId);
-    if (session !== undefined && input.sequence > (session.newest?.sequence ?? 0))
-      session.newest = { delegationId: input.delegationId, sequence: input.sequence };
-    return yield* semaphore.withPermits(1)(delegateInOrder(input, arrivedAt));
+    yield* arrive(input);
+    return yield* semaphore.withPermits(1)(delegateInOrder(input));
   });
 
   /** What the chat last wrote, so the voice can say what it is doing without reading it first. */
@@ -541,6 +593,7 @@ export function makeCallDelegation(
   const quickRequest = Effect.fn("AgentCallLive.quickRequest")(function* (
     input: OrchestratorLiveDelegationInput,
   ) {
+    yield* arrive(input);
     const session = sessions.get(input.sessionId);
     if (
       session === undefined ||
@@ -581,11 +634,8 @@ export function makeCallDelegation(
     input: OrchestratorLiveDelegationInput,
     text: string,
   ) {
-    const arrivedAt = yield* nowMs;
+    yield* arrive(input);
     const session = yield* liveSession(input.sessionId);
-    if (input.sequence > (session.newest?.sequence ?? 0))
-      session.newest = { delegationId: input.delegationId, sequence: input.sequence };
-    reopenUnheard(session, input.delegationId, arrivedAt);
     const { delegationId } = input;
     const owed = (session.active ?? []).filter(
       (target) => target.reported === null && target.heardRequest === null,

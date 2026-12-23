@@ -223,6 +223,7 @@ import {
   ownerCriterionDigest,
   releaseBlockers,
   reviewBlockers,
+  reviewBlockersWithoutRunner,
   reviewCriteria,
   reviewRevision,
   evidenceBytes,
@@ -262,6 +263,7 @@ import {
   hasVibeDeployConfig,
   isVibeItemInShippedArchive,
   isVibeReleaseOpen,
+  isVibeComputerBusyPause,
   isVibeReleaseRetestPause,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
@@ -287,6 +289,7 @@ import {
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
   vibeRecoveryAwaitsRedeploy,
@@ -5980,6 +5983,7 @@ export const make = Effect.gen(function* () {
         input.status !== "needs-you" ||
         input.attention === null ||
         !TRANSIENT_INTERRUPTION_ATTENTION_KINDS.has(input.attention.kind) ||
+        isVibeComputerBusyPause({ status: input.status, attention: input.attention }) ||
         input.attention.reviewerEditPause != null ||
         input.deployRecovery?.manual === true ||
         input.deployRecovery?.holdVetoedAt != null
@@ -7334,7 +7338,15 @@ export const make = Effect.gen(function* () {
               repositoryRoot: item.repositoryRoot,
               worktreePath: item.worktreePath,
               commit: review?.reviewedCommit,
-            }),
+            }).pipe(
+              Effect.catchTag("RunnerGateUnanswered", () =>
+                Effect.fail(
+                  new VibeInvalidRequestError({
+                    detail: `${VIBE_COMPUTER_BUSY_PREFIX} to check the verification receipts of ${item.title}. Nothing was changed. Try again in a few minutes.`,
+                  }),
+                ),
+              ),
+            ),
           );
           if (blockers.length)
             return yield* new VibeInvalidRequestError({
@@ -10744,6 +10756,53 @@ export const make = Effect.gen(function* () {
     return settled.item;
   });
 
+  /**
+   * Repeats the receipt check a busy computer never answered. The item goes back
+   * to the step it paused in with its review, grades and release as they were.
+   * The check runs no agent, so it needs no free slot.
+   */
+  const retryBusyCheck = Effect.fn("vibe.retryBusyCheck")(function* (
+    item: VibeItemRecord,
+    attention: NonNullable<VibeItemRecord["attention"]>,
+    placement: "front" | "end",
+    now: string,
+  ) {
+    if (placement === "end") {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          "This item's work is finished and only waits for a check, so there is nothing to queue. Choose Retry now.",
+      });
+    }
+    yield* requireActivation(item.projectId, item.itemId);
+    const next: VibeItemRecord = {
+      ...item,
+      status:
+        attention.resumeStatus === "reviewing" || attention.resumeStatus === "merging"
+          ? attention.resumeStatus
+          : "working",
+      attention: null,
+      workerActivityState: "running",
+      lastWorkerActivityAt: now,
+      consecutiveInterruptCount: 0,
+      updatedAt: now,
+    };
+    yield* store
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* store.saveItem(next);
+          if (next.status === "merging")
+            yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
+        }),
+      )
+      .pipe(Effect.mapError(storeFailure("retrying the item")));
+    yield* addNoteAfterSave({
+      item: next,
+      kind: "system",
+      text: "Checking the verification receipts again.",
+    });
+    return next;
+  });
+
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
   // Notes written after a save use `addNoteAfterSave`, so they cannot fail the saved retry.
   const retryItemLocked = (
@@ -10808,6 +10867,9 @@ export const make = Effect.gen(function* () {
             });
           }
           return yield* retryRecoveryRedeploy(item, now);
+        }
+        if (isVibeComputerBusyPause(item)) {
+          return yield* retryBusyCheck(item, item.attention, placement, now);
         }
         if (
           placement === "front" &&
@@ -15900,144 +15962,178 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /**
+   * The runner's answer for a passing submission, read before the board lock so
+   * a busy computer does not hold up every other board. Null when there is no
+   * open review to answer for, or the gate gave no answer.
+   */
+  const gateForSubmission = Effect.fn("vibe.gateForSubmission")(function* (
+    threadId: ThreadId,
+    grades: ReadonlyArray<VibeDisciplineGrade>,
+  ) {
+    const review = Option.getOrNull(
+      yield* store
+        .getReviewByThread(threadId)
+        .pipe(Effect.mapError(storeFailure("finding this chat's review"))),
+    );
+    if (!review || review.grades.length > 0 || !vibeReviewPasses(grades, review.targetGrade))
+      return null;
+    const { repositoryRoot, worktreePath } = yield* requireItem(review.itemId);
+    const input = { repositoryRoot, worktreePath, commit: review.reviewedCommit };
+    return yield* runnerGateFor(input).pipe(
+      Effect.map((runner) => ({ input, runner })),
+      Effect.catchTag("RunnerGateUnanswered", () => Effect.succeed(null)),
+    );
+  });
+
   const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary, evidence }) =>
-    withLock(
-      Effect.gen(function* () {
-        const found = yield* store
-          .getReviewByThread(threadId)
-          .pipe(Effect.mapError(storeFailure("finding this chat's review")));
-        if (Option.isNone(found)) {
-          return yield* new VibeNotFoundError({
-            detail: "This chat is not reviewing a Vibe item.",
-          });
-        }
-        let review = found.value;
-        let item = yield* requireItem(review.itemId);
-        // The Reviewer can submit just after the owner answers, before the
-        // scheduler reopens a review parked on that question.
-        if (isOwnerQuestionReview(item, review)) {
-          const reviewer = yield* projections
-            .getThreadShellById(review.reviewerThreadId)
-            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
-          if (Option.isSome(reviewer) && reviewer.value.hasPendingUserInput) {
-            return yield* new VibeInvalidRequestError({
-              detail: "Your question to the owner is still open. Wait for the answer, then submit.",
+    Effect.flatMap(gateForSubmission(threadId, grades), (gated) =>
+      withLock(
+        Effect.gen(function* () {
+          const found = yield* store
+            .getReviewByThread(threadId)
+            .pipe(Effect.mapError(storeFailure("finding this chat's review")));
+          if (Option.isNone(found)) {
+            return yield* new VibeNotFoundError({
+              detail: "This chat is not reviewing a Vibe item.",
             });
           }
-        }
-        const reopened = yield* store
-          .withTransaction(reopenOwnerQuestionReview(store, item, review, yield* nowIso))
-          .pipe(Effect.mapError(storeFailure("reopening the review")));
-        if (reopened !== null) {
-          item = reopened.item;
-          review = reopened.review;
-          yield* addNote({
-            item,
-            kind: "system",
-            text: "The question is closed. The review continues.",
-          });
-        }
-        if (
-          review.status !== "running" ||
-          item.activeReviewId !== review.reviewId ||
-          item.status !== "reviewing"
-        ) {
-          return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
-        }
-        if (review.grades.length > 0) {
-          return yield* new VibeInvalidRequestError({
-            detail: "Grades for this review were already submitted; a review is submitted once.",
-          });
-        }
-        if (grades.length === 0 || grades.length > VIBE_MAX_REVIEW_DISCIPLINES) {
-          return yield* new VibeInvalidRequestError({
-            detail: `Grade between 1 and ${VIBE_MAX_REVIEW_DISCIPLINES} disciplines.`,
-          });
-        }
-        const names = new Set(grades.map((entry) => entry.discipline.trim().toLowerCase()));
-        if (names.size !== grades.length) {
-          return yield* new VibeInvalidRequestError({
-            detail: "Each discipline may be graded only once.",
-          });
-        }
-        if (item.inspection && !review.fastMode) {
-          const first = item.inspection.review;
+          let review = found.value;
+          let item = yield* requireItem(review.itemId);
+          // The Reviewer can submit just after the owner answers, before the
+          // scheduler reopens a review parked on that question.
+          if (isOwnerQuestionReview(item, review)) {
+            const reviewer = yield* projections
+              .getThreadShellById(review.reviewerThreadId)
+              .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+            if (Option.isSome(reviewer) && reviewer.value.hasPendingUserInput) {
+              return yield* new VibeInvalidRequestError({
+                detail:
+                  "Your question to the owner is still open. Wait for the answer, then submit.",
+              });
+            }
+          }
+          const reopened = yield* store
+            .withTransaction(reopenOwnerQuestionReview(store, item, review, yield* nowIso))
+            .pipe(Effect.mapError(storeFailure("reopening the review")));
+          if (reopened !== null) {
+            item = reopened.item;
+            review = reopened.review;
+            yield* addNote({
+              item,
+              kind: "system",
+              text: "The question is closed. The review continues.",
+            });
+          }
           if (
-            first?.reviewId !== review.reviewId ||
-            !first.criterion ||
-            first.revision !== reviewRevision(item, review)
-          )
-            return yield* new VibeInvalidRequestError({
-              detail:
-                "Save your independent observation and artifact with vibe_report_progress inspection review before comparing claims.",
-            });
-          if (!reconciled(first, evidence, vibeReviewPasses(grades, review.targetGrade)))
-            return yield* new VibeInvalidRequestError({
-              detail:
-                "Explain the comparison in evidence.reconciliation. Resolve a discrepancy with evidence.resolution naming the original criterion, initialArtifact, distinct passing retestArtifact and resolved outcome. Give a distinct retest result and explain what changed or why the original observation was valid. Reject unresolved defects.",
-            });
-        }
-        const ownerCitations = ownerCriterionCitations(item, evidence);
-        if (ownerCitations.length) {
-          return yield* new VibeInvalidRequestError({
-            detail: clip(ownerCitations.join(". "), 1800),
-          });
-        }
-        const boundEvidence = evidence ? attachCi(item, review, evidence) : null;
-        if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
-          return yield* new VibeInvalidRequestError({
-            detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
-          });
-        }
-        const next: VibeReviewRecord = {
-          ...review,
-          evidence: boundEvidence,
-          grades: grades.map((entry) => ({
-            discipline: entry.discipline,
-            grade: entry.grade,
-            findings: entry.findings.trim(),
-          })),
-          summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
-        };
-        if (vibeReviewPasses(grades, next.targetGrade)) {
-          const runner = yield* runnerGateFor({
-            repositoryRoot: item.repositoryRoot,
-            worktreePath: item.worktreePath,
-            commit: next.reviewedCommit,
-          });
-          const blockers = reviewBlockers(item, next, runner);
-          if (blockers.length) {
-            const detail = clip("Retest before approval. " + blockers.join(". "), 1800);
-            yield* addNote({ item, kind: "system", text: clip(detail, VIBE_NOTE_MAX_LENGTH) });
-            return yield* new VibeInvalidRequestError({ detail });
+            review.status !== "running" ||
+            item.activeReviewId !== review.reviewId ||
+            item.status !== "reviewing"
+          ) {
+            return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
           }
-        }
-        yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
-        const reviewProgressNow = yield* nowIso;
-        const progressedItem: VibeItemRecord = {
-          ...item,
-          workerActivityState: "running",
-          lastWorkerActivityAt: reviewProgressNow,
-          consecutiveInterruptCount: 0,
-        };
-        yield* store
-          .saveItem(progressedItem)
-          .pipe(Effect.mapError(storeFailure("recording reviewer progress")));
-        yield* addNote({
-          item: progressedItem,
-          kind: "system",
-          text: clip(
-            [
-              `Review round ${review.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
-              ...(boundEvidence?.checks.map((check) =>
-                vibeCheckLabel(check, boundEvidence.attestations),
-              ) ?? []),
-            ].join("\n"),
-            VIBE_NOTE_MAX_LENGTH,
-          ),
-        });
-        return progressedItem;
-      }),
+          if (review.grades.length > 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Grades for this review were already submitted; a review is submitted once.",
+            });
+          }
+          if (grades.length === 0 || grades.length > VIBE_MAX_REVIEW_DISCIPLINES) {
+            return yield* new VibeInvalidRequestError({
+              detail: `Grade between 1 and ${VIBE_MAX_REVIEW_DISCIPLINES} disciplines.`,
+            });
+          }
+          const names = new Set(grades.map((entry) => entry.discipline.trim().toLowerCase()));
+          if (names.size !== grades.length) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Each discipline may be graded only once.",
+            });
+          }
+          if (item.inspection && !review.fastMode) {
+            const first = item.inspection.review;
+            if (
+              first?.reviewId !== review.reviewId ||
+              !first.criterion ||
+              first.revision !== reviewRevision(item, review)
+            )
+              return yield* new VibeInvalidRequestError({
+                detail:
+                  "Save your independent observation and artifact with vibe_report_progress inspection review before comparing claims.",
+              });
+            if (!reconciled(first, evidence, vibeReviewPasses(grades, review.targetGrade)))
+              return yield* new VibeInvalidRequestError({
+                detail:
+                  "Explain the comparison in evidence.reconciliation. Resolve a discrepancy with evidence.resolution naming the original criterion, initialArtifact, distinct passing retestArtifact and resolved outcome. Give a distinct retest result and explain what changed or why the original observation was valid. Reject unresolved defects.",
+              });
+          }
+          const ownerCitations = ownerCriterionCitations(item, evidence);
+          if (ownerCitations.length) {
+            return yield* new VibeInvalidRequestError({
+              detail: clip(ownerCitations.join(". "), 1800),
+            });
+          }
+          const boundEvidence = evidence ? attachCi(item, review, evidence) : null;
+          if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
+            });
+          }
+          const next: VibeReviewRecord = {
+            ...review,
+            evidence: boundEvidence,
+            grades: grades.map((entry) => ({
+              discipline: entry.discipline,
+              grade: entry.grade,
+              findings: entry.findings.trim(),
+            })),
+            summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
+          };
+          if (vibeReviewPasses(grades, next.targetGrade)) {
+            const runner =
+              gated !== null &&
+              gated.input.repositoryRoot === item.repositoryRoot &&
+              gated.input.worktreePath === item.worktreePath &&
+              gated.input.commit === next.reviewedCommit
+                ? gated.runner
+                : null;
+            // Without an answer the grades are saved, not refused: the scheduler
+            // asks the runner again before the review can approve anything.
+            const blockers =
+              runner === null
+                ? reviewBlockersWithoutRunner(item, next)
+                : reviewBlockers(item, next, runner);
+            if (blockers.length) {
+              const detail = clip("Retest before approval. " + blockers.join(". "), 1800);
+              yield* addNote({ item, kind: "system", text: clip(detail, VIBE_NOTE_MAX_LENGTH) });
+              return yield* new VibeInvalidRequestError({ detail });
+            }
+          }
+          yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
+          const reviewProgressNow = yield* nowIso;
+          const progressedItem: VibeItemRecord = {
+            ...item,
+            workerActivityState: "running",
+            lastWorkerActivityAt: reviewProgressNow,
+            consecutiveInterruptCount: 0,
+          };
+          yield* store
+            .saveItem(progressedItem)
+            .pipe(Effect.mapError(storeFailure("recording reviewer progress")));
+          yield* addNote({
+            item: progressedItem,
+            kind: "system",
+            text: clip(
+              [
+                `Review round ${review.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+                ...(boundEvidence?.checks.map((check) =>
+                  vibeCheckLabel(check, boundEvidence.attestations),
+                ) ?? []),
+              ].join("\n"),
+              VIBE_NOTE_MAX_LENGTH,
+            ),
+          });
+          return progressedItem;
+        }),
+      ),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
   /** Saves a stop that survives a restart and holds new starts until the chat has stopped. */

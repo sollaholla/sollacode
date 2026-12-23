@@ -96,7 +96,13 @@ const run = (
   runtimeMode: OrchestrationThreadShell["runtimeMode"] = "approval-required",
   askingThreadId: ThreadId = threadId,
 ) => {
-  const request = vi.fn(() => Effect.succeed(outcome));
+  const request = vi.fn(
+    (_input: ActionApprovalInput, scope: ActionApprovalPrompt.ActionApprovalPromptScope) =>
+      (outcome.status === "pending"
+        ? (scope.beforeShown?.(outcome.requestId) ?? Effect.void)
+        : Effect.void
+      ).pipe(Effect.as(outcome)),
+  );
   const getThreadShellById = vi.fn(() =>
     Effect.succeed(Option.some(makeThread(interactionMode, liveTurnId, runtimeMode))),
   );
@@ -151,11 +157,13 @@ const run = (
  */
 const runWithBroker = (work: { startedAt: string }) => {
   let nextRequest = 0;
-  const request = vi.fn(() =>
-    Effect.succeed({
-      status: "pending" as const,
-      requestId: ApprovalRequestId.make(`action-approval:request-${++nextRequest}`),
-    }),
+  const request = vi.fn(
+    (_input: ActionApprovalInput, scope: ActionApprovalPrompt.ActionApprovalPromptScope) => {
+      const requestId = ApprovalRequestId.make(`action-approval:request-${++nextRequest}`);
+      return (scope.beforeShown?.(requestId) ?? Effect.void).pipe(
+        Effect.as({ status: "pending" as const, requestId }),
+      );
+    },
   );
   const handle = handleActionApproval(input).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, invocation()),
@@ -191,10 +199,10 @@ it.effect("returns a durable pending request in normal interaction mode", () => 
       requestId,
       message: expect.stringContaining("AGENT_STOP"),
     });
-    expect(harness.request).toHaveBeenCalledWith(input, {
-      threadId,
-      turnId: null,
-    });
+    expect(harness.request).toHaveBeenCalledWith(
+      input,
+      expect.objectContaining({ threadId, turnId: null }),
+    );
   });
 });
 
@@ -202,10 +210,10 @@ it.effect("passes the live turn so requesting approval can interrupt it", () => 
   const harness = run("default", { status: "pending", requestId }, undefined, null, activeTurnId);
   return Effect.gen(function* () {
     expect(yield* harness.effect).toMatchObject({ status: "pending", requestId });
-    expect(harness.request).toHaveBeenCalledWith(input, {
-      threadId,
-      turnId: activeTurnId,
-    });
+    expect(harness.request).toHaveBeenCalledWith(
+      input,
+      expect.objectContaining({ threadId, turnId: activeTurnId }),
+    );
   });
 });
 
@@ -280,10 +288,10 @@ it.effect("asks the owner for a Vibe Builder, Reviewer or Advisor in any access 
             approvalMode: "user",
             requestId,
           });
-          expect(harness.request).toHaveBeenCalledWith(input, {
-            threadId: vibeThread,
-            turnId: null,
-          });
+          expect(harness.request).toHaveBeenCalledWith(
+            input,
+            expect.objectContaining({ threadId: vibeThread, turnId: null }),
+          );
         }
       }
     }

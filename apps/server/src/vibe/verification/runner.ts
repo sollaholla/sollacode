@@ -823,6 +823,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
         }),
         timeoutMs: command.timeoutSeconds * 1000,
         maxOutputBytes: limits.maxOutputBytes,
+        job: true,
         ...(signal ? { signal } : {}),
         guard: () => {
           const stats = NodeFS.statfsSync(layout.root);
@@ -1092,6 +1093,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       env: sandboxEnv(layout, extraEnv, isWindows, extraPath),
       timeoutMs: command.timeoutSeconds * 1000,
       maxOutputBytes: limits.maxOutputBytes,
+      job: true,
       ...(signal ? { signal } : {}),
       // Commands write wherever they like inside the snapshot; keep the
       // owner's reserve free for Solla itself.

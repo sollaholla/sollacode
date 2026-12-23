@@ -176,52 +176,108 @@ export const MAX_RECEIPTS = 500;
 /** Artifact bytes kept across all receipts. */
 export const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024;
 
-/** Receipt ids, newest file first. */
 /** Files the receipts folder may hold; more means it is not Solla's store. */
 export const MAX_STORE_FILES = MAX_RECEIPTS * 4;
 /** Receipt bytes one listing reads, newest first. */
 const MAX_LISTED_BYTES = 32 * 1024 * 1024;
 
+/** What a receipt file looked like when it was listed; a replaced file differs. */
+interface ReceiptFileStamp {
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly size: number;
+}
+
+const sameStamp = (left: ReceiptFileStamp, right: ReceiptFileStamp) =>
+  left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs && left.size === right.size;
+
+interface ReceiptFileEntry {
+  readonly id: string;
+  /** Undefined when the file could not be examined. */
+  readonly stamp: ReceiptFileStamp | undefined;
+}
+
 /**
- * Receipt ids, newest file first. The folder is streamed and refused past
+ * Receipt files, newest first. The folder is streamed and refused past
  * `MAX_STORE_FILES` entries, and timestamps are read a few at a time, so a
  * flooded folder cannot exhaust memory.
  */
-async function receiptIdsByAge(store: ReceiptStore): Promise<string[]> {
+async function receiptFilesByAge(
+  store: ReceiptStore,
+  signal?: AbortSignal,
+): Promise<ReceiptFileEntry[]> {
   const names: string[] = [];
   let entries = 0;
   for await (const entry of await NodeFS.promises.opendir(store.receipts, { bufferSize: 64 })) {
+    signal?.throwIfAborted();
     if (++entries > MAX_STORE_FILES) throw new Error("the receipt store holds too many files");
     if (entry.isFile() && /^[0-9a-f]{32}\.json$/u.test(entry.name)) names.push(entry.name);
   }
-  const dated: { id: string; mtime: number }[] = [];
-  for (let start = 0; start < names.length; start += 32)
-    dated.push(
+  const files: ReceiptFileEntry[] = [];
+  for (let start = 0; start < names.length; start += 32) {
+    signal?.throwIfAborted();
+    files.push(
       ...(await Promise.all(
-        names.slice(start, start + 32).map(async (name) => ({
-          id: name.slice(0, 32),
-          mtime:
-            (
-              await NodeFS.promises
-                .lstat(NodePath.join(store.receipts, name))
-                .catch(() => undefined)
-            )?.mtimeMs ?? 0,
-        })),
+        names.slice(start, start + 32).map(async (name) => {
+          const stat = await NodeFS.promises
+            .lstat(NodePath.join(store.receipts, name))
+            .catch(() => undefined);
+          return {
+            id: name.slice(0, 32),
+            stamp: stat && { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size },
+          };
+        }),
       )),
     );
-  return dated.toSorted((a, b) => b.mtime - a.mtime).map((entry) => entry.id);
+  }
+  return files.toSorted((a, b) => (b.stamp?.mtimeMs ?? 0) - (a.stamp?.mtimeMs ?? 0));
+}
+
+const receiptIdsByAge = async (store: ReceiptStore) =>
+  (await receiptFilesByAge(store)).map((file) => file.id);
+
+/**
+ * Which commit each receipt file of one store is for. It only says which files
+ * need no reading: anything it does not know, or whose file changed since, is
+ * read, and what is read decides. Create one per store with `new Map()`.
+ */
+export type ReceiptCommits = Map<string, ReceiptFileStamp & { readonly commit: string }>;
+
+interface ReceiptListing {
+  readonly limit?: number;
+  /** Filled as files are read, so a listing stopped early still helps the next one. */
+  readonly known?: ReceiptCommits;
+  /** Only receipts for this commit; files `known` shows to be for another stay closed. */
+  readonly commit?: string;
+  readonly signal?: AbortSignal;
 }
 
 /** The newest readable receipts, newest first. */
 export async function listReceipts(
   store: ReceiptStore,
-  limit = MAX_RECEIPTS,
+  { limit = MAX_RECEIPTS, known, commit, signal }: ReceiptListing = {},
 ): Promise<VerificationReceipt[]> {
+  const files = await receiptFilesByAge(store, signal);
+  if (known) {
+    const present = new Set(files.map((file) => file.id));
+    for (const id of known.keys()) if (!present.has(id)) known.delete(id);
+  }
   const receipts: VerificationReceipt[] = [];
   let bytes = 0;
-  for (const id of (await receiptIdsByAge(store)).slice(0, limit)) {
+  for (const { id, stamp } of files.slice(0, limit)) {
+    if (commit !== undefined && stamp) {
+      const entry = known?.get(id);
+      if (entry && entry.commit !== commit && sameStamp(entry, stamp)) continue;
+    }
+    signal?.throwIfAborted();
     const read = await readReceiptFile(store, id);
-    if (!read) continue;
+    // An unreadable file is never remembered: it may only be busy right now.
+    if (!read) {
+      known?.delete(id);
+      continue;
+    }
+    if (stamp) known?.set(id, { ...stamp, commit: read.receipt.commit });
+    if (commit !== undefined && read.receipt.commit !== commit) continue;
     bytes += read.bytes;
     if (bytes > MAX_LISTED_BYTES) break;
     receipts.push(read.receipt);
@@ -336,10 +392,16 @@ export async function readArtifact(
 }
 
 /** True when every recorded artifact is still present and unchanged. */
-export async function artifactsIntact(store: ReceiptStore, receipt: VerificationReceipt) {
-  for (const artifact of receipt.artifacts)
+export async function artifactsIntact(
+  store: ReceiptStore,
+  receipt: VerificationReceipt,
+  signal?: AbortSignal,
+) {
+  for (const artifact of receipt.artifacts) {
+    signal?.throwIfAborted();
     if ((await readArtifact(store, receipt, artifact.name, artifact.bytes)) === undefined)
       return false;
+  }
   return true;
 }
 
@@ -351,6 +413,7 @@ export async function receiptProves(
   store: ReceiptStore,
   receipt: VerificationReceipt,
   expected: { readonly commit: string; readonly commandHash: string },
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const tests = receipt.unittest;
   return (
@@ -366,7 +429,7 @@ export async function receiptProves(
         tests.errors === 0 &&
         tests.skipped === 0 &&
         tests.unexpectedSuccesses === 0)) &&
-    (await artifactsIntact(store, receipt))
+    (await artifactsIntact(store, receipt, signal))
   );
 }
 

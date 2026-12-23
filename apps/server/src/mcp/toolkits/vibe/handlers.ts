@@ -532,6 +532,14 @@ function resolveRoleModelOrError(input: {
   return Effect.succeed(resolved);
 }
 
+/** Names what a time-limited runner settings check left out; the report holds the full list. */
+const describeNotChecked = (notChecked: ReadonlyArray<string> = []) => {
+  if (notChecked.length === 0) return "";
+  const shown = notChecked.slice(0, 5).join("; ");
+  const more = notChecked.length > 5 ? `; and ${notChecked.length - 5} more` : "";
+  return ` Time ran out, so this is a partial result. Not checked: ${shown}${more}. Run the check again when the computer is quieter.`;
+};
+
 export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   input: VibeBoardToolInput,
 ) {
@@ -605,7 +613,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
               ? `vibe-verification.json is invalid: ${report.reason}.`
               : report.file === "error"
                 ? (report.reason ?? "The check could not complete.")
-                : `Checked ${report.projects.length} runner ${report.projects.length === 1 ? "project" : "projects"}: ${report.problems} ${report.problems === 1 ? "problem" : "problems"}.`,
+                : `Checked ${report.projects.length} runner ${report.projects.length === 1 ? "project" : "projects"}: ${report.problems} ${report.problems === 1 ? "problem" : "problems"}.${describeNotChecked(report.notChecked)}`,
         verificationConfig: report,
       };
     }

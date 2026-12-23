@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
+import type { VerificationConfigReport } from "../../../vibe/verification/check.ts";
 import {
   type AdHocRunInput,
   VibeVerification,
@@ -31,7 +32,7 @@ import {
   handleVibeSubmitWork,
   handleVibeVerification,
 } from "./handlers.ts";
-import { VibeSubmitReleaseDecisionInput } from "./types.ts";
+import { VibeSubmitReleaseDecisionInput, VibeVerificationConfigReport } from "./types.ts";
 
 const encodeResult = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
@@ -485,6 +486,8 @@ it.effect(
     }),
 );
 
+const encodeConfigReport = Schema.encodeEffect(VibeVerificationConfigReport);
+
 it.effect("vibe_board check_verification_config returns the owner's settings report", () =>
   Effect.gen(function* () {
     const report = {
@@ -494,32 +497,47 @@ it.effect("vibe_board check_verification_config returns the owner's settings rep
       projects: [],
       problems: 1,
     };
-    const result = yield* handleVibeBoard({ action: "check_verification_config" }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(McpInvocationContext.McpInvocationContext, {
-            environmentId: EnvironmentId.make("env-test"),
-            threadId: ThreadId.make("regular-chat-1"),
-            providerSessionId: "session-test",
-            providerInstanceId: ProviderInstanceId.make("mock-provider"),
-            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
-            issuedAt: 1_700_000_000_000,
-          }),
-          Layer.mock(ProjectionSnapshotQuery)({}),
-          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-          Layer.mock(VibeBoards)({
-            store: {} as VibeBoardsShape["store"],
-            git: {} as VibeBoardsShape["git"],
-          }),
-          Layer.mock(VibeVerification)({ check: Effect.succeed(report) }),
-        ),
-      ),
-    );
+    const result = yield* checkRunnerSettings(report);
     assert.strictEqual(result.action, "check_verification_config");
     assert.include(result.detail, "projects[0].commands[0].timeoutSeconds");
     assert.deepStrictEqual(result.verificationConfig, report);
+
+    const partial = {
+      file: "ok" as const,
+      host: { name: "host", status: "ok" as const, detail: "Windows" },
+      projects: [],
+      problems: 0,
+      notChecked: Array.from({ length: 7 }, (_, index) => `/work/acme: step ${index}`),
+    };
+    const { detail, verificationConfig } = yield* checkRunnerSettings(partial);
+    assert.include(detail, "Not checked: /work/acme: step 0;");
+    assert.include(detail, "and 2 more");
+    assert.deepStrictEqual(yield* encodeConfigReport(verificationConfig!), partial);
   }),
 );
+
+const checkRunnerSettings = (report: VerificationConfigReport) =>
+  handleVibeBoard({ action: "check_verification_config" }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("regular-chat-1"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({}),
+        Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+        }),
+        Layer.mock(VibeVerification)({ check: Effect.succeed(report) }),
+      ),
+    ),
+  );
 
 it.effect(
   "vibe_board lets external agents check provider_usage, configure role models, and ship manual releases",

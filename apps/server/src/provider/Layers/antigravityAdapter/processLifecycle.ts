@@ -1,3 +1,4 @@
+import { lowerSpawnedJob } from "../../../process/processPriority.ts";
 import { spawnTurnProcess } from "../../../vibe/processRegistry.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -187,7 +188,10 @@ export function makeProcessLifecycle(
               forceKillAfter: "1 second",
             }),
           )
-          .pipe(Effect.provideService(Scope.Scope, procScope)),
+          .pipe(
+            Effect.tap(lowerSpawnedJob(command)),
+            Effect.provideService(Scope.Scope, procScope),
+          ),
       );
     }).pipe(
       Effect.tapError(() =>

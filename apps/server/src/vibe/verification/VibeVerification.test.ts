@@ -5,9 +5,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { afterEach, beforeEach, describe } from "vite-plus/test";
+import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
+import { afterEach, beforeEach, describe, vi } from "vite-plus/test";
 
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
@@ -21,10 +24,12 @@ import {
   MAX_QUEUED_RUNS,
   VibeVerification,
   VibeVerificationLive,
+  RUNNER_GATE_TIMEOUT_MS,
   isBroadWindowsReadRoot,
   isWindowsAppAliasStub,
   makeWith,
   resolveVerificationRunsDirectory,
+  runnerGateFor,
   sameVerificationRepositoryRoot,
   windowsNpmCliCandidates,
   windowsNpmCodexCandidates,
@@ -59,6 +64,34 @@ const project = (): VerificationProject => ({
 const writeConfig = (value: unknown, directory = stateDir) =>
   NodeFS.writeFileSync(NodePath.join(directory, VERIFICATION_CONFIG_FILE), JSON.stringify(value));
 
+/** A passed receipt of the project's required command at `commit`. */
+const passedReceipt = (configured: VerificationProject, receiptId: string) => {
+  const command = configured.commands[0]!;
+  return {
+    version: 1 as const,
+    receiptId,
+    key: "k",
+    status: "passed" as const,
+    repositoryRoot: repo,
+    commit,
+    commandId: command.id,
+    commandHash: commandHash(configured, command),
+    required: true,
+    adapter: { codexPath: "/x", codexSha256: "s", platform: "macos", windowsMxc: false },
+    selfTest: { passed: true, checks: [] },
+    process: {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      outputLimit: false,
+      survivors: false,
+      durationMs: 1,
+    },
+    artifacts: [],
+    startedAt: "2026-01-01T00:00:00.000Z",
+  };
+};
+
 const service = <A, E>(effect: Effect.Effect<A, E, VibeVerification>) =>
   Effect.gen(function* () {
     const layer = VibeVerificationLive.pipe(
@@ -72,6 +105,44 @@ const gate = (input: { repositoryRoot: string | null; commit: string | null }) =
   service(Effect.flatMap(VibeVerification, (verification) => verification.gate(input)));
 
 describe("VibeVerification gate", () => {
+  it.effect("gates that time out leave no receipt scan running, and count as unanswered", () =>
+    service(
+      Effect.gen(function* () {
+        writeConfig({ version: 1, projects: [project()] });
+        const store = openReceiptStore(stateDir);
+        NodeAssert.ok(store);
+        const receipts = 20;
+        for (let index = 0; index < receipts; index++)
+          saveReceipt(store, passedReceipt(project(), index.toString(16).padStart(32, "0")));
+        const ask = runnerGateFor({ repositoryRoot: repo, commit });
+        const open = NodeFS.promises.open.bind(NodeFS.promises);
+        let letGo = () => {};
+        const stuck = new Promise<void>((resolve) => (letGo = resolve));
+        const opened = yield* Queue.unbounded<void>();
+        const spy = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (...input) => {
+          Queue.offerUnsafe(opened, undefined);
+          await stuck;
+          return open(...input);
+        });
+        yield* Effect.gen(function* () {
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            const asking = yield* Effect.forkChild(Effect.flip(ask));
+            yield* Queue.take(opened);
+            yield* TestClock.adjust(RUNNER_GATE_TIMEOUT_MS);
+            const unanswered = yield* Fiber.join(asking);
+            NodeAssert.equal(unanswered._tag, "RunnerGateUnanswered");
+            NodeAssert.equal(spy.mock.calls.length, attempt);
+          }
+          letGo();
+          const answered = yield* ask;
+          NodeAssert.equal(answered.provenReceipts.size, receipts);
+          // One read each for the abandoned scans, then a single full one.
+          NodeAssert.equal(spy.mock.calls.length, 3 + receipts);
+        }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+      }),
+    ),
+  );
+
   it.effect("adds nothing while the owner has not enabled the runner", () =>
     Effect.gen(function* () {
       const result = yield* gate({ repositoryRoot: repo, commit });
@@ -304,29 +375,7 @@ describe("VibeVerification gate", () => {
       const store = openReceiptStore(stateDir);
       NodeAssert.ok(store);
       const command = configured.commands[0]!;
-      const receipt = {
-        version: 1 as const,
-        receiptId: "b".repeat(32),
-        key: "k",
-        status: "passed" as const,
-        repositoryRoot: repo,
-        commit,
-        commandId: command.id,
-        commandHash: commandHash(configured, command),
-        required: true,
-        adapter: { codexPath: "/x", codexSha256: "s", platform: "macos", windowsMxc: false },
-        selfTest: { passed: true, checks: [] },
-        process: {
-          exitCode: 0,
-          signal: null,
-          timedOut: false,
-          outputLimit: false,
-          survivors: false,
-          durationMs: 1,
-        },
-        artifacts: [],
-        startedAt: "2026-01-01T00:00:00.000Z",
-      };
+      const receipt = passedReceipt(configured, "b".repeat(32));
       saveReceipt(store, { ...receipt, commit: "d".repeat(40), receiptId: "e".repeat(32) });
       NodeAssert.equal((yield* gate({ repositoryRoot: repo, commit })).blockers.length, 1);
       saveReceipt(store, receipt);

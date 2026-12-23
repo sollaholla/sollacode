@@ -53,7 +53,11 @@ import {
 } from "@t3tools/contracts";
 import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { VIBE_WORKTREE_QUESTION_NOTE } from "@t3tools/shared/userMessagePresentation";
-import { isVibeMergeCancelled } from "@t3tools/shared/vibe";
+import {
+  VIBE_COMPUTER_BUSY_PREFIX,
+  isVibeComputerBusyPause,
+  isVibeMergeCancelled,
+} from "@t3tools/shared/vibe";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import {
@@ -64,6 +68,7 @@ import {
 } from "./reviewEvidence.ts";
 import { journalPath } from "./vibeSparse.ts";
 import {
+  RUNNER_GATE_TIMEOUT_MS,
   noRunnerGate,
   resolveVerificationRunsDirectory,
   type RunnerGate,
@@ -78,6 +83,7 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
@@ -136,6 +142,8 @@ import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
   VIBE_MAX_SHARED_RECOVERY_ATTEMPTS,
   VIBE_MERGE_STALL_MS,
+  VIBE_RUNNER_RETRY_MAX_MS,
+  VIBE_RUNNER_RETRY_MS,
   VIBE_MERGE_STEP_FAILURE_LIMIT,
   VIBE_MERGE_WAIT_NOTE_MS,
   VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
@@ -363,7 +371,7 @@ const makeLayer = (
     readonly realGit?: boolean;
     readonly beforeStatus?: Effect.Effect<void>;
     /** Provides a verification runner that answers every gate with this result. */
-    readonly runnerGate?: RunnerGate;
+    readonly runnerGate?: RunnerGate | Effect.Effect<RunnerGate>;
   } = {},
 ) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
@@ -635,7 +643,12 @@ const makeLayer = (
     engine,
     gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus, world),
     options.runnerGate
-      ? Layer.mock(VibeVerification)({ gate: () => Effect.succeed(options.runnerGate!) })
+      ? Layer.mock(VibeVerification)({
+          gate: () =>
+            Effect.isEffect(options.runnerGate)
+              ? options.runnerGate
+              : Effect.succeed(options.runnerGate!),
+        })
       : Layer.empty,
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
@@ -20399,6 +20412,71 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
+  it.effect("a resolved merge waits for a silent gate instead of a new review round", () => {
+    const world = newWorld();
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-busy-"));
+    const repo = NodePath.join(scratch, "repo");
+    makeRepository(repo);
+    world.workspaceRoot = repo;
+    return Effect.gen(function* () {
+      const runner = yield* makeBusyRunner;
+      yield* Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 3,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+        const { item: kicked } = yield* kickBackFromRelease(
+          world,
+          "Fix auth race",
+          "Resolve auth.txt against main.",
+        );
+        NodeFS.writeFileSync(NodePath.join(repo, "auth.txt"), "main guard\n");
+        assert.strictEqual(runGit(repo, ["add", "auth.txt"]).exitCode, 0);
+        assert.strictEqual(runGit(repo, ["commit", "-m", "main guard"]).exitCode, 0);
+        const worktree = kicked.worktreePath!;
+        assert.notStrictEqual(runGit(worktree, ["merge", "main"]).exitCode, 0);
+        NodeFS.writeFileSync(NodePath.join(worktree, "auth.txt"), "main guard\nitem guard\n");
+        assert.strictEqual(runGit(worktree, ["add", "auth.txt"]).exitCode, 0);
+        assert.strictEqual(runGit(worktree, ["commit", "--no-edit"]).exitCode, 0);
+        const reviews = (yield* store.listItemReviews(kicked.itemId)).length;
+        yield* submitInspected({ threadId: kicked.workerThreadId!, summary: "Resolved auth.txt." });
+        yield* settleTurn(world, {
+          threadId: kicked.workerThreadId!,
+          messageId: kicked.promptMessageId!,
+          state: "completed",
+        });
+
+        runner.state.silent = true;
+        yield* scheduler.drain; // sees the turn settle
+        yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+        for (let attempt = 0; attempt < 20; attempt++) {
+          yield* runner.throughTimeout(scheduler.drain);
+          if ((yield* getItem(kicked.itemId)).status !== "working") break;
+          yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+        }
+        const paused = yield* getItem(kicked.itemId);
+        assert.isTrue(isVibeComputerBusyPause(paused));
+        assert.strictEqual(paused.reviewRound, kicked.reviewRound);
+        assert.lengthOf(yield* store.listItemReviews(kicked.itemId), reviews);
+
+        runner.state.silent = false;
+        assert.strictEqual((yield* boards.retryItem(kicked.itemId, "front")).status, "working");
+        yield* drainSettled;
+        const merging = yield* getItem(kicked.itemId);
+        assert.strictEqual(merging.status, "merging");
+        assert.strictEqual(merging.reviewRound, kicked.reviewRound);
+        assert.lengthOf(yield* store.listItemReviews(kicked.itemId), reviews);
+      }).pipe(Effect.provide(makeLayer(world, { realGit: true, runnerGate: runner.gate })));
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  });
+
   it.effect(
     "a hand-in that only resolves the merge skips the re-review, and the hold clears when it lands",
     () => {
@@ -29875,6 +29953,343 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
         assert.isTrue(notes.some((text) => text.startsWith("Already up to date with main")));
         assert.isFalse(notes.some((text) => text.includes("skipped deployment")));
         assert.isEmpty((yield* releaseOf(repair.releaseId)).landedCommits);
+      }),
+    ),
+  );
+});
+
+/** A runner that goes silent on demand, as on a computer too busy to read its receipts. */
+const makeBusyRunner = Effect.gen(function* () {
+  const asked = yield* Queue.unbounded<void>();
+  const state = { silent: false, asks: 0, blockers: [] as ReadonlyArray<string> };
+  const gate: Effect.Effect<RunnerGate> = Effect.suspend(() => {
+    state.asks += 1;
+    return state.silent
+      ? Queue.offer(asked, undefined).pipe(Effect.andThen(Effect.never))
+      : Effect.succeed({ provenReceipts: new Map(), blockers: state.blockers, available: true });
+  });
+  /** Runs `effect` until the silent gate it reaches has timed out. */
+  const throughTimeout = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(effect);
+      const reached = yield* Effect.raceFirst(
+        Effect.as(Queue.take(asked), true),
+        Effect.as(Fiber.await(fiber), false),
+      );
+      assert.isTrue(reached, "the gate was never asked");
+      yield* TestClock.adjust(Duration.millis(RUNNER_GATE_TIMEOUT_MS));
+      return yield* Fiber.join(fiber);
+    });
+  return { state, gate, throughTimeout };
+});
+type BusyRunner = Effect.Success<typeof makeBusyRunner>;
+
+describe("VibeScheduler on a busy computer", () => {
+  /** A board that lands a passed review by itself, one item at a time. */
+  const busyFixture = <A, E>(
+    test: (
+      world: World,
+      runner: BusyRunner,
+    ) => Effect.Effect<
+      A,
+      E,
+      | VibeBoards
+      | VibeScheduler
+      | VibeStore
+      | SqlClient.SqlClient
+      | OrchestrationEngineService
+      | ProjectionSnapshotQuery
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const runner = yield* makeBusyRunner;
+      yield* withReviewerEditRepo(
+        (world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({
+              projectId,
+              maxConcurrentAgents: 1,
+              releaseApproval: "auto",
+              autoReleaseReview: false,
+            });
+            return yield* test(world, runner);
+          }),
+        { runnerGate: runner.gate },
+      );
+    });
+
+  const underReview = Effect.fn("test.underReview")(function* (world: World) {
+    const item = yield* startItem(world);
+    assert.ok(item.worktreePath);
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "built\n");
+    const review = yield* handInAndOpenReview(world, item.itemId);
+    return { itemId: item.itemId, review };
+  });
+
+  /** A passed item whose merge has started but not yet run a step. */
+  const passedAndMerging = Effect.fn("test.passedAndMerging")(function* (world: World) {
+    const { itemId, review } = yield* underReview(world);
+    yield* gradeAndSettle(world, review, passingGrades);
+    assert.strictEqual((yield* getItem(itemId)).status, "merging");
+    return { itemId, reviewId: review.reviewId };
+  });
+
+  const notesOf = (itemId: VibeItemId) =>
+    Effect.flatMap(VibeStore, (store) => store.listItemNotes(itemId, 50)).pipe(
+      Effect.map((notes) => notes.map((entry) => entry.text)),
+    );
+
+  const reviewOf = (reviewId: VibeReviewId) =>
+    Effect.flatMap(VibeStore, (store) => store.getReview(reviewId)).pipe(
+      Effect.map(Option.getOrThrow),
+    );
+
+  /** Lets the gate stay silent until the owner is asked; returns the paused item. */
+  const outlastTheWait = Effect.fn("test.outlastTheWait")(function* (
+    runner: BusyRunner,
+    itemId: VibeItemId,
+  ) {
+    const scheduler = yield* VibeScheduler;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      yield* runner.throughTimeout(scheduler.drain);
+      const item = yield* getItem(itemId);
+      if (item.status === "needs-you") return item;
+      yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+    }
+    return assert.fail("the owner was never asked");
+  });
+
+  const mainHead = (world: World) => gitOutput(world.workspaceRoot, "rev-parse", "main");
+
+  it.effect("a gate that times out once and then answers lands the item without the owner", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const { itemId, reviewId } = yield* passedAndMerging(world);
+        const before = mainHead(world);
+        runner.state.silent = true;
+        yield* runner.throughTimeout(scheduler.drain);
+        const waiting = yield* getItem(itemId);
+        assert.strictEqual(waiting.status, "merging");
+        assert.isNull(waiting.attention);
+        assert.strictEqual(mainHead(world), before);
+
+        // A pass before the retry is due does not ask the busy computer again.
+        const asks = runner.state.asks;
+        yield* scheduler.drain;
+        assert.strictEqual(runner.state.asks, asks);
+
+        runner.state.silent = false;
+        yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MS));
+        yield* scheduler.drain;
+        const done = yield* getItem(itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(mainHead(world), done.mergedCommit);
+        assert.strictEqual(done.reviewRound, 1);
+        assert.strictEqual(done.reviewInvalidatedThroughRound ?? 0, 0);
+        assert.strictEqual((yield* reviewOf(reviewId)).status, "passed");
+        assert.isFalse(
+          (yield* notesOf(itemId)).some((text) => /Needs you|Retest|busy/u.test(text)),
+        );
+      }),
+    ),
+  );
+
+  it.effect("a required receipt that is really missing still blocks the release", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const { itemId } = yield* passedAndMerging(world);
+        const before = mainHead(world);
+        // Silent first: the wait never turns into a pass.
+        runner.state.silent = true;
+        yield* runner.throughTimeout(scheduler.drain);
+        runner.state.silent = false;
+        runner.state.blockers = ["Required runner check unit has no passed receipt"];
+        yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MS));
+        yield* scheduler.drain;
+        const blocked = yield* getItem(itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(blocked.attention?.message ?? "", "Retest before release.");
+        assert.include(blocked.attention?.message ?? "", "Required runner check unit");
+        assert.strictEqual(mainHead(world), before);
+      }),
+    ),
+  );
+
+  it.effect(
+    "a gate that stays silent asks the owner, frees the slot, and Retry lands the same review",
+    () =>
+      busyFixture((world, runner) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const { itemId, reviewId } = yield* passedAndMerging(world);
+          const before = mainHead(world);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Add a footer",
+            description: "[inspection] Inspect the footer.",
+          });
+          runner.state.silent = true;
+          const started = DateTime.toEpochMillis(yield* DateTime.now);
+          yield* runner.throughTimeout(scheduler.drain);
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+          yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+          const paused = yield* outlastTheWait(runner, itemId);
+
+          const waited = DateTime.toEpochMillis(yield* DateTime.now) - started;
+          assert.isAtLeast(waited, VIBE_MERGE_STALL_MS);
+          assert.isTrue(isVibeComputerBusyPause(paused));
+          assert.notInclude(paused.attention?.message ?? "", "Retest");
+          assert.strictEqual(paused.reviewInvalidatedThroughRound ?? 0, 0);
+          assert.notStrictEqual(paused.mergePriority, true);
+          assert.strictEqual((yield* reviewOf(reviewId)).status, "passed");
+          assert.strictEqual(mainHead(world), before);
+          const busyNotes = (yield* notesOf(itemId)).filter((text) =>
+            text.startsWith("This computer is busy"),
+          );
+          assert.lengthOf(busyNotes, 1);
+
+          // The paused check runs no agent, so the queue moves on.
+          assert.isNull((yield* boards.activationGate(projectId)).blockerId);
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
+
+          const refused = yield* Effect.flip(boards.retryItem(itemId, "end"));
+          assert.include("detail" in refused ? refused.detail : "", "nothing to queue");
+          assert.isTrue(isVibeComputerBusyPause(yield* getItem(itemId)));
+
+          runner.state.silent = false;
+          assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "merging");
+          yield* scheduler.drain;
+          const done = yield* getItem(itemId);
+          assert.strictEqual(done.status, "done");
+          assert.strictEqual(done.reviewRound, 1);
+          assert.strictEqual(mainHead(world), done.mergedCommit);
+        }),
+      ),
+  );
+
+  it.effect(
+    "a passing review submitted while the gate is silent keeps its grades and its round",
+    () =>
+      busyFixture((world, runner) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const { itemId, review } = yield* underReview(world);
+          const evidence = yield* passingEvidence(review.reviewerThreadId);
+          const submission = {
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Reviewed.",
+          };
+          runner.state.silent = true;
+          // Evidence that fails whatever the runner says is still refused.
+          const refused = yield* runner.throughTimeout(
+            Effect.flip(
+              boards.submitReview({ ...submission, evidence: { ...evidence, checks: [] } }),
+            ),
+          );
+          assert.include("detail" in refused ? refused.detail : "", "Retest before approval.");
+
+          yield* runner.throughTimeout(boards.submitReview({ ...submission, evidence }));
+          const saved = yield* reviewOf(review.reviewId);
+          assert.strictEqual(saved.status, "running");
+          assert.deepStrictEqual(
+            saved.grades.map((entry) => entry.grade),
+            passingGrades.map((entry) => entry.grade),
+          );
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* scheduler.drain; // sees the turn settle
+          yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+          const paused = yield* outlastTheWait(runner, itemId);
+          assert.isTrue(isVibeComputerBusyPause(paused));
+          assert.strictEqual(paused.activeReviewId, review.reviewId);
+          assert.strictEqual(paused.reviewRound, 1);
+          assert.strictEqual((yield* reviewOf(review.reviewId)).status, "paused");
+          assert.lengthOf(yield* (yield* VibeStore).listItemReviews(itemId), 1);
+
+          runner.state.silent = false;
+          const starts = turnStarts(world).length;
+          assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "reviewing");
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const done = yield* getItem(itemId);
+          assert.strictEqual(done.status, "done");
+          assert.strictEqual(done.reviewRound, 1);
+          assert.strictEqual((yield* reviewOf(review.reviewId)).status, "passed");
+          assert.strictEqual(turnStarts(world).length, starts);
+        }),
+      ),
+  );
+
+  it.effect("the owner can accept as-is while the computer is too busy to check a review", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const { itemId, review } = yield* underReview(world);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+          summary: "Reviewed.",
+        });
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "completed",
+        });
+        yield* scheduler.drain; // sees the turn settle
+        yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+        runner.state.silent = true;
+        assert.isTrue(isVibeComputerBusyPause(yield* outlastTheWait(runner, itemId)));
+        yield* boards.acceptItem({ itemId });
+        yield* scheduler.drain;
+        const done = yield* getItem(itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(mainHead(world), done.mergedCommit);
+      }),
+    ),
+  );
+
+  it.effect("a review that found a defect goes back to the Builder without the runner", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const { itemId, review } = yield* underReview(world);
+        runner.state.silent = true;
+        const asks = runner.state.asks;
+        yield* gradeAndSettle(world, review, failingGrades);
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+        assert.strictEqual(runner.state.asks, asks);
+      }),
+    ),
+  );
+
+  it.effect("automatic release is refused, not promoted, while the gate is silent", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+        const { itemId, review } = yield* underReview(world);
+        yield* gradeAndSettle(world, review, passingGrades);
+        assert.strictEqual((yield* getItem(itemId)).status, "ready-to-release");
+        runner.state.silent = true;
+        const refused = yield* runner.throughTimeout(
+          Effect.flip(boards.updateBoard({ projectId, releaseApproval: "auto" })),
+        );
+        assert.include("detail" in refused ? refused.detail : "", VIBE_COMPUTER_BUSY_PREFIX);
+        assert.strictEqual((yield* getItem(itemId)).status, "ready-to-release");
+        assert.strictEqual((yield* reviewOf(review.reviewId)).status, "passed");
       }),
     ),
   );

@@ -14,7 +14,8 @@ export const powershell = NodePath.win32.join(
   "powershell.exe",
 );
 
-// The wrapper creates the provider suspended, assigns it to the named job, and
+// The wrapper creates the provider suspended (0x4) and below the server's
+// priority (0x4000), assigns it to the named job, and
 // resumes it only after the server grants admission. Deliberately no
 // KILL_ON_JOB_CLOSE: the server can reopen a live job after an update. Because
 // Windows unlinks a named job object as soon as its last open handle closes,
@@ -56,7 +57,7 @@ const launchHelper = String.raw`
     if (!string.IsNullOrEmpty(args)) c.Append(' ').Append(args);
     SIX si = new SIX { si = new SI { cb = Sz<SI>() } };
     PI pi;
-    Ok(CreateProcess(null, c, Z, Z, true, 4u, Z, null, ref si, out pi), "spawn");
+    Ok(CreateProcess(null, c, Z, Z, true, 0x4004u, Z, null, ref si, out pi), "spawn");
     return pi;
   }
   public static void Start(P t) { Ok(ResumeThread(t) != 0xFFFFFFFFu, "resume"); }

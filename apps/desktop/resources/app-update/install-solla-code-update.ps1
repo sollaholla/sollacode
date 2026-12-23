@@ -44,6 +44,8 @@ namespace SollaCode.Update
     {
         private const uint DETACHED_PROCESS = 0x00000008;
         private const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+        // Without it the app would inherit a low priority from this script.
+        private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct STARTUPINFO
@@ -109,7 +111,7 @@ namespace SollaCode.Update
                 IntPtr.Zero,
                 IntPtr.Zero,
                 false,
-                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS,
                 IntPtr.Zero,
                 currentDirectory,
                 ref startupInfo,

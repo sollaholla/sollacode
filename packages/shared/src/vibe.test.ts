@@ -85,7 +85,9 @@ import {
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
   resolveVibeFastMode,
+  VIBE_COMPUTER_BUSY_PREFIX,
   VIBE_RELEASE_RETEST_PREFIX,
+  isVibeComputerBusyPause,
 } from "./vibe.ts";
 
 const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
@@ -173,6 +175,31 @@ describe("vibe columns", () => {
     // An unmerged recovery still has work left, and a new repair takes a slot again.
     expect(vibeItemReservesAgentCapacity({ ...waiting, mergedCommit: null })).toBe(true);
     expect(vibeItemReservesAgentCapacity({ ...waiting, status: "working" })).toBe(true);
+  });
+
+  it("frees the slot of a worktree item that only waits for a busy computer", () => {
+    const waiting = {
+      status: "needs-you" as const,
+      workspaceKind: "worktree" as const,
+      attention: {
+        kind: "scheduler-timeout" as const,
+        message: `${VIBE_COMPUTER_BUSY_PREFIX} to check this item's verification receipts.`,
+        at: "2026-12-22T10:00:00.000Z",
+      },
+    };
+    expect(isVibeComputerBusyPause(waiting)).toBe(true);
+    expect(vibeItemReservesAgentCapacity(waiting)).toBe(false);
+    // Other work in the same folder would change what the review covers.
+    expect(vibeItemReservesAgentCapacity({ ...waiting, workspaceKind: "folder" })).toBe(true);
+    // An older step timeout, a real merge block and running work are not this pause.
+    for (const attention of [
+      { ...waiting.attention, message: "The step did not finish within 12 minutes." },
+      { ...waiting.attention, kind: "merge-blocked" as const },
+    ]) {
+      expect(isVibeComputerBusyPause({ ...waiting, attention })).toBe(false);
+      expect(vibeItemReservesAgentCapacity({ ...waiting, attention })).toBe(true);
+    }
+    expect(isVibeComputerBusyPause({ ...waiting, status: "merging" })).toBe(false);
   });
 
   it("gives the slots of merges parked behind another item's hold back to the board", () => {

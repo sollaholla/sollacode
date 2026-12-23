@@ -190,7 +190,8 @@ export function forwardedCallMessage(delta: CallConversationDelta, voiceName?: s
 /** Chat text as one spoken line: code left in the chat, whitespace collapsed. */
 export const plainSpoken = (text: string) =>
   text
-    .replace(/```[\s\S]*?```/gu, " (the code is in Solla Code) ")
+    // A block still being written has no closing fence yet.
+    .replace(/```[\s\S]*?(?:```|$)/gu, " (the code is in Solla Code) ")
     // The chat's own control word: read out, it would end the call.
     .replaceAll(AGENT_STOP_TOKEN, " ")
     .replace(/\s+/gu, " ")

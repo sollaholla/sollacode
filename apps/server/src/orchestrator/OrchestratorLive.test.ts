@@ -6,16 +6,20 @@ import {
   AuthOrchestrationOperateScope,
   ORCHESTRATOR_THREAD_ID,
   TurnId,
-  VmAgentDelegationId,
   MessageId,
   type OrchestrationCommand,
+  type OrchestrationEvent,
+  type OrchestratorLiveWorkEvent,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { VoiceLookups } from "../voice/VoiceLookups.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpRouter } from "effect/unstable/http";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
@@ -28,7 +32,7 @@ import {
   createGptLiveSession,
   liveDelegationTask,
   liveVoiceInstructions,
-  voiceWorkEvent,
+  voiceWorkStatus,
   withFinalLineBreak,
   makeOrchestratorLive,
   OrchestratorLiveLayer,
@@ -41,7 +45,7 @@ const later = "2999-01-01T00:00:00.000Z";
  * The orchestrator's chat, faked: every message the voice sends starts a turn,
  * and `complete()` finishes the current one with a reply.
  */
-function fixture() {
+function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
   let settings = {
     ...DEFAULT_SERVER_SETTINGS,
     orchestrator: { ...DEFAULT_SERVER_SETTINGS.orchestrator, enabled: true, model: "gpt-live-1" },
@@ -65,6 +69,15 @@ function fixture() {
     });
   };
   const requests: unknown[] = [];
+  const publish = (type: string, payload: object) =>
+    events === undefined
+      ? Effect.die("this fixture sends no events")
+      : PubSub.publish(events, {
+          type,
+          aggregateKind: "thread",
+          aggregateId: ORCHESTRATOR_THREAD_ID,
+          payload,
+        } as never);
   const layer = Layer.mergeAll(
     Layer.mock(ServerSettingsService)({ getSettings: Effect.sync(() => settings) }),
     Layer.mock(ServerSecretStore)({
@@ -82,7 +95,7 @@ function fixture() {
           }
           return { sequence: turns };
         }) as never,
-      streamDomainEvents: Stream.empty,
+      streamDomainEvents: events === undefined ? Stream.never : Stream.fromPubSub(events),
     }),
     Layer.mock(ProjectionSnapshotQuery)({
       getThreadShellById: () =>
@@ -133,8 +146,66 @@ function fixture() {
       finishOnSend = true;
       finish();
     },
+    /** The chat writes: `text` is the whole message so far, open or closed. */
+    write: Effect.fnUntraced(function* (
+      id: string,
+      text: string,
+      options: { readonly open?: boolean } = {},
+    ) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const message = {
+        id: MessageId.make(id),
+        role: "assistant",
+        text,
+        turnId: latestTurn?.turnId ?? null,
+        streaming: options.open === true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const at = replies.findIndex((reply) => reply.id === message.id);
+      if (at < 0) replies.push(message);
+      else replies[at] = message;
+      yield* publish("thread.message-sent", { ...message, messageId: message.id });
+    }),
+    /** The chat starts a step of its work. */
+    step: publish("thread.activity-appended", { activity: { kind: "tool.started" } }),
+    /** The chat's turn ends. */
+    endTurn: Effect.suspend(() => {
+      if (latestTurn !== null) latestTurn = { ...latestTurn, state: "completed" };
+      return publish("thread.session-set", {});
+    }),
   };
 }
+
+/** The voice's side of one session: each request opens a stream, which it listens to. */
+const listen = Effect.fnUntraced(function* (service: Effect.Success<typeof makeOrchestratorLive>) {
+  yield* service.start({ sdp: "offer", history: [] });
+  let sequence = 0;
+  return Effect.fnUntraced(function* (words: string) {
+    sequence += 1;
+    const input = {
+      sessionId: "live-opaque",
+      delegationId: `request-${sequence}`,
+      sequence,
+      context: `user: ${words}`,
+    };
+    const id = yield* service.delegate(input);
+    const events = yield* Queue.unbounded<OrchestratorLiveWorkEvent>();
+    yield* service.watch(id, input).pipe(
+      Stream.runForEach((event) => Queue.offer(events, event)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    /** The next thing said out loud on this stream, waiting for it; "" is a quiet end. */
+    const hears: Effect.Effect<string> = Queue.take(events).pipe(
+      Effect.flatMap((event) =>
+        event.status === "running" || event.status === "queued"
+          ? hears
+          : Effect.succeed(event.text),
+      ),
+    );
+    return { hears };
+  });
+});
 
 it.effect(
   "starts client delegation with the server key and excludes secrets from the response",
@@ -229,7 +300,7 @@ it.effect("sends a voice request to the orchestrator's chat, and corrections int
     expect(f.requestsSent).toHaveLength(1);
     expect(f.correctionsSent).toHaveLength(1);
     f.complete();
-    const updates = yield* Stream.runCollect(service.watch(ids[0]!));
+    const updates = yield* Stream.runCollect(service.watch(ids[0]!, correction));
     expect([...updates]).toMatchObject([{ status: "completed", text: "Verified result" }]);
     yield* service.release(request.sessionId);
     const released = yield* service.delegate(request).pipe(Effect.result);
@@ -287,51 +358,115 @@ it("tells the voice its backend is always there, and what it can reach", () => {
   );
 });
 
-it("reads a voice request's status from the chat's turn and replies", () => {
-  const id = VmAgentDelegationId.make("voice-turn:m1");
-  const work = {
-    messageId: MessageId.make("m1"),
-    askedAt: "2026-11-04T10:00:00.000Z",
-    priorTurnId: TurnId.make("turn-old"),
-    priorTurnWasRunning: false,
-    createdAtMs: 0,
-  };
+it("reads a voice request's status from the chat's latest turn", () => {
+  const work = { priorTurnId: TurnId.make("turn-old"), priorTurnWasRunning: false };
   const at = (state: string, turnId = "turn-new") => ({ turnId: TurnId.make(turnId), state });
-  const reply = (text: string, createdAt = later) => ({ text, createdAt });
   // The turn before the request is still the latest: not picked up yet.
-  expect(
-    voiceWorkEvent({ id, work, latestTurn: at("completed", "turn-old"), replies: [] }).status,
-  ).toBe("queued");
-  expect(
-    voiceWorkEvent({
-      id,
-      work,
-      latestTurn: at("running"),
-      replies: [reply("Checking the build.")],
-    }),
-  ).toMatchObject({ status: "running", text: "Checking the build." });
-  // A reply written before the request answered something else.
-  expect(
-    voiceWorkEvent({
-      id,
-      work,
-      latestTurn: at("completed"),
-      replies: [reply("Old answer", "2026-11-04T09:00:00.000Z")],
-    }).text,
-  ).toBe("Done. The details are in the orchestrator's chat.");
-  expect(
-    voiceWorkEvent({
-      id,
-      work,
-      latestTurn: at("completed"),
-      replies: [reply("All green. AGENT_STOP")],
-    }),
-  ).toMatchObject({ status: "completed", text: "All green." });
-  expect(voiceWorkEvent({ id, work, latestTurn: at("error"), replies: [] }).status).toBe("failed");
-  expect(voiceWorkEvent({ id, work, latestTurn: at("interrupted"), replies: [] }).status).toBe(
-    "cancelled",
+  expect(voiceWorkStatus(work, at("completed", "turn-old"))).toBe("queued");
+  expect(voiceWorkStatus(work, null)).toBe("queued");
+  // Steered into a turn that was running, that turn answers it.
+  expect(voiceWorkStatus({ ...work, priorTurnWasRunning: true }, at("running", "turn-old"))).toBe(
+    "running",
   );
+  expect(voiceWorkStatus(work, at("completed"))).toBe("completed");
+  expect(voiceWorkStatus(work, at("error"))).toBe("failed");
+  expect(voiceWorkStatus(work, at("interrupted"))).toBe("cancelled");
 });
+
+/** A call the test can write to and hear. */
+const onCall = <A, E, R>(
+  run: (
+    f: ReturnType<typeof fixture>,
+    ask: Effect.Success<ReturnType<typeof listen>>,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const f = fixture(yield* PubSub.unbounded<OrchestrationEvent>());
+    return yield* Effect.gen(function* () {
+      return yield* run(f, yield* listen(yield* makeOrchestratorLive));
+    }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
+  }).pipe(Effect.scoped);
+
+it.effect("says each answer once it is written, while the chat works on", () =>
+  // 2026-12-23: a chat kept one message open for its whole turn, which background
+  // work held open too. The answer was written in 90 seconds and never said.
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      yield* f.write("before", "Yesterday's report is ready.");
+      const first = yield* ask("How long will the game take?");
+      const answer = "It should take about 15 to 20 minutes.";
+      yield* f.write("answer", "It should take", { open: true });
+      yield* TestClock.adjust("1 second");
+      yield* f.write("answer", answer, { open: true });
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* first.hears).toBe(answer);
+
+      // A later question's answer lands in the same open message: only that is new.
+      yield* TestClock.adjust("10 seconds");
+      const second = yield* ask("Is it a new project?");
+      yield* f.write("answer", `${answer}\n\nYes, a new one called Acme Racer.`, { open: true });
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* second.hears).toBe("Yes, a new one called Acme Racer.");
+
+      // The turn ends with nothing left to say.
+      yield* f.write("answer", `${answer}\n\nYes, a new one called Acme Racer.`);
+      yield* f.endTurn;
+      expect(yield* second.hears).toBe("");
+    }),
+  ),
+);
+
+it.effect("an answer on a stream the device had already dropped is said on the next one", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const first = yield* ask("How long will it take?");
+      yield* f.write("answer", "About 20 minutes.");
+      expect(yield* first.hears).toBe("About 20 minutes.");
+      // The person's next words were already on their way when it went out.
+      yield* TestClock.adjust("1 second");
+      const second = yield* ask("Hello?");
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* second.hears).toBe("About 20 minutes.");
+      yield* f.endTurn;
+      expect(yield* second.hears).toBe("");
+    }),
+  ),
+);
+
+it.effect("never reads out what the chat wrote between two finished requests", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const first = yield* ask("Is it live?");
+      yield* f.write("answer", "Yes, it's live.");
+      yield* f.endTurn;
+      expect(yield* first.hears).toBe("Yes, it's live.");
+      yield* TestClock.adjust("10 seconds");
+      yield* f.write("report", "The nightly check found nothing. ".repeat(9));
+      yield* TestClock.adjust("10 seconds");
+      const second = yield* ask("Who deployed it?");
+      yield* f.write("who", "Ana did.");
+      expect(yield* second.hears).toBe("Ana did.");
+    }),
+  ),
+);
+
+it.effect("keeps working notes quiet once the person has heard something back", () =>
+  onCall((f, ask) =>
+    Effect.gen(function* () {
+      const request = yield* ask("Fix the login page.");
+      // The first thing written says what is happening, so it is said.
+      yield* f.write("note-1", "I'll start with the form.");
+      expect(yield* request.hears).toBe("I'll start with the form.");
+      yield* f.step;
+      yield* f.write("note-2", "Now the button.");
+      yield* f.step;
+      yield* TestClock.adjust("5 seconds");
+      yield* f.write("result", "The login page works again.");
+      yield* f.endTurn;
+      expect(yield* request.hears).toBe("The login page works again.");
+    }),
+  ),
+);
 
 it.effect("ignores an older delegation arriving after a newer voice request", () => {
   const f = fixture();

@@ -6,9 +6,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 
-import { type ConfigCheck, type HostPlatform, checkVerificationConfig } from "./check.ts";
+import {
+  type CheckOptions,
+  type ConfigCheck,
+  type HostPlatform,
+  checkVerificationConfig,
+} from "./check.ts";
 import { VERIFICATION_CONFIG_FILE, commandHash, loadVerificationConfig } from "./config.ts";
-import { isWindows, sha256Hex } from "./files.ts";
+import { hashFile, isWindows, sha256Hex } from "./files.ts";
 
 // The real git behind the one on PATH, pinned the way an owner pins it.
 const execPath = NodeChildProcess.execFileSync("git", ["--exec-path"]).toString().trim();
@@ -194,8 +199,13 @@ const find = (checks: ReadonlyArray<ConfigCheck>, name: string) => {
   return found;
 };
 
-const run = (platform: HostPlatform = "windows") =>
-  checkVerificationConfig({ stateDir, runsDirectory: NodePath.join(stateDir, "runs"), platform });
+const run = (platform: HostPlatform = "windows", options: Partial<CheckOptions> = {}) =>
+  checkVerificationConfig({
+    stateDir,
+    runsDirectory: NodePath.join(stateDir, "runs"),
+    platform,
+    ...options,
+  });
 
 // The fake Codex is a POSIX script; Windows hosts cover these paths in their own runs.
 describe.skipIf(isWindows)("owner settings check", () => {
@@ -272,6 +282,72 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.equal(unsupportedHost.host.status, "problem");
     NodeAssert.match(unsupportedHost.host.detail, /requires Windows, macOS, or Linux/u);
     NodeAssert.equal(unsupportedHost.problems, 1);
+  });
+
+  it("hashes a tool that several projects pin only once", async () => {
+    commitRepository();
+    const pinned = { ...project(), codex: fakeCodex(), git: gitPin };
+    writeConfig({ version: 1, projects: [pinned, pinned, pinned] });
+    const hashed: string[] = [];
+    const steps: string[] = [];
+    const report = await run("macos", {
+      hashTool: (path, max, signal) => {
+        hashed.push(path);
+        return hashFile(path, max, signal);
+      },
+      onStep: (step) => steps.push(`${step.project} ${step.step} ${step.finished}`),
+    });
+    NodeAssert.deepEqual(hashed, [pinned.codex.path, gitPath]);
+    NodeAssert.equal(report.notChecked, undefined);
+    for (const { checks } of report.projects) {
+      NodeAssert.equal(find(checks, "codex hash").status, "ok");
+      NodeAssert.equal(find(checks, "git version").status, "ok");
+    }
+    NodeAssert.ok(steps.includes("2 git object store true"), steps.join(", "));
+  });
+
+  it("returns what it has when time runs out, and names what it did not check", async () => {
+    commitRepository();
+    const healthy = { ...project(), codex: fakeCodex(), git: gitPin };
+    const slowCodex = { path: NodePath.join(tools, "slow-codex"), sha256: "d".repeat(64) };
+    NodeFS.writeFileSync(slowCodex.path, "");
+    writeConfig({
+      version: 1,
+      projects: [
+        healthy,
+        {
+          ...healthy,
+          codex: slowCodex,
+          commands: [{ ...command, argv: [program()], includeRoots: ["src"] }],
+        },
+      ],
+    });
+    const deadline = new AbortController();
+    const report = await run("macos", {
+      deadline: deadline.signal,
+      hashTool: (path, max, signal) => {
+        if (path !== slowCodex.path) return hashFile(path, max, signal);
+        // Never answers, not even to the abort, as when the disk is stuck.
+        queueMicrotask(() => deadline.abort());
+        return new Promise(() => {});
+      },
+    });
+    const [first, second] = report.projects;
+    NodeAssert.equal(find(first!.checks, "codex version").status, "ok");
+    NodeAssert.equal(find(first!.checks, "git version").status, "ok");
+    // Quick checks still ran, and nothing cut off reads as a problem.
+    NodeAssert.equal(find(second!.checks, "command unit-tests program").status, "ok");
+    NodeAssert.equal(report.problems, 0);
+    NodeAssert.deepEqual(
+      report.notChecked,
+      [
+        "codex hash",
+        "codex version",
+        "git hash",
+        "git version",
+        "command unit-tests include roots",
+      ].map((name) => `${repo}: ${name}`),
+    );
   });
 
   it("reports a hash mismatch, a missing program, a missing include root and a state overlap", async () => {

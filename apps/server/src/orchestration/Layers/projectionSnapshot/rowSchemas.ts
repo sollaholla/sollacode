@@ -186,6 +186,7 @@ export const ThreadActivityWindowLookupInput = Schema.Struct({
 export const ThreadMessageWindowLookupInput = Schema.Struct({
   threadId: ThreadId,
   limit: Schema.Int,
+  excludeVoiceTranscripts: Schema.optional(Schema.Boolean),
 });
 export const HeldMessageObligationRow = Schema.Struct({
   sourceTurnId: TurnId,

@@ -31,7 +31,17 @@ import {
  * the runner expects. Nothing runs in a sandbox and no command executes; the
  * only processes are `codex --version` and git's version, each started only
  * after its pinned hash matched, exactly as a run starts them.
+ *
+ * Hashing the tools and walking the object stores can take minutes on a busy
+ * computer. Those steps share one time limit; whatever it cuts off is reported
+ * as not checked, never as a problem.
  */
+
+/**
+ * Time for all slow steps together. MCP clients commonly give up on a call
+ * after 60 seconds; this leaves them room to receive the answer.
+ */
+export const CONFIG_CHECK_TIME_LIMIT_MS = 45_000;
 
 export type ConfigCheckStatus = "ok" | "problem" | "skipped";
 
@@ -55,7 +65,72 @@ export interface VerificationConfigReport {
   readonly projects: ReadonlyArray<ProjectCheck>;
   /** How many checks across all projects found a problem. */
   readonly problems: number;
+  /** Checks the time limit cut off, each with its repository. Absent when all ran. */
+  readonly notChecked?: ReadonlyArray<string>;
 }
+
+/** How long one slow step took, for the server log. */
+export interface ConfigCheckStep {
+  readonly project: number;
+  readonly step: string;
+  readonly durationMs: number;
+  readonly finished: boolean;
+}
+
+const NOT_CHECKED =
+  "Not checked: ran out of time. Run the check again when the computer is quieter.";
+const OUT_OF_TIME = Symbol("out of time");
+
+/** Runs one slow step within the shared time limit, or gives `OUT_OF_TIME`. */
+type RunStep = <T>(
+  step: string,
+  work: (signal: AbortSignal) => Promise<T>,
+) => Promise<T | typeof OUT_OF_TIME>;
+
+const stepRunner =
+  (project: number, signal: AbortSignal, onStep?: (step: ConfigCheckStep) => void): RunStep =>
+  async (step, work) => {
+    if (signal.aborted) return OUT_OF_TIME;
+    const started = performance.now();
+    let stop = () => {};
+    const cutOff = new Promise<typeof OUT_OF_TIME>((resolve) => {
+      stop = () => resolve(OUT_OF_TIME);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+    try {
+      const result = await Promise.race([work(signal), cutOff]);
+      // Stopped work may look like a finding, for example a file without a hash.
+      return signal.aborted ? OUT_OF_TIME : result;
+    } catch (error) {
+      if (signal.aborted) return OUT_OF_TIME;
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      onStep?.({
+        project,
+        step,
+        durationMs: Math.round(performance.now() - started),
+        finished: !signal.aborted,
+      });
+    }
+  };
+
+type HashTool = (
+  path: string,
+  maxBytes: number,
+  signal: AbortSignal,
+) => Promise<string | undefined>;
+
+/** Projects usually pin the same tools, so one check hashes each file once. */
+const hashOnce = (hashTool: HashTool): HashTool => {
+  const hashes = new Map<string, Promise<string | undefined>>();
+  return (path, maxBytes, signal) => {
+    const key = `${maxBytes}:${path}`;
+    const known = hashes.get(key) ?? hashTool(path, maxBytes, signal);
+    hashes.set(key, known);
+    return known;
+  };
+};
 
 const MAX_HASHED_TOOL_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_GIT_BINARY_BYTES = 256 * 1024 * 1024;
@@ -134,6 +209,8 @@ type Trust = { readonly root: string } | { readonly untrusted: string };
 interface ToolState {
   /** The tool exists, matches its pin and sits outside the repository. */
   readonly usable: boolean;
+  /** The time limit cut the hash off, so nothing is known about the pin. */
+  readonly cutOff?: boolean;
   readonly checks: ReadonlyArray<ConfigCheck>;
 }
 
@@ -146,7 +223,8 @@ async function checkPinnedTool(
   pin: { readonly path: string; readonly sha256: string },
   trust: Trust,
   maxBytes: number,
-  signal?: AbortSignal,
+  run: RunStep,
+  hashTool: HashTool,
 ): Promise<ToolState> {
   if (!regularFile(pin.path))
     return {
@@ -161,17 +239,20 @@ async function checkPinnedTool(
     );
     return { usable: false, checks };
   }
-  const actual = await hashFile(pin.path, maxBytes, signal);
+  const actual = await run(`${label} hash`, (signal) => hashTool(pin.path, maxBytes, signal));
+  const cutOff = actual === OUT_OF_TIME;
   const matches = actual === pin.sha256;
   checks.push(
-    matches
-      ? ok(`${label} hash`, `${label}.sha256 matches the file.`)
-      : problem(
-          `${label} hash`,
-          actual
-            ? `${label}.sha256 does not match the file, which hashes to ${actual}.`
-            : `${label} could not be hashed (unreadable or too large).`,
-        ),
+    cutOff
+      ? skipped(`${label} hash`, NOT_CHECKED)
+      : matches
+        ? ok(`${label} hash`, `${label}.sha256 matches the file.`)
+        : problem(
+            `${label} hash`,
+            actual
+              ? `${label}.sha256 does not match the file, which hashes to ${actual}.`
+              : `${label} could not be hashed (unreadable or too large).`,
+          ),
   );
   const inside = insideCheckout(NodePath.dirname(pin.path), trust.root);
   checks.push(
@@ -182,7 +263,7 @@ async function checkPinnedTool(
         )
       : ok(`${label} location`, `${label} is outside the repository.`),
   );
-  return { usable: matches && !inside, checks };
+  return { usable: matches && !inside, cutOff, checks };
 }
 
 /** HEAD's verified identity and the store it was read from, opened once per project. */
@@ -195,7 +276,7 @@ async function checkCommand(
   project: VerificationProject,
   command: VerificationCommand,
   head: Head | string,
-  signal?: AbortSignal,
+  run: RunStep,
 ): Promise<ConfigCheck[]> {
   const name = `command ${command.id}`;
   const checks: ConfigCheck[] = [];
@@ -215,9 +296,16 @@ async function checkCommand(
     checks.push(skipped(`${name} include roots`, head));
     return checks;
   }
+  const roots = command.includeRoots;
   try {
-    const missing = await missingRoots(head.store, head.identity, command.includeRoots, signal);
-    for (const root of command.includeRoots)
+    const missing = await run(`${name} include roots`, (signal) =>
+      missingRoots(head.store, head.identity, roots, signal),
+    );
+    if (missing === OUT_OF_TIME) {
+      checks.push(skipped(`${name} include roots`, NOT_CHECKED));
+      return checks;
+    }
+    for (const root of roots)
       checks.push(
         missing.includes(root)
           ? problem(
@@ -240,7 +328,8 @@ async function checkProject(
   stateDir: string,
   runsDirectory: string,
   platform: HostPlatform,
-  signal?: AbortSignal,
+  run: RunStep,
+  hashTool: HashTool,
 ): Promise<ProjectCheck> {
   const checks: ConfigCheck[] = [];
   const resolves = resolvesToFolder(project.repositoryRoot);
@@ -265,57 +354,96 @@ async function checkProject(
     : overlaps
       ? { untrusted: "Not checked while Solla's state folder is inside this repository." }
       : { root: project.repositoryRoot };
-  const unusable = (label: string) =>
-    "untrusted" in trust ? trust.untrusted : `Needs a matching ${label} outside the repository.`;
+  const unusable = (label: string, tool: ToolState) =>
+    "untrusted" in trust
+      ? trust.untrusted
+      : tool.cutOff
+        ? NOT_CHECKED
+        : `Needs a matching ${label} outside the repository.`;
 
-  const codex = await checkPinnedTool("codex", project.codex, trust, MAX_HASHED_TOOL_BYTES, signal);
+  const codex = await checkPinnedTool(
+    "codex",
+    project.codex,
+    trust,
+    MAX_HASHED_TOOL_BYTES,
+    run,
+    hashTool,
+  );
   checks.push(...codex.checks);
-  if (!codex.usable) checks.push(skipped("codex version", unusable("codex")));
+  if (!codex.usable) checks.push(skipped("codex version", unusable("codex", codex)));
   else if (!hostSupportsSandbox(platform))
     // A run stops before starting Codex on such a host; so does the check.
     checks.push(skipped("codex version", "Not started: this host cannot run commands."));
   else {
     const cwd = ensurePrivateDirectory(runsDirectory);
-    const version = cwd ? await readCodexVersion(project.codex.path, cwd, signal) : undefined;
+    const version = cwd
+      ? await run("codex version", (signal) => readCodexVersion(project.codex.path, cwd, signal))
+      : undefined;
     checks.push(
       !cwd
         ? problem("codex version", "The run directory cannot be proven private.")
-        : version
-          ? ok("codex version", version)
-          : problem("codex version", "codex --version did not report a known version."),
+        : version === OUT_OF_TIME
+          ? skipped("codex version", NOT_CHECKED)
+          : version
+            ? ok("codex version", version)
+            : problem("codex version", "codex --version did not report a known version."),
     );
   }
 
-  const gitTool = await checkPinnedTool("git", project.git, trust, MAX_GIT_BINARY_BYTES, signal);
+  const gitTool = await checkPinnedTool(
+    "git",
+    project.git,
+    trust,
+    MAX_GIT_BINARY_BYTES,
+    run,
+    hashTool,
+  );
   checks.push(...gitTool.checks);
-  let head: Head | string = "untrusted" in trust ? trust.untrusted : "Needs a working pinned git.";
-  if (!gitTool.usable || "untrusted" in trust) checks.push(skipped("git version", unusable("git")));
+  let head: Head | string =
+    "untrusted" in trust
+      ? trust.untrusted
+      : gitTool.cutOff
+        ? NOT_CHECKED
+        : "Needs a working pinned git.";
+  if (!gitTool.usable || "untrusted" in trust)
+    checks.push(skipped("git version", unusable("git", gitTool)));
   else
     try {
       // One checked store for the version, HEAD and every include root.
-      const store = await openObjectStore(project, signal);
-      const version = await gitVersion(store, signal);
-      checks.push(
-        version.supported
-          ? ok("git version", version.version)
-          : problem("git version", `${version.version}; git 2.44 or newer is required.`),
-      );
-      if (version.supported && project.commands.some((command) => command.includeRoots)) {
-        const commit = headCommit(trust.root);
-        if (!commit) head = "The repository's HEAD could not be read from .git.";
-        else
-          try {
-            head = { store, identity: await resolveCommitIn(store, commit, signal) };
-          } catch (error) {
-            head = `HEAD could not be read: ${refusal(error)}.`;
-          }
+      const opened = await run("git object store", async (signal) => {
+        const store = await openObjectStore(project, signal);
+        return { store, version: await gitVersion(store, signal) };
+      });
+      if (opened === OUT_OF_TIME) {
+        head = NOT_CHECKED;
+        checks.push(skipped("git version", NOT_CHECKED));
+      } else {
+        const { store, version } = opened;
+        checks.push(
+          version.supported
+            ? ok("git version", version.version)
+            : problem("git version", `${version.version}; git 2.44 or newer is required.`),
+        );
+        if (version.supported && project.commands.some((command) => command.includeRoots)) {
+          const commit = headCommit(trust.root);
+          if (!commit) head = "The repository's HEAD could not be read from .git.";
+          else
+            try {
+              const identity = await run("git HEAD", (signal) =>
+                resolveCommitIn(store, commit, signal),
+              );
+              head = identity === OUT_OF_TIME ? NOT_CHECKED : { store, identity };
+            } catch (error) {
+              head = `HEAD could not be read: ${refusal(error)}.`;
+            }
+        }
       }
     } catch (error) {
       checks.push(problem("git version", `git could not run: ${refusal(error)}.`));
     }
 
   for (const command of project.commands)
-    checks.push(...(await checkCommand(project, command, head, signal)));
+    checks.push(...(await checkCommand(project, command, head, run)));
   return { repositoryRoot: project.repositoryRoot, checks };
 }
 
@@ -324,8 +452,14 @@ export interface CheckOptions {
   /** Where the runner makes private run folders; codex --version starts here. */
   readonly runsDirectory: string;
   readonly signal?: AbortSignal;
+  /** Called after each slow step. */
+  readonly onStep?: (step: ConfigCheckStep) => void;
   /** Tests only: judge the host as this platform. */
   readonly platform?: HostPlatform;
+  /** Tests only: ends the slow steps instead of the time limit. */
+  readonly deadline?: AbortSignal;
+  /** Tests only: hashes a pinned tool. */
+  readonly hashTool?: HashTool;
 }
 
 /** Checks the owner's runner settings. Only the owner's chats may call this. */
@@ -345,17 +479,28 @@ export async function checkVerificationConfig(
     };
   if (loaded.status === "invalid")
     return { file: "invalid", reason: loaded.reason, host, projects: [], problems: 1 };
+  const deadline = options.deadline ?? AbortSignal.timeout(CONFIG_CHECK_TIME_LIMIT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const hashTool = hashOnce(options.hashTool ?? hashFile);
   const projects: ProjectCheck[] = [];
-  for (const project of loaded.config.projects)
+  // One at a time: parallel walks would only slow a busy disk further. Past the
+  // limit the slow steps end at once and the quick ones still run.
+  for (const [index, project] of loaded.config.projects.entries())
     projects.push(
       await checkProject(
         project,
         options.stateDir,
         options.runsDirectory,
         platform,
-        options.signal,
+        stepRunner(index, signal, options.onStep),
+        hashTool,
       ),
     );
+  const notChecked = projects.flatMap((project) =>
+    project.checks
+      .filter((check) => check.detail === NOT_CHECKED)
+      .map((check) => `${project.repositoryRoot}: ${check.name}`),
+  );
   return {
     file: "ok",
     host,
@@ -365,5 +510,6 @@ export async function checkVerificationConfig(
         count + project.checks.filter((check) => check.status === "problem").length,
       host.status === "problem" ? 1 : 0,
     ),
+    ...(notChecked.length > 0 ? { notChecked } : {}),
   };
 }

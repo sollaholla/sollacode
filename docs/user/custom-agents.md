@@ -416,9 +416,9 @@ During a call:
 - A correction or addition to the work in progress joins the turn it is already working on. With a
   provider that can't take new input mid-turn, Solla Code stops the current turn and starts a new
   one with your message.
-- The agent keeps talking with you while its chat works. When the chat replies, the agent tells
-  you the result in a few sentences. A long reply is shortened, and the agent tells you the full
-  reply is in its chat.
+- The agent keeps talking with you while its chat works, and tells you what the chat answers as soon
+  as it is written, even when the chat carries on working. Short notes the chat writes between steps
+  stay quiet. A long reply is shortened, and the agent tells you the full reply is in its chat.
 - If the chat asks a question, the agent asks you, and your spoken answer is sent as the answer to
   that question. A question that can't take a spoken answer has to be answered in Solla Code; the
   agent tells you so, and what you said still goes to the chat as a message.

@@ -393,7 +393,13 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
 
   const selection =
     destination.kind === "thread" ? destination.thread.modelSelection : destination.modelSelection;
-  const blocked = consultSendBlock(selection, providers, target);
+  const stoppedByPerson =
+    target?.session?.status === "stopped" && projection.isThreadStoppedByPerson
+      ? yield* projection
+          .isThreadStoppedByPerson(target.id)
+          .pipe(Effect.mapError(failed("checking whether the chat was stopped")))
+      : false;
+  const blocked = consultSendBlock(selection, providers, target, stoppedByPerson);
   if (blocked) return yield* refuse(blocked);
 
   const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);

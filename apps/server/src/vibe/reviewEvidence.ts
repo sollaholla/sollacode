@@ -447,6 +447,22 @@ const runnerBindingMismatch = (criterion: string, receiptId: string, proven: Pro
 };
 
 /**
+ * Blockers that stand whatever the verification runner says, for a gate that
+ * gave no answer: every cited receipt is taken at its word here, so this may
+ * send a review back but never approves one.
+ */
+export function reviewBlockersWithoutRunner(item: Brief, review: Submission): string[] {
+  const cited = new Map<string, ProvenReceipt>();
+  for (const check of review.evidence?.checks ?? []) {
+    const receiptId = check.source === "runner" ? receiptIdOf(check.artifact) : null;
+    if (!receiptId) continue;
+    const criteria = [...(cited.get(receiptId)?.criteria ?? []), check.criterion];
+    cited.set(receiptId, { commandId: "unread", adHoc: false, criteria });
+  }
+  return reviewBlockers(item, review, { ...noRunnerGate, provenReceipts: cited });
+}
+
+/**
  * Why a review cannot approve its item yet.
  *
  * Enforces objective structural and owner invariants (revision binding, target

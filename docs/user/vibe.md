@@ -60,7 +60,7 @@ The reviewer records an independent observation before seeing the builder’s ac
 
 ## When all workers are busy
 
-Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
+Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) in **Needs you** does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
 
@@ -352,6 +352,8 @@ Ask a chat you own (not a Vibe worker or reviewer chat) to run `vibe_board` with
 - whether the pinned Codex and Git exist, match their `sha256`, sit outside the repository, and report a version. A mismatched hash shows the file's actual hash, so you can update the pin.
 - for each command, whether `argv[0]` exists and is an accepted program, and whether each `includeRoots` entry exists at the repository's current HEAD.
 - whether this host can run sandboxed verification commands at all (Windows with MXC or macOS with Seatbelt).
+
+The slow steps, hashing the pinned tools and reading each repository's object store, share a limit of 45 seconds so the answer arrives before the chat stops waiting for it. On a busy computer you may get a partial result: the summary and the `notChecked` list name every check that was cut off. Those checks show as **skipped**, never as a problem. Run it again when the computer is quieter. The server log records how long each slow step took.
 
 The check runs nothing in a sandbox and starts no command. The only programs it starts are `codex --version` and Git's version, each only after its hash matched, the same way a run starts them. It reads the repository's HEAD from `.git` without running Git and never reads the repository's config.
 

@@ -21,19 +21,14 @@ import type { VmAgentStore } from "../../persistence/Services/VmAgents.ts";
 import type { ServerSettingsService } from "../../serverSettings.ts";
 import type { AgentCalls } from "../AgentCalls.ts";
 import type { makeCallAgentLookup } from "../callAgent.ts";
-import type { AgentCallWatchTarget } from "./workEvents.ts";
+import type { AgentCallWatchTarget, ChatSpeech } from "./workEvents.ts";
 
 export const MAX_CALL_SESSIONS = 32;
 export const SESSION_MAX_AGE_MS = 2 * 60 * 60_000;
+/** How many of a chat's latest messages a call reads. */
+export const CALL_MESSAGE_WINDOW = 40;
 /** How often a watch re-reads a steer its provider has not confirmed yet. */
 export const UNCONFIRMED_STEER_RECHECK = "1500 millis";
-/**
- * How long before a delegation reaches the host the device may already have
- * stopped reading the one before it: it switches as GPT-Live starts the new
- * delegation, then waits for trailing words (350 ms) and the network. What an
- * older delegation's stream sent in that window may never have been heard.
- */
-export const HEARD_GRACE_MS = 2_500;
 
 /** What the person said since a delegation, as `openQuestion` reads it. */
 export interface SpokenReply {
@@ -70,8 +65,8 @@ export interface DelegationTarget {
   readonly primary: boolean;
   /** The work it watches, or its one event when the words never reached the chat. */
   readonly work: AgentCallWatchTarget | OrchestratorLiveWorkEvent;
-  /** A finished answer overtaken by newer words to this same chat. */
-  readonly previousReply?: string;
+  /** How earlier words to this chat failed, when newer ones came before the call said so. */
+  readonly previousFailure?: string;
   /**
    * When its finished reply went out on the call; null until then, and a
    * later delegation keeps following it, so a reply is never dropped for
@@ -111,6 +106,8 @@ export interface CallSession {
    * since, take unnamed words as an answer.
    */
   lastDelivery: { readonly sequence: number; readonly targets: ReadonlyArray<DelegationTarget> };
+  /** Per chat the call passed something: what it has said of that chat. */
+  readonly speech: Map<ThreadId, ChatSpeech>;
   /** Delegations answered quietly because the person's words had not arrived yet. */
   readonly awaitingWords: Set<string>;
   /** Per delegation id that passed chats something: the chats it watches. */

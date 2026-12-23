@@ -10,6 +10,10 @@ import type { Fragment } from "effect/unstable/sql/Statement";
 export const isPersonStop = (event: OrchestrationEvent) =>
   event.type === "thread.turn-interrupt-requested" && event.payload.keepQueuedMessages !== true;
 
+/** {@link isPersonStop} for a stored `thread.turn-interrupt-requested` row, `event` being its alias. */
+export const interruptIsPersonStop = (sql: SqlClient.SqlClient, event: string) =>
+  sql`json_extract(${sql(event)}.payload_json, '$.keepQueuedMessages') IS NOT 1`;
+
 /**
  * The stored-event form, for work that belongs to `turnIds` (a subquery or
  * list): a person's Stop always counts, and an interrupt with
@@ -22,6 +26,6 @@ export const interruptAppliesToTurns = (
   turnIds: Fragment,
 ) =>
   sql`(
-    json_extract(${sql(event)}.payload_json, '$.keepQueuedMessages') IS NOT 1
+    ${interruptIsPersonStop(sql, event)}
     OR json_extract(${sql(event)}.payload_json, '$.turnId') IN (${turnIds})
   )`;

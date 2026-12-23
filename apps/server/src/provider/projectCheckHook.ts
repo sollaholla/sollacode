@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import type { ThreadId } from "@t3tools/contracts";
+import { lowerJobPriority } from "../process/processPriority.ts";
 import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 
 /**
@@ -81,6 +82,7 @@ export function runProjectCheck(
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    lowerJobPriority(check, child.pid);
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
     let settled = false;
