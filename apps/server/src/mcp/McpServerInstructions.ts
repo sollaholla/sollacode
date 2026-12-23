@@ -116,6 +116,21 @@ export interface SollaProviderInitializationOptions {
  * Carries the exact thread-scoped Solla instructions and tells the model to
  * inspect tool schemas before calling or assuming capabilities.
  */
+export const SOLLA_INITIALIZATION_OPEN = "<solla_initialization>";
+export const SOLLA_INITIALIZATION_CLOSE = "</solla_initialization>";
+
+/** Names an introduction, so that later chats of one conversation can point back at it. */
+export const sollaInitializationWithRef = (introduction: string, ref: string) =>
+  introduction.replace(SOLLA_INITIALIZATION_OPEN, `<solla_initialization ref="${ref}">`);
+
+/** Stands in for an introduction the same conversation already holds under this ref. */
+export const sollaInitializationReference = (ref: string) =>
+  [
+    `<solla_initialization ref="${ref}">`,
+    "Solla's instructions given under this ref earlier in this conversation apply to this chat in full. Tool lists and schemas you already fetched stay valid: run `list` or `describe` only for a tool you have not seen, or when this chat's client does not know one.",
+    SOLLA_INITIALIZATION_CLOSE,
+  ].join("\n");
+
 export function buildSollaProviderInitializationPrompt(
   options: SollaProviderInitializationOptions,
 ): string {
@@ -139,10 +154,10 @@ export function buildSollaProviderInitializationPrompt(
         ? "First turn on this provider: run `list` on `[Solla host tools]` and `describe <tool_name>` before calling any unchecked tool (prefer native `t3-code` MCP tools when exposed)."
         : "First turn on this provider: inspect exposed `t3-code` MCP tools and their exact schemas before calling or assuming capabilities.";
   return [
-    "<solla_initialization>",
+    SOLLA_INITIALIZATION_OPEN,
     schemaDiscoveryNote,
     "",
     instructions,
-    "</solla_initialization>",
+    SOLLA_INITIALIZATION_CLOSE,
   ].join("\n");
 }

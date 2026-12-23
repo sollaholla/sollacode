@@ -16,6 +16,7 @@ import { Tool } from "effect/unstable/ai";
 import { HttpServerResponse } from "effect/unstable/http";
 
 import { normalizeMcpHttpResponse } from "../../mcp/McpHttpServer.ts";
+import { clearMcpProviderSession, setMcpProviderSession } from "../../mcp/McpProviderSession.ts";
 import { buildSollaProviderInitializationPrompt } from "../../mcp/McpServerInstructions.ts";
 import { createMcpShellBridge } from "../../mcp/McpShellBridge.ts";
 import { listAllCatalogMcpTools } from "../../mcp/McpToolCatalog.ts";
@@ -195,21 +196,21 @@ const repeatedText = Effect.gen(function* () {
   let followUpCopies = 0;
   for (let n = 1; n <= 6; n += 1) {
     const chat = ThreadId.make(`00000000-0000-4000-8000-00000000000${n}`);
+    const config = {
+      environmentId: EnvironmentId.make("fleet-environment"),
+      threadId: chat,
+      providerSessionId: "fleet-session",
+      providerInstanceId: fleet.instanceId,
+      endpoint: "http://127.0.0.1:1/mcp",
+      authorizationHeader: "Bearer fleet",
+    };
     const helper = yield* Effect.promise(() =>
-      createMcpShellBridge(
-        {
-          environmentId: EnvironmentId.make("fleet-environment"),
-          threadId: chat,
-          providerSessionId: "fleet-session",
-          providerInstanceId: fleet.instanceId,
-          endpoint: "http://127.0.0.1:1/mcp",
-          authorizationHeader: "Bearer fleet",
-        },
-        directory,
-        "darwin",
-        { execPath: "/Applications/Example.app/Contents/MacOS/Example" },
-      ),
+      createMcpShellBridge(config, directory, "darwin", {
+        execPath: "/Applications/Example.app/Contents/MacOS/Example",
+      }),
     );
+    setMcpProviderSession({ ...config, shellBridgeInstructions: helper });
+    yield* Effect.addFinalizer(() => Effect.sync(() => clearMcpProviderSession(chat)));
     const introduction = buildSollaProviderInitializationPrompt({
       threadId: chat,
       providerInstanceId: fleet.instanceId,

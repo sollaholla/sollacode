@@ -176,6 +176,26 @@ For other tools, describe the tool first, then call it with one JSON object argu
 }
 
 /**
+ * The short form of `createMcpShellBridge`'s text for an agent that already holds the full
+ * one from any chat: this chat's own command and how to use it. `rules` is the full text
+ * without the command, so equal rules mean the short form will do.
+ */
+export function briefMcpShellBridgeInstructions(
+  full: string,
+): { readonly rules: string; readonly text: string } | undefined {
+  const [open, , listLine] = full.split("\n", 3);
+  const [, command, suffix = ""] = /^(.+) list( \| Out-String)?$/u.exec(listLine ?? "") ?? [];
+  if (open !== "[Solla host tools]" || !command) return undefined;
+  return {
+    rules: full.replaceAll(command, "<client>"),
+    text: `[Solla host tools]
+This chat's own MCP client, under the rules already given for it in this conversation. Without native t3-code tools, run it in your shell with \`list\`, \`describe <tool>\` (before a tool's first call), \`call <tool> '<json>'\` or \`instructions\`:
+${command} list${suffix}
+[/Solla host tools]`,
+  };
+}
+
+/**
  * One path per thread, rewritten with each session's credential, so the
  * instructions a provider already holds keep working after its session is
  * replaced and repeat as identical text.

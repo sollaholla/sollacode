@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { readMcpProviderSession } from "../../mcp/McpProviderSession.ts";
 import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
 import * as Equal from "effect/Equal";
 import * as Queue from "effect/Queue";
@@ -49,6 +50,7 @@ import {
   type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
 import { chatsWorkedOn } from "../sharedHostActivity.ts";
+import { splitStandingText } from "../sharedRepeatedText.ts";
 import { SharedRequestMonitor, type SharedMonitorPolicy } from "../sharedRequestMonitor.ts";
 import {
   canRemind,
@@ -1061,10 +1063,30 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           entry.reconcileBeforeRetry !== undefined,
       );
     const maxSubagents = currentMaxSubagents();
+    const inPrompt = new Set<string>();
+    const carriedBy = new Map<ThreadId, ReadonlyArray<string>>();
+    const resent = new Map<ThreadId, ReadonlyArray<SharedUnansweredMessage>>();
+    for (const [chatId, messages] of resume.resend ? unanswered : []) {
+      const helper = readMcpProviderSession(chatId)?.shellBridgeInstructions;
+      const shortened = messages.map((entry) => ({
+        ...entry,
+        ...(legacy
+          ? { carries: [] }
+          : contextState.repeatedText.shorten(entry.message, helper, inPrompt)),
+      }));
+      resent.set(
+        chatId,
+        shortened.map(({ carries: _, ...entry }) => entry),
+      );
+      carriedBy.set(
+        chatId,
+        shortened.flatMap(({ carries }) => carries),
+      );
+    }
     const input = requestMissingReplies(requested, {
       visualReminders,
       maxSubagents,
-      ...(resume.resend ? { unansweredByChat: unanswered } : {}),
+      ...(resume.resend ? { unansweredByChat: resent } : {}),
       ...(legacy
         ? { localEventsByChat }
         : {
@@ -1095,6 +1117,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         includedBase: protocol.installBase,
         includedReview: protocol.installReview,
       });
+      for (const [chatId, carries] of carriedBy) contextState.repeatedText.sent(chatId, carries);
     }
     usageLedger.recordModelCall({
       instanceId,
@@ -1323,6 +1346,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         }
       }
       contextState.confirmHostSessionReply(host.id);
+      contextState.repeatedText.confirm(threadId);
       unanswered.delete(threadId);
       providerAnswered();
       // Repeated progress must not hide a missing final or keep extending the silence timer.
@@ -1824,12 +1848,16 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                     .hasLiveTrackedCommand(threadId)
                     .pipe(Effect.orElseSucceed(() => false))
                 : false;
+            const helper = readMcpProviderSession(threadId)?.shellBridgeInstructions;
+            const beforeFollowUp = previous
+              ? contextState.getActiveRecord(threadId, previous)
+              : undefined;
             contextState.upsertRequest({
               chatId: threadId,
               requestId: turnId,
               workingDirectory: cwd,
               mode: input.interactionMode ?? "default",
-              message: input.input ?? "",
+              message: splitStandingText(input.input ?? "", helper).own.trimEnd(),
               followUp: !!previous,
               images: images.map((image, index) => ({
                 position: index + 1,
@@ -1859,13 +1887,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 (decision.installBase &&
                   decision.reason !== "fresh_session" &&
                   decision.reason !== null));
+            // The message itself carries what a follow-up just added.
             const activeRecord = includeActiveContext
-              ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]))[0]
+              ? contextState.buildRecoveryEntries(new Map([[threadId, turnId]]), beforeFollowUp)[0]
               : undefined;
+            const shortened = options?.legacyFullProtocol
+              ? { message: input.input, carries: [] }
+              : contextState.repeatedText.shorten(input.input ?? "", helper);
             const maxSubagents = currentMaxSubagents();
             const activeRequestCount = pending.has(threadId) ? pending.size : pending.size + 1;
             const request = sharedRequest(
-              input,
+              { ...input, input: shortened.message },
               turnId,
               cwd,
               !!previous,
@@ -1957,6 +1989,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 includedBase: decision.installBase,
                 includedReview: decision.installReview,
               });
+              contextState.repeatedText.sent(threadId, shortened.carries);
             }
             if (!previous) admitted++;
             const requestBytes = Buffer.byteLength(request);

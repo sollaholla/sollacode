@@ -18,6 +18,22 @@ The [settings listener](../../apps/server/src/orchestration/Layers/providerComma
 4. The agent sends newline-delimited JSON. Both IDs must match an outstanding request. A working or waiting report changes only that chat’s status. An update emits an assistant item. A final emits the reply and completes the logical turn immediately. The router discards raw host output, malformed frames, wrong IDs and late replies.
 5. Solla checks active requests every 30 seconds and groups reminders for silent requests after 90 seconds and five minutes. Ten minutes of silence ends the stale request. When only one request is active on the shared host, active reasoning deltas and in-flight/completed native host tool calls refresh that request's liveness so deep reasoning and long-running tools do not trigger false mid-turn `statusCheck` interruptions or timeouts. If the native turn ends with missing replies, the host gets one formatting reminder before the remaining requests fail. Stopping one request leaves its siblings active. A native disconnect ends outstanding turns.
 
+### What earns a prompt
+
+Every prompt makes the provider read the whole shared conversation again, so the adapter sends one only when the agent can't already know what it says.
+
+- **Results of the agent's own calls.** The MCP server marks each observation with the account that got the answer (`answeredTo`). When that is the running host, a failure or receipt waits 30 seconds. More work on that chat drops a failure; a receipt stays until the chat's final. Receipts also tell the agent in the tool result itself to send the final. Results that went elsewhere, process exits and answers from people still wake the host at once.
+- **Native tool calls.** With several chats active, [`chatsWorkedOn`](../../apps/server/src/provider/sharedHostActivity.ts) credits a call to the chat whose working directory it names, for up to 30 minutes per call. A directory two chats share names nobody.
+- **Status checks.** A check that goes out takes along chats due within the next minute. No chat is checked later than its own deadline.
+
+### Text the conversation already holds
+
+The introduction and tool-client rules that the server attaches to messages are the same for every chat. [`SharedRepeatedText`](../../apps/server/src/provider/sharedRepeatedText.ts) sends each once and then a short form that points back to it. Every message still carries its own chat's client command. A text counts as held once the agent has answered a chat that carried it. It goes out in full again after a compaction, restart, model change or failed turn, and after 18 messages, because some providers compact without saying so. A follow-up's `activeContext` leaves out what that same message adds.
+
+### Usage limits
+
+When the provider refuses a prompt or ends a turn with a usage limit, the adapter [holds](../../apps/server/src/provider/sharedUsageHold.ts) the conversation: requests stay open, new ones are taken in, and nothing reaches the provider. The reset time comes from the refusal, the last rate-limit event or the account snapshot. Without one the hold ends after 1, 5 and then 15 minutes. One `missingReplies` prompt ends the hold, with recorded receipts and any message the agent never answered. Queued turns follow once it is answered. A reset more than six hours away, or a fourth refusal in a row, fails the turns with the provider's text, and the usual [recovery rules](../../apps/server/src/orchestration/Layers/providerCommandReactor/recoverySupervision.ts) apply.
+
 The model can see content from every participating chat. Routing checks validate the destination. The model remains responsible for keeping the content of each reply relevant to that chat. Standard mode is appropriate for work that must stay separate.
 
 See [Shared Backend settings](../user/shared-backend-mode.md) for the controls.
