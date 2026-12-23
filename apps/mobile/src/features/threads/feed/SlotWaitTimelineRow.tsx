@@ -62,12 +62,14 @@ export const SlotWaitTimelineRow = memo(function SlotWaitTimelineRow(props: {
   const unnamed = props.wait === null ? 0 : unnamedSlotHolderCount(props.wait);
   return (
     <View className="mb-2.5 flex-row items-start gap-2 px-1.5 py-0.5">
-      <SymbolView
-        name={{ ios: "hourglass", android: "hourglass_empty" }}
-        size={14}
-        tintColor={props.iconColor}
-        type="monochrome"
-      />
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <SymbolView
+          name={{ ios: "hourglass", android: "hourglass_empty" }}
+          size={14}
+          tintColor={props.iconColor}
+          type="monochrome"
+        />
+      </View>
       <View className="min-w-0 flex-1 gap-1">
         <Text className="font-t3-medium text-xs text-foreground-muted">{props.label}</Text>
         {holderThreadIds.length > 0 ? (
