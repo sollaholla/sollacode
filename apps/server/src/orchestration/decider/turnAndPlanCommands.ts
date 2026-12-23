@@ -4,7 +4,10 @@ import {
   messageErasedActivityId,
 } from "@t3tools/shared/messageErase";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/automaticMessages";
 import { waitingProposedPlan } from "@t3tools/shared/proposedPlans";
 import { isVibeBuilderPickup } from "@t3tools/shared/vibe";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
@@ -63,7 +66,12 @@ export const decideTurnAndPlanCommand = Effect.fn("decideTurnAndPlanCommand")(fu
         readModel,
         threadId: command.threadId,
       });
-      if (!isHeldMessageId(command.messageId)) {
+      // A scheduled task's prompt waits in the same queue. Its scheduler takes
+      // it back before reporting that the task did not run.
+      if (
+        !isHeldMessageId(command.messageId) &&
+        !command.messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX)
+      ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: "Only a queued message can be removed from the queue.",

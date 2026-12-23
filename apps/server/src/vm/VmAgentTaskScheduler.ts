@@ -36,9 +36,19 @@ import type * as Scope from "effect/Scope";
 import { startedChatInteractionModeFrom } from "../agentMode/agentModeSettings.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
-import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "../orchestration/agentModeContinuation.ts";
+import {
+  activeTurnWorkSourceId,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "../orchestration/agentModeContinuation.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
+  type ThreadWorkObligation,
+  ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
+} from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentScheduledSideChatStore } from "../persistence/Services/VmAgentScheduledSideChats.ts";
@@ -62,6 +72,9 @@ const MAX_CLAIMS_PER_DRAIN = 8;
  * skips an agent with any live run, one stuck run starves the agent's entire
  * schedule. Two minutes is far beyond projection lag, so a runless run this
  * old is unstartable, not slow.
+ *
+ * Time spent waiting for a provider slot, or being handed to the provider, does
+ * not count: see `runDeliveryPhase`.
  */
 const RUN_START_STALL_MS = 120_000;
 
@@ -87,6 +100,9 @@ export const MAX_RUN_START_RETRIES = 2;
  * allows one live run per agent, a run waiting on one of those freezes every
  * later occurrence too. An hour is far longer than any real turn, so a run
  * still queued after it is waiting on something that is not going to change.
+ *
+ * The same limit covers a run whose prompt was posted but is still held for a
+ * provider slot or behind another turn, counted from the same moment.
  *
  * Giving up is not the same as dropping the work: a one-time task goes back on
  * the clock a few minutes later, and a recurring one already has its next
@@ -199,6 +215,53 @@ const elapsedMs = (from: string | null, to: string): number | null => {
   }
 };
 
+/**
+ * How far a run's prompt has got, read from the work row that delivers it.
+ *
+ * - `none`: no row, so nothing is left that could start it.
+ * - `held`: waiting for a provider slot. Healthy, only bounded.
+ * - `behind-turn`: waiting for another turn in the same chat. Also healthy.
+ * - `in-flight`: being handed to the provider right now.
+ * - `delivered`: the provider has it.
+ * - `withdrawn`: taken back for good; it can never start.
+ * - `queued`: anything else that has not been sent.
+ */
+type RunDeliveryPhase =
+  | "none"
+  | "held"
+  | "behind-turn"
+  | "in-flight"
+  | "delivered"
+  | "withdrawn"
+  | "queued";
+
+const runDeliveryPhase = (row: ThreadWorkObligation | null): RunDeliveryPhase => {
+  if (row === null) return "none";
+  switch (row.state) {
+    case "completed":
+    case "waiting-approval":
+    case "waiting-user-input":
+      return "delivered";
+    case "claimed":
+      return "in-flight";
+    case "executing":
+      return row.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON
+        ? "behind-turn"
+        : "in-flight";
+    case "pending":
+      return row.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON ? "held" : "queued";
+    case "cancelled":
+      return row.blockedReason === QUEUED_MESSAGE_REMOVED_REASON ? "withdrawn" : "queued";
+    default:
+      return "queued";
+  }
+};
+
+const NEVER_BECAME_FREE_DETAIL =
+  "The agent never became free to run this, so the occurrence was skipped. Its conversation was busy, or the agent was under manual control, for the whole hour it waited.";
+const NO_PROVIDER_SLOT_DETAIL =
+  "No provider slot came free within an hour of this task coming due, so this occurrence was skipped.";
+
 const errorText = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).slice(0, 4_000);
 
@@ -208,6 +271,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverSettings = yield* ServerSettingsService;
   const store = yield* VmAgentWorkspaceStore;
+  const obligations = yield* ThreadWorkObligationRepository;
   const collaboration = yield* VmAgentCollaborationStore;
   const collaborationUpdates = yield* VmAgentCollaboration;
   const workspace = yield* VmAgentWorkspace;
@@ -233,6 +297,14 @@ export const make = Effect.gen(function* () {
    * is a fresh chance for it to start, so a fresh budget is the right reading.
    */
   const runStartAttempts = new Map<string, number>();
+  /**
+   * When each unstarted run was last seen making progress: held for a slot,
+   * being handed to the provider, or first seen by this process. The stall
+   * window counts from here when it is later than `startedAt`. Otherwise a run
+   * held for ten minutes would read as stalled the moment its slot came free,
+   * and so would one whose delivery a restart had only just handed back.
+   */
+  const runProgressAt = new Map<string, string>();
 
   const wake: VmAgentTaskSchedulerShape["wake"] = () =>
     Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
@@ -272,20 +344,87 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ignoreCause({ log: true }));
   });
 
+  /** The chat a run's prompt is posted to, or null when it has none. */
+  const resolveRunThreadId = Effect.fn("VmAgentTaskScheduler.resolveRunThreadId")(function* (
+    vmAgentId: VmAgentId,
+    delegation: Option.Option<VmAgentDelegation>,
+  ) {
+    if (Option.isSome(delegation) && delegation.value.workerThreadId !== null) {
+      return delegation.value.workerThreadId;
+    }
+    return Option.getOrNull(yield* agents.getById(vmAgentId))?.threadId ?? null;
+  });
+
+  const readRunDeliveryRow = (threadId: ThreadId, messageId: MessageId) =>
+    obligations
+      .getByKey({
+        threadId,
+        sourceTurnId: activeTurnWorkSourceId(messageId),
+        kind: "active-turn-recovery",
+      })
+      .pipe(Effect.map(Option.getOrNull));
+
+  /**
+   * Takes a run's undelivered prompt back out of the chat's queue, so it can
+   * never start later. Every report that a run did not happen goes through here
+   * first.
+   *
+   * Succeeds with `delivered` when the provider has the prompt, or is being
+   * handed it: the run may not be reported as not run. `none` means there was
+   * no prompt to take back. Fails when that cannot be established, which must
+   * not be read as either.
+   */
+  const withdrawRunMessage = Effect.fn("VmAgentTaskScheduler.withdrawRunMessage")(function* (
+    runId: VmAgentTaskRunId,
+    messageId: MessageId,
+    threadId: ThreadId | null,
+  ) {
+    if (threadId === null) return "none" as const;
+    const row = yield* readRunDeliveryRow(threadId, messageId);
+    const phase = runDeliveryPhase(row);
+    if (phase === "none" || phase === "delivered" || phase === "withdrawn") return phase;
+    yield* engine
+      .dispatch({
+        type: "thread.queued-message.remove",
+        // Fresh every time: a refusal is receipted against its command id, so a
+        // fixed one would stay refused after the delivery went back to waiting.
+        commandId: CommandId.make(`vm-task-withdraw:${runId}:${NodeCrypto.randomUUID()}`),
+        threadId,
+        messageId,
+        createdAt: yield* nowIso,
+      })
+      .pipe(
+        // Refused because delivery began first, or because the chat was deleted.
+        // The row says which.
+        Effect.catchTag("OrchestrationCommandInvariantError", () => Effect.void),
+      );
+    const after = yield* readRunDeliveryRow(threadId, messageId);
+    return after === null || after.state === "cancelled"
+      ? ("withdrawn" as const)
+      : ("delivered" as const);
+  });
+
+  const readRunDelivery = Effect.fn("VmAgentTaskScheduler.readRunDelivery")(function* (
+    run: VmAgentTaskRun,
+  ) {
+    const delegation = yield* collaboration.getByRunId(run.runId);
+    const threadId = yield* resolveRunThreadId(run.vmAgentId, delegation);
+    const row =
+      threadId === null
+        ? null
+        : yield* readRunDeliveryRow(threadId, run.messageId ?? runMessageId(run.runId));
+    return { delegation, phase: runDeliveryPhase(row) };
+  });
+
   const readUsageLimitPauseDetail = Effect.fn("VmAgentTaskScheduler.readUsageLimitPauseDetail")(
     function* (
       run: VmAgentTaskRun,
       delegation: Option.Option<VmAgentDelegation>,
       options: { readonly requirePausedSinceStart?: boolean } = {},
     ) {
-      const runThreadId =
-        Option.isSome(delegation) && delegation.value.workerThreadId !== null
-          ? delegation.value.workerThreadId
-          : (Option.getOrNull(
-              yield* agents
-                .getById(run.vmAgentId)
-                .pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
-            )?.threadId ?? null);
+      const runThreadId = yield* resolveRunThreadId(run.vmAgentId, delegation).pipe(
+        Effect.catchCause(() => Effect.succeed(null)),
+      );
       if (runThreadId === null) return null;
       const runThread = yield* projections
         .getThreadShellById(runThreadId)
@@ -405,7 +544,6 @@ export const make = Effect.gen(function* () {
       });
       yield* collaborationUpdates.refresh;
     }
-    runStartAttempts.delete(observation.run.runId);
     yield* workspace.refresh(observation.run.vmAgentId);
     return true;
   });
@@ -442,23 +580,10 @@ export const make = Effect.gen(function* () {
    */
   const postRunFailure = Effect.fn("VmAgentTaskScheduler.postRunFailure")(function* (
     run: VmAgentTaskRun,
-    delegation: Option.Option<VmAgentDelegation>,
+    threadId: ThreadId,
     detail: string,
     occurredAt: string,
   ) {
-    // No message id means the run never got as far as posting the prompt, so
-    // there is nothing on screen that needs explaining.
-    if (run.messageId === null) return;
-    const agent = yield* agents
-      .getById(run.vmAgentId)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    const threadId =
-      Option.isSome(delegation) && delegation.value.workerThreadId !== null
-        ? delegation.value.workerThreadId
-        : Option.isSome(agent)
-          ? agent.value.threadId
-          : null;
-    if (threadId === null) return;
     const messageId = runFailureMessageId(run.runId);
     // Streamed then completed, which is the ordinary way an assistant message
     // is written; the pair is keyed on the run id, so a duplicate call is
@@ -484,6 +609,11 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ignoreCause({ log: true }));
   });
 
+  /**
+   * Reports that a run did not happen, after withdrawing its prompt. A run whose
+   * prompt already reached the provider is left as it is: it did run, or is
+   * about to, and the next drain follows it from there.
+   */
   const failRun = Effect.fn("VmAgentTaskScheduler.failRun")(function* (
     task: VmAgentTask | null,
     run: VmAgentTaskRun,
@@ -491,12 +621,29 @@ export const make = Effect.gen(function* () {
   ) {
     const detail = errorText(error);
     const completedAt = yield* nowIso;
-    const delegation = yield* collaboration
-      .getByRunId(run.runId)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    yield* postRunFailure(run, delegation, detail, completedAt).pipe(
-      Effect.ignoreCause({ log: true }),
+    // Not defaulted on failure: guessing the chat could miss a queued prompt.
+    const delegation = yield* collaboration.getByRunId(run.runId);
+    const threadId = yield* resolveRunThreadId(run.vmAgentId, delegation);
+    const withdrawal = yield* withdrawRunMessage(
+      run.runId,
+      run.messageId ?? runMessageId(run.runId),
+      threadId,
     );
+    if (withdrawal === "delivered") {
+      runProgressAt.set(run.runId, completedAt);
+      yield* Effect.logInfo("vm-agent-task.scheduler.failure-not-reported-after-delivery", {
+        runId: run.runId,
+        vmAgentId: run.vmAgentId,
+        detail,
+      });
+      return;
+    }
+    // Without a prompt in the chat there is nothing on screen to explain.
+    if (threadId !== null && (run.messageId !== null || withdrawal === "withdrawn")) {
+      yield* postRunFailure(run, threadId, detail, completedAt).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
+    }
     if (task) yield* createRunNotification(task, run, "failed", detail);
     yield* store
       .completeRun({
@@ -518,7 +665,6 @@ export const make = Effect.gen(function* () {
       })
       .pipe(Effect.ignoreCause({ log: true }));
     if (Option.isSome(delegation)) yield* collaborationUpdates.refresh;
-    runStartAttempts.delete(run.runId);
     yield* workspace.refresh(run.vmAgentId);
   });
 
@@ -740,6 +886,17 @@ export const make = Effect.gen(function* () {
   const expireDelegation = Effect.fn("VmAgentTaskScheduler.expireDelegation")(function* (
     delegation: VmAgentDelegation,
   ) {
+    const threadId =
+      delegation.workerThreadId !== null
+        ? ThreadId.make(delegation.workerThreadId)
+        : delegation.targetVmAgentId !== null
+          ? yield* resolveRunThreadId(delegation.targetVmAgentId, Option.none())
+          : null;
+    // Before the run is settled: a prompt still waiting for a slot would
+    // otherwise start after its delegation had expired.
+    if (delegation.runId != null) {
+      yield* withdrawRunMessage(delegation.runId, runMessageId(delegation.runId), threadId);
+    }
     const completedAt = yield* nowIso;
     yield* collaboration.cancel({
       delegationId: delegation.delegationId,
@@ -748,12 +905,6 @@ export const make = Effect.gen(function* () {
       completedAt,
     });
     yield* collaborationUpdates.refresh;
-    const threadId =
-      delegation.workerThreadId !== null
-        ? ThreadId.make(delegation.workerThreadId)
-        : delegation.targetVmAgentId !== null
-          ? (Option.getOrNull(yield* agents.getById(delegation.targetVmAgentId))?.threadId ?? null)
-          : null;
     if (threadId === null) return;
     const thread = yield* projections
       .getThreadShellById(threadId)
@@ -791,8 +942,15 @@ export const make = Effect.gen(function* () {
     for (const delegation of expired) yield* expireDelegation(delegation);
 
     const observations = yield* store.listRunObservations();
+    const liveRunIds = new Set<string>(observations.map(({ run }) => run.runId));
+    for (const tracked of [runStartAttempts, runProgressAt]) {
+      for (const runId of tracked.keys()) if (!liveRunIds.has(runId)) tracked.delete(runId);
+    }
     for (const observation of observations) {
       if (yield* finishObservation(observation)) continue;
+      // Its prompt is being posted right now. Judging the run before that lands
+      // could report it as not run and have the prompt queued afterwards.
+      if (activeRuns.has(observation.run.runId)) continue;
       // `projectionTurnId`, not `projectionState`: a dispatch can also leave a
       // projected turn sitting in `pending` with no turn id, which is just as
       // unstarted as having no projection row at all but was invisible to this
@@ -800,12 +958,49 @@ export const make = Effect.gen(function* () {
       // against an idle `ready` session whose previous turn had completed 20
       // minutes earlier, so this is not only the already-running race below.
       if (observation.run.status === "running" && observation.projectionTurnId === null) {
-        const delegation = yield* collaboration
-          .getByRunId(observation.run.runId)
-          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
-        const usageLimitDetail = yield* readUsageLimitPauseDetail(observation.run, delegation, {
+        const { run } = observation;
+        const now = yield* nowIso;
+        const delivery = yield* readRunDelivery(run).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("vm-agent-task.scheduler.delivery-read-failed", {
+              runId: run.runId,
+              vmAgentId: run.vmAgentId,
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+        // Unknown is not "nothing queued". Look again on the next drain.
+        if (delivery === null) continue;
+        const { delegation, phase } = delivery;
+        if (phase === "in-flight") {
+          runProgressAt.set(run.runId, now);
+          continue;
+        }
+        const usageLimitDetail = yield* readUsageLimitPauseDetail(run, delegation, {
           requirePausedSinceStart: true,
         });
+        const progressAt = runProgressAt.get(run.runId);
+        if (progressAt === undefined) runProgressAt.set(run.runId, now);
+        const stalledForMs = Math.min(
+          elapsedMs(run.startedAt, now) ?? 0,
+          elapsedMs(progressAt ?? now, now) ?? 0,
+        );
+        if (phase === "delivered") {
+          // The provider has the prompt but no turn was tied to this run, as
+          // when it joined a turn already running. That is not "did not run":
+          // settle the run once the chat is idle again.
+          const settled =
+            usageLimitDetail !== null ||
+            (stalledForMs >= RUN_START_STALL_MS &&
+              (yield* canStart(run).pipe(Effect.orElseSucceed(() => false))));
+          if (settled) {
+            yield* finishObservation({
+              ...observation,
+              projectionState: usageLimitDetail === null ? "completed" : "error",
+            });
+          }
+          continue;
+        }
         if (usageLimitDetail !== null) {
           const task = yield* getTask(observation.run);
           yield* failRun(task, observation.run, new Error(usageLimitDetail)).pipe(
@@ -813,8 +1008,33 @@ export const make = Effect.gen(function* () {
           );
           continue;
         }
-        const stalledForMs = elapsedMs(observation.run.startedAt, yield* nowIso);
-        if (stalledForMs !== null && stalledForMs >= RUN_START_STALL_MS) {
+        if (phase === "held" || phase === "behind-turn") {
+          // Waiting its turn is healthy, so it spends no retry, but it is still
+          // bounded. From creation: a retry rewrites `startedAt`.
+          runProgressAt.set(run.runId, now);
+          const waitingMs = elapsedMs(run.createdAt, now);
+          if (waitingMs !== null && waitingMs >= RUN_DISPATCH_DEADLINE_MS) {
+            const task = yield* getTask(run);
+            yield* failRun(
+              task,
+              run,
+              new Error(phase === "held" ? NO_PROVIDER_SLOT_DETAIL : NEVER_BECAME_FREE_DETAIL),
+            ).pipe(Effect.ignoreCause({ log: true }));
+          }
+          continue;
+        }
+        if (phase === "withdrawn") {
+          // A retry could not revive it. It would only leave a placeholder that
+          // the chat's next turn might adopt.
+          const task = yield* getTask(run);
+          yield* failRun(
+            task,
+            run,
+            new Error("Its message was removed from the queue before it was sent."),
+          ).pipe(Effect.ignoreCause({ log: true }));
+          continue;
+        }
+        if (stalledForMs >= RUN_START_STALL_MS) {
           const attempt = (runStartAttempts.get(observation.run.runId) ?? 0) + 1;
           if (attempt <= MAX_RUN_START_RETRIES) {
             runStartAttempts.set(observation.run.runId, attempt);
@@ -842,13 +1062,9 @@ export const make = Effect.gen(function* () {
         const waitingMs = elapsedMs(observation.run.createdAt, yield* nowIso);
         if (waitingMs !== null && waitingMs >= RUN_DISPATCH_DEADLINE_MS) {
           const task = yield* getTask(observation.run);
-          yield* failRun(
-            task,
-            observation.run,
-            new Error(
-              "The agent never became free to run this, so the occurrence was skipped. Its conversation was busy, or the agent was under manual control, for the whole hour it waited.",
-            ),
-          ).pipe(Effect.ignoreCause({ log: true }));
+          yield* failRun(task, observation.run, new Error(NEVER_BECAME_FREE_DETAIL)).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
           continue;
         }
       }

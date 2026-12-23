@@ -7,7 +7,6 @@ import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   QUEUED_MESSAGE_REMOVED_REASON,
-  STOPPED_BEFORE_SEND_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import {
   activeTurnWorkSourceId,
@@ -129,10 +128,13 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
           });
           if (Option.isNone(owner)) return;
           const { state, blockedReason } = owner.value;
-          // Stop and waiting behind another turn both leave an unsent message in the queue.
+          // Waiting behind another turn leaves an unsent message in the queue.
+          // A cancelled row is relabelled because some cancel reasons can be
+          // revived later (a stopped message by Send now, a superseded
+          // scheduled prompt by a retry or restart); a removal is final.
           if (
             ["pending", "sleeping", "claimed", "blocked-authentication"].includes(state) ||
-            (state === "cancelled" && blockedReason === STOPPED_BEFORE_SEND_REASON) ||
+            (state === "cancelled" && blockedReason !== QUEUED_MESSAGE_REMOVED_REASON) ||
             (state === "executing" &&
               blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON)
           ) {

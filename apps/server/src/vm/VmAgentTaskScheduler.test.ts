@@ -27,8 +27,18 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { ServerSettingsService } from "../serverSettings.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
+import { activeTurnWorkSourceId } from "../orchestration/agentModeContinuation.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { PersistenceSqlError } from "../persistence/Errors.ts";
+import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
+  type ThreadWorkObligation,
+  ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
+} from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentWorkspaceStore } from "../persistence/Services/VmAgentWorkspaces.ts";
@@ -281,7 +291,15 @@ const collaborationUpdatesLayer = Layer.mock(VmAgentCollaboration)({
   refresh: Effect.void,
 });
 const VmAgentTaskSchedulerLive = VmAgentTaskSchedulerLiveBase.pipe(
-  Layer.provide(Layer.merge(collaborationUpdatesLayer, ServerSettingsService.layerTest())),
+  Layer.provide(
+    Layer.mergeAll(
+      collaborationUpdatesLayer,
+      ServerSettingsService.layerTest(),
+      Layer.mock(ThreadWorkObligationRepository)({
+        getByKey: () => Effect.succeed(Option.none()),
+      }),
+    ),
+  ),
 );
 
 it.effect("defers a queued task while the dedicated conversation is busy, then dispatches it", () =>
@@ -813,6 +831,79 @@ it.effect("re-arms a pending delegation follow-up after the current turn settles
   }),
 );
 
+it.effect("withdraws the held prompt of delegated work that expires before it starts", () =>
+  Effect.gen(function* () {
+    const workerThreadId = ThreadId.make("delegation-worker:held");
+    const runId = VmAgentTaskRunId.make("run-held-delegation");
+    const drained = yield* Deferred.make<void>();
+    const order: string[] = [];
+    let row: Pick<ThreadWorkObligation, "state" | "blockedReason"> = {
+      state: "pending",
+      blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON,
+    };
+    let expired = false;
+    const layer = VmAgentTaskSchedulerLiveBase.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          collaborationUpdatesLayer,
+          ServerSettingsService.layerTest(),
+          Layer.mock(ThreadWorkObligationRepository)({
+            getByKey: () => Effect.sync(() => Option.some(row as ThreadWorkObligation)),
+          }),
+          Layer.mock(VmAgentCollaborationStore)({
+            listExpired: () =>
+              Effect.sync(() =>
+                expired
+                  ? []
+                  : [
+                      {
+                        delegationId: VmAgentDelegationId.make("delegation-held"),
+                        workerThreadId,
+                        targetVmAgentId: null,
+                        runId,
+                      } as never,
+                    ],
+              ),
+            cancel: () =>
+              Effect.sync(() => {
+                expired = true;
+                order.push("expire");
+              }),
+          }),
+          Layer.mock(VmAgentWorkspaceStore)({
+            listRunObservations: () => Effect.succeed([]),
+            claimNextDue: () => Deferred.succeed(drained, undefined).pipe(Effect.as(Option.none())),
+          }),
+          Layer.mock(VmAgentStore)({}),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () =>
+              Effect.succeed(Option.some({ session: null, latestTurn: null } as never)),
+          }),
+          Layer.mock(VmAgentWorkspace)({}),
+          Layer.mock(OrchestrationEngineService)({
+            dispatch: (command) =>
+              Effect.sync(() => {
+                order.push(command.type);
+                if (command.type === "thread.queued-message.remove") {
+                  assert.strictEqual(command.threadId, workerThreadId);
+                  assert.strictEqual(command.messageId, `vm-task:${runId}`);
+                  row = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
+                }
+                return { sequence: order.length };
+              }),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const scheduler = yield* VmAgentTaskScheduler;
+      yield* scheduler.start();
+      yield* Deferred.await(drained);
+      assert.deepStrictEqual(order, ["thread.queued-message.remove", "expire"]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
 for (const ownership of ["worker", "legacy-owned", "legacy-unrelated"] as const) {
   it.effect(`expires ${ownership} delegated work without interrupting unrelated turns`, () =>
     Effect.gen(function* () {
@@ -1117,6 +1208,9 @@ it.effect(
               }
               return { sequence: 1 } as never;
             }),
+        }),
+        Layer.mock(ThreadWorkObligationRepository)({
+          getByKey: () => Effect.succeed(Option.none()),
         }),
       );
       const testLayer = VmAgentTaskSchedulerLiveBase.pipe(
@@ -1571,4 +1665,295 @@ it.effect(
         assert.include(outcome.error ?? "", "Do not keep retrying");
       }).pipe(Effect.provide(schedulerLayer), Effect.scoped);
     }),
+);
+
+type DeliveryRow = Pick<ThreadWorkObligation, "state" | "blockedReason">;
+const HELD: DeliveryRow = { state: "pending", blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON };
+const BEHIND_TURN: DeliveryRow = {
+  state: "executing",
+  blockedReason: ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
+};
+const SENDING: DeliveryRow = { state: "executing", blockedReason: null };
+const WITHDRAWN: DeliveryRow = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
+
+/**
+ * A run whose prompt was posted at the start of the test clock, with the work
+ * row that delivers it. `state` is what the scheduler reads, so a test moves the
+ * delivery along by changing it; `log` is everything the scheduler did.
+ */
+const makePostedRun = () => {
+  const messageId = MessageId.make("vm-task:run-posted");
+  const epoch = "1970-01-01T00:00:00.000Z";
+  const postedRun: VmAgentTaskRun = {
+    ...run,
+    runId: VmAgentTaskRunId.make("run-posted"),
+    status: "running",
+    messageId,
+    startedAt: epoch,
+    createdAt: epoch,
+    updatedAt: epoch,
+  };
+  const state = {
+    row: HELD as DeliveryRow,
+    readFails: false,
+    turn: null as null | { readonly turnId: string; readonly state: "running" | "completed" },
+    chatBusy: false,
+    /** Set to let delivery win the race against a withdrawal. */
+    refuseWithdrawal: false,
+  };
+  const log: string[] = [];
+  const completions: Array<{ status: string; turnId: string | null; error: string | null }> = [];
+  let live = true;
+  let drained: Deferred.Deferred<void> | null = null;
+
+  const layer = VmAgentTaskSchedulerLiveBase.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        collaborationUpdatesLayer,
+        ServerSettingsService.layerTest(),
+        Layer.mock(ThreadWorkObligationRepository)({
+          getByKey: (key) =>
+            Effect.suspend(() => {
+              assert.deepStrictEqual(key, {
+                threadId,
+                sourceTurnId: activeTurnWorkSourceId(messageId),
+                kind: "active-turn-recovery",
+              });
+              return state.readFails
+                ? Effect.fail(new PersistenceSqlError({ operation: "test", detail: "busy" }))
+                : Effect.succeed(Option.some(state.row as ThreadWorkObligation));
+            }),
+        }),
+        Layer.mock(VmAgentWorkspaceStore)({
+          listRunObservations: () =>
+            Effect.sync(() =>
+              live
+                ? [
+                    {
+                      run: postedRun,
+                      projectionState: state.turn?.state ?? "pending",
+                      projectionTurnId: state.turn?.turnId ?? null,
+                      assistantText: null,
+                    },
+                  ]
+                : [],
+            ),
+          getTask: () => Effect.succeed(Option.some(task)),
+          claimNextDue: () =>
+            Effect.suspend(() =>
+              drained === null ? Effect.void : Deferred.succeed(drained, undefined),
+            ).pipe(Effect.as(Option.none())),
+          setRunRunning: () => Effect.sync(() => void log.push("restart")),
+          snapshot: () => Effect.succeed({ blockers: [] } as never),
+          completeRun: (input) =>
+            Effect.sync(() => {
+              live = false;
+              log.push("complete-run");
+              completions.push({ status: input.status, turnId: input.turnId, error: input.error });
+            }),
+        }),
+        Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(agent)) }),
+        // Idle by default, so a run wrongly taken for stalled would be retried.
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () =>
+            Effect.sync(() =>
+              Option.some({
+                latestTurn: { state: state.chatBusy ? "running" : "completed" },
+                pendingWork: null,
+              } as never),
+            ),
+        }),
+        Layer.mock(VmAgentWorkspace)({
+          refresh: () => Effect.void,
+          snapshot: () => Effect.succeed({ notificationPreferences: { enabled: false } } as never),
+        }),
+        Layer.mock(VmAgentCollaborationStore)({
+          getByRunId: () => Effect.succeed(Option.none()),
+          getByTaskId: () => Effect.succeed(Option.none()),
+          listExpired: () => Effect.succeed([]),
+          complete: () => Effect.void,
+        }),
+        Layer.mock(OrchestrationEngineService)({
+          dispatch: (command) =>
+            Effect.suspend(() => {
+              log.push(command.type);
+              if (command.type === "thread.queued-message.remove") {
+                assert.strictEqual(command.threadId, threadId);
+                assert.strictEqual(command.messageId, messageId);
+                if (state.refuseWithdrawal) {
+                  state.row = SENDING;
+                  return Effect.fail(
+                    new OrchestrationCommandInvariantError({
+                      commandType: command.type,
+                      detail: "This message is already being sent or has been delivered.",
+                    }),
+                  );
+                }
+                state.row = WITHDRAWN;
+              }
+              return Effect.succeed({ sequence: log.length });
+            }),
+        }),
+      ),
+    ),
+  );
+
+  /** Moves the clock, then waits for a drain that started after it moved. */
+  const pass = (duration: Duration.Input) =>
+    Effect.gen(function* () {
+      const scheduler = yield* VmAgentTaskScheduler;
+      yield* TestClock.adjust(duration);
+      for (let drains = 0; drains < 2; drains += 1) {
+        const next = yield* Deferred.make<void>();
+        drained = next;
+        yield* scheduler.wake();
+        yield* Deferred.await(next);
+      }
+    });
+  const start = Effect.flatMap(VmAgentTaskScheduler, (scheduler) => scheduler.start());
+
+  return { layer, state, log, completions, pass, start };
+};
+
+const REPORTED_AS_NOT_RUN = [
+  "thread.queued-message.remove",
+  "thread.message.assistant.delta",
+  "thread.message.assistant.complete",
+  "complete-run",
+];
+
+it.effect("runs a task normally after its prompt waited for a provider slot", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start } = makePostedRun();
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("10 minutes");
+      // The slot frees while another turn has the chat, then the prompt is
+      // handed over by a provider that is slow to start.
+      state.row = BEHIND_TURN;
+      yield* pass("5 minutes");
+      state.row = SENDING;
+      yield* pass("3 minutes");
+      state.turn = { turnId: "turn-late", state: "running" };
+      yield* pass("1 minute");
+      assert.deepStrictEqual(log, []);
+
+      state.turn = { turnId: "turn-late", state: "completed" };
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, ["complete-run"]);
+      assert.deepStrictEqual(completions, [
+        { status: "completed", turnId: "turn-late", error: null },
+      ]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+for (const { wait, row, detail } of [
+  { wait: "a provider slot", row: HELD, detail: "No provider slot came free" },
+  { wait: "another turn in its chat", row: BEHIND_TURN, detail: "never became free" },
+]) {
+  it.effect(`withdraws a prompt that waited an hour for ${wait} before reporting it`, () =>
+    Effect.gen(function* () {
+      const { layer, state, log, completions, pass, start } = makePostedRun();
+      state.row = row;
+      yield* Effect.gen(function* () {
+        yield* start;
+        yield* pass(RUN_DISPATCH_DEADLINE_MS - 1_000);
+        assert.deepStrictEqual(log, []);
+
+        yield* pass("1 second");
+        assert.deepStrictEqual(log, REPORTED_AS_NOT_RUN);
+        assert.strictEqual(completions[0]?.status, "failed");
+        // Null is what puts a one-time task back on the clock.
+        assert.strictEqual(completions[0]?.turnId, null);
+        assert.include(completions[0]?.error ?? "", detail);
+        assert.deepStrictEqual(state.row, WITHDRAWN);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+}
+
+it.effect("does not report a run whose delivery began as its wait ran out", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start } = makePostedRun();
+    state.refuseWithdrawal = true;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass(RUN_DISPATCH_DEADLINE_MS);
+      yield* pass("5 minutes");
+      assert.deepStrictEqual(log, ["thread.queued-message.remove"]);
+
+      state.turn = { turnId: "turn-just-in-time", state: "completed" };
+      yield* pass("1 second");
+      assert.deepStrictEqual(completions, [
+        { status: "completed", turnId: "turn-just-in-time", error: null },
+      ]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("settles a delivered prompt that joined another turn once the chat is idle", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start } = makePostedRun();
+    state.row = { state: "completed", blockedReason: null };
+    state.chatBusy = true;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("5 minutes");
+      assert.deepStrictEqual(log, []);
+
+      state.chatBusy = false;
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, ["complete-run"]);
+      assert.deepStrictEqual(completions, [{ status: "completed", turnId: null, error: null }]);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("reports a prompt that was already withdrawn at once, without a retry", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, pass, start } = makePostedRun();
+    state.row = WITHDRAWN;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, REPORTED_AS_NOT_RUN.slice(1));
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("reports nothing while it cannot tell whether the prompt is still queued", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, pass, start } = makePostedRun();
+    state.readFails = true;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass(RUN_DISPATCH_DEADLINE_MS);
+      assert.deepStrictEqual(log, []);
+
+      state.readFails = false;
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, REPORTED_AS_NOT_RUN);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("retries a prompt that is queued but not held, then withdraws and reports it", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start } = makePostedRun();
+    state.row = { state: "pending", blockedReason: null };
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("1 minute");
+      assert.deepStrictEqual(log, []);
+
+      yield* pass("5 minutes");
+      const retries = Array.from({ length: MAX_RUN_START_RETRIES }, () => [
+        "restart",
+        "thread.turn.start",
+      ]).flat();
+      assert.deepStrictEqual(log, [...retries, ...REPORTED_AS_NOT_RUN]);
+      assert.include(completions[0]?.error ?? "", "never started");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
 );

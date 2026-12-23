@@ -4662,6 +4662,7 @@ describe("ProviderCommandReactor", () => {
 
   it.each([
     { state: "cancelled", reason: STOPPED_BEFORE_SEND_REASON, canCancel: true },
+    { state: "cancelled", reason: "turn-start was superseded", canCancel: true },
     { state: "executing", reason: ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON, canCancel: true },
     { state: "blocked-authentication", reason: "Authentication required", canCancel: true },
     { state: "executing", reason: null, canCancel: false },
@@ -12300,7 +12301,8 @@ describe("ProviderCommandReactor", () => {
     ]);
   });
 
-  it("answers typed messages in their own turn while a scheduled task waits for a slot", async () => {
+  /** Another chat's turn fills the provider's only slot, and `task` waits for it in `chat`. */
+  const holdScheduledTaskForSlot = async () => {
     const codex = ProviderInstanceId.make("codex");
     const chat = ThreadId.make("thread-1");
     const busyChat = ThreadId.make("thread-busy");
@@ -12321,10 +12323,15 @@ describe("ProviderCommandReactor", () => {
           return { threadId, turnId };
         }),
     });
-    const send = (threadId: ThreadId, messageId: MessageId, second: number) =>
+    const send = (
+      threadId: ThreadId,
+      messageId: MessageId,
+      second: number,
+      commandId = `cmd-send-${messageId}`,
+    ) =>
       harness.dispatch({
         type: "thread.turn.start",
-        commandId: CommandId.make(`cmd-send-${messageId}`),
+        commandId: CommandId.make(commandId),
         threadId,
         message: {
           messageId,
@@ -12411,6 +12418,44 @@ describe("ProviderCommandReactor", () => {
         holderThreadIds: [busyChat],
       },
     });
+    return {
+      harness,
+      chat,
+      busyChat,
+      task,
+      busyTask,
+      typed,
+      turnOf,
+      at,
+      send,
+      setSession,
+      endTurn,
+      work,
+      sends,
+      sent,
+      messageOfTurn,
+      chatShell,
+    };
+  };
+
+  it("answers typed messages in their own turn while a scheduled task waits for a slot", async () => {
+    const {
+      harness,
+      chat,
+      busyChat,
+      task,
+      busyTask,
+      typed,
+      turnOf,
+      send,
+      setSession,
+      endTurn,
+      work,
+      sends,
+      sent,
+      messageOfTurn,
+      chatShell,
+    } = await holdScheduledTaskForSlot();
 
     // The first typed message starts at once and owns the turn it started.
     await send(chat, typed[0], 4);
@@ -12447,6 +12492,62 @@ describe("ProviderCommandReactor", () => {
     await endTurn(chat, 10);
     await waitFor(async () => (await work(chat, task))?.state === "completed");
     expect(sent()).toEqual([busyTask, ...typed, task]);
+  });
+
+  it("never sends a scheduled task that was withdrawn while it waited for a slot", async () => {
+    const {
+      harness,
+      chat,
+      busyChat,
+      task,
+      busyTask,
+      typed,
+      turnOf,
+      at,
+      send,
+      setSession,
+      endTurn,
+      work,
+      sent,
+      messageOfTurn,
+      chatShell,
+    } = await holdScheduledTaskForSlot();
+    const withdraw = (threadId: ThreadId, messageId: MessageId, second: number) =>
+      harness.dispatch({
+        type: "thread.queued-message.remove",
+        commandId: CommandId.make(`cmd-withdraw-${messageId}`),
+        threadId,
+        messageId,
+        createdAt: at(second),
+      });
+
+    // A task the provider already has cannot be taken back.
+    await expect(withdraw(busyChat, busyTask, 4)).rejects.toThrow(
+      "This message is already being sent or has been delivered.",
+    );
+    expect((await work(busyChat, busyTask))?.state).toBe("executing");
+
+    await withdraw(chat, task, 5);
+    const withdrawn = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
+    expect(await work(chat, task)).toMatchObject(withdrawn);
+    expect((await chatShell()).pendingWork ?? null).toBeNull();
+
+    // Not even a late retry of the same prompt brings it back.
+    await send(chat, task, 6, "cmd-late-retry");
+    expect(await work(chat, task)).toMatchObject(withdrawn);
+
+    // The slot frees, and the next message gets a turn of its own.
+    await endTurn(busyChat, 7);
+    await waitFor(async () => (await work(busyChat, busyTask))?.state === "completed");
+    await harness.wakeScheduler();
+    await harness.drain();
+    await send(chat, typed[0], 8);
+    await waitFor(() => sent().includes(typed[0]));
+    await setSession(chat, turnOf(typed[0]), 9);
+    await harness.drain();
+    expect(await messageOfTurn(turnOf(typed[0]))).toBe(typed[0]);
+    expect(sent()).toEqual([busyTask, typed[0]]);
+    expect(await work(chat, task)).toMatchObject(withdrawn);
   });
 
   it("injects steers into a running turn and parks them when the provider refuses", async () => {

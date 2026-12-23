@@ -312,11 +312,13 @@ A user-created task is approved immediately. A custom agent can use its `agent_w
 The server scheduler is independent of an open page. When work becomes due it:
 
 1. claims one task for that agent;
-2. waits if the dedicated conversation is already running;
+2. waits if the dedicated conversation is already running, or if every slot for its provider is in use;
 3. sends the saved prompt to the dedicated conversation;
 4. records the result and notification.
 
 Claims and run identifiers survive a server restart. A missed repeating interval advances to the next interval rather than launching a burst of catch-up runs. At most one scheduled run is active per agent.
+
+A run waits up to an hour for the conversation and a provider slot to come free. If it still cannot start, the agent's chat says that the scheduled task did not run, and its message is taken out of the queue first, so it never starts later on its own. A one-time task is tried again a few minutes later. A repeating one waits for its next occurrence.
 
 ## Notifications
 

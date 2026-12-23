@@ -42,6 +42,7 @@ import { VmAgentStoreLive } from "../persistence/Layers/VmAgents.ts";
 import { VmAgentWorkspaceStoreLive } from "../persistence/Layers/VmAgentWorkspaces.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentScheduledSideChatStore } from "../persistence/Services/VmAgentScheduledSideChats.ts";
+import { ThreadWorkObligationRepository } from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentWorkspaceStore } from "../persistence/Services/VmAgentWorkspaces.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -1280,6 +1281,9 @@ describe("ScheduledSideChatRetention", () => {
             markRunClaimed: () => Effect.void,
             complete: () => Effect.void,
           } as never),
+          Layer.mock(ThreadWorkObligationRepository)({
+            getByKey: () => Effect.succeed(Option.none()),
+          }),
           Layer.succeed(VmAgentCollaboration, { refresh: Effect.void } as never),
           Layer.succeed(VmAgentWorkspace, { refresh: () => Effect.void } as never),
           Layer.succeed(ScheduledSideChatRetention, failingRetention),
