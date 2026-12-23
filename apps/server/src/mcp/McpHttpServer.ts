@@ -270,10 +270,33 @@ function boundSharedToolResultEntry(
   return true;
 }
 
+/**
+ * The shared agent serves several chats and can move on without closing this one. Saying
+ * so in the result itself costs no extra prompt.
+ */
+const SHARED_RECEIPT_REMINDER =
+  "Recorded for this chat: do NOT repeat or re-submit it. Emit this chat's addressed final now, ending with AGENT_STOP on its own last line only when required.";
+
+function remindSharedAgentOfReceipt(
+  entry: unknown,
+  toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+): boolean {
+  if (!isRecord(entry) || !isRecord(entry.result) || !Array.isArray(entry.result.content)) {
+    return false;
+  }
+  const toolCall = toolCallsById?.get(entry.id as string | number);
+  if (!toolCall) return false;
+  const receipt = classifyMcpToolReceipt(toolCall.toolName, String(entry.id), entry.result);
+  if (receipt.kind !== "tool.receipt" || receipt.receiptKind === "progress_note") return false;
+  entry.result.content.push({ type: "text", text: SHARED_RECEIPT_REMINDER });
+  return true;
+}
+
 function normalizeMcpJsonPayload(
   payload: unknown,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
   toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+  requestId: TurnId | null | undefined,
 ): boolean {
   const sharedMode =
     invocation !== undefined &&
@@ -284,6 +307,11 @@ function normalizeMcpJsonPayload(
     invocation === undefined
       ? undefined
       : mcpServerInstructionsForScope(invocation, { sharedMode });
+  // The result of a request that has ended must not have the agent finish the chat's next one.
+  const endedMeanwhile =
+    invocation !== undefined &&
+    requestId !== undefined &&
+    (getLiveSharedTurn(invocation.threadId)?.turnId ?? null) !== requestId;
   const applyEntryNormalization = (entry: unknown): boolean => {
     let entryChanged = false;
     if (instructions !== undefined) {
@@ -291,6 +319,9 @@ function normalizeMcpJsonPayload(
     }
     entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
     entryChanged = boundSharedToolResultEntry(entry, invocation, toolCallsById) || entryChanged;
+    if (sharedMode && !endedMeanwhile) {
+      entryChanged = remindSharedAgentOfReceipt(entry, toolCallsById) || entryChanged;
+    }
     return entryChanged;
   };
   let changed = false;
@@ -308,6 +339,7 @@ function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
   toolCallsById?: ReadonlyMap<string | number, McpToolCallMetadata>,
+  requestId?: TurnId | null,
 ): HttpServerResponse.HttpServerResponse {
   if (
     response.status !== 200 ||
@@ -320,7 +352,7 @@ function normalizeMcpJsonResponse(
   if (response.body.contentType.includes("json")) {
     try {
       const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
-      const changed = normalizeMcpJsonPayload(payload, invocation, toolCallsById);
+      const changed = normalizeMcpJsonPayload(payload, invocation, toolCallsById, requestId);
       return changed
         ? HttpServerResponse.setBody(
             response,
@@ -342,7 +374,7 @@ function normalizeMcpJsonResponse(
         if (jsonPart.length === 0) return line;
         try {
           const payload = JSON.parse(jsonPart) as unknown;
-          if (normalizeMcpJsonPayload(payload, invocation, toolCallsById)) {
+          if (normalizeMcpJsonPayload(payload, invocation, toolCallsById, requestId)) {
             changed = true;
             return `data: ${JSON.stringify(payload)}`;
           }
@@ -532,11 +564,13 @@ function observeMcpResponseForSharedChat(
           isError: true,
           summary: `${toolName} failed`,
           requestId,
+          answeredTo: invocation.providerInstanceId,
         });
       } else if (isRecord(entry.result)) {
         publishSharedThreadObservation(invocation.threadId, {
           ...classifyMcpToolReceipt(toolName, callKey, entry.result),
           requestId,
+          answeredTo: invocation.providerInstanceId,
         });
       }
     }
@@ -553,7 +587,7 @@ export const normalizeMcpHttpResponse = (
   /** The shared request that was running when these calls began. See `SharedToolCallOwner`. */
   requestId?: TurnId | null,
 ): HttpServerResponse.HttpServerResponse => {
-  const normalized = normalizeMcpJsonResponse(response, invocation, toolCallsById);
+  const normalized = normalizeMcpJsonResponse(response, invocation, toolCallsById, requestId);
   const observedToolCalls =
     requestedToolCalls && requestedToolCalls.size > 0
       ? requestedToolCalls

@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { buildProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
@@ -675,6 +676,70 @@ describe("delivery", () => {
       yield* h.adapter.interruptTurn(a, stopped.turnId);
       yield* h.send(b, "Beta task");
       assert.include(JSON.stringify(h.envelope(-1).stopped), stopped.turnId);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("while a usage limit lasts", () => {
+  it.effect("the prompt that ends the wait carries what was taken in, and what was stopped", () =>
+    Effect.gen(function* () {
+      const h = yield* makeSharedConversationHarness();
+      const back = chat("limit-back");
+      const stopped = chat("limit-stopped");
+      yield* h.start(back);
+      const first = yield* h.send(back, "Explain the cache");
+      yield* h.reply(back, first.turnId, "final", "It is a cache.");
+      yield* h.emitHostEvent("session.exited", { reason: "restarted", exitKind: "error" });
+      yield* h.start(stopped);
+      const running = yield* h.send(stopped, "Explain the queue");
+      yield* h.emitHostEvent("turn.completed", {
+        state: "failed",
+        errorMessage: "You've hit your session limit · resets in 30 minutes",
+      });
+      const sent = h.prompts.length;
+      yield* h.start(back);
+      const waiting = yield* h.send(back, "And how big is it?");
+      yield* h.adapter.interruptTurn(stopped, running.turnId);
+      assert.equal(h.prompts.length, sent);
+
+      yield* TestClock.adjust("1 minute");
+      yield* h.settle;
+      assert.equal(h.prompts.length, sent + 1);
+      const release = h.envelope(-1);
+      assert.deepEqual(
+        release.pending?.map(({ requestId }) => requestId),
+        [waiting.turnId],
+      );
+      const [message] = release.pending?.[0]?.messages ?? [];
+      assert.equal(message?.message, "And how big is it?");
+      assert.include(message?.historyNote, "not in this conversation");
+      assert.equal(recordFor(release, back)?.originalIntent, "And how big is it?");
+      assert.include(JSON.stringify(release.stopped), running.turnId);
+
+      yield* h.reply(back, waiting.turnId, "final", "Small.");
+      yield* h.send(back, "Thanks, and how old?");
+      assert.isUndefined(h.envelope(-1).historyNote);
+      assert.isUndefined(h.envelope(-1).stopped);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a request the limit cut off gets its own goal back when the wait ends", () =>
+    Effect.gen(function* () {
+      const h = yield* makeSharedConversationHarness();
+      const cutOff = chat("limit-cut-off");
+      yield* h.start(cutOff);
+      const { turnId } = yield* h.send(cutOff, "Explain the disk");
+      yield* h.emitHostEvent("turn.completed", {
+        state: "failed",
+        errorMessage: "You've hit your session limit · resets in 30 minutes",
+      });
+      const sent = h.prompts.length;
+      yield* TestClock.adjust("1 minute");
+      yield* h.settle;
+      assert.equal(h.prompts.length, sent + 1);
+      const record = recordFor(h.envelope(-1), cutOff);
+      assert.equal(record?.requestId, turnId);
+      assert.equal(record?.originalIntent, "Explain the disk");
     }).pipe(Effect.scoped),
   );
 });

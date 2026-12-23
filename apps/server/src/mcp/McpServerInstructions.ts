@@ -116,6 +116,27 @@ export interface SollaProviderInitializationOptions {
  * Carries the exact thread-scoped Solla instructions and tells the model to
  * inspect tool schemas before calling or assuming capabilities.
  */
+export const SOLLA_INITIALIZATION_OPEN = "<solla_initialization>";
+export const SOLLA_INITIALIZATION_CLOSE = "</solla_initialization>";
+
+/** Names an introduction, so that later chats of one conversation can point back at it. */
+export const sollaInitializationWithRef = (introduction: string, ref: string) =>
+  introduction.replace(SOLLA_INITIALIZATION_OPEN, `<solla_initialization ref="${ref}">`);
+
+/**
+ * Stands in for an introduction the same conversation already holds under this ref.
+ * `sameTools` says that it also holds the tool list of a chat with the same tools.
+ */
+export const sollaInitializationReference = (ref: string, sameTools: boolean) =>
+  [
+    `<solla_initialization ref="${ref}">`,
+    "Solla's instructions given under this ref earlier in this conversation apply to this chat in full. If you no longer have them, run `instructions` on this chat's `[Solla host tools]` client before anything else.",
+    sameTools
+      ? "This chat has the same tools as an earlier one: reuse the list and schemas you fetched, and `describe` only a tool you have not checked."
+      : "This chat's tools differ from the earlier ones: run `list` once on its client, and `describe` a tool you have not checked.",
+    SOLLA_INITIALIZATION_CLOSE,
+  ].join("\n");
+
 export function buildSollaProviderInitializationPrompt(
   options: SollaProviderInitializationOptions,
 ): string {
@@ -139,10 +160,10 @@ export function buildSollaProviderInitializationPrompt(
         ? "First turn on this provider: run `list` on `[Solla host tools]` and `describe <tool_name>` before calling any unchecked tool (prefer native `t3-code` MCP tools when exposed)."
         : "First turn on this provider: inspect exposed `t3-code` MCP tools and their exact schemas before calling or assuming capabilities.";
   return [
-    "<solla_initialization>",
+    SOLLA_INITIALIZATION_OPEN,
     schemaDiscoveryNote,
     "",
     instructions,
-    "</solla_initialization>",
+    SOLLA_INITIALIZATION_CLOSE,
   ].join("\n");
 }

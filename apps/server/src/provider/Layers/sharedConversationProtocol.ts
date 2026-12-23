@@ -74,7 +74,8 @@ export type SharedStoppedRequests = ReadonlyArray<{
 const stoppedField = (requests: SharedStoppedRequests | undefined) =>
   requests?.length ? { stopped: { message: "Stopped. Do no more work on these.", requests } } : {};
 
-const historyNote =
+/** Tells the agent that a chat it now hears from said things before that it cannot see. */
+export const sharedHistoryNote =
   "Earlier messages of this chat are not in this conversation. Read them with thread_history_query before relying on anything said before.";
 
 /** What a wake, status check or stop carries for a host that lost its rules or a chat's record. */
@@ -165,7 +166,7 @@ export function sharedRequest(
       ? { activeRequests: protocolOptions.activeRequestCount }
       : {}),
     ...stoppedField(protocolOptions?.stopped),
-    ...(protocolOptions?.missingHistory ? { historyNote } : {}),
+    ...(protocolOptions?.missingHistory ? { historyNote: sharedHistoryNote } : {}),
     message: input.input ?? "",
     messageId: input.messageId,
     ...(protocolOptions?.activeRecord ? { activeContext: protocolOptions.activeRecord } : {}),
@@ -238,6 +239,14 @@ export interface RequestMissingRepliesOptions {
   readonly localEventsByChat?:
     | ReadonlyMap<ThreadId, ReadonlyArray<SharedCoalescedWakeEntry["events"][number]>>
     | undefined;
+  /** Messages the provider has not answered yet, in full, by chat. */
+  readonly unansweredByChat?: ReadonlyMap<ThreadId, ReadonlyArray<SharedUnansweredMessage>>;
+}
+
+export interface SharedUnansweredMessage {
+  readonly messageId?: string | undefined;
+  readonly message: string;
+  readonly historyNote?: string | undefined;
 }
 
 function isLocalEventsMap(
@@ -284,7 +293,13 @@ export function requestMissingReplies(
     entry.receipts?.some(isSettlingReceipt),
   );
   const hasEarlierReceipts = options?.activeRecords?.some((entry) => entry.earlierReceipts);
+  const hasUnanswered = Array.from(pending.keys()).some(
+    (chatId) => (options?.unansweredByChat?.get(chatId)?.length ?? 0) > 0,
+  );
   const extraRules = [
+    ...(hasUnanswered
+      ? ["Requests listing messages may never have reached you: carry those messages out in full."]
+      : []),
     ...(hasReceipts
       ? ["Never replay or re-submit actions already listed in receipts; emit final instead."]
       : []),
@@ -319,10 +334,12 @@ export function requestMissingReplies(
     ].join(" "),
     pending: Array.from(pending, ([chatId, requestId]) => {
       const events = localEventsByChat?.get(chatId);
+      const messages = options?.unansweredByChat?.get(chatId);
       return {
         chatId,
         requestId,
         ...(options?.visualReminders?.has(chatId) ? { visualReminder } : {}),
+        ...(messages && messages.length > 0 ? { messages } : {}),
         ...(events && events.length > 0
           ? {
               events: events.map((event) => ({

@@ -46,7 +46,8 @@ const BARE_CONTINUE =
   /^(?:please\s+)?(?:continue|resume|proceed|carry on|keep (?:going|working)|go (?:on|ahead))[.!]*$/iu;
 
 /** Where Solla's own text starts again after the message it wrapped. */
-const AFTER_MESSAGE = /\n<\/(?:side_chat|vm_agent)_user_message>|\n\n\[Solla host tools\]/u;
+const AFTER_MESSAGE =
+  /\n<\/(?:side_chat|vm_agent)_user_message>|\n\n(?:\[Solla host tools\]|<solla_initialization>)/u;
 
 /**
  * The message as written. `messageText` is it, but cut to a sample; the prompt holds the rest,

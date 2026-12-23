@@ -13,9 +13,11 @@ import {
   type ProviderRuntimeEvent,
   type SharedHostUsageSummary,
   type SharedUsageBudgetConfig,
+  type ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { normalizeCodexTokenUsage } from "./Layers/codexAdapter/eventHelpers.ts";
 import { computeWeightedUsage, SharedUsageLedger } from "./sharedUsageLedger.ts";
 
 const codexId = ProviderInstanceId.make("codex-main");
@@ -49,6 +51,62 @@ function assertHostConservation(host: SharedHostUsageSummary) {
 }
 
 describe("SharedUsageLedger", () => {
+  it("counts cached tokens once, whichever way the adapter reports them", () => {
+    const measure = (
+      instanceId: ProviderInstanceId,
+      provider: string,
+      usage: ThreadTokenUsageSnapshot,
+    ) => {
+      const now = 1_760_000_000_000;
+      const ledger = new SharedUsageLedger({ nowMs: () => now });
+      ledger.recordProviderEvent({
+        instanceId,
+        provider: ProviderDriverKind.make(provider),
+        event: {
+          eventId: EventId.make(`usage-${provider}`),
+          provider: ProviderDriverKind.make(provider),
+          providerInstanceId: instanceId,
+          threadId: ThreadId.make("shared-host"),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          type: "thread.token-usage.updated",
+          payload: { usage },
+        },
+      });
+      const { uncachedInputTokens, cachedInputTokens, outputTokens } =
+        ledger.snapshot(now).hosts[0]!.hostTotal;
+      return { uncachedInputTokens, cachedInputTokens, outputTokens };
+    };
+    const expected = { uncachedInputTokens: 1_000, cachedInputTokens: 99_000, outputTokens: 500 };
+
+    // Codex counts cached tokens inside its input tokens.
+    const last = {
+      inputTokens: 100_000,
+      cachedInputTokens: 99_000,
+      outputTokens: 500,
+      reasoningOutputTokens: 100,
+      totalTokens: 100_500,
+    };
+    const codex = normalizeCodexTokenUsage({ last, total: last, modelContextWindow: 400_000 });
+    expect(measure(codexId, "codex", codex!)).toEqual(expected);
+    // Antigravity counts them beside it.
+    expect(
+      measure(agyId, "antigravity", {
+        usedTokens: 100_500,
+        inputTokens: 1_000,
+        cachedInputTokens: 99_000,
+        outputTokens: 500,
+      }),
+    ).toEqual(expected);
+    expect(
+      measure(agyId, "antigravity", {
+        usedTokens: 60_500,
+        inputTokens: 40_000,
+        cachedInputTokens: 20_000,
+        outputTokens: 500,
+      }),
+    ).toEqual({ uncachedInputTokens: 40_000, cachedInputTokens: 20_000, outputTokens: 500 });
+  });
+
   it("enforces exact-once conservation across overlapping tasks, shared overhead, and unattributable events", () => {
     let now = 1_760_000_000_000;
     const ledger = new SharedUsageLedger({ nowMs: () => now });

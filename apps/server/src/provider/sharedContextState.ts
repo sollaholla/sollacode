@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import { isVibeReviewThreadId, type ThreadId, type TurnId } from "@t3tools/contracts";
 
+import { SharedRepeatedText } from "./sharedRepeatedText.ts";
 import type { SharedMessageRole } from "./sharedRequestGoal.ts";
 import { SharedWorkMemory, type SharedWork, type SharedWorkEnding } from "./sharedWorkMemory.ts";
 
@@ -325,6 +326,9 @@ export class SharedContextState {
   private confirmedByHostReply = false;
   private invalidatedReason: SharedProtocolInvalidationReason | null = "fresh_session";
 
+  /** Lives and dies with the installed protocol: both are text the conversation holds. */
+  readonly repeatedText = new SharedRepeatedText();
+
   /** Active records strictly keyed by exact `chatId`, verified against exact `requestId`. */
   private readonly activeRecords = new Map<ThreadId, ActiveSharedRequestRecord>();
   /** Chats whose latest request the host still has word for word. */
@@ -370,6 +374,7 @@ export class SharedContextState {
     this.confirmedByHostReply = false;
     this.invalidatedReason = reason;
     this.heldByHost.clear();
+    this.repeatedText.forget();
     return this.generation;
   }
 
@@ -389,6 +394,7 @@ export class SharedContextState {
   }
 
   invalidateProtocol(reason: SharedProtocolInvalidationReason): void {
+    this.repeatedText.forget();
     this.confirmedByHostReply = false;
     this.reviewRulesConfirmed = false;
     this.invalidatedReason = reason;
@@ -869,8 +875,13 @@ export class SharedContextState {
     this.heldByHost.clear();
   }
 
+  /**
+   * The compact state to send for each pending request. `before` is a chat's record before the
+   * message now being sent, whose own text is left out of its state.
+   */
   buildRecoveryEntries(
     pending: ReadonlyMap<ThreadId, TurnId>,
+    before?: ActiveSharedRequestRecord,
   ): ReadonlyArray<CompactRecoveryRequestEntry> {
     const entries: CompactRecoveryRequestEntry[] = [];
     for (const [chatId, requestId] of pending) {
@@ -890,6 +901,7 @@ export class SharedContextState {
       const actions = record.receipts.filter((r) => r.kind !== "visual_progress" && !r.earlier);
       const earlier = record.receipts.filter((r) => r.earlier);
       const visual = record.receipts.find((r) => r.kind === "visual_progress");
+      const { latestSteering, constraints } = before?.chatId === chatId ? before : record;
       entries.push({
         ...(visual ? { visualProgress: visual.summary } : {}),
         chatId: record.chatId,
@@ -899,8 +911,8 @@ export class SharedContextState {
         isReview: record.isReview,
         seq: record.seq,
         originalIntent: record.originalIntent,
-        ...(record.latestSteering.length > 0 ? { latestSteering: record.latestSteering } : {}),
-        ...(record.constraints.length > 0 ? { constraints: record.constraints } : {}),
+        ...(latestSteering.length > 0 ? { latestSteering } : {}),
+        ...(constraints.length > 0 ? { constraints } : {}),
         ...(record.decisions.length > 0 ? { decisions: record.decisions } : {}),
         ...(record.pendingWork ? { pendingWork: record.pendingWork } : {}),
         ...(actions.length > 0

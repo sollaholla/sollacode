@@ -25,6 +25,8 @@ export interface SharedWakeEvent {
   readonly receiptKind?: SharedReceiptKind | undefined;
   readonly silentMs?: number | undefined;
   readonly probeAttempt?: number | undefined;
+  /** Not worth a prompt of its own before this time. */
+  readonly dueAt?: number | undefined;
 }
 
 export interface SharedCoalescedWakeEntry {
@@ -112,6 +114,8 @@ export interface SharedMonitorPolicy {
   readonly statusOnlySilenceMs: number;
   /** Subsequent probe gap when using bounded backoff (scaled by 2^(attempt-1) when exponential). */
   readonly retryBaseGapMs: number;
+  /** When one chat is checked, chats due within this time are checked with it. */
+  readonly probeAlignMs: number;
   /** Maximum stall probes before hard timeout. */
   readonly maxProbes: number;
   /** Delay after a probe before surfacing visible `checking` state. */
@@ -130,6 +134,7 @@ export const DEFAULT_SHARED_MONITOR_POLICY: SharedMonitorPolicy = {
   initialSilenceMs: 90_000,
   statusOnlySilenceMs: 300_000,
   retryBaseGapMs: 210_000,
+  probeAlignMs: 60_000,
   maxProbes: 2,
   checkingGraceMs: 30_000,
   hardTimeoutMs: 600_000,
@@ -264,9 +269,11 @@ export class SharedRequestMonitor {
     return count;
   }
 
-  hasPendingWakeups(): boolean {
+  hasPendingWakeups(nowMs: number): boolean {
     for (const state of this.requests.values()) {
-      if (state.pendingWakeEvents.size > 0) return true;
+      for (const event of state.pendingWakeEvents.values()) {
+        if ((event.dueAt ?? 0) <= nowMs) return true;
+      }
     }
     return false;
   }
@@ -299,12 +306,34 @@ export class SharedRequestMonitor {
     }
     state.lastModelSignalAt = nowMs;
     state.probeCount = 0;
+    this.dropSeenFailures(state);
+  }
+
+  /** The agent is working on this chat, so it has read the failures its own calls returned. */
+  private dropSeenFailures(state: TrackedRequestState): void {
+    for (const [key, event] of state.pendingWakeEvents) {
+      if (event.kind === "tool_failed" && event.dueAt !== undefined) {
+        state.pendingWakeEvents.delete(key);
+      }
+    }
+  }
+
+  /** Starts the silence clock over after a wait that was not the chat's own doing. */
+  restartClock(chatId: ThreadId, nowMs: number): void {
+    const state = this.requests.get(chatId);
+    if (!state) return;
+    state.lastModelSignalAt = nowMs;
+    state.probeCount = 0;
+    state.probeAt = undefined;
+    for (const [key, event] of state.pendingWakeEvents) {
+      if (event.kind === "stall_probe") state.pendingWakeEvents.delete(key);
+    }
   }
 
   /**
-   * Refreshes local liveness for an unambiguously attributable host-side signal
-   * (e.g. active reasoning deltas or native tool execution when only one chat
-   * is pending) without emitting UI churn or waking the model.
+   * Refreshes local liveness for an attributable host-side signal (e.g. native tool
+   * execution in this chat's directory, or any activity when only one chat is pending)
+   * without emitting UI churn or waking the model.
    */
   recordHostActivity(chatId: ThreadId, nowMs: number): void {
     const state = this.requests.get(chatId);
@@ -313,6 +342,7 @@ export class SharedRequestMonitor {
     state.lastMeaningfulLocalAt =
       state.lastMeaningfulLocalAt === null ? nowMs : Math.max(state.lastMeaningfulLocalAt, nowMs);
     state.noisyOnlySince = null;
+    this.dropSeenFailures(state);
   }
 
   /**
@@ -540,12 +570,14 @@ export class SharedRequestMonitor {
   /**
    * Processes one attributable local observation for `chatId`. Returns optional
    * local UI activity to emit for that chat and whether an urgent coalesced
-   * model wakeup should be scheduled.
+   * model wakeup should be scheduled. `wakeAfterMs` is for results the agent already
+   * has: they wait that long for it to act on them before they are worth a prompt.
    */
   observe(
     chatId: ThreadId,
     observation: SharedLocalObservation,
     nowMs: number,
+    wakeAfterMs = 0,
   ): {
     readonly localActivity?: SharedLocalActivityUpdate | undefined;
     readonly wakeRequested: boolean;
@@ -553,6 +585,7 @@ export class SharedRequestMonitor {
     const state = this.requests.get(chatId);
     if (!state) return { wakeRequested: false };
     const at = observation.at ?? nowMs;
+    const deferred = wakeAfterMs > 0 ? { dueAt: nowMs + wakeAfterMs } : undefined;
     state.hasLocalEvents = true;
 
     switch (observation.kind) {
@@ -688,6 +721,7 @@ export class SharedRequestMonitor {
       case "tool.started": {
         state.lastMeaningfulLocalAt = at;
         state.noisyOnlySince = null;
+        this.dropSeenFailures(state);
         return {
           localActivity: this.buildLocalActivity(
             state,
@@ -709,11 +743,12 @@ export class SharedRequestMonitor {
             summary: observation.summary ?? `${observation.toolName} failed`,
             at,
             toolName: observation.toolName,
+            ...deferred,
           };
           state.pendingWakeEvents.set(wakeEvent.key, wakeEvent);
           return {
             localActivity: this.buildLocalActivity(state, "working", wakeEvent.summary, at, true),
-            wakeRequested: true,
+            wakeRequested: !deferred,
           };
         }
         return {
@@ -765,6 +800,7 @@ export class SharedRequestMonitor {
           toolName: observation.toolName,
           receiptId: observation.receiptId,
           receiptKind: observation.receiptKind,
+          ...deferred,
         };
         state.pendingWakeEvents.set(wakeEvent.key, wakeEvent);
         return {
@@ -777,7 +813,7 @@ export class SharedRequestMonitor {
             at,
             true,
           ),
-          wakeRequested: true,
+          wakeRequested: !deferred,
         };
       }
 
@@ -811,7 +847,7 @@ export class SharedRequestMonitor {
   } {
     const timedOut: Array<{ chatId: ThreadId; reason: string }> = [];
     const checking: Array<{ chatId: ThreadId; requestId: TurnId }> = [];
-    let wakeQueued = false;
+    const probes: Array<{ state: TrackedRequestState; silentMs: number; dueInMs: number }> = [];
 
     for (const state of this.requests.values()) {
       const quietHealthyBuild = this.isQuietHealthyBuildActive(state, nowMs);
@@ -848,10 +884,15 @@ export class SharedRequestMonitor {
             : state.probeCount * this.policy.retryBaseGapMs;
       const nextCheck = firstCheck + retryOffset;
 
-      if (silentMs < nextCheck || state.probeCount >= this.policy.maxProbes) {
-        continue;
-      }
+      if (state.probeCount >= this.policy.maxProbes || silentMs < nextCheck / 2) continue;
+      probes.push({ state, silentMs, dueInMs: nextCheck - silentMs });
+    }
 
+    // Every check costs the account a request over the whole conversation, so chats that
+    // are nearly due join one that is going out anyway. None is ever checked later.
+    const wakeQueued = probes.some(({ dueInMs }) => dueInMs <= 0);
+    for (const { state, silentMs, dueInMs } of probes) {
+      if (!wakeQueued || dueInMs > this.policy.probeAlignMs) continue;
       state.probeCount += 1;
       state.probeAt ??= nowMs;
       const stallEvent: SharedWakeEvent = {
@@ -866,22 +907,28 @@ export class SharedRequestMonitor {
         probeAttempt: state.probeCount,
       };
       state.pendingWakeEvents.set(stallEvent.key, stallEvent);
-      wakeQueued = true;
     }
 
     return { timedOut, checking, wakeQueued };
   }
 
   /**
-   * Drains all coalesced wakeup events across active requests, preserving every
-   * request ID and event so one model prompt carries the entire batch.
+   * Drains coalesced wakeup events across active requests, preserving every request ID
+   * and event so one model prompt carries the entire batch. Events that are not yet worth a
+   * prompt at `dueBy`, or belong to a request not in `only`, stay queued.
    */
-  drainCoalescedWakeups(): ReadonlyArray<SharedCoalescedWakeEntry> {
+  drainCoalescedWakeups(
+    dueBy = Number.POSITIVE_INFINITY,
+    only?: ReadonlyMap<ThreadId, TurnId>,
+  ): ReadonlyArray<SharedCoalescedWakeEntry> {
     const entries: Array<SharedCoalescedWakeEntry> = [];
     for (const state of this.requests.values()) {
-      if (state.pendingWakeEvents.size === 0) continue;
-      const events = [...state.pendingWakeEvents.values()].sort((a, b) => a.at - b.at);
-      state.pendingWakeEvents.clear();
+      if (only && only.get(state.chatId) !== state.requestId) continue;
+      const events = [...state.pendingWakeEvents.values()]
+        .filter((event) => (event.dueAt ?? 0) <= dueBy)
+        .sort((a, b) => a.at - b.at);
+      if (events.length === 0) continue;
+      for (const event of events) state.pendingWakeEvents.delete(event.key);
       entries.push({
         chatId: state.chatId,
         requestId: state.requestId,
@@ -892,8 +939,8 @@ export class SharedRequestMonitor {
   }
 
   /**
-   * Puts events back for a later prompt: the provider refused the one that carried them, or it
-   * was about other chats. Events of a request that has ended since are left out.
+   * Puts events back for a later prompt because the provider refused the one that carried
+   * them. Events of a request that has ended since are left out.
    */
   requeueWakeups(entries: ReadonlyArray<SharedCoalescedWakeEntry>): void {
     for (const { chatId, requestId, events } of entries) {

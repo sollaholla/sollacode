@@ -63,6 +63,18 @@ export function claudeExtraUsageEnabled(raw: unknown): boolean {
   );
 }
 
+/**
+ * Whether extra usage pays past the plan, going by the `rate_limit_info` of a live Claude
+ * report, or null when it doesn't say. While extra usage pays, Claude reports the plan as
+ * "rejected" with every reply it gives.
+ */
+export function claudeReportedExtraUsage(info: Record<string, unknown> | null): boolean | null {
+  const status = info?.overageStatus;
+  if (status === "rejected") return false;
+  if (status === "allowed" || status === "allowed_warning") return true;
+  return info?.isUsingOverage === true || info?.overageInUse === true ? true : null;
+}
+
 /** A window that is spent and has not reset yet. */
 export function isWindowExhausted(window: ProviderUsageWindow, nowMs: number): boolean {
   if (window.usedPercent === null || window.usedPercent < 100) return false;

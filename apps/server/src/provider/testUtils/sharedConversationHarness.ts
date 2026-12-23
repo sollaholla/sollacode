@@ -38,6 +38,7 @@ export interface SharedEnvelope {
     readonly chatId: string;
     readonly requestId: string;
     readonly events?: ReadonlyArray<{ readonly kind: string; readonly summary: string }>;
+    readonly messages?: ReadonlyArray<{ readonly message: string; readonly historyNote?: string }>;
   }>;
   readonly [key: string]: unknown;
 }

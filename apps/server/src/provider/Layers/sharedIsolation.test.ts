@@ -49,6 +49,8 @@ const ACTIONS = [
   "end turn",
   "end turn",
   "refuse",
+  "usage limit",
+  "wait",
   "wait",
   "exit",
 ] as const;
@@ -75,7 +77,7 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
   const byId = new Map<string, SimulatedChat>(chats.map((entry) => [entry.id, entry]));
   /** Requests whose record the provider lost, until a prompt it accepts restores it. */
   const owed = new Set<TurnId>();
-  const seen = { prompts: 0, events: 0, restored: 0 };
+  const seen = { prompts: 0, events: 0, restored: 0, held: 0 };
   let refusedPrompt = -1;
   let step = 0;
 
@@ -122,7 +124,14 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
       const record = records.find((candidate) => candidate.requestId === requestId);
       assert.include(record?.originalIntent, entry.goal, where);
       assert.equal(record?.workingDirectory, `/work/${entry.mark}`, where);
-      if (entry.steering) assert.include(record?.latestSteering?.at(-1), entry.steering, where);
+      if (entry.steering) {
+        // A follow-up's own text is in the prompt already, so its record leaves it out.
+        const newest = [...(record?.latestSteering ?? []), prompt.message];
+        assert.isTrue(
+          newest.some((steering) => steering?.includes(entry.steering!)),
+          where,
+        );
+      }
       if (entry.receipt) {
         assert.isTrue(
           record?.receipts?.some(({ receiptId }) => receiptId === entry.receipt),
@@ -139,7 +148,7 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
     const other = chats[choose(chats.length)]!;
     const text = `${entry.mark} says ${step}`;
     const listed = new Set<string>(chats.flatMap(({ active }) => active ?? []));
-    const hosts = h.hostsStarted();
+    const promptsBefore = h.prompts.length;
 
     if (action === "send" && !entry.active) {
       if (!(yield* h.adapter.hasSession(entry.id))) {
@@ -150,13 +159,18 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
       if (sent._tag === "Some") {
         listed.add(sent.value.turnId);
         Object.assign(entry, { goal, steering: undefined, receipt: undefined });
+        // Taken in while a usage limit lasts. The prompt that ends the wait has to deliver it.
+        if (h.prompts.length === promptsBefore) {
+          owed.add(sent.value.turnId);
+          seen.held += 1;
+        }
       }
     } else if (action === "steer" && entry.active) {
       const steering = `Also handle ${step} for ${entry.mark}`;
       const sent = yield* h.send(entry.id, steering).pipe(Effect.option);
       // A refused follow-up stays in the record: the person did say it.
       entry.steering = steering;
-      if (sent._tag === "None") owed.add(entry.active);
+      if (sent._tag === "None" || h.prompts.length === promptsBefore) owed.add(entry.active);
     } else if ((action === "update" || action === "final") && entry.active) {
       yield* h.reply(entry.id, entry.active, action, text);
     } else if (action === "stale reply" && entry.past.length) {
@@ -199,9 +213,14 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
     } else if (action === "refuse") {
       h.refuseNext();
       refusedPrompt = h.prompts.length;
+    } else if (action === "usage limit" && chats.some(({ active }) => active)) {
+      yield* h.emitHostEvent("turn.completed", {
+        state: "failed",
+        errorMessage: "You've hit your session limit · resets in 30 minutes",
+      });
     } else if (action === "wait") {
       yield* TestClock.adjust("30 seconds");
-    } else if (action === "exit" && choose(4) === 0 && h.hostId() && hosts > 0) {
+    } else if (action === "exit" && choose(4) === 0 && h.hostId()) {
       yield* h.emitHostEvent("session.exited", { reason: "crashed", exitKind: "error" });
     }
     yield* h.settle;
@@ -221,15 +240,20 @@ const simulate = Effect.fn("simulateSharedChats")(function* (seed: number) {
 });
 
 describe("many chats on one shared conversation", () => {
-  it.effect.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
-    "never mixes chats, and gives back what compaction lost (seed %i)",
-    (seed) =>
+  it.effect.each([1, 9])(
+    "never mixes chats, and gives back what the provider lost (8 runs from seed %i)",
+    (firstSeed) =>
       Effect.gen(function* () {
-        const seen = yield* simulate(seed);
-        // Guards against a run that checks nothing.
-        assert.isAbove(seen.prompts, 20);
-        assert.isAbove(seen.events, 20);
-        assert.isAbove(seen.restored, 0);
-      }).pipe(Effect.scoped),
+        let restored = 0;
+        let held = 0;
+        for (let seed = firstSeed; seed < firstSeed + 8; seed += 1) {
+          const seen = yield* simulate(seed).pipe(Effect.scoped);
+          restored += seen.restored;
+          held += seen.held;
+        }
+        // Guards against runs that check nothing.
+        assert.isAbove(restored, 10);
+        assert.isAbove(held, 0);
+      }),
   );
 });

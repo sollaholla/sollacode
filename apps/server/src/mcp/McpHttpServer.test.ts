@@ -41,6 +41,7 @@ import {
   registerSharedHostContext,
   setSharedBackendMaxSubagents,
   subscribeSharedHostObservations,
+  unregisterSharedHostChat,
   type SharedLocalObservation,
 } from "../provider/sharedConversationRegistry.ts";
 import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
@@ -285,6 +286,76 @@ it("adds scope-aware host instructions only to MCP initialize responses", () => 
   expect(McpHttpServer.normalizeMcpHttpResponse(toolResponse, invocation)).toBe(toolResponse);
 });
 
+it("tells a shared chat's agent to close the chat once its hand-in is recorded", () => {
+  const answer = (toolName: string, body: Record<string, unknown>, isError = false) => {
+    const response = McpHttpServer.normalizeMcpHttpResponse(
+      HttpServerResponse.jsonUnsafe({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { isError, structuredContent: body, content: [{ type: "text", text: "Done" }] },
+      }),
+      invocation,
+      new Map([[7, { toolName, args: undefined }]]),
+    );
+    if (response.body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
+    return JSON.parse(new TextDecoder().decode(response.body.body)).result as {
+      readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }>;
+      readonly structuredContent: unknown;
+    };
+  };
+  const recorded = { status: "recorded", requestId: "submission-1" };
+  const plain = [{ type: "text", text: "Done" }];
+
+  // A chat with its own provider session is never talked to about addressed finals.
+  expect(answer("vibe_submit_work", recorded).content).toEqual(plain);
+
+  const host = ThreadId.make(`${sharedHostPrefix}host-1`);
+  registerSharedHostChat(host, threadId);
+  try {
+    const result = answer("vibe_submit_work", recorded);
+    expect(result.structuredContent).toEqual(recorded);
+    expect(result.content).toHaveLength(2);
+    expect(result.content[0]).toEqual(plain[0]);
+    expect(result.content[1]?.text).toMatch(/do NOT repeat or re-submit.*final now/u);
+    expect(result.content[1]?.text).toContain("AGENT_STOP on its own last line only when required");
+    expect(answer("ask_user_question", { status: "pending" }).content).toHaveLength(2);
+
+    // A result with only text still reaches the shared conversation as a receipt.
+    const seen: unknown[] = [];
+    const unsubscribe = subscribeSharedHostObservations(host, (chatId, observation) => {
+      seen.push({ chatId, ...observation });
+    });
+    const textOnly = McpHttpServer.normalizeMcpHttpResponse(
+      HttpServerResponse.jsonUnsafe({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { content: [{ type: "text", text: JSON.stringify(recorded) }] },
+      }),
+      invocation,
+      new Map([[7, { toolName: "vibe_submit_work", args: undefined }]]),
+      new Map([["7", "vibe_submit_work"]]),
+    );
+    unsubscribe();
+    if (textOnly.body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
+    expect(new TextDecoder().decode(textOnly.body.body)).toContain("final now");
+    expect(seen).toMatchObject([
+      {
+        chatId: threadId,
+        kind: "tool.receipt",
+        receiptId: "submission-1",
+        answeredTo: invocation.providerInstanceId,
+      },
+    ]);
+
+    // Work goes on after these.
+    expect(answer("vibe_report_progress", { status: "recorded" }).content).toEqual(plain);
+    expect(answer("vibe_submit_work", { status: "rejected" }).content).toEqual(plain);
+    expect(answer("vibe_submit_work", recorded, true).content).toEqual(plain);
+  } finally {
+    unregisterSharedHostChat(host, threadId);
+  }
+});
+
 it.effect("returns bounded structural preview snapshot failures", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -509,7 +580,11 @@ it.effect("credits a shared chat's tool call to the request that made it", () =>
           opened.headers["mcp-session-id"],
         );
 
-      expect((yield* submit(2)).status).toBe(200);
+      const reminder = "Emit this chat's addressed final now";
+      const stopped = yield* submit(2);
+      expect(stopped.status).toBe(200);
+      // The agent must not finish the second request because the first one was handed in.
+      expect(yield* stopped.text).not.toContain(reminder);
       expect(observed).toMatchObject([
         { kind: "tool.started", requestId: first },
         {
@@ -520,10 +595,13 @@ it.effect("credits a shared chat's tool call to the request that made it", () =>
         },
       ]);
 
+      expect(yield* (yield* submit(3)).text).toContain(reminder);
+      expect(observed.slice(2)).toMatchObject([{ requestId: second }, { requestId: second }]);
+
       // Between requests a call belongs to nobody, which is not the same as not knowing.
       running = undefined;
-      yield* submit(3);
-      expect(observed.slice(2)).toMatchObject([
+      yield* submit(4);
+      expect(observed.slice(4)).toMatchObject([
         { kind: "tool.started", requestId: null },
         { kind: "tool.receipt", requestId: null },
       ]);

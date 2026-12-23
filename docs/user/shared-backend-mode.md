@@ -38,7 +38,17 @@ Turn off Shared Backend to restore each chat’s saved account, model, effort an
 
 - **Queued** means the provider hasn’t accepted the request. Codex can receive new messages while it works. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first.
 - **Received** means the provider accepted the message. **Working** and **Waiting** come from the agent for this specific request.
-- **Checking progress** means a progress check has gone unanswered for at least 30 seconds. When the provider supports reminders, Solla first checks quietly after 90 seconds of silence. If the agent replies only with Working or Waiting, Solla waits five minutes before checking again. A new written update restores the usual timing.
+- **Checking progress** means a progress check has gone unanswered for at least 30 seconds. When the provider supports reminders, Solla first checks quietly after 90 seconds of silence. If the agent replies only with Working or Waiting, Solla waits five minutes before checking again. A new written update restores the usual timing. Chats that are nearly due for a check are checked together, and Solla leaves a chat alone while the agent is running a command in its folder.
 - A final reply clears the working indicator. If the connection closes or the agent cannot identify the destination of a reply after a reminder, Solla reports the problem instead of displaying unaddressed text.
 
 Stopping a chat removes its pending request. When others are active Solla asks the agent to stop that request and keeps the conversation running. A tool call already underway may finish.
+
+## When the account runs out of usage
+
+If the provider refuses work because of a usage limit, every chat on that account waits and says why, once. Solla sends the provider nothing during the wait. When the limit clears, the chats carry on by themselves, and submissions already recorded are not repeated. Messages you send in the meantime are kept and delivered then.
+
+To try sooner, choose **Send now** on a queued message, or pick another model or account in Settings.
+
+If the provider doesn't say when the limit clears, Solla tries again after 1, 5 and 15 minutes. A brief "too many requests" error passes this way, even when the account's usage is nearly full, or when a Claude plan is used up and extra usage is paying.
+
+Solla only waits when the limit should clear within six hours. For a longer limit, or when it still applies after those tries, the chats stop with the provider's message and wait for you.
