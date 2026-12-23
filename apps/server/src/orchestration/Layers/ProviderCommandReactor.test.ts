@@ -19119,6 +19119,14 @@ describe("ProviderCommandReactor", () => {
           expect(harness.respondToUserInput).toHaveBeenCalledTimes(toolAnswers);
           const { activities, messages, session } = yield* thread;
           expect(session?.status).toBe("running");
+          // What "Change answer" needs to ask again: the card's questions and the answer given.
+          expect(
+            activities.find(({ kind }) => kind === "user-input.auto-answered")?.payload,
+          ).toMatchObject({
+            requestId,
+            answers: { target: recommended },
+            questions: [{ id: "target", question: "Which target ships first?" }],
+          });
           const changes = activities.filter(({ kind }) => kind === "user-input.answer-changed");
           expect(changes).toHaveLength(2);
           for (const { payload } of changes) {
