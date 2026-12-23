@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - The Claude SDK's spawn hook is a synchronous Node API.
+import { lowerJobPriority } from "../process/processPriority.ts";
 import { ownedCommand, windowsJobHost } from "../vibe/processHost.ts";
 import * as NodeChildProcess from "node:child_process";
 
@@ -30,13 +31,15 @@ export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
     options.env,
   );
   if (windowsJobHost) {
-    return NodeChildProcess.spawn(launch.command, launch.args, {
+    const child = NodeChildProcess.spawn(launch.command, launch.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
       windowsHide: true,
       stdio: "pipe",
     });
+    lowerJobPriority(launch, child.pid);
+    return child;
   }
   const child = NodeChildProcess.spawn(
     "/bin/sh",

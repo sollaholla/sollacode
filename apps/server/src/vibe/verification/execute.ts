@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
+import { lowerJobPriority } from "../../process/processPriority.ts";
 import { isWindows, systemRoot } from "./files.ts";
 
 const TAIL_BYTES = 16 * 1024;
@@ -29,6 +30,8 @@ export interface ProcessRequest {
   /** Combined limit for stdout and stderr; exceeding it stops the command. */
   readonly maxOutputBytes: number;
   readonly signal?: AbortSignal;
+  /** A project's own command, which must not slow Solla's checks around it. */
+  readonly job?: boolean;
   /** Checked every two seconds; a returned reason stops the run. */
   readonly guard?: () => string | undefined;
 }
@@ -92,6 +95,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessOutcome> {
       detached: !isWindows,
       windowsHide: true,
     });
+    if (request.job) lowerJobPriority({ command: request.program }, child.pid);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let total = 0;

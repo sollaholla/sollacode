@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
+import { lowerSpawnedJob } from "../process/processPriority.ts";
 import { isWindowsCommandNotFound } from "../processRunner.ts";
 import { collectStreamAsString } from "./providerSnapshot.ts";
 import * as NetService from "@t3tools/shared/Net";
@@ -523,6 +524,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           }),
         )
         .pipe(
+          Effect.tap(lowerSpawnedJob(spawnCommand)),
           Effect.provideService(Scope.Scope, runtimeScope),
           Effect.mapError(
             (cause) =>

@@ -1,5 +1,6 @@
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { lowerSpawnedJob } from "../../../process/processPriority.ts";
 import { ownedCommand } from "../../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -104,6 +105,7 @@ export function spawnAcpChildProcess(deps: {
         }),
       )
       .pipe(
+        Effect.tap(lowerSpawnedJob(spawnCommand)),
         Effect.provideService(Scope.Scope, runtimeScope),
         Effect.mapError(
           (cause) =>

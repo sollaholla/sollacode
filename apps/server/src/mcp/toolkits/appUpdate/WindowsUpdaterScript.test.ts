@@ -13,8 +13,9 @@ const updaterScriptPath = NodeURL.fileURLToPath(
 it("relaunches Windows independently of the updater console", async () => {
   const script = await NodeFSP.readFile(updaterScriptPath, "utf8");
 
-  expect(script).toContain("DETACHED_PROCESS");
-  expect(script).toContain("CREATE_NEW_PROCESS_GROUP");
+  // The class is explicit so a low-priority updater cannot pass its own on to the app.
+  expect(script).toContain("NORMAL_PRIORITY_CLASS = 0x00000020;");
+  expect(script).toContain("DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS,");
   expect(script).toContain("CreateProcessW");
   expect(script).toContain('Write-Output "Windows updater process $PID started."');
   expect(script).toContain('$launchMarker = "--solla-update-launch=$([guid]::NewGuid())"');
