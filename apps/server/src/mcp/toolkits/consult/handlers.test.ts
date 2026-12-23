@@ -200,6 +200,8 @@ const makeHarness = (options: {
   readonly shellById?: unknown;
   readonly receipt?: { failed: boolean; turnId: TurnId | null };
   readonly unrelated?: boolean;
+  /** Every chat's last event is the person's Stop. */
+  readonly stoppedByPerson?: boolean;
   readonly registryDown?: boolean;
   readonly messages?: ReadonlyArray<unknown>;
   readonly activities?: ReadonlyArray<unknown>;
@@ -356,6 +358,7 @@ const makeHarness = (options: {
         Option.fromNullishOr((current?.turnId === id ? current : null) as never),
       );
     },
+    isThreadStoppedByPerson: () => Effect.succeed(options.stoppedByPerson === true),
     getTurnTrigger: (threadId) =>
       Effect.sync(() => {
         const sender = options.senders?.[threadId];
@@ -2692,7 +2695,11 @@ it.effect("refuses unavailable destinations before dispatch without exposing dia
       [[{ ...readyProvider, enabled: false }], null, "disabled"],
       [[{ ...readyProvider, availability: "unavailable" }], null, "unavailable"],
       [[{ ...readyProvider, installed: false }], null, "not installed"],
-      [[readyProvider], { status: "stopped" }, "stopped"],
+      [
+        [{ ...readyProvider, auth: { ...readyProvider.auth, status: "unauthenticated" } }],
+        null,
+        "signed out",
+      ],
       [
         [readyProvider],
         { status: "error", lastError: "selected provider unavailable. hidden diagnostic" },
@@ -2714,6 +2721,42 @@ it.effect("refuses unavailable destinations before dispatch without exposing dia
         assert.include(error.message, part);
       assert.notInclude(error.message, "hidden diagnostic");
       assert.lengthOf(commands, 0);
+    }
+  }),
+);
+it.effect("wakes an idle chat, but not one the person stopped or whose turn failed", () =>
+  Effect.gen(function* () {
+    // All of these are parked: no provider process runs and no error is recorded.
+    for (const [latestTurn, stoppedByPerson, cause] of [
+      [completedTurn, false, null],
+      [turn("turn-1", "incomplete"), false, null],
+      // A question card ends its turn too, without anyone pressing Stop.
+      [turn("turn-1", "interrupted"), false, null],
+      [null, false, null],
+      [turn("turn-1", "interrupted"), true, "stopped"],
+      // A stopped turn can settle as completed.
+      [completedTurn, true, "stopped"],
+      [turn("turn-1", "error"), false, "failed"],
+    ] as const) {
+      const { layer, commands } = makeHarness({
+        stoppedByPerson,
+        threads: [
+          threadShell({
+            latestTurn,
+            session: { status: "stopped", activeTurnId: null, lastError: null },
+          }),
+          agentThreadShell,
+        ],
+      });
+      if (cause === null) {
+        assert.strictEqual((yield* consultAsk(ask(medicalThreadId), layer)).delivery, "queued");
+        assert.include(startedMessage(commands).text, "Does Example Studio gate exports?");
+      } else {
+        const error = yield* Effect.flip(consult(ask(medicalThreadId), layer));
+        assert.strictEqual(error._tag, "WorkspaceConsultRefusedError");
+        assert.include(error.message, cause);
+        assert.lengthOf(commands, 0);
+      }
     }
   }),
 );

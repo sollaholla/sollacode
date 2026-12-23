@@ -127,6 +127,8 @@ export function makeThreadDetailQueries(deps: {
     threadId: ThreadId,
     options?: {
       readonly messageLimit?: number;
+      /** See ProjectionSnapshotQueryShape.getThreadDetailById. */
+      readonly excludeVoiceTranscripts?: boolean;
       readonly activityLimit?: number;
       readonly checkpointLimit?: number;
       /** Snapshot reads only — see {@link dropSupersededToolUpdates}. */
@@ -168,6 +170,7 @@ export function makeThreadDetailQueries(deps: {
           : listRecentThreadMessageRowsByThread({
               threadId,
               limit: options.messageLimit,
+              excludeVoiceTranscripts: options.excludeVoiceTranscripts === true,
             })
         ).pipe(
           Effect.mapError(

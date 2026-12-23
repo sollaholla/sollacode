@@ -317,6 +317,46 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
+  it.effect("tells a chat the person stopped from one that is only idle", () =>
+    Effect.gen(function* () {
+      const { isThreadStoppedByPerson } = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      if (isThreadStoppedByPerson === undefined)
+        return yield* Effect.die("isThreadStoppedByPerson is not configured");
+      const threadId = ThreadId.make("thread-stop");
+      let version = 0;
+      const append = (type: string, actor: string, payload: object = {}) => {
+        version += 1;
+        return sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+            command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
+          ) VALUES (
+            ${`event-stop-${version}`}, 'thread', ${threadId}, ${version}, ${type},
+            '2026-12-23T10:00:00.000Z', NULL, NULL, NULL, ${actor},
+            ${encodeUnknownJson({ threadId, ...payload })}, '{}'
+          )
+        `;
+      };
+      const stopped = isThreadStoppedByPerson(threadId);
+      assert.isFalse(yield* stopped);
+      yield* append("thread.turn-start-requested", "client");
+      assert.isFalse(yield* stopped);
+      // The server ends a turn to show a question card.
+      yield* append("thread.turn-interrupt-requested", "server");
+      assert.isFalse(yield* stopped);
+      yield* append("thread.turn-interrupt-requested", "client", { keepQueuedMessages: true });
+      assert.isFalse(yield* stopped);
+      yield* append("thread.turn-interrupt-requested", "client");
+      yield* append("thread.session-set", "server");
+      assert.isTrue(yield* stopped);
+      assert.isFalse(yield* isThreadStoppedByPerson(ThreadId.make("thread-other")));
+      // The next message puts it to work again.
+      yield* append("thread.turn-start-requested", "client");
+      assert.isFalse(yield* stopped);
+    }),
+  );
+
   /**
    * The duplicate-message defect: a message steered into an already-running
    * turn starts no provider turn of its own, so a `message.delivered` activity
@@ -3948,6 +3988,20 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         [oldQueued, asMessageId("message-2"), asMessageId("message-3")],
       );
       assert.equal(messages[0]?.queueState, "queued");
+
+      // What was said on a call never takes the place of what the chat wrote.
+      yield* sql`
+        UPDATE projection_thread_messages SET voice_transcript = 1
+        WHERE message_id = ${asMessageId("message-3")}
+      `;
+      const written = yield* snapshotQuery.getThreadDetailById(threadId, {
+        messageLimit: 2,
+        excludeVoiceTranscripts: true,
+      });
+      assert.deepEqual(
+        Option.getOrThrow(written).messages.map((message) => message.id),
+        [asMessageId("message-1"), asMessageId("message-2")],
+      );
     }),
   );
 

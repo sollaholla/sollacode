@@ -179,11 +179,17 @@ export function findProviderUsageLimit(
   return null;
 }
 
-/** Readiness is independent of quota. Never echo provider diagnostics or account data. */
+/**
+ * Why a message from another chat can't be sent, or null when it can. An idle
+ * chat is woken by it, the same as by a message the person types. Readiness is
+ * independent of quota. Never echo provider diagnostics or account data.
+ */
 export function consultSendBlock(
   selection: ModelSelection,
   providers: ReadonlyArray<ServerProvider>,
   thread?: OrchestrationThreadShell,
+  /** See `ProjectionSnapshotQueryShape.isThreadStoppedByPerson`. */
+  stoppedByPerson = false,
 ): string | null {
   const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
   if (!provider) return "the selected provider is missing";
@@ -202,13 +208,11 @@ export function consultSendBlock(
     const reason = classifyThreadPause(session?.lastError?.slice(0, 4096) ?? "");
     return "the chat is paused (" + reason.replaceAll("-", " ") + ")";
   }
-  if (
-    session?.status === "stopped" &&
-    !session.activeTurnId &&
-    thread.latestTurn?.state !== "running" &&
-    !thread.pendingWork
-  ) {
-    return "the provider session is stopped";
+  // `stopped` alone only says that no provider process runs: every idle chat ends
+  // up there, and the next message starts one again.
+  if (session?.status === "stopped" && !session.activeTurnId && !thread.pendingWork) {
+    if (stoppedByPerson) return "the chat was stopped and nobody has continued it";
+    if (thread.latestTurn?.state === "error") return "the chat's last turn failed";
   }
   return null;
 }

@@ -51,6 +51,28 @@ const makeHarness = Effect.fn("ActionApprovalPromptTest.makeHarness")(function* 
   return { commands, layer };
 });
 
+it.effect("names the request before the card can be answered", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness();
+    yield* Effect.gen(function* () {
+      const prompt = yield* ActionApprovalPrompt.ActionApprovalPrompt;
+      const named: Array<{ readonly requestId: string; readonly shown: number }> = [];
+      const outcome = yield* prompt.request(input, {
+        threadId,
+        turnId,
+        beforeShown: (requestId) =>
+          Effect.sync(() => {
+            named.push({ requestId, shown: harness.commands.length });
+          }),
+      });
+      expect(outcome).toMatchObject({ status: "pending" });
+      expect(named).toEqual([
+        { requestId: outcome.status === "pending" ? outcome.requestId : null, shown: 0 },
+      ]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("persists a durable approval prompt and returns pending without blocking MCP", () =>
   Effect.gen(function* () {
     const harness = yield* makeHarness();
