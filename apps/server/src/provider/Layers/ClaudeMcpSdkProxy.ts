@@ -6,6 +6,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  type CallToolRequest,
   type CallToolResult,
   type ListToolsResult,
   type Tool,
@@ -13,6 +14,7 @@ import {
 
 import packageJson from "../../../package.json" with { type: "json" };
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
+import { toolCallTimeoutMs } from "../../mcp/toolWaits.ts";
 import { LOCAL_SERVER_POLICY } from "../sollaThreadTag.ts";
 import {
   SYSTEM_PROMPT_MEMORY_POLICY,
@@ -62,6 +64,23 @@ const listedTools = (
     })),
   ],
 });
+
+/**
+ * Sends one tool call on to Solla's endpoint, allowing for the wait it asks
+ * for, and cancels it there when Claude Code cancels it here. Claude Code puts
+ * no short limit of its own on a session's in-process servers.
+ */
+const forwardToolCall = (
+  client: Pick<Client, "callTool">,
+  params: CallToolRequest["params"],
+  signal: AbortSignal,
+) => {
+  const timeout = toolCallTimeoutMs(params.name, params.arguments);
+  return client.callTool(params, undefined, {
+    signal,
+    ...(timeout !== undefined ? { timeout } : {}),
+  });
+};
 
 /**
  * Bridges Solla's credential-scoped HTTP MCP endpoint through the Claude
@@ -120,9 +139,11 @@ export async function createClaudeMcpSdkProxy(input: {
       }
       return client.listTools(request.params);
     });
-    server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
       const local = localTools.find((tool) => tool.definition.name === request.params.name);
-      return local ? local.call(request.params.arguments ?? {}) : client.callTool(request.params);
+      return local
+        ? local.call(request.params.arguments ?? {})
+        : forwardToolCall(client, request.params, signal);
     });
 
     let closed = false;
@@ -145,6 +166,7 @@ export async function createClaudeMcpSdkProxy(input: {
 }
 
 export const __testing = {
+  forwardToolCall,
   listedTools,
 };
 

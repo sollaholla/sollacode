@@ -480,6 +480,89 @@ describe("VibeVerification runs", () => {
     }),
   );
 
+  it.effect("waits for a run when asked, and answers at once when nothing here is running it", () =>
+    Effect.gen(function* () {
+      writeConfig({ version: 1, projects: [project()] });
+      const review = { reviewId: "r1", itemId: "i1", status: "running", reviewedCommit: commit };
+      const item = { itemId: "i1", activeReviewId: "r1", repositoryRoot: repo };
+      let finish!: () => void;
+      let runs = 0;
+      const layer = Layer.effect(
+        VibeVerification,
+        makeWith({
+          runner: async (request) => {
+            runs++;
+            await new Promise<void>((resolve) => (finish = resolve));
+            const passed = {
+              ...startingReceipt(request),
+              status: "passed" as const,
+              finishedAt: "2026-01-01T00:00:01.000Z",
+            };
+            saveReceipt(request.store, passed);
+            return passed;
+          },
+        }),
+      ).pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () => Effect.succeed(Option.some(review)),
+              getItem: () => Effect.succeed(Option.some(item)),
+              getBoard: () => Effect.succeed(Option.none()),
+            } as never),
+          ),
+        ),
+      );
+      // The test clock stands still unless moved, so a wait can only end with its run.
+      yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        const thread = "thread-1" as never;
+        const { receiptId, status } = (yield* verification.run(thread, "smoke")).receipt;
+        NodeAssert.equal(status, "running");
+        const peek = Effect.map(verification.get(thread, receiptId), (it) => it.receipt.status);
+
+        // A call that gives up part-way leaves the run and the other waiters alone.
+        const stopped = yield* Effect.forkChild(verification.get(thread, receiptId, 240));
+        NodeAssert.equal(yield* peek, "running");
+        yield* Fiber.interrupt(stopped);
+
+        // A wait that runs out reports the run as still going.
+        const short = yield* Effect.forkChild(verification.get(thread, receiptId, 30));
+        const ranOut = yield* Effect.raceFirst(
+          Fiber.join(short),
+          Effect.forever(Effect.andThen(TestClock.adjust("30 seconds"), peek)),
+        );
+        NodeAssert.equal(ranOut.receipt.status, "running");
+
+        const [waited, joined] = yield* Effect.all(
+          [
+            verification.get(thread, receiptId, 240),
+            verification.run(thread, "smoke", 240),
+            Effect.andThen(
+              peek,
+              Effect.sync(() => finish()),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        NodeAssert.equal(waited.receipt.status, "passed");
+        NodeAssert.equal(joined.receipt.status, "passed");
+        NodeAssert.equal(joined.receipt.receiptId, receiptId);
+        NodeAssert.equal(runs, 1);
+
+        // Left "running" by a server that died: nothing here can finish it, so do not wait.
+        const store = openReceiptStore(stateDir);
+        NodeAssert.ok(store);
+        const orphan = "f".repeat(32);
+        saveReceipt(store, { ...passedReceipt(project(), orphan), status: "running" });
+        const left = yield* verification.get(thread, orphan, 240);
+        NodeAssert.equal(left.receipt.status, "running");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect("runs in the project's own worktree folder, and nowhere else while it is missing", () =>
     Effect.gen(function* () {
       writeConfig({ version: 1, projects: [project()] });

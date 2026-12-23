@@ -264,7 +264,7 @@ export const VibeVerificationInput = Schema.Struct({
   waitSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300 })).annotate({
       description:
-        "Optional seconds to wait for an ad-hoc run to complete before returning (default 120).",
+        "For run or get: seconds to wait for the run to finish (up to 240), so its result comes back in this call instead of polling. Default 120 for an argv run, otherwise 0. If your own tool-call limit is shorter, ask for less than it.",
     }),
   ),
   receiptId: Schema.optionalKey(

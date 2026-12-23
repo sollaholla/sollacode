@@ -368,10 +368,18 @@ export function vibeWorkerStartPrompt(
   ].join("\n");
 }
 
+/**
+ * What a Builder checks last, on every standard hand-in. "After your last edit"
+ * is the point: a typecheck from before the final edits misses what they broke,
+ * and a failing typecheck costs a whole review round.
+ */
+export const VIBE_FINAL_CHECKS_LINE =
+  "After your last edit, run targeted tests and lint, and typecheck touched packages, tests too.";
+
 const standardSelfAuditLines = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.workspace.kind === "worktree" && item.workspace.baseBranch
-    ? `- Run targeted tests, typecheck, and lint on touched files. Resolve regressions and never submit an unverified fix. If already satisfied on \`${item.workspace.baseBranch}\`, verify all criteria and cite commits/files in \`vibe_submit_work\` without edits or deploy.`
-    : "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
+    ? `- ${VIBE_FINAL_CHECKS_LINE} Submit no regression or unverified fix. If already satisfied on \`${item.workspace.baseBranch}\`, verify all criteria and cite commits/files in \`vibe_submit_work\` without edits or deploy.`
+    : `- ${VIBE_FINAL_CHECKS_LINE} Submit no regression or unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call \`vibe_submit_work\` explaining what already satisfies it instead of inventing churn edits.`,
   "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
 ];
 
@@ -421,6 +429,9 @@ export function vibeWorkerRevisionPrompt(input: {
     input.item.fast
       ? "Where you believe a finding is wrong, show why with exact file:line references rather than arguing it."
       : "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
+    ...(input.item.fast
+      ? []
+      : [`${VIBE_FINAL_CHECKS_LINE} Rerun only the tests your fixes affect.`]),
     "",
     ...toolsForWorker(input.item),
     ...hostResourceLines(

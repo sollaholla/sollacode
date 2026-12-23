@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
+import { CONSULT_DEFAULT_WAIT_MS, CONSULT_MAX_WAIT_MS } from "../../toolWaits.ts";
 import { resolveRelatedChats } from "../collaboration/relationships.ts";
 import {
   WorkspaceConsultFailedError,
@@ -27,8 +28,8 @@ import {
 } from "./types.ts";
 
 /** Ceiling on how long one `ask` may block before handing back a poll instead. */
-export const MAX_WAIT_MS = 120_000;
-export const DEFAULT_WAIT_MS = 60_000;
+export const MAX_WAIT_MS = CONSULT_MAX_WAIT_MS;
+export const DEFAULT_WAIT_MS = CONSULT_DEFAULT_WAIT_MS;
 export const DEFAULT_MESSAGE_LIMIT = 10;
 export const MAX_MESSAGE_LIMIT = 50;
 /** Newest messages one reply check reads: the reply is always among the latest. */

@@ -1754,6 +1754,51 @@ it.effect(
     }),
 );
 
+it.effect("vibe_verification passes the requested wait to get and to a listed command", () =>
+  Effect.gen(function* () {
+    const asked: Array<readonly [string, string, number | undefined]> = [];
+    const receipt = {
+      receiptId: "0".repeat(32),
+      status: "passed" as const,
+      criteria: [],
+      provesCommit: true,
+      startedAt: "2026-12-14T00:00:00.000Z",
+    };
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: ThreadId.make("vibe-review:item-1"),
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(),
+        issuedAt: 1_700_000_000_000,
+      }),
+      Layer.mock(VibeVerification)({
+        run: (_threadId, commandId, waitSeconds) =>
+          Effect.sync(() => {
+            asked.push(["run", commandId, waitSeconds]);
+            return { receipt, reused: false };
+          }),
+        get: (_threadId, receiptId, waitSeconds) =>
+          Effect.sync(() => {
+            asked.push(["get", receiptId, waitSeconds]);
+            return { receipt: receipt as never, provesCommit: true, artifacts: [] };
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      yield* handleVibeVerification({ action: "run", commandId: "unit", waitSeconds: 200 });
+      yield* handleVibeVerification({ action: "get", receiptId: "r1", waitSeconds: 60 });
+      yield* handleVibeVerification({ action: "get", receiptId: "r1" });
+    }).pipe(Effect.provide(layer));
+    assert.deepStrictEqual(asked, [
+      ["run", "unit", 200],
+      ["get", "r1", 60],
+      ["get", "r1", undefined],
+    ]);
+  }),
+);
+
 it.effect(
   "vibe_board create_item and update_item resolve and reset per-ticket role model overrides",
   () =>
