@@ -319,6 +319,12 @@ export interface LiveSessionRoutes {
   readonly releasePath: string;
   /** Client delegations; answers with an NDJSON stream of work events. */
   readonly delegationPath: string;
+  /**
+   * Takes what the person adds to a delegation still being worked on; body
+   * `{ sessionId, delegationId, context }`. Omitted for agent calls, where words
+   * may be for someone else on the call or answer an approval.
+   */
+  readonly speechPath?: string;
   /** Host lookups a Grok call's tools run; body `{ sessionId, name, args }`. */
   readonly lookupPath?: string;
   /**

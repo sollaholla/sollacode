@@ -13,11 +13,13 @@ import {
   AuthVmOperateScope,
   ORCHESTRATOR_LIVE_DELEGATION_PATH,
   ORCHESTRATOR_LIVE_SESSION_PATH,
+  ORCHESTRATOR_LIVE_SPEECH_PATH,
   ORCHESTRATOR_LOOKUP_PATH,
   ORCHESTRATOR_REALTIME_TOKEN_PATH,
   ORCHESTRATOR_RUN_COMMAND_PATH,
   ORCHESTRATOR_THREAD_ID,
   OrchestratorLiveDelegationInput,
+  OrchestratorLiveSpeechInput,
   OrchestratorLiveStartInput,
   OrchestratorLookupInput,
   type OrchestratorLiveWorkEvent,
@@ -160,9 +162,31 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         if (outcome.kind === "answer")
           return respond(yield* service.spokenBeside(input, outcome.text));
         const id = yield* service.delegate(input, outcome.alreadyDone);
-        return respond(service.watch(id, input));
+        return respond(
+          id === null
+            ? Stream.make({ delegationId: input.delegationId, status: "completed", text: "" })
+            : service.watch(id, input),
+        );
       }),
     ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
+  ),
+  HttpRouter.add(
+    "POST",
+    ORCHESTRATOR_LIVE_SPEECH_PATH,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
+      const service = yield* OrchestratorLive;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const input = yield* readVoiceJson(
+        request,
+        OrchestratorLiveSpeechInput,
+        "What the person said is required.",
+      );
+      yield* service.hear(input);
+      return HttpServerResponse.empty({ status: 204 });
+    }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),
   HttpRouter.add(
     "POST",

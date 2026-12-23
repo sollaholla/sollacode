@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EnvironmentId,
   MessageId,
@@ -37,6 +37,7 @@ import { useLiveUsageStore } from "./liveUsageStore";
 import { readPreferredMicrophone } from "./microphones";
 import { createVoiceSession, type VoiceSession, type VoiceSessionState } from "./realtimeSession";
 import { decideReconnect } from "./reconnect";
+import { createSpokenLines } from "./spokenLines";
 import { MAX_TOOL_LOG_ENTRIES, type OrchestratorToolLogEntry } from "./toolRegistry";
 import { executeOrchestratorTool } from "./tools";
 import {
@@ -263,8 +264,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   // ── Transcript persistence ─────────────────────────────────────
   // Every utterance becomes a real (turn-less) message in the orchestrator
   // thread, so typing there later continues the spoken conversation.
-  const persistTranscriptEntry = useCallback(
-    (entry: VoiceTranscriptEntry) => {
+  const recordSpokenLine = useCallback(
+    (entry: VoiceTranscriptEntry, at: Date) => {
       const target = orchestratorTargetRef.current;
       if (target === null || entry.text.trim().length === 0) return;
       void recordVoiceTranscript({
@@ -278,12 +279,13 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
               text: entry.text,
             },
           ],
-          createdAt: new Date().toISOString(),
+          createdAt: at.toISOString(),
         },
       });
     },
     [recordVoiceTranscript],
   );
+  const spokenLines = useMemo(() => createSpokenLines(recordSpokenLine), [recordSpokenLine]);
 
   // ── Tool call log ──────────────────────────────────────────────
   // Newest first. Mirrored to the console so a session can be debugged from
@@ -353,6 +355,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
    * settings restart or the feature being switched off is not a hang-up.
    */
   const handOffToText = useCallback(() => {
+    // The chat gets the spoken lines with this message.
+    spokenLines.flush();
     const message = buildHangUpHandoff({
       awaited: awaitedRef.current.items,
       workingAtHangUp: isWorking(),
@@ -382,7 +386,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         createdAt: new Date().toISOString(),
       },
     });
-  }, [isWorking, startThreadTurn]);
+  }, [isWorking, spokenLines, startThreadTurn]);
 
   const stopSession = useCallback(
     (hangUp: boolean) => {
@@ -614,6 +618,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
           },
           onConnectionLost: () => {
             if (generation !== startGenerationRef.current) return;
+            // The next session tells the chat what this one did not get to.
+            spokenLines.flush();
             sessionRef.current = null;
             setState("idle");
             const decision = decideReconnect({
@@ -705,7 +711,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             callSpokeRef.current = true;
             if (entry.role === "assistant") lastAssistantLineRef.current = entry.text;
             setTranscript((previous) => [...previous, entry].slice(-MAX_TRANSCRIPT_ENTRIES));
-            persistTranscriptEntry(entry);
+            spokenLines.add(entry);
           },
           onToolCall: (call) =>
             executeOrchestratorTool(
@@ -775,7 +781,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     orchestrator.model,
     orchestrator.silenceTimeoutSeconds,
     orchestrator.voiceIsolation,
-    persistTranscriptEntry,
+    spokenLines,
     planThreadSettings,
     primaryEnvironmentId,
     publishBubbleLevels,

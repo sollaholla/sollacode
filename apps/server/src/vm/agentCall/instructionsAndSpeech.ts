@@ -107,6 +107,52 @@ function joinFragments(fragments: ReadonlyArray<string>): string {
   return fragments.join("").replace(/\s+/gu, " ").trim();
 }
 
+/** A pause this long ends what someone is saying, once the other one has spoken. */
+const TALKS_ON_MS = 1_000;
+
+/** What one of the two said in one go. */
+export interface CallTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+/**
+ * Fragments (a word or two each) as whole turns, in the order they began. A
+ * sentence goes on through the other's "mm-hmm", so it is not cut in two.
+ */
+function callTurns(
+  fragments: ReadonlyArray<{ role: string; start: string; end: string; text: string }>,
+): ReadonlyArray<CallTurn> {
+  const turns: Array<{ role: CallTurn["role"]; text: string; end: number }> = [];
+  for (const fragment of fragments) {
+    const role = fragment.role === "user" ? "user" : "assistant";
+    const own = turns.findLast((turn) => turn.role === role);
+    if (
+      own !== undefined &&
+      (own === turns.at(-1) || Number(fragment.start) - own.end <= TALKS_ON_MS)
+    ) {
+      own.text += fragment.text;
+      own.end = Number(fragment.end);
+    } else turns.push({ role, text: fragment.text, end: Number(fragment.end) });
+  }
+  return turns.flatMap(({ role, text }) => {
+    const words = joinFragments([text]);
+    return words ? [{ role, text: words }] : [];
+  });
+}
+
+/** Turns as lines a chat can read, the person's last words marked. */
+export function callLines(turns: ReadonlyArray<CallTurn>): string {
+  const latest = turns.findLastIndex(({ role }) => role === "user");
+  return turns
+    .map(({ role, text }, index) =>
+      role === "user"
+        ? `${index === latest ? "Person (latest)" : "Person"}: ${text}`
+        : `Voice: ${text}`,
+    )
+    .join("\n");
+}
+
 export interface CallConversationDelta {
   readonly userText: string;
   /**
@@ -124,6 +170,8 @@ export interface CallConversationDelta {
    */
   readonly repliesToAsk: ReadonlyArray<string>;
   readonly assistantText: string;
+  /** The new words of both, in the order they were said. */
+  readonly turns: ReadonlyArray<CallTurn>;
   /** Every timed fragment in the context; once forwarded, none of them is sent again. */
   readonly fragments: ReadonlyArray<string>;
 }
@@ -178,6 +226,7 @@ export function extractCallDelta(
       index > askedAt && isNewWords(index) ? [fragment.text] : [],
     ),
     assistantText: joinFragments(assistant),
+    turns: callTurns(timed.filter((_, index) => !forwarded.has(fragments[index] ?? ""))),
     fragments,
   };
 }

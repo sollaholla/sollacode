@@ -15,7 +15,9 @@ import {
   type VmAgent,
 } from "@t3tools/contracts";
 import { agentCallVoiceOn, type AgentCallEngine } from "@t3tools/shared/agentCallVoice";
+import { pastConversationNote } from "@t3tools/shared/pastConversation";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { HttpClient } from "effect/unstable/http";
@@ -260,6 +262,10 @@ export function makeSessionLifecycle(rt: AgentCallLiveRuntime) {
       }),
       Effect.onError(failUnlessCut(input.callId)),
     );
+    const past = pastConversationNote(
+      input.history.at(-1)?.createdAt,
+      DateTime.toEpochMillis(yield* DateTime.now),
+    );
     const sessionId = `grok-call-${NodeCrypto.randomUUID()}`;
     yield* keepSession(sessionId, input.callId, "grok", opened);
     yield* Effect.logInfo("agent call Grok Voice session created", {
@@ -280,7 +286,7 @@ export function makeSessionLifecycle(rt: AgentCallLiveRuntime) {
         // GPT-Live takes the start history as conversation items; here it is context.
         ...(input.history.length > 0
           ? [
-              "Your recent conversation with the person, for context:",
+              `Your recent conversation with the person, for context. ${past}`.trim(),
               ...input.history
                 .slice(-12)
                 .map((entry) => `${entry.role}: ${entry.text.slice(0, 600)}`),

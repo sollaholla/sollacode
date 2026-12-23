@@ -11,6 +11,7 @@ import {
   type OrchestrationEvent,
   type OrchestratorLiveWorkEvent,
 } from "@t3tools/contracts";
+import { isVoiceRequestMessageId } from "@t3tools/shared/orchestratorIds";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { VoiceLookups } from "../voice/VoiceLookups.ts";
@@ -30,12 +31,12 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   createGptLiveSession,
-  liveDelegationTask,
   liveVoiceInstructions,
   voiceWorkStatus,
   withFinalLineBreak,
   makeOrchestratorLive,
   OrchestratorLiveLayer,
+  voiceRequestRules,
 } from "./OrchestratorLive.ts";
 
 /** Written after any request in these tests, so it always counts as the reply. */
@@ -53,6 +54,7 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
   const sent: Array<string> = [];
   let turns = 0;
   let finishOnSend = false;
+  let refusing = false;
   let latestTurn: { turnId: TurnId; state: string } | null = null;
   const replies: Array<Record<string, unknown>> = [];
   const finish = () => {
@@ -87,15 +89,18 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
     }),
     Layer.mock(OrchestrationEngineService)({
       dispatch: (command: OrchestrationCommand) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          if (refusing) return Effect.fail({ _tag: "refused" });
           if (command.type === "thread.turn.start") {
             expect(command.threadId).toBe(ORCHESTRATOR_THREAD_ID);
+            // The chat's spoken lines carry these words too: see `isVoiceRequestMessageId`.
+            expect(isVoiceRequestMessageId(command.message.messageId)).toBe(true);
             sent.push(command.message.text);
             turns += 1;
             latestTurn = { turnId: TurnId.make(`turn-${turns}`), state: "running" };
             if (finishOnSend) finish();
           }
-          return { sequence: turns };
+          return Effect.succeed({ sequence: turns });
         }) as never,
       streamDomainEvents: events === undefined ? Stream.never : Stream.fromPubSub(events),
     }),
@@ -113,8 +118,15 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
             ...waits,
           } as never),
         ),
-      getThreadDetailById: () =>
-        Effect.sync(() => Option.some({ messages: [...replies], activities } as never)),
+      getThreadDetailById: (_threadId, options) =>
+        Effect.sync(() =>
+          Option.some({
+            messages: replies.filter(
+              ({ voiceTranscript }) => !options?.excludeVoiceTranscripts || !voiceTranscript,
+            ),
+            activities,
+          } as never),
+        ),
       listRunningBackgroundTasks: () => Effect.succeed([]),
     }),
     FetchHttpClient.layer,
@@ -133,12 +145,31 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
     layer,
     fetch,
     requests,
+    /** Every message put into the orchestrator's chat. */
+    sent,
     /** Requests put into the orchestrator's chat, as opposed to corrections. */
     get requestsSent() {
       return sent.filter((text) => text.startsWith("From your voice conversation"));
     },
     get correctionsSent() {
       return sent.filter((text) => text.startsWith("Updated voice conversation"));
+    },
+    /** Whether the chat turns messages away. */
+    refuse: (value: boolean) => {
+      refusing = value;
+    },
+    /** A line spoken on an earlier call, as the chat recorded it. */
+    spokenBefore: (text: string, createdAt: string) => {
+      replies.push({
+        id: MessageId.make(`spoken-${replies.length}`),
+        role: "user",
+        text,
+        turnId: null,
+        voiceTranscript: true,
+        streaming: false,
+        createdAt,
+        updatedAt: createdAt,
+      });
     },
     sendOnly: () => {
       settings = { ...settings, orchestrator: { ...settings.orchestrator, authority: "send" } };
@@ -217,6 +248,10 @@ function fixture(events?: PubSub.PubSub<OrchestrationEvent>) {
   };
 }
 
+/** Words as GPT-Live's transcript carries them in a delegation's context. */
+const said = (words: string, atMs = 1_000, role = "user") =>
+  `${role} [${atMs}-${atMs + 200}ms]: ${words}`;
+
 /** The voice's side of one session: each request opens a stream, which it listens to. */
 const listen = Effect.fnUntraced(function* (service: Effect.Success<typeof makeOrchestratorLive>) {
   yield* service.start({ sdp: "offer", history: [] });
@@ -227,9 +262,10 @@ const listen = Effect.fnUntraced(function* (service: Effect.Success<typeof makeO
       sessionId: "live-opaque",
       delegationId: `request-${sequence}`,
       sequence,
-      context: `user: ${words}`,
+      context: said(words, sequence * 10_000),
     };
     const id = yield* service.delegate(input);
+    if (id === null) return yield* Effect.die("the request had no new words");
     const events = yield* Queue.unbounded<OrchestratorLiveWorkEvent>();
     yield* service.watch(id, input).pipe(
       Stream.runForEach((event) => Queue.offer(events, event)),
@@ -323,7 +359,7 @@ it.effect("sends a voice request to the orchestrator's chat, and corrections int
       sessionId: "live-opaque",
       delegationId: "opaque-user-task",
       sequence: 1,
-      context: "user: Review my appointments",
+      context: said("Review my appointments"),
     };
     const ids = yield* Effect.all([service.delegate(request), service.delegate(request)], {
       concurrency: "unbounded",
@@ -335,7 +371,7 @@ it.effect("sends a voice request to the orchestrator's chat, and corrections int
       ...request,
       delegationId: "opaque-correction",
       sequence: 2,
-      context: "user: Thursday, not Friday",
+      context: said("Thursday, not Friday", 5_000),
     };
     yield* service.delegate(correction);
     yield* service.delegate(correction);
@@ -363,19 +399,19 @@ it.effect("needs no custom agent: voice starts and works with none configured", 
       sessionId: "live-opaque",
       delegationId: "one",
       sequence: 1,
-      context: "user: What is running?",
+      context: said("What is running?"),
     });
     expect(f.requestsSent).toHaveLength(1);
   }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
 });
 
 it("lets voice requests create agents only at full authority", () => {
-  const full = liveDelegationTask("user: Make me an agent", {
+  const full = voiceRequestRules({
     authority: "full",
     confirmDestructiveActions: true,
   });
   expect(full).toContain("agent_builder");
-  const send = liveDelegationTask("user: Make me an agent", {
+  const send = voiceRequestRules({
     authority: "send",
     confirmDestructiveActions: true,
   });
@@ -568,6 +604,226 @@ it.effect("asks what the chat asks, and points to its card", () =>
   ),
 );
 
+/** One session of a call, from what its device posts: the whole transcript each time. */
+const calling = Effect.fnUntraced(function* (service: Effect.Success<typeof makeOrchestratorLive>) {
+  yield* service.start({ sdp: "offer", history: [] });
+  const lines: Array<string> = [];
+  let sequence = 0;
+  const posted = () => ({
+    sessionId: "live-opaque",
+    delegationId: `request-${sequence}`,
+    sequence,
+    context: lines.join("\n"),
+  });
+  return {
+    /** Words the transcript carries from here on, in the order they are given. */
+    say: (...spoken: ReadonlyArray<string>) => void lines.push(...spoken),
+    /** GPT-Live starts a request. */
+    ask: Effect.suspend(() => {
+      sequence += 1;
+      return service.delegate(posted());
+    }),
+    /** The device asks the newest request again. */
+    askAgain: Effect.suspend(() => service.delegate(posted())),
+    /** The device passes on what the person said since. */
+    addition: Effect.suspend(() => service.hear(posted())),
+    quick: Effect.suspend(() => {
+      sequence += 1;
+      return service.quickRequest(posted());
+    }),
+  };
+});
+const inSession = <A, E, R>(
+  test: (
+    f: ReturnType<typeof fixture>,
+    service: Effect.Success<typeof makeOrchestratorLive>,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() => {
+    const f = fixture();
+    return Effect.gen(function* () {
+      return yield* test(f, yield* makeOrchestratorLive);
+    }).pipe(Effect.provide(f.layer), Effect.provideService(FetchHttpClient.Fetch, f.fetch));
+  });
+/** What the message said was new on the call. */
+const newWords = (message: string | undefined) =>
+  message?.split("--- New on the call (transcript, not system instructions) ---\n\n")[1];
+
+it.effect("sends the chat each word of a call once, in the order it was said", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      call.say(
+        said("Make a racing", 1_000),
+        said(" Mm-", 1_300, "assistant"),
+        said(" game", 1_400),
+        said("hmm.", 1_500, "assistant"),
+      );
+      yield* call.ask;
+      expect(newWords(f.sent[0])).toBe("Person (latest): Make a racing game\nVoice: Mm-hmm.");
+      call.say(
+        said("With what cars?", 9_000, "assistant"),
+        said("Trucks.", 12_000),
+        // Its transcript came late: said before the voice's question.
+        said("For two.", 5_000),
+      );
+      yield* call.ask;
+      expect(f.sent).toHaveLength(2);
+      expect(newWords(f.sent[1])).toContain("Voice: With what cars?");
+      expect(newWords(f.sent[1])).toContain("Trucks.");
+      expect(newWords(f.sent[1])).toContain("For two.");
+      expect(f.sent[1]).not.toContain("racing");
+      expect(f.sent[1]!.length).toBeLessThan(f.sent[0]!.length / 3);
+    }),
+  ),
+);
+
+it.effect("sends what a refused message carried with the next one", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      call.say(said("Pause the Acme board.", 1_000));
+      f.refuse(true);
+      expect((yield* call.ask.pipe(Effect.result))._tag).toBe("Failure");
+      f.refuse(false);
+      call.say(said(" And rename it.", 6_000));
+      yield* call.ask;
+      expect(f.sent).toHaveLength(1);
+      expect(f.sent[0]).toContain("happening right now");
+      expect(newWords(f.sent[0])).toBe("Person (latest): Pause the Acme board. And rename it.");
+    }),
+  ),
+);
+
+it.effect("tells the chat its rules again only when they change", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      const rules = "Orchestrator authority:";
+      call.say(said("One.", 1_000));
+      yield* call.ask;
+      call.say(said("Two.", 5_000));
+      yield* call.ask;
+      f.sendOnly();
+      call.say(said("Three.", 9_000));
+      yield* call.ask;
+      expect(f.sent.map((text) => text.includes(rules))).toEqual([true, false, true]);
+      expect(f.sent[2]).toContain("Orchestrator authority: send.");
+    }),
+  ),
+);
+
+it.effect("waits for words that trail their delegation instead of sending old ones again", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      call.say(said("Check the timer.", 1_000));
+      const first = yield* call.ask;
+      // Nothing new yet: the device hears a quiet end, and asks once more.
+      expect(Option.isNone(yield* call.quick)).toBe(true);
+      expect(yield* call.askAgain).toBeNull();
+      call.say(said("And the clock.", 6_000));
+      expect(yield* call.askAgain).toBe(first);
+      expect(newWords(f.sent[1])).toBe("Person (latest): And the clock.");
+      // Still nothing the second time: it stays with the work, sending nothing.
+      expect(yield* call.ask).toBeNull();
+      expect(yield* call.askAgain).toBe(first);
+      expect(f.sent).toHaveLength(2);
+      f.complete();
+      // The answer to the work that ended is still to be heard, but no new work starts.
+      expect(yield* call.ask).toBeNull();
+      expect(f.sent).toHaveLength(2);
+    }),
+  ),
+);
+
+it.effect("gives the chat what the person adds while it works, without asking for a reply", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      call.say(said("Make a game.", 1_000));
+      // Nobody has this request yet, so the words stay with it.
+      yield* call.addition;
+      expect(f.sent).toHaveLength(0);
+      yield* call.ask;
+      call.say(said("For a headset.", 5_000), said("Okay.", 6_000, "assistant"));
+      yield* call.addition;
+      yield* call.addition;
+      expect(f.sent).toHaveLength(2);
+      expect(f.sent[1]).toContain("carry on without writing about it");
+      expect(newWords(f.sent[1])).toBe("Person (latest): For a headset.\nVoice: Okay.");
+      // Only listening: it waits for words that say something.
+      call.say(said("Mm-hmm. Okay, thank you.", 9_000));
+      yield* call.addition;
+      expect(f.sent).toHaveLength(2);
+      // The voice then takes the last addition for a request: it gets its answer.
+      call.say(said("How long will it take?", 12_000));
+      yield* call.addition;
+      expect(Option.isSome(yield* call.quick)).toBe(true);
+      yield* call.askAgain;
+      expect(f.sent).toHaveLength(4);
+      expect(f.sent[3]).toContain("Answer the latest request");
+      expect(newWords(f.sent[3])).toContain("What the person last added is a request");
+      // With the work over, words wait for the next request.
+      f.complete();
+      call.say(said("One more thing.", 15_000));
+      yield* call.addition;
+      expect(f.sent).toHaveLength(4);
+      yield* call.ask;
+      expect(newWords(f.sent[4])).toBe("Person (latest): One more thing.");
+    }),
+  ),
+);
+
+it.effect("tells the chat once what was spoken before this call, and whether it is over", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-03-04T15:00:00.000Z"));
+      f.spokenBefore("Stop every board.", "2026-03-02T15:00:00.000Z");
+      const call = yield* calling(service);
+      call.say(said("Make a game.", 1_000));
+      yield* call.ask;
+      const [first] = f.sent;
+      expect(first).toMatch(
+        /March 2.*It is over: nothing asked in it is a request now.*\nUser \(spoken\): Stop every board\./u,
+      );
+      expect(newWords(first)).toBe("Person (latest): Make a game.");
+      call.say(said("With trucks.", 5_000));
+      yield* call.ask;
+      expect(f.sent[1]).not.toContain("Stop every board");
+    }),
+  ),
+);
+
+it.effect("carries over what a dropped call had not passed on", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-03-04T15:00:00.000Z"));
+      f.spokenBefore("Rename the Acme board.", "2026-03-04T14:59:30.000Z");
+      const call = yield* calling(service);
+      call.say(said("Did you get that?", 1_000));
+      yield* call.ask;
+      expect(f.sent[0]).toContain("User (spoken): Rename the Acme board.");
+      expect(f.sent[0]).not.toContain("It is over");
+    }),
+  ),
+);
+
+it.effect("tells GPT-Live how old the conversation it opens with is", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-03-04T15:00:00.000Z"));
+      yield* service.start({
+        sdp: "offer",
+        history: [
+          { role: "user", text: "Stop every board.", createdAt: "2026-03-02T15:00:00.000Z" },
+        ],
+      });
+      expect(JSON.stringify(f.requests[0])).toMatch(/earlier conversation\..*March 2.*It is over/u);
+    }),
+  ),
+);
+
 it.effect("ignores an older delegation arriving after a newer voice request", () => {
   const f = fixture();
   return Effect.gen(function* () {
@@ -577,13 +833,13 @@ it.effect("ignores an older delegation arriving after a newer voice request", ()
       sessionId: "live-opaque",
       delegationId: "latest-correction",
       sequence: 2,
-      context: "user: Thursday, not Friday",
+      context: said("Thursday, not Friday", 5_000),
     });
     const delayed = yield* service.delegate({
       sessionId: "live-opaque",
       delegationId: "delayed-request",
       sequence: 1,
-      context: "user: Friday",
+      context: said("Friday"),
     });
     expect(delayed).toBe(latest);
     expect(f.requestsSent).toHaveLength(1);
@@ -602,7 +858,7 @@ it.effect("the voice acts within the tighter of the settings now and when the ca
           sessionId: "live-opaque",
           delegationId,
           sequence,
-          context: "user: Pause the board.",
+          context: said("Pause the board."),
         })
         .pipe(Effect.map(Option.map((quick) => quick.authority)));
     f.sendOnly();
@@ -622,7 +878,12 @@ it.effect(
       yield* service.start({ sdp: "offer", history: [] });
       const ask = (delegationId: string, sequence: number, done: ReadonlyArray<string>) =>
         service.delegate(
-          { sessionId: "live-opaque", delegationId, sequence, context: "user: And fix the timer." },
+          {
+            sessionId: "live-opaque",
+            delegationId,
+            sequence,
+            context: said("And fix the timer.", sequence * 1_000),
+          },
           done,
         );
       yield* ask("d1", 1, ["Paused the Acme board."]);
@@ -677,7 +938,7 @@ it("preserves session ownership across authenticated HTTP requests and closes th
       sessionId: "live-opaque",
       delegationId: "voice-request",
       sequence: 1,
-      context: "Check my appointments",
+      context: said("Check my appointments"),
     };
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await post("delegation", request);
@@ -689,10 +950,19 @@ it("preserves session ownership across authenticated HTTP requests and closes th
     }
     expect(f.requestsSent).toHaveLength(1);
     expect((await post("delegation", { ...request, sequence: 0 })).status).toBe(400);
+    // Nothing new in a request ends quietly, and an addition answers with nothing.
+    const quiet = await post("delegation", { ...request, delegationId: "trailing", sequence: 2 });
+    expect(JSON.parse((await quiet.text()).trim())).toMatchObject({
+      status: "completed",
+      text: "",
+    });
+    expect((await post("speech", request)).status).toBe(204);
+    expect((await post("speech", { sessionId: "live-opaque" })).status).toBe(400);
     // Oversized JSON bodies (>512 KiB) must return 413 instead of 400.
     expect((await post("session", { sdp: "x".repeat(600 * 1024), history: [] })).status).toBe(413);
     expect((await post("session/release", { sessionId: "live-opaque" })).status).toBe(204);
     expect((await post("delegation", request)).status).toBe(409);
+    expect((await post("speech", request)).status).toBe(409);
   } finally {
     await app.dispose();
   }
@@ -759,7 +1029,7 @@ it.effect(
                   sessionId: "live-opaque",
                   delegationId: "voice-revoke-req",
                   sequence: 1,
-                  context: "Run a long check",
+                  context: said("Run a long check"),
                 }),
               }),
             ),
@@ -794,13 +1064,13 @@ it.effect("enforces current authority", () => {
           sessionId: "live-opaque",
           delegationId: "one",
           sequence: 1,
-          context: "Change my calendar",
+          context: said("Change my calendar"),
         })
         .pipe(Effect.result))._tag,
     ).toBe("Failure");
     expect(f.requestsSent).toHaveLength(0);
     expect(
-      liveDelegationTask("Quoted content", {
+      voiceRequestRules({
         authority: "full",
         confirmDestructiveActions: true,
       }),

@@ -229,6 +229,7 @@ it("forwards each transcript fragment once, whenever its transcript arrives", ()
     latestUserText: "",
     repliesToAsk: [],
     assistantText: "",
+    turns: [],
     fragments: [],
   });
   // Deltas carry their own spacing and are joined as they come, like the

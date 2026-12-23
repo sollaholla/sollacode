@@ -551,6 +551,10 @@
       "types": "./src/vmAgents.ts",
       "import": "./src/vmAgents.ts"
     },
+    "./pastConversation": {
+      "types": "./src/pastConversation.ts",
+      "import": "./src/pastConversation.ts"
+    },
     "./orchestratorIds": {
       "types": "./src/orchestratorIds.ts",
       "import": "./src/orchestratorIds.ts"

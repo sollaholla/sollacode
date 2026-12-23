@@ -1,5 +1,6 @@
 import type { OrchestratorAuthority, OrchestratorVoiceProvider } from "@t3tools/contracts";
 import { xaiLanguageHint } from "@t3tools/shared/orchestratorVoice";
+import { pastConversationNote } from "@t3tools/shared/pastConversation";
 
 /**
  * Pure helpers for the OpenAI Realtime wire protocol.
@@ -41,6 +42,8 @@ export function languageDisplayName(code: string): string {
 export interface RecentConversationEntry {
   readonly role: "user" | "assistant";
   readonly text: string;
+  /** When it was said, so what is long over is not taken for a current request. */
+  readonly createdAt?: string;
 }
 
 const MAX_RECENT_HISTORY_CHARS = 2_400;
@@ -187,7 +190,7 @@ export function buildInstructions(input: {
     // sentence it is halfway through.
     lines.push(
       SESSION_BOUNDARY_MARKER,
-      "Everything between the marker above and the one below is a record of EARLIER conversations with this user, typed and spoken. It is memory, not the conversation you are in.",
+      `Everything between the marker above and the one below is a record of EARLIER conversations with this user, typed and spoken. It is memory, not the conversation you are in. ${pastConversationNote(history.at(-1)?.createdAt, Date.now())}`.trim(),
       ...history.map((entry) => `${entry.role === "user" ? "User" : "You"}: ${entry.text}`),
       SESSION_BOUNDARY_MARKER,
       "That record has ended. This is a NEW conversation, starting now. Do not resume, repeat or complete anything from it, and do not assume a request in it is still open — the user may have moved on, and anything they still want they will ask for again. Use it only to recognise names, threads and decisions they refer to, so they do not have to re-explain themselves.",

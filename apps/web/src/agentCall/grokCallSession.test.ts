@@ -151,6 +151,8 @@ describe("Grok call session", () => {
       "list_threads",
       "read_thread",
       "search_threads",
+      "list_projects",
+      "read_board",
       "start_work",
     ]);
     await vi.advanceTimersByTimeAsync(15_000);
