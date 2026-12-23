@@ -218,7 +218,15 @@ describe("collectCompletedCheckmarkTargets", () => {
       hasAgentThreadCompletedCheckmark({
         thread: agentThread,
         lastVisitedAt: earlierVisit,
-        hasWorkingSideChat: true,
+        sideChats: { waitingForSlot: false },
+        nowMs,
+      }),
+    ).toBe(false);
+    expect(
+      hasAgentThreadCompletedCheckmark({
+        thread: agentThread,
+        lastVisitedAt: earlierVisit,
+        sideChats: { waitingForSlot: true },
         nowMs,
       }),
     ).toBe(false);

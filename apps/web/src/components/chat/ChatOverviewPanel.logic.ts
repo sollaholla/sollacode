@@ -1,4 +1,5 @@
 import type { OrchestrationThreadActivity, VcsStatusResult } from "@t3tools/contracts";
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { isAutoResumePendingWork } from "../../agentMode";
 import { isSideChatActivelyWorking } from "../../sideChat";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -69,6 +70,7 @@ export function resolveChatOverviewPanelWidth(
 export type SideChatOverviewStatusKind =
   | "approval"
   | "input"
+  | "waiting-for-slot"
   | "working"
   | "failed"
   | "done"
@@ -111,6 +113,15 @@ export function resolveSideChatOverviewStatus(
       dotClassName: "bg-amber-500",
       labelClassName: "text-amber-700 dark:text-amber-400",
       priority: 4,
+    };
+  }
+  if (ownStatus === "waiting-for-slot") {
+    return {
+      kind: "waiting-for-slot",
+      label: WAITING_FOR_SLOT_LABEL,
+      dotClassName: "bg-muted-foreground",
+      labelClassName: "text-muted-foreground",
+      priority: 3,
     };
   }
   if (

@@ -303,6 +303,88 @@ describe("SidebarV2Row Shared Mode browser geometry", () => {
     }
   });
 
+  it("marks a chat that waits for a slot apart from a working one, without motion", async () => {
+    const root = createRoot(container);
+    const since = new Date(Date.now() - 240_000).toISOString();
+    const working = makeThread({
+      environmentId: STANDARD_ENV,
+      id: ThreadId.make("thread-working"),
+      title: "Refactor the billing export",
+      session: {
+        threadId: ThreadId.make("thread-working"),
+        runtimeMode: "full-access",
+        status: "running",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        activeTurnId: "turn-1" as never,
+        lastError: null,
+        updatedAt: since,
+      },
+    });
+    const waiting = makeThread({
+      environmentId: STANDARD_ENV,
+      id: ThreadId.make("thread-waiting"),
+      title: "Write the nightly report for the whole team",
+      pendingWork: {
+        kind: "active-turn-recovery",
+        state: "pending",
+        since,
+        waitingFor: "provider-capacity",
+      },
+    });
+    try {
+      for (const dark of [false, true]) {
+        document.documentElement.classList.toggle("dark", dark);
+        for (const width of [240, 360]) {
+          await page.viewport(width + 40, 200);
+          await act(async () =>
+            root.render(
+              <TooltipProvider>
+                <div className="bg-background p-2 text-foreground" style={{ width }}>
+                  <ul className="space-y-1">
+                    <SidebarV2Row {...makeProps({ thread: working })} />
+                    <SidebarV2Row {...makeProps({ thread: waiting })} />
+                  </ul>
+                </div>
+              </TooltipProvider>,
+            ),
+          );
+          const [workingCard, waitingCard] = Array.from(
+            container.querySelectorAll<HTMLElement>('[data-testid="sidebar-v2-row-card"]'),
+          );
+          const label = (card: HTMLElement) => card.querySelector('[role="status"]')!;
+          expect(label(workingCard!).textContent).toBe("Working");
+          expect(label(waitingCard!).textContent).toBe("Waiting for slot");
+          expect(waitingCard!.querySelector("[class*='animate-']")).toBeNull();
+          expect(waitingCard!.scrollWidth).toBeLessThanOrEqual(waitingCard!.clientWidth + 1);
+          if (import.meta.env.VITE_SLOT_WAIT_SHOTS) {
+            await page.screenshot({
+              path: `${import.meta.env.VITE_SLOT_WAIT_SHOTS}/sidebar-${width}-${dark ? "dark" : "light"}.png`,
+            });
+          }
+        }
+      }
+      // The slot came free and the turn started: the mark goes with the wait.
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarV2Row
+              {...makeProps({
+                thread: {
+                  ...waiting,
+                  pendingWork: { kind: "active-turn-recovery", state: "claimed", since },
+                },
+              })}
+            />
+          </TooltipProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')!.textContent).toBe("Working");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("collapses Shared Mode row height, prevents clipping/overlap at narrow and wide widths in light and dark modes, and toggles cleanly on mode switch", async () => {
     const root = createRoot(container);
     const sharedWorking = makeThread({

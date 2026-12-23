@@ -16,6 +16,7 @@ export type SidebarInboxGroup = "working" | "finished" | "idle";
 export type SidebarInboxThreadStatus =
   | "approval"
   | "input"
+  | "waiting-for-slot"
   | "working"
   | "paused"
   | "failed"
@@ -56,7 +57,8 @@ export function sanitizeSidebarInboxGroupExpanded(
 /**
  * Classifies an active (non-snoozed, non-settled) thread into its grouped inbox bucket.
  *
- * In-flight work (`working`, `approval`, `input`) belongs in `working`.
+ * In-flight work (`working`, `waiting-for-slot`, `approval`, `input`) belongs in
+ * `working`: a chat waiting for a slot starts by itself.
  * Threads with an unseen completion checkmark (or woken attention) — or temporarily
  * held in `finished` after clearing their checkmark while still focused — belong in `finished`.
  * Everything else rests in `idle`.
@@ -67,7 +69,12 @@ export function classifySidebarInboxGroup(input: {
   readonly isWoke?: boolean;
   readonly isHeldFinished?: boolean;
 }): SidebarInboxGroup {
-  if (input.status === "working" || input.status === "approval" || input.status === "input") {
+  if (
+    input.status === "working" ||
+    input.status === "waiting-for-slot" ||
+    input.status === "approval" ||
+    input.status === "input"
+  ) {
     return "working";
   }
   if (input.hasCompletedCheckmark || input.isWoke === true || input.isHeldFinished === true) {

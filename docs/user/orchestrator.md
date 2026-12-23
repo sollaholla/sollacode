@@ -150,9 +150,10 @@ everything gets cut off rather than read out at length.
 describes its work, not where it runs, so when you ask about "Open World Game" the orchestrator
 matches the project, not the title. Side chats are listed only with `includeSideChats`.
 
-`isWorking` follows the sidebar's **Working**: a turn in flight, work the server has scheduled for
+`isWorking` covers the sidebar's **Working** and **Waiting for slot**: a turn in flight, work the server has scheduled for
 the thread (`pendingWork`, such as a parked agent continuation), or background tasks still running
-after the turn ended (`backgroundTaskCount`). A side chat building in the background reads as
+after the turn ended (`backgroundTaskCount`). When only a full turn limit holds the scheduled work,
+`pendingWork.waitingFor` says `provider-capacity`. A side chat building in the background reads as
 working, not idle. A terminal running a command is listed under that thread's terminals and does
 not make the thread working by itself. `thread_collaboration` uses the same rule for related chats.
 

@@ -148,7 +148,8 @@ export const WorkspaceThreadSummary = Schema.Struct({
     Schema.Literals(["approval", "user-input", "proposed-plan", "nothing"]),
   ),
   /**
-   * Doing work now, by the sidebar's Working rule: a session or turn in
+   * Doing work now, or about to: the sidebar's Working and Waiting for slot. A
+   * session or turn in
    * flight, scheduled work for it (`pendingWork`), or background tasks its
    * finished turn left running (`backgroundTaskCount`). A terminal with a
    * running subprocess is listed under `terminals` and does not count.
@@ -159,9 +160,16 @@ export const WorkspaceThreadSummary = Schema.Struct({
   /**
    * Work the server holds for the thread: `kind` such as agent-continuation,
    * startup-resume, or provider-retry, and `state` such as pending, sleeping,
-   * executing, or blocked-authentication.
+   * executing, or blocked-authentication. `waitingFor` is `provider-capacity`
+   * while only a full provider or global turn limit holds it.
    */
-  pendingWork: Schema.optional(Schema.Struct({ kind: Schema.String, state: Schema.String })),
+  pendingWork: Schema.optional(
+    Schema.Struct({
+      kind: Schema.String,
+      state: Schema.String,
+      waitingFor: Schema.optional(Schema.String),
+    }),
+  ),
   isSideChat: Schema.Boolean,
   /**
    * The conversation a side chat was forked from. Present only for a side

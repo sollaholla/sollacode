@@ -20,6 +20,7 @@ export function resolveMobileAgentMood(input: {
   if (input.onCall) return "speaking";
   if (input.threadStatus === "working" || input.activeWork > 0) return "working";
   if (input.threadStatus === "paused" || input.hasOpenBlockers) return "waiting";
+  if (input.threadStatus === "waiting-for-slot") return "idle";
   if (input.threadStatus === "failed" || input.lastTurnFailed) return "blocked";
   return "idle";
 }

@@ -9,7 +9,8 @@ import { resolveSidebarV2Status } from "./Sidebar.logic";
 const STATUS_ORDER = { waiting: 0, working: 1, paused: 2 } as const;
 
 function menuBarStatus(status: ReturnType<typeof resolveSidebarV2Status>) {
-  if (status === "working") return "working";
+  // "waiting" there means waiting for the person. This starts by itself.
+  if (status === "working" || status === "waiting-for-slot") return "working";
   if (status === "approval" || status === "input") return "waiting";
   if (status === "failed") return "paused";
   return null;

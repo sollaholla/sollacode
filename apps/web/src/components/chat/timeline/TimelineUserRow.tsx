@@ -846,7 +846,14 @@ function MessageDeliveryIndicator({
   waitingForCapacity: boolean;
   capacityWait?: ProviderMessageCapacityWait | null;
 }) {
-  const label = messageDeliveryLabel(state, providerName, waitingForCapacity, capacityWait);
+  const { slotHold } = use(TimelineRowActivityCtx);
+  const label = messageDeliveryLabel(
+    state,
+    providerName,
+    waitingForCapacity,
+    capacityWait,
+    slotHold,
+  );
   const tooltipLabel =
     state === "sent" &&
     waitingForCapacity &&

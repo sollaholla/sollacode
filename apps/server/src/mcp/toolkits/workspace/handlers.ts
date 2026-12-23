@@ -159,7 +159,15 @@ export function summarizeThread(
     ...(backgroundTasks === null ? {} : { backgroundTaskCount: backgroundTasks.count }),
     ...(shell.pendingWork == null
       ? {}
-      : { pendingWork: { kind: shell.pendingWork.kind, state: shell.pendingWork.state } }),
+      : {
+          pendingWork: {
+            kind: shell.pendingWork.kind,
+            state: shell.pendingWork.state,
+            ...(shell.pendingWork.waitingFor === undefined
+              ? {}
+              : { waitingFor: shell.pendingWork.waitingFor }),
+          },
+        }),
     isSideChat: shell.isSideChat === true,
     ...sideChatParentTitle(shell, context.threadsById),
     // `settledOverride` wins over the derived timestamp, matching the client's

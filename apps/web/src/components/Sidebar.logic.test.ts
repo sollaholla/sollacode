@@ -35,6 +35,7 @@ import {
   sortScopedProjectsForSidebar,
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
   promoteAgentRowStatus,
+  promoteIdleRowStatus,
 } from "./Sidebar.logic";
 import {
   EnvironmentId,
@@ -1059,6 +1060,25 @@ describe("resolveThreadStatusPill", () => {
     },
   };
 
+  it("shows a still mark for a chat that waits for a slot, below working chats", () => {
+    const waiting = resolveThreadStatusPill({
+      thread: {
+        ...baseThread,
+        session: null,
+        pendingWork: {
+          kind: "active-turn-recovery",
+          state: "pending",
+          since: "2026-03-09T10:00:00.000Z",
+          waitingFor: "provider-capacity",
+        },
+      },
+    });
+    expect(waiting).toMatchObject({ label: "Waiting for Slot", pulse: false });
+    const working = resolveThreadStatusPill({ thread: baseThread });
+    expect(resolveProjectStatusIndicator([waiting, working])?.label).toBe("Working");
+    expect(resolveProjectStatusIndicator([waiting, null])?.label).toBe("Waiting for Slot");
+  });
+
   it("shows an amber pause for a stopped session that retains a quota error", () => {
     expect(
       resolveThreadStatusPill({
@@ -1796,8 +1816,7 @@ describe("promoteAgentRowStatus", () => {
     expect(
       promoteAgentRowStatus({
         ownStatus: "ready",
-        hasWorkingSideChat: true,
-        environmentUnreachable: false,
+        sideChats: { waitingForSlot: false },
       }),
     ).toBe("working");
   });
@@ -1806,8 +1825,7 @@ describe("promoteAgentRowStatus", () => {
     expect(
       promoteAgentRowStatus({
         ownStatus: "ready",
-        hasWorkingSideChat: false,
-        environmentUnreachable: false,
+        sideChats: null,
       }),
     ).toBe("ready");
   });
@@ -1820,19 +1838,25 @@ describe("promoteAgentRowStatus", () => {
       expect(
         promoteAgentRowStatus({
           ownStatus,
-          hasWorkingSideChat: true,
-          environmentUnreachable: false,
+          sideChats: { waitingForSlot: false },
         }),
       ).toBe(ownStatus);
     }
+  });
+
+  it("waits with its side chats when a slot is all they wait for", () => {
+    const sideChats = { waitingForSlot: true };
+    expect(promoteAgentRowStatus({ ownStatus: "ready", sideChats })).toBe("waiting-for-slot");
+    expect(promoteAgentRowStatus({ ownStatus: "input", sideChats })).toBe("input");
+    // Anything that does run, such as a terminal, still makes the row busy.
+    expect(promoteIdleRowStatus("ready", { sideChats, hasOtherWork: true })).toBe("working");
   });
 
   it("passes a missing status straight through", () => {
     expect(
       promoteAgentRowStatus({
         ownStatus: null,
-        hasWorkingSideChat: true,
-        environmentUnreachable: true,
+        sideChats: { waitingForSlot: false },
       }),
     ).toBeNull();
   });
@@ -1841,15 +1865,13 @@ describe("promoteAgentRowStatus", () => {
     expect(
       promoteAgentRowStatus({
         ownStatus: "ready",
-        hasWorkingSideChat: true,
-        environmentUnreachable: true,
+        sideChats: { waitingForSlot: false },
       }),
     ).toBe("working");
     expect(
       promoteAgentRowStatus({
         ownStatus: "approval",
-        hasWorkingSideChat: true,
-        environmentUnreachable: true,
+        sideChats: { waitingForSlot: false },
       }),
     ).toBe("approval");
   });
@@ -1868,6 +1890,7 @@ describe("agentRowAvatarMood", () => {
     expect(mood("ready", false, false, true)).toBe("speaking");
     expect(mood("working", false, false, true)).toBe("speaking");
     expect(mood("working", true)).toBe("working");
+    expect(mood("waiting-for-slot", false, true)).toBe("idle");
     expect(mood("failed")).toBe("blocked");
     expect(mood("ready", true, true)).toBe("blocked");
     expect(mood("ready", true)).toBe("happy");

@@ -2,12 +2,14 @@ import type { EnvironmentId, VmAgent } from "@t3tools/contracts";
 import {
   CircleCheckIcon,
   CircleDashedIcon,
+  HourglassIcon,
   MessageSquareDotIcon,
   PauseIcon,
   PlusIcon,
   ShieldAlertIcon,
 } from "lucide-react";
 
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AgentGlyph } from "./AgentGlyph";
 import { AgentIntroDialog } from "./AgentIntroDialog";
@@ -118,6 +120,20 @@ export function AgentRowStatusIndicator(props: {
         className="flex shrink-0 items-center text-amber-700 dark:text-amber-300"
       >
         <PauseIcon className="size-4 shrink-0" role="img" aria-label="Paused for provider usage" />
+      </span>
+    );
+  }
+  if (props.status === "waiting-for-slot") {
+    return (
+      <span
+        title={WAITING_FOR_SLOT_LABEL}
+        className="flex shrink-0 items-center text-sidebar-foreground/80"
+      >
+        <HourglassIcon
+          className="size-3.5 shrink-0"
+          role="img"
+          aria-label={WAITING_FOR_SLOT_LABEL}
+        />
       </span>
     );
   }

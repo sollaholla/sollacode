@@ -56,6 +56,7 @@ import { cn } from "~/lib/utils";
 import { useUiStateStore } from "~/uiStateStore";
 import { formatChatTimestampTooltip, formatShortTimestamp } from "../../../timestampFormat";
 
+import { SlotWaitTimelineRow } from "./SlotWaitTimelineRow";
 import { MessageReplyQuote } from "../MessageReplies";
 
 import {
@@ -612,10 +613,14 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
     compactWorkingStatusLabel,
     workingStatusLabel,
     receivedBy,
+    slotHold,
     canPromoteCapacityQueue,
     isPromotingCapacityQueue,
     onPromoteCapacityQueue,
   } = use(TimelineRowActivityCtx);
+  if (slotHold && workingStatusLabel) {
+    return <SlotWaitTimelineRow label={workingStatusLabel} wait={slotHold.wait} />;
+  }
   // The local clock keeps running from the last observed start time. Connection
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (

@@ -359,9 +359,12 @@ startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
 Explicit user sends and Vibe board prompts do not wait for unrelated threads to finish
 under the server's background concurrency limits. Sends within the same thread remain
 serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
-limits; when one of them is held because the provider is already running as many turns
-as Solla starts at once, the chat says **Waiting for a free Codex slot** instead of
-**Queued for Codex**. A message you send while a scheduled task in the same chat is held
+limits. When one of them is held because as many turns are already running as Solla starts
+at once, the chat says which limit it hit, such as **Waiting for a free Codex slot · limit
+of 6 reached**, or **Waiting for a free slot · limit of 12 across all providers reached**.
+Below that it names the chats using the slots; select one to open it. The wait clears by
+itself when a slot frees and the turn starts. Web, desktop and mobile show the same. A
+message you send while a scheduled task in the same chat is held
 this way goes ahead of the task and is answered right away, and so does an incoming text or
 a message from another chat. The task keeps its place and runs once when a slot is free.
 Provider-side rate limits and connection failures can still delay a

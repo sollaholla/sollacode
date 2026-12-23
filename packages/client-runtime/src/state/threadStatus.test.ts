@@ -26,6 +26,16 @@ function makeThread(
 }
 
 describe("resolveCanonicalThreadStatus", () => {
+  it("puts a wait for a slot below what needs the person and apart from working", () => {
+    const pendingWork = { state: "pending", waitingFor: "provider-capacity" };
+    const status = (overrides: Partial<CanonicalThreadStatusInput>) =>
+      resolveCanonicalThreadStatus({ thread: makeThread({ pendingWork, ...overrides }) });
+    expect(status({})).toBe("waiting-for-slot");
+    expect(status({ hasPendingApprovals: true })).toBe("pending-approval");
+    expect(status({ hasPendingUserInput: true })).toBe("awaiting-input");
+    expect(status({ pendingWork: { state: "claimed" } })).toBeNull();
+  });
+
   it("shows a starting builder as connecting until its provider turn binds", () => {
     const session = {
       ...makeThread().session!,

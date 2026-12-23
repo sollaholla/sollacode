@@ -1,3 +1,4 @@
+import type { SlotHold } from "@t3tools/client-runtime/state/slot-wait";
 import type { TimelineLatestTurn } from "@t3tools/client-runtime/state/thread-timeline";
 import type { WorkLogImage } from "@t3tools/client-runtime/state/work-log-images";
 import type { OrchestrationThread, TurnId, ProviderSharedTurnState } from "@t3tools/contracts";
@@ -108,6 +109,8 @@ export type ThreadFeedEntry =
   | {
       readonly type: "working";
       readonly sharedState?: ProviderSharedTurnState;
+      /** The server's own limits hold the chat's next turn, so nothing is running. */
+      readonly slotHold?: SlotHold;
       readonly id: string;
       readonly createdAt: string;
       /** Names the work when it is not the turn itself, e.g. background tasks. */

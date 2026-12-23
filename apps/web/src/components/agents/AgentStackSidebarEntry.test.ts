@@ -56,6 +56,18 @@ describe("Agent Builder status dot", () => {
     expect(
       resolveAgentBuilderButtonStatus(
         builderThread({
+          pendingWork: {
+            kind: "active-turn-recovery",
+            state: "pending",
+            since: "2026-08-24T12:01:00.000Z",
+            waitingFor: "provider-capacity",
+          },
+        }),
+      ),
+    ).toBe("waiting-for-slot");
+    expect(
+      resolveAgentBuilderButtonStatus(
+        builderThread({
           hasPendingApprovals: true,
           session: { ...builderSession, status: "running" },
         }),

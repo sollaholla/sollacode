@@ -1,4 +1,5 @@
 import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import type { SlotHold } from "@t3tools/client-runtime/state/slot-wait";
 import { type TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   type EnvironmentId,
@@ -137,6 +138,7 @@ export interface TimelineRowActivityState {
   compactWorkingStatusLabel?: string | null;
   workingStatusLabel: string | null;
   receivedBy?: string | null;
+  slotHold?: SlotHold | null;
   canPromoteCapacityQueue?: boolean;
   isPromotingCapacityQueue?: boolean;
   onPromoteCapacityQueue?: (() => void) | undefined;

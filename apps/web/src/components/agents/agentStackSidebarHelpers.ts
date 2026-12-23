@@ -1,5 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import type { EnvironmentId, VmAgentCollaborationAgentSummary } from "@t3tools/contracts";
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { startTransition, useCallback } from "react";
 
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -10,13 +11,23 @@ import { useSidebar } from "../ui/sidebar";
 import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
 import { toastManager } from "../ui/toast";
 
-export type AgentBuilderButtonStatus = "working" | "success" | "input" | "error";
+export type AgentBuilderButtonStatus =
+  | "working"
+  | "waiting-for-slot"
+  | "success"
+  | "input"
+  | "error";
 
 export const AGENT_BUILDER_BUTTON_STATUS_PRESENTATION = {
   working: {
     label: "Working",
     dotClass: "bg-gold-500 dark:bg-gold-300/80",
     pulse: true,
+  },
+  "waiting-for-slot": {
+    label: WAITING_FOR_SLOT_LABEL,
+    dotClass: "bg-muted-foreground",
+    pulse: false,
   },
   success: {
     label: "Success",
@@ -46,10 +57,13 @@ type AgentBuilderStatusThread = Pick<
   | "interactionMode"
   | "latestTurn"
   | "session"
-> & { readonly lastVisitedAt?: string };
+> &
+  Partial<Pick<SidebarThreadSummary, "backgroundTasks" | "pendingWork">> & {
+    readonly lastVisitedAt?: string;
+  };
 
 /**
- * Project the singleton builder thread onto the four states its icon can show.
+ * Project the singleton builder thread onto the states its icon can show.
  * Pending interaction wins over all other state, matching ordinary thread
  * rows; connectivity does not change the last observed working state.
  */
@@ -61,7 +75,7 @@ export function resolveAgentBuilderButtonStatus(
 
   const status = resolveSidebarV2Status({ ...thread, environmentUnreachable });
   if (status === "approval" || status === "input") return "input";
-  if (status === "working") return "working";
+  if (status === "working" || status === "waiting-for-slot") return status;
   if (status === "failed" || thread.latestTurn?.state === "error") return "error";
   if (thread.latestTurn?.state === "completed" && hasUnseenCompletion(thread)) return "success";
   return null;

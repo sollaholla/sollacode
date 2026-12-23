@@ -166,6 +166,7 @@ export interface ThreadStatusPill {
     | "Pending Approval"
     | "Awaiting Input"
     | "Paused"
+    | "Waiting for Slot"
     | "Plan Ready";
   colorClass: string;
   dotClass: string;
@@ -173,11 +174,12 @@ export interface ThreadStatusPill {
 }
 
 const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
-  "Pending Approval": 5,
-  "Awaiting Input": 4,
-  Working: 3,
-  Connecting: 3,
-  Paused: 3,
+  "Pending Approval": 6,
+  "Awaiting Input": 5,
+  Working: 4,
+  Connecting: 4,
+  Paused: 4,
+  "Waiting for Slot": 3,
   "Plan Ready": 2,
   Completed: 1,
 };
@@ -507,6 +509,24 @@ type SidebarV2StatusInput = Pick<
   };
 
 /**
+ * A chat row's status, once the work around the chat is taken into account.
+ * Only an otherwise-idle row is promoted. Side chats that all wait for a slot
+ * do not make the row busy: it waits with them.
+ */
+export function promoteIdleRowStatus<Status extends string>(
+  ownStatus: Status,
+  around: {
+    readonly sideChats: { readonly waitingForSlot: boolean } | null;
+    readonly hasOtherWork: boolean;
+  },
+): Status | "working" | "waiting-for-slot" {
+  if (ownStatus !== "ready") return ownStatus;
+  if (around.hasOtherWork) return "working";
+  if (around.sideChats === null) return ownStatus;
+  return around.sideChats.waitingForSlot ? "waiting-for-slot" : "working";
+}
+
+/**
  * An agent row's status, once its side chats are taken into account.
  *
  * An agent delegates its real work to side chats, so its own chat thread sits
@@ -521,19 +541,18 @@ type SidebarV2StatusInput = Pick<
  */
 export function promoteAgentRowStatus<Status extends string>(input: {
   readonly ownStatus: Status | null;
-  readonly hasWorkingSideChat: boolean;
-  /** Connectivity does not change the last observed activity. */
-  readonly environmentUnreachable: boolean;
-}): Status | "working" | "ready" | null {
-  const promoted =
-    input.ownStatus === "ready" && input.hasWorkingSideChat ? "working" : input.ownStatus;
-  return promoted;
+  readonly sideChats: { readonly waitingForSlot: boolean } | null;
+}): Status | "working" | "waiting-for-slot" | null {
+  return input.ownStatus === null
+    ? null
+    : promoteIdleRowStatus(input.ownStatus, { sideChats: input.sideChats, hasOtherWork: false });
 }
 
 /**
  * The animation state an agent's orb uses for its row status: pulsing when it
  * needs an answer, swirling in 3D while talking or working, shaking after a
- * failure, and surging on an unseen finish. Offline agents stay dimmed and
+ * failure, and surging on an unseen finish. A wait for a provider slot is idle:
+ * nothing runs and nobody has to act. Offline agents stay dimmed and
  * still regardless (the glyph handles that).
  */
 export function agentRowAvatarMood(input: {
@@ -548,6 +567,7 @@ export function agentRowAvatarMood(input: {
   if (input.onCall) return "speaking";
   if (input.status === "working") return "working";
   if (input.status === "paused") return "waiting";
+  if (input.status === "waiting-for-slot") return "idle";
   if (input.status === "failed" || input.lastTurnFailed) return "blocked";
   return input.done ? "happy" : "idle";
 }
@@ -731,6 +751,13 @@ export function resolveThreadStatusPill(input: {
         label: "Paused",
         colorClass: "text-amber-700 dark:text-amber-300",
         dotClass: "bg-amber-500 dark:bg-amber-300",
+        pulse: false,
+      };
+    case "waiting-for-slot":
+      return {
+        label: "Waiting for Slot",
+        colorClass: "text-muted-foreground",
+        dotClass: "bg-muted-foreground/60",
         pulse: false,
       };
     case "working":

@@ -8,6 +8,7 @@ import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
 import { cn } from "~/lib/utils";
+import { slotWaitLabel } from "@t3tools/client-runtime/state/slot-wait";
 import { describePendingTurnStart, formatCapacityQueueStatusLabel } from "../../ChatView.logic";
 import { ChatNotificationHighlight } from "../../chat/ChatNotificationHighlight";
 import { MessagesTimeline } from "../../chat/MessagesTimeline";
@@ -154,10 +155,12 @@ export function ChatViewTimelinePane({
     newTerminalShortcutLabel,
     closeTerminalShortcutLabel,
   } = timelineState;
-  const { handoff, progress, capacityWait, waitingForSlot } = shared;
+  const { handoff, progress, capacityWait, slotHold, waitingForSlot } = shared;
+  const waitedForInstanceId =
+    capacityWait?.providerInstanceId ?? slotHold?.wait?.providerInstanceId;
   const effectiveDeliveryProvider = useMemo(() => {
-    const fromCapacityWait = deliveryProvider.resolveByInstanceId(capacityWait?.providerInstanceId);
-    if (fromCapacityWait) return fromCapacityWait;
+    const waitedFor = deliveryProvider.resolveByInstanceId(waitedForInstanceId);
+    if (waitedFor) return waitedFor;
     if (!timelineIsWorking) {
       return {
         name: deliveryProvider.requestedName,
@@ -168,7 +171,7 @@ export function ChatViewTimelinePane({
       name: deliveryProvider.name,
       receiptsExpected: deliveryProvider.receiptsExpected,
     };
-  }, [capacityWait?.providerInstanceId, deliveryProvider, timelineIsWorking]);
+  }, [waitedForInstanceId, deliveryProvider, timelineIsWorking]);
   const promoteCapacityQueue = useAtomCommand(threadEnvironment.promoteCapacityQueue, {
     reportFailure: false,
   });
@@ -392,14 +395,17 @@ export function ChatViewTimelinePane({
           canPromoteCapacityQueue={canPromoteCapacityQueue}
           isPromotingCapacityQueue={isPromotingCapacityQueue}
           onPromoteCapacityQueue={canPromoteCapacityQueue ? onPromoteCapacityQueue : undefined}
+          slotHold={slotHold}
           compactWorkingStatusLabel={shared.compactLabel}
           workingStatusLabel={
             sharedAgentStatus(handoff, effectiveDeliveryProvider.name) ??
             (waitingForSlot
-              ? formatCapacityQueueStatusLabel({
-                  providerName: effectiveDeliveryProvider.name,
-                  capacityWait,
-                })
+              ? slotHold !== null
+                ? slotWaitLabel(effectiveDeliveryProvider.name, slotHold.wait)
+                : formatCapacityQueueStatusLabel({
+                    providerName: effectiveDeliveryProvider.name,
+                    capacityWait,
+                  })
               : // A steer held behind a running subagent stays plain "Working":
                 // the user doesn't need the plumbing (asked 2026-11-16).
                 compactionOperationStage === "compacting"
@@ -425,7 +431,6 @@ export function ChatViewTimelinePane({
                                 activeThread.session?.providerInstanceId ?? null,
                               requestedProviderInstanceId: deliveryProvider.requestedInstanceId,
                               providerName: effectiveDeliveryProvider.name,
-                              capacityWait,
                             }) ?? "Recovering the interrupted response")
                           : // A turn that happens to have compacted earlier is just a
                             // turn; labelling the rest of it "Continuing after

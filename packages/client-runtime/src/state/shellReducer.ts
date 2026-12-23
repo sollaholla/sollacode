@@ -5,6 +5,8 @@ import type {
   OrchestrationThreadPendingWorkStreamItem,
 } from "@t3tools/contracts";
 
+import { sameSlotWait } from "./slotWait.ts";
+
 /**
  * Reduce a single shell stream event into an existing snapshot, returning a new
  * snapshot with the event's changes applied. This is a pure reducer that both
@@ -73,7 +75,8 @@ export function applyShellPendingWorkItem(
       existing.kind === item.pendingWork.kind &&
       existing.state === item.pendingWork.state &&
       existing.since === item.pendingWork.since &&
-      existing.waitingFor === item.pendingWork.waitingFor)
+      existing.waitingFor === item.pendingWork.waitingFor &&
+      sameSlotWait(existing.slotWait, item.pendingWork.slotWait))
   ) {
     return snapshot;
   }

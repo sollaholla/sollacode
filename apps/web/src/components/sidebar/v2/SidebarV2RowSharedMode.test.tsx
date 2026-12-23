@@ -276,6 +276,7 @@ describe("SidebarV2Row Shared Mode suppression", () => {
       count: 1,
       threadIds: [ThreadId.make("side-1")],
       startedAt: "2026-01-01T00:05:00.000Z",
+      waitingForSlot: false,
       recentRequests: [
         {
           id: ThreadId.make("side-1"),

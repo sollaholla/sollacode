@@ -52,6 +52,7 @@ describe("side-chat activity", () => {
       count: 2,
       threadIds: ["child-1", "child-2"],
       startedAt: "2026-08-03T11:58:10.000Z",
+      waitingForSlot: false,
       recentRequests: [
         {
           id: "child-1",
@@ -217,6 +218,26 @@ describe("side-chat activity", () => {
       threadIds: ["child-1"],
       startedAt: "2026-08-03T11:56:00.000Z",
     });
+  });
+
+  it("tells side chats that only wait for a slot from ones that work", () => {
+    const waiting = {
+      ...child,
+      latestTurn: null,
+      session: null,
+      pendingWork: {
+        kind: "active-turn-recovery",
+        state: "pending",
+        since: "2026-08-03T11:56:00.000Z",
+        waitingFor: "provider-capacity",
+      },
+    };
+    const alsoWaiting = { ...waiting, id: "child-2" };
+    const activityOf = (children: Parameters<typeof deriveWorkingSideChatsByParent>[0]) =>
+      deriveWorkingSideChatsByParent(children).get("env-1:parent-1");
+    expect(activityOf([waiting, alsoWaiting])).toMatchObject({ count: 2, waitingForSlot: true });
+    expect(activityOf([waiting, child])).toMatchObject({ count: 2, waitingForSlot: false });
+    expect(activityOf([child])).toMatchObject({ waitingForSlot: false });
   });
 
   it("ignores executing and user-blocked pending work on an idle child", () => {

@@ -1,3 +1,5 @@
+import { isThreadWaitingForSlot } from "@t3tools/client-runtime/state/slot-wait";
+
 export function sideChatDisplayTitle(title: string): string {
   return title.replace(/ \(side chat\)$/i, "");
 }
@@ -74,9 +76,11 @@ interface SideChatActivityThread {
         readonly kind: string;
         readonly state: string;
         readonly since: string;
+        readonly waitingFor?: string | undefined;
       }
     | null
     | undefined;
+  readonly backgroundTasks?: Parameters<typeof isThreadWaitingForSlot>[0]["backgroundTasks"];
 }
 
 export const MAX_RECENT_WORKING_SIDE_CHATS = 3;
@@ -94,6 +98,8 @@ export interface WorkingSideChatActivity {
   readonly count: number;
   readonly threadIds: readonly string[];
   readonly startedAt: string | null;
+  /** Every one of them only waits for a provider slot. */
+  readonly waitingForSlot: boolean;
   /** Up to the 3 most recent working side-chat requests, newest first. */
   readonly recentRequests: readonly WorkingSideChatRequestSummary[];
 }
@@ -139,6 +145,7 @@ export function deriveWorkingSideChatsByParent(
       count: number;
       threadIds: string[];
       startedAt: string | null;
+      waitingForSlot: boolean;
       requests: WorkingSideChatRequestSummary[];
     }
   >();
@@ -190,17 +197,20 @@ export function deriveWorkingSideChatsByParent(
         thread.session?.providerInstanceId ?? thread.modelSelection?.instanceId ?? null,
       providerName: thread.session?.providerName ?? null,
     };
+    const waitingForSlot = isThreadWaitingForSlot(thread);
     const existing = mutable.get(key);
     if (!existing) {
       mutable.set(key, {
         count: 1,
         threadIds: [thread.id],
         startedAt,
+        waitingForSlot,
         requests: [requestSummary],
       });
       continue;
     }
     existing.count += 1;
+    existing.waitingForSlot &&= waitingForSlot;
     existing.threadIds.push(thread.id);
     existing.requests.push(requestSummary);
     if (
@@ -226,6 +236,7 @@ export function deriveWorkingSideChatsByParent(
       count: entry.count,
       threadIds: entry.threadIds,
       startedAt: entry.startedAt,
+      waitingForSlot: entry.waitingForSlot,
       recentRequests,
     });
   }

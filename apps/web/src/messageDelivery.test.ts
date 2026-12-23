@@ -376,6 +376,16 @@ describe("messageDeliveryLabel", () => {
       }),
     ).toBe("Waiting for a free Antigravity slot (#2 of 5)");
     expect(messageDeliveryLabel("sent", "Codex", true, null)).toBe("Waiting for a free Codex slot");
+    const wait = {
+      scope: "global",
+      limit: 12,
+      holderCount: 12,
+      providerInstanceId: null,
+      holderThreadIds: [],
+    };
+    expect(messageDeliveryLabel("sent", "Codex", true, null, { wait })).toBe(
+      "Waiting for a free slot",
+    );
     expect(messageDeliveryLabel("sent", "Codex", false)).toBe("Queued for Codex");
     expect(messageDeliveryLabel("read", "Codex", false)).toBe("Received by Codex");
   });

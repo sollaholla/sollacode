@@ -6,6 +6,7 @@ import {
   QUEUED_TURN_PROMOTION_SUCCEEDED_ACTIVITY_KIND,
   type ProviderMessageCapacityWait,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import { type SlotHold, slotWaitSummary } from "@t3tools/client-runtime/state/slot-wait";
 
 /**
  * Delivery state for a user message, rendered as WhatsApp-style checkmarks.
@@ -140,6 +141,7 @@ export function messageDeliveryLabel(
     ProviderMessageCapacityWait,
     "queuePosition" | "queueTotal" | "activeCount" | "limit"
   > | null,
+  slotHold?: SlotHold | null,
 ): string {
   switch (state) {
     case "pending":
@@ -154,7 +156,7 @@ export function messageDeliveryLabel(
         ) {
           return `Waiting for a free ${providerName} slot (#${capacityWait.queuePosition} of ${capacityWait.queueTotal})`;
         }
-        return `Waiting for a free ${providerName} slot`;
+        return slotWaitSummary(providerName, slotHold?.wait);
       }
       return `Queued for ${providerName}`;
     case "read":

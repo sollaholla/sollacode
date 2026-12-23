@@ -1,4 +1,5 @@
 // @effect-diagnostics globalDate:off - Pure UI helper accepts an injectable nowMs parameter with a Date.now() default.
+import { isThreadWaitingForSlot } from "./slotWait.ts";
 import { isThreadUsageLocked, isThreadWorking } from "./threadActivity.ts";
 
 /**
@@ -6,9 +7,16 @@ import { isThreadUsageLocked, isThreadWorking } from "./threadActivity.ts";
  * clients so usage-locked ("paused") vs failed vs working vs attention states
  * never drift between surfaces.
  */
-export type ThreadListV2Status = "approval" | "input" | "paused" | "working" | "failed" | "ready";
+export type ThreadListV2Status =
+  | "approval"
+  | "input"
+  | "paused"
+  | "waiting-for-slot"
+  | "working"
+  | "failed"
+  | "ready";
 
-export type ThreadListV2StatusInput = Parameters<typeof isThreadWorking>[0] &
+export type ThreadListV2StatusInput = Parameters<typeof isThreadWaitingForSlot>[0] &
   Parameters<typeof isThreadUsageLocked>[0] & {
     readonly hasPendingApprovals?: boolean | undefined;
     readonly hasPendingUserInput?: boolean | undefined;
@@ -17,7 +25,8 @@ export type ThreadListV2StatusInput = Parameters<typeof isThreadWorking>[0] &
 
 /**
  * Resolves a thread's Thread List v2 status with canonical precedence:
- * approval -> input -> paused (usage-locked) -> working -> failed -> ready.
+ * approval -> input -> paused (usage-locked) -> waiting-for-slot -> working ->
+ * failed -> ready.
  */
 export function resolveThreadListV2Status(
   thread: ThreadListV2StatusInput,
@@ -31,6 +40,9 @@ export function resolveThreadListV2Status(
   }
   if (isThreadUsageLocked(thread)) {
     return "paused";
+  }
+  if (isThreadWaitingForSlot(thread, nowMs)) {
+    return "waiting-for-slot";
   }
   if (isThreadWorking(thread, nowMs)) {
     return "working";

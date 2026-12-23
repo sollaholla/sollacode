@@ -37,6 +37,9 @@ describe("sidebarInboxGrouping", () => {
     expect(classifySidebarInboxGroup({ status: "working", hasCompletedCheckmark: false })).toBe(
       "working",
     );
+    expect(
+      classifySidebarInboxGroup({ status: "waiting-for-slot", hasCompletedCheckmark: true }),
+    ).toBe("working");
     expect(classifySidebarInboxGroup({ status: "approval", hasCompletedCheckmark: true })).toBe(
       "working",
     );

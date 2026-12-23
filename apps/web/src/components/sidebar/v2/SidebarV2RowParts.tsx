@@ -9,6 +9,7 @@ import {
   CircleDashedIcon,
   ClockIcon,
   GitBranchIcon,
+  HourglassIcon,
   LayersIcon,
   MessageSquareIcon,
   PauseIcon,
@@ -256,8 +257,14 @@ export function SidebarV2ThreadTooltip({
           >
             <div className="flex items-center justify-between gap-2 text-[10px] font-semibold tracking-wider text-gold-700 uppercase dark:text-gold-400">
               <span className="inline-flex items-center gap-1">
-                <CircleDashedIcon aria-hidden className="size-3 shrink-0" />
-                Working side chats
+                {sideChatActivity?.waitingForSlot ? (
+                  <HourglassIcon aria-hidden className="size-3 shrink-0" />
+                ) : (
+                  <CircleDashedIcon aria-hidden className="size-3 shrink-0" />
+                )}
+                {sideChatActivity?.waitingForSlot
+                  ? "Side chats waiting for a slot"
+                  : "Working side chats"}
               </span>
               {sideChatActivity && sideChatActivity.count > recentSideChats.length ? (
                 <span className="font-normal tracking-normal text-muted-foreground normal-case tabular-nums">

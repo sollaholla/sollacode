@@ -92,6 +92,65 @@ describe("derivePendingApprovals", () => {
 });
 
 describe("buildThreadFeed", () => {
+  it("says which limit holds the chat and who fills it, until the work is claimed", () => {
+    const createdAt = "2026-04-01T00:00:00.000Z";
+    const messageId = MessageId.make("vm-task:nightly");
+    const slotWait = {
+      scope: "provider",
+      limit: 2,
+      holderCount: 3,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      holderThreadIds: [ThreadId.make("holder-a"), ThreadId.make("holder-b")],
+    };
+    const held = {
+      kind: "active-turn-recovery" as const,
+      state: "pending" as const,
+      since: createdAt,
+    };
+    const lastRow = (pendingWork: OrchestrationThread["pendingWork"]) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(
+          makeThread({
+            id: ThreadId.make("held-thread"),
+            projectId: ProjectId.make("project-1"),
+            title: "Nightly report",
+            messages: [
+              {
+                id: messageId,
+                role: "user",
+                text: "Write the report",
+                createdAt,
+                updatedAt: createdAt,
+                turnId: null,
+                streaming: false,
+              },
+            ],
+            pendingWork,
+          }),
+        ),
+        null,
+        new Set(),
+      ).at(-1);
+    expect(lastRow({ ...held, waitingFor: "provider-capacity", slotWait })).toMatchObject({
+      type: "working",
+      label: "Waiting for a free Codex slot · limit of 2 reached",
+      slotHold: { wait: slotWait },
+    });
+    expect(
+      lastRow({
+        ...held,
+        waitingFor: "provider-capacity",
+        slotWait: { ...slotWait, scope: "global", limit: 12, providerInstanceId: null },
+      }),
+    ).toMatchObject({
+      label: "Waiting for a free slot · limit of 12 across all providers reached",
+    });
+    // Claimed, or held by something else: the wait is gone.
+    for (const state of ["claimed", "sleeping", "waiting-approval"] as const) {
+      expect(lastRow({ ...held, state })).not.toHaveProperty("slotHold");
+    }
+  });
+
   it("replaces a capacity wait with a confirmed receipt and clears it on completion", () => {
     const id = ThreadId.make("waiting-thread");
     const createdAt = "2026-04-01T00:00:00.000Z";

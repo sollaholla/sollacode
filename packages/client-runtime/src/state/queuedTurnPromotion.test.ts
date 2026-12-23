@@ -6,6 +6,7 @@ import {
   PROVIDER_SHARED_TURN_KIND,
   EnvironmentId,
   MessageId,
+  ProviderInstanceId,
   ThreadId,
   type OrchestrationThreadActivity,
 } from "@t3tools/contracts";
@@ -253,7 +254,20 @@ it("says a message waits for a slot only when the held work is that message", ()
       newestUserMessageId: "vm-task:nightly",
       newestUserMessageCreatedAt: since,
     }),
-  ).toMatchObject({ waitingForSlot: true, newestMessageWaitingForSlot: true });
+  ).toMatchObject({
+    waitingForSlot: true,
+    newestMessageWaitingForSlot: true,
+    slotHold: { wait: null },
+  });
+  // A held continuation follows a message that was answered already.
+  expect(
+    sharedTimelineStatus({
+      ...held,
+      pendingWork: { ...held.pendingWork, kind: "agent-continuation" },
+      newestUserMessageId: "typed-0",
+      newestUserMessageCreatedAt: "2026-12-22T21:20:00.000Z",
+    }),
+  ).toMatchObject({ waitingForSlot: true, newestMessageWaitingForSlot: false });
   // A message typed after it was answered already; the chat still says what waits.
   const typedLater = {
     ...held,
@@ -276,7 +290,39 @@ it("says a message waits for a slot only when the held work is that message", ()
   expect(sharedTimelineStatus({ ...typedLater, activities: [numbered] })).toMatchObject({
     capacityWait: { queuePosition: 2 },
     newestMessageWaitingForSlot: true,
+    slotHold: null,
   });
+});
+
+it("reports the limit and its holders only while they are what holds the chat", () => {
+  const slotWait = {
+    scope: "provider",
+    limit: 2,
+    holderCount: 2,
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    holderThreadIds: [ThreadId.make("holder-a"), ThreadId.make("holder-b")],
+  };
+  const held = {
+    activities: [],
+    authenticationPaused: false,
+    isWorking: false,
+    session: null,
+    startupPending: false,
+    pendingWork: {
+      kind: "active-turn-recovery" as const,
+      state: "pending" as const,
+      since: "2026-12-22T21:21:08.000Z",
+      waitingFor: PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+      slotWait,
+    },
+  };
+  expect(sharedTimelineStatus(held).slotHold).toEqual({ wait: slotWait });
+  expect(sharedTimelineStatus({ ...held, isWorking: true }).slotHold).toBeNull();
+  expect(sharedTimelineStatus({ ...held, authenticationPaused: true }).slotHold).toBeNull();
+  const { waitingFor: _, slotWait: __, ...claimed } = held.pendingWork;
+  expect(
+    sharedTimelineStatus({ ...held, pendingWork: { ...claimed, state: "claimed" } }).slotHold,
+  ).toBeNull();
 });
 
 describe("resolveQueuedTurnPromotionOutcome", () => {

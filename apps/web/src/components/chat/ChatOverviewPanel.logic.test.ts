@@ -69,6 +69,22 @@ function makeSideChat(overrides: Partial<ThreadShell> = {}): ThreadShell {
   };
 }
 
+it("marks a side chat that waits for a slot apart from a working one", () => {
+  const pendingWork = {
+    kind: "active-turn-recovery" as const,
+    state: "pending" as const,
+    since: "2026-10-01T10:05:00.000Z",
+  };
+  expect(
+    resolveSideChatOverviewStatus({
+      thread: makeSideChat({ pendingWork: { ...pendingWork, waitingFor: "provider-capacity" } }),
+    }),
+  ).toMatchObject({ kind: "waiting-for-slot", label: "Waiting for slot" });
+  expect(resolveSideChatOverviewStatus({ thread: makeSideChat({ pendingWork }) })).toMatchObject({
+    kind: "working",
+  });
+});
+
 describe("chatOverviewPanel layout & visibility", () => {
   it("hides on portrait mobile, tablet, split windows, and just below the desktop gutter threshold", () => {
     expect(resolveChatOverviewPanelWidth(390, 844)).toBeNull();

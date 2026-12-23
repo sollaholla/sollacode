@@ -10,6 +10,7 @@ import { useEffect, useMemo } from "react";
 import { useConnectionLossShown } from "../../../hooks/useConnectionLossShown";
 import { useEnvironmentSettings } from "../../../hooks/useSettings";
 import type { ProviderInstanceEntry } from "../../../providerInstances";
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import type { WorkingSideChatActivity } from "../../../sideChat";
 import { useEnvironment } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -29,6 +30,7 @@ import { getTriggerDisplayModelLabel } from "../../chat/providerIconUtils";
 import {
   hasUnseenCompletion,
   resolveAutoResumeStartedAt,
+  promoteIdleRowStatus,
   resolveSidebarV2Status,
   resolveWorkingStartedAt,
 } from "../../Sidebar.logic";
@@ -110,15 +112,11 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
   // thread that was plainly still in motion. The parked obligation is that
   // signal.
   const hasParkedContinuation = thread.pendingWork?.kind === "agent-continuation";
-  const promotedStatus =
-    ownStatus === "ready" &&
-    (sideChatActivity !== null ||
-      startupResumeStartedAt !== null ||
-      hasParkedContinuation ||
-      terminalActivity !== null)
-      ? "working"
-      : ownStatus;
-  const status = promotedStatus;
+  const status = promoteIdleRowStatus(ownStatus, {
+    sideChats: sideChatActivity,
+    hasOtherWork:
+      startupResumeStartedAt !== null || hasParkedContinuation || terminalActivity !== null,
+  });
   // Only a row promoted to working by queued server work may call itself
   // auto-resuming; a thread running its own turn is just working.
   const autoResumeStartedAt = resolveAutoResumeStartedAt({
@@ -147,14 +145,18 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const isWoke = wokeAtDate !== null && (lastVisitedDate === null || lastVisitedDate < wokeAtDate);
 
-  // In-flight rows (working, or waiting on approval/input) fade as a whole:
+  // In-flight rows (working, or waiting on a slot/approval/input) fade as a whole:
   // there is nothing for the user to do yet, so prominence is reserved for
   // rows that need a human — done (unread), read-but-unsettled, failed, and
   // freshly woken. The status label keeps its hue, so waiting rows stay
   // findable. In-flight rows recede the same as read-ready ones (inbox-zero:
   // working threads aren't your problem yet) — only the colored status label
   // stands out.
-  const isInFlight = status === "working" || status === "approval" || status === "input";
+  const isInFlight =
+    status === "working" ||
+    status === "waiting-for-slot" ||
+    status === "approval" ||
+    status === "input";
   const shouldRecede =
     (status === "ready" || isInFlight) && !isUnread && !isWoke && !isActive && !isSelected;
 
@@ -169,37 +171,44 @@ export function useSidebarV2RowModel(input: UseSidebarV2RowModelInput) {
           className:
             "animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400",
         }
-      : status === "approval"
+      : status === "waiting-for-slot"
         ? {
-            label: "Approval",
-            icon: null,
-            className: "text-amber-700 dark:text-amber-300",
+            // Neutral and still: nothing runs, and nobody has to act.
+            label: WAITING_FOR_SLOT_LABEL,
+            icon: "slot" as const,
+            className: "text-sidebar-foreground/80",
           }
-        : status === "input"
+        : status === "approval"
           ? {
-              label: "Input",
+              label: "Approval",
               icon: null,
-              className: "text-blue-600 dark:text-blue-300",
+              className: "text-amber-700 dark:text-amber-300",
             }
-          : status === "paused" || status === "failed"
+          : status === "input"
             ? {
-                label: "Paused",
-                icon: status === "paused" ? ("pause" as const) : null,
-                className: "text-amber-700 dark:text-amber-300",
+                label: "Input",
+                icon: null,
+                className: "text-blue-600 dark:text-blue-300",
               }
-            : isWoke
+            : status === "paused" || status === "failed"
               ? {
-                  label: "Woke",
-                  icon: "woke" as const,
+                  label: "Paused",
+                  icon: status === "paused" ? ("pause" as const) : null,
                   className: "text-amber-700 dark:text-amber-300",
                 }
-              : isUnread
+              : isWoke
                 ? {
-                    label: "Done",
-                    icon: "done" as const,
-                    className: "text-emerald-700 dark:text-emerald-300",
+                    label: "Woke",
+                    icon: "woke" as const,
+                    className: "text-amber-700 dark:text-amber-300",
                   }
-                : null;
+                : isUnread
+                  ? {
+                      label: "Done",
+                      icon: "done" as const,
+                      className: "text-emerald-700 dark:text-emerald-300",
+                    }
+                  : null;
 
   const gitCwd = thread.worktreePath ?? projectCwd;
   const gitStatus = useEnvironmentQuery(

@@ -17,6 +17,8 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
+import type { SlotHold } from "./slotWait.ts";
+
 export const MESSAGE_DELIVERED_ACTIVITY_KIND = "message.delivered";
 export const QUEUED_TURN_PROMOTION_SUCCEEDED_ACTIVITY_KIND = "provider.queue.promoted";
 export const QUEUED_TURN_PROMOTION_FAILED_ACTIVITY_KIND = "provider.queue.promote.failed";
@@ -209,14 +211,21 @@ export function sharedTimelineStatus(input: {
       ? pendingWork
       : null;
   const waitingForSlot = !authenticationPaused && (providerSlotWait || heldWork !== null);
+  // An account queue the chat already stands in is the nearer reason.
+  const slotHold: SlotHold | null =
+    heldWork !== null && !authenticationPaused && !providerSlotWait
+      ? { wait: heldWork.slotWait ?? null }
+      : null;
   // Work held by the server's own limit may be a scheduled task that messages
-  // sent after it have already passed. Only the message it began with waits.
+  // sent after it have already passed, or a continuation of an answered one.
+  // Only the message that work delivers waits.
   const newestMessageWaitingForSlot =
     waitingForSlot &&
     (providerSlotWait ||
       heldWork === null ||
-      input.newestUserMessageCreatedAt == null ||
-      Date.parse(input.newestUserMessageCreatedAt) <= Date.parse(heldWork.since));
+      (heldWork.kind === "active-turn-recovery" &&
+        (input.newestUserMessageCreatedAt == null ||
+          Date.parse(input.newestUserMessageCreatedAt) <= Date.parse(heldWork.since))));
   const compactLabel = handoff
     ? (compactSharedLabels[handoff] ?? null)
     : waitingForSlot
@@ -227,6 +236,8 @@ export function sharedTimelineStatus(input: {
     progress,
     capacityWait,
     waitingForSlot,
+    /** Set while the server's own limits, not an account queue, hold the chat's work. */
+    slotHold,
     newestMessageWaitingForSlot,
     handoff,
     working,

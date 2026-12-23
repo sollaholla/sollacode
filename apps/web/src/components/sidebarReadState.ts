@@ -16,6 +16,7 @@ import {
   hasUnseenCompletion,
   isSidebarListedThread,
   promoteAgentRowStatus,
+  promoteIdleRowStatus,
   resolveSidebarV2Status,
   resolveThreadStatusPill,
 } from "./Sidebar.logic";
@@ -54,7 +55,7 @@ export function hasAgentThreadCompletedCheckmark(input: {
   readonly thread: Parameters<typeof resolveSidebarV2Status>[0] &
     Parameters<typeof hasUnseenCompletion>[0];
   readonly lastVisitedAt: string | undefined;
-  readonly hasWorkingSideChat: boolean;
+  readonly sideChats: Pick<WorkingSideChatActivity, "waitingForSlot"> | null;
   readonly environmentUnreachable?: boolean;
   readonly nowMs?: number;
 }): boolean {
@@ -69,11 +70,11 @@ export function hasAgentThreadCompletedCheckmark(input: {
   );
   const status = promoteAgentRowStatus({
     ownStatus,
-    hasWorkingSideChat: input.hasWorkingSideChat,
-    environmentUnreachable: input.environmentUnreachable ?? false,
+    sideChats: input.sideChats,
   });
   return (
     status !== "working" &&
+    status !== "waiting-for-slot" &&
     status !== "approval" &&
     status !== "input" &&
     hasUnseenCompletion({
@@ -90,7 +91,7 @@ export function hasAgentThreadCompletedCheckmark(input: {
 export function hasSidebarV2ThreadCompletedCheckmark(input: {
   readonly thread: EnvironmentThreadShell;
   readonly lastVisitedAt: string | undefined;
-  readonly hasWorkingSideChat: boolean;
+  readonly sideChats: Pick<WorkingSideChatActivity, "waitingForSlot"> | null;
   readonly hasStartupResume: boolean;
   readonly hasWorkingTerminal?: boolean;
   readonly environmentUnreachable?: boolean;
@@ -107,14 +108,11 @@ export function hasSidebarV2ThreadCompletedCheckmark(input: {
     input.nowMs,
   );
   const hasParkedContinuation = input.thread.pendingWork?.kind === "agent-continuation";
-  const status =
-    ownStatus === "ready" &&
-    (input.hasWorkingSideChat ||
-      input.hasStartupResume ||
-      hasParkedContinuation ||
-      input.hasWorkingTerminal === true)
-      ? "working"
-      : ownStatus;
+  const status = promoteIdleRowStatus(ownStatus, {
+    sideChats: input.sideChats,
+    hasOtherWork:
+      input.hasStartupResume || hasParkedContinuation || input.hasWorkingTerminal === true,
+  });
   if (status !== "ready") return false;
   const wokeAt = threadWokeAt(input.thread, { now: input.nowIso });
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
@@ -157,9 +155,10 @@ export function collectCompletedCheckmarkTargets(input: {
     if (thread.archivedAt !== null || thread.isSideChat === true) continue;
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const lastVisitedAt = input.threadLastVisitedAtById[threadKey];
-    const hasWorkingSideChat = input.workingSideChatsByParent.has(
-      sideChatParentActivityKey(thread.environmentId, thread.id),
-    );
+    const sideChats =
+      input.workingSideChatsByParent.get(
+        sideChatParentActivityKey(thread.environmentId, thread.id),
+      ) ?? null;
 
     if (isAgentsProjectId(thread.projectId)) {
       if (!input.includeAgents || isAgentBuilderThreadId(thread.id)) continue;
@@ -167,7 +166,7 @@ export function collectCompletedCheckmarkTargets(input: {
         hasAgentThreadCompletedCheckmark({
           thread,
           lastVisitedAt,
-          hasWorkingSideChat,
+          sideChats,
           nowMs,
         })
       ) {
@@ -187,7 +186,7 @@ export function collectCompletedCheckmarkTargets(input: {
         input.startupResumePendingByThreadKey[threadKey] !== undefined;
       if (input.hiddenSidebarV2Keys?.has(threadKey)) continue;
       if (
-        !hasWorkingSideChat &&
+        sideChats === null &&
         !isAutoResumePendingWork(thread.pendingWork) &&
         input.startupResumePendingByThreadKey[threadKey] === undefined
       ) {
@@ -211,7 +210,7 @@ export function collectCompletedCheckmarkTargets(input: {
         hasSidebarV2ThreadCompletedCheckmark({
           thread,
           lastVisitedAt,
-          hasWorkingSideChat,
+          sideChats,
           hasStartupResume,
           nowIso,
           nowMs,

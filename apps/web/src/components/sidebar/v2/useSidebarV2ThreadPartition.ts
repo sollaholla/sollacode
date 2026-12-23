@@ -24,6 +24,7 @@ import {
   firstValidTimestampMs,
   hasUnseenCompletion,
   isSidebarListedThread,
+  promoteIdleRowStatus,
   resolveSidebarV2Status,
   sortSettledThreadsForSidebarV2,
   sortThreadsForSidebarV2,
@@ -336,19 +337,18 @@ export function useSidebarV2ThreadPartition(input: UseSidebarV2ThreadPartitionIn
       const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
       activeKeys.add(threadKey);
       const ownStatus = resolveSidebarV2Status(thread, nowMs);
-      const hasSideChat = workingSideChatsByParent.has(
-        sideChatParentActivityKey(thread.environmentId, thread.id),
-      );
+      const sideChats =
+        workingSideChatsByParent.get(sideChatParentActivityKey(thread.environmentId, thread.id)) ??
+        null;
       const hasStartupResume =
         isAutoResumePendingWork(thread.pendingWork, "startup-resume") ||
         startupResumePendingByThreadKey[threadKey] !== undefined;
       const hasParkedContinuation = thread.pendingWork?.kind === "agent-continuation";
       const hasWorkingTerminal = terminalWorkingKeys.has(threadKey);
-      const status =
-        ownStatus === "ready" &&
-        (hasSideChat || hasStartupResume || hasParkedContinuation || hasWorkingTerminal)
-          ? "working"
-          : ownStatus;
+      const status = promoteIdleRowStatus(ownStatus, {
+        sideChats,
+        hasOtherWork: hasStartupResume || hasParkedContinuation || hasWorkingTerminal,
+      });
       const lastVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[threadKey];
       const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
       const wokeAt = threadWokeAt(thread, { now: snoozeNow });

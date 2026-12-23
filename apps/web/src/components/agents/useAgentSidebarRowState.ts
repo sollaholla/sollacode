@@ -69,8 +69,7 @@ export function useAgentSidebarRowState(props: {
       : resolveSidebarV2Status({ ...threadShell, environmentUnreachable });
   const status = promoteAgentRowStatus({
     ownStatus,
-    hasWorkingSideChat: sideChatActivity !== null,
-    environmentUnreachable,
+    sideChats: sideChatActivity,
   });
   const working = status === "working";
   // An agent parked on an approval or a question is the one state on this row
@@ -92,7 +91,7 @@ export function useAgentSidebarRowState(props: {
     hasAgentThreadCompletedCheckmark({
       thread: threadShell,
       lastVisitedAt,
-      hasWorkingSideChat: sideChatActivity !== null,
+      sideChats: sideChatActivity,
       environmentUnreachable,
     });
 

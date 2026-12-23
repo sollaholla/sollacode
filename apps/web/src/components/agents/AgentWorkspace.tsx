@@ -611,13 +611,13 @@ const AgentWorkspaceAvatar = memo(function AgentWorkspaceAvatar(props: {
   const startupResumePendingByThreadKey = useStartupResumeStore(
     (state) => state.pendingStartedAtByThreadKey,
   );
-  const hasWorkingSideChat = useMemo(() => {
-    if (!agentThreadId) return false;
+  const sideChats = useMemo(() => {
+    if (!agentThreadId) return null;
     const workingByParent = deriveWorkingSideChatsByParent(
       threadShells,
       startupResumePendingByThreadKey,
     );
-    return workingByParent.has(sideChatParentActivityKey(environmentId, agentThreadId));
+    return workingByParent.get(sideChatParentActivityKey(environmentId, agentThreadId)) ?? null;
   }, [agentThreadId, environmentId, startupResumePendingByThreadKey, threadShells]);
   const agentCalls = useAgentCallContext();
   const activeCall = agentCalls?.activeCall ?? null;
@@ -630,8 +630,7 @@ const AgentWorkspaceAvatar = memo(function AgentWorkspaceAvatar(props: {
     const ownStatus = agentThreadShell === null ? null : resolveSidebarV2Status(agentThreadShell);
     const status = promoteAgentRowStatus({
       ownStatus,
-      hasWorkingSideChat,
-      environmentUnreachable: false,
+      sideChats,
     });
     const baseMood = agentRowAvatarMood({
       status,
@@ -641,7 +640,7 @@ const AgentWorkspaceAvatar = memo(function AgentWorkspaceAvatar(props: {
     });
     if (baseMood === "idle" && hasOpenBlocker) return "waiting";
     return baseMood;
-  }, [agentThreadShell, hasOpenBlocker, hasWorkingSideChat, onCall]);
+  }, [agentThreadShell, hasOpenBlocker, onCall, sideChats]);
 
   return (
     <AgentGlyph

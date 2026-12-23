@@ -1,6 +1,6 @@
 # Menu bar and tray
 
-Solla Code keeps an icon in the macOS menu bar or the Windows tray while it is running. On a Mac it is a black and white bolt, with a number beside it counting the chats working right now.
+Solla Code keeps an icon in the macOS menu bar or the Windows tray while it is running. On a Mac it is a black and white bolt, with a number beside it counting the chats working right now, including ones waiting for a slot to start.
 
 Click the bolt on a Mac, or right-click the tray icon on Windows, for:
 

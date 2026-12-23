@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatThreadHeaderSubtitle,
   formatThreadListV2StatusMeta,
+  resolveThreadStatus,
   resolveVibeWorkflowBadge,
 } from "./threadPresentation";
 
@@ -17,6 +18,29 @@ describe("resolveVibeWorkflowBadge", () => {
     expect(resolveVibeWorkflowBadge("vibe-steer:proj-1:abc")?.label).toBe("Steering chat");
     expect(resolveVibeWorkflowBadge("thread-regular-1")).toBeNull();
     expect(resolveVibeWorkflowBadge(undefined)).toBeNull();
+  });
+});
+
+describe("resolveThreadStatus", () => {
+  it("gives a wait for a slot its own still, neutral mark", () => {
+    const thread = {
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+      latestTurn: null,
+      session: null,
+      pendingWork: {
+        kind: "active-turn-recovery",
+        state: "pending",
+        since: "2026-10-01T10:05:00.000Z",
+        waitingFor: "provider-capacity",
+      },
+    } as unknown as Parameters<typeof resolveThreadStatus>[0];
+    expect(resolveThreadStatus(thread)).toMatchObject({
+      kind: "waiting-for-slot",
+      label: "Waiting for Slot",
+      pulse: false,
+    });
   });
 });
 

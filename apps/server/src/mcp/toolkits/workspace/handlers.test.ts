@@ -884,6 +884,23 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
       pendingWork: { kind: "agent-continuation", state: "sleeping" },
     });
 
+    const waitingForSlot = summarize(
+      makeThread(workingThreadId, "Agent", {
+        latestTurn: completedTurn,
+        session: readySession(workingThreadId),
+        pendingWork: {
+          kind: "active-turn-recovery",
+          state: "pending",
+          since: createdAt,
+          waitingFor: "provider-capacity",
+        },
+      }),
+    );
+    expect(waitingForSlot).toMatchObject({
+      isWorking: true,
+      pendingWork: { state: "pending", waitingFor: "provider-capacity" },
+    });
+
     // Held for a sign-in, nothing runs until a person acts.
     const blocked = summarize(
       makeThread(workingThreadId, "Agent", {

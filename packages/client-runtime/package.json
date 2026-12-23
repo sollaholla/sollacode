@@ -319,6 +319,10 @@
       "types": "./src/state/threadSnooze.ts",
       "default": "./src/state/threadSnooze.ts"
     },
+    "./state/slot-wait": {
+      "types": "./src/state/slotWait.ts",
+      "default": "./src/state/slotWait.ts"
+    },
     "./state/thread-status": {
       "types": "./src/state/threadStatus.ts",
       "default": "./src/state/threadStatus.ts"

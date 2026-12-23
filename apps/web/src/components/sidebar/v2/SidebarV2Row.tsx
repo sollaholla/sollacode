@@ -10,6 +10,7 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   GitBranchIcon,
+  HourglassIcon,
   LayersIcon,
   MessageSquareIcon,
   PauseIcon,
@@ -706,6 +707,8 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                         <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
                       ) : topStatus.icon === "pause" ? (
                         <PauseIcon aria-hidden className="size-4 shrink-0" />
+                      ) : topStatus.icon === "slot" ? (
+                        <HourglassIcon aria-hidden className="size-3.5 shrink-0" />
                       ) : null}
                       {/* The label alone is the live region: a role="status"
                           wrapper around the ticking duration would make

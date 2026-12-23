@@ -208,6 +208,35 @@ describe("applyShellPendingWorkItem", () => {
     expect(next.threads[0]?.pendingWork).toBeNull();
   });
 
+  it("follows the chats that fill the limit while the same work waits", () => {
+    const waiting = {
+      ...queued,
+      waitingFor: "provider-capacity" as const,
+      slotWait: {
+        scope: "provider",
+        limit: 2,
+        holderCount: 2,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        holderThreadIds: [ThreadId.make("holder-a"), ThreadId.make("holder-b")],
+      },
+    };
+    const apply = (from: OrchestrationShellSnapshot, pendingWork: typeof waiting) =>
+      applyShellPendingWorkItem(from, {
+        kind: "thread-pending-work",
+        threadId: stubThread.id,
+        pendingWork,
+      });
+    const first = apply(snapshotWithQueuedWork, waiting);
+    expect(first.threads[0]?.pendingWork).toEqual(waiting);
+
+    const holderThreadIds = [ThreadId.make("holder-a"), ThreadId.make("holder-c")];
+    const changed = { ...waiting, slotWait: { ...waiting.slotWait, holderThreadIds } };
+    const second = apply(first, changed);
+    expect(second.threads[0]?.pendingWork).toEqual(changed);
+    // The same report again redraws nothing.
+    expect(apply(second, structuredClone(changed))).toBe(second);
+  });
+
   it("does not advance the snapshot sequence", () => {
     const next = applyShellPendingWorkItem(snapshotWithQueuedWork, {
       kind: "thread-pending-work",

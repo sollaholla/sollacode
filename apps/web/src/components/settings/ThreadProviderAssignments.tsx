@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { isThreadUsageLocked } from "@t3tools/client-runtime/state/thread-activity";
 import {
   applyThreadAssignments,
@@ -81,6 +82,7 @@ const assignmentCollator = new Intl.Collator(undefined, { numeric: true, sensiti
 const STATUS_LABELS = {
   approval: "Needs approval",
   input: "Needs input",
+  "waiting-for-slot": WAITING_FOR_SLOT_LABEL,
   working: "Working",
   failed: "Failed",
   ready: "Ready",
@@ -89,6 +91,7 @@ const STATUS_LABELS = {
 const STATUS_COLORS = {
   approval: "bg-amber-500",
   input: "bg-amber-500",
+  "waiting-for-slot": "bg-muted-foreground",
   working: "bg-emerald-500",
   failed: "bg-red-500",
   ready: "bg-muted-foreground/50",

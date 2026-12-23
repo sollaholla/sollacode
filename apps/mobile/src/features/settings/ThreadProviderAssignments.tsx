@@ -39,6 +39,7 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
+import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { resolveThreadListV2Status } from "../threads/threadListV2";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -50,6 +51,7 @@ const STATUS = {
   input: "Needs input",
   paused: "Usage paused",
   failed: "Failed",
+  "waiting-for-slot": WAITING_FOR_SLOT_LABEL,
   working: "Working",
 };
 const providerName = formatAssignmentProviderName;

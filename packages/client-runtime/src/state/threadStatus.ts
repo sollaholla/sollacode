@@ -3,6 +3,7 @@ import { isVibeWorkerThreadId } from "@t3tools/contracts";
 import type { OrchestrationLatestTurn, OrchestrationSession } from "@t3tools/contracts";
 import { isLatestTurnSettled } from "@t3tools/shared/orchestrationTiming";
 
+import { isThreadWaitingForSlot } from "./slotWait.ts";
 import {
   isSideChatSessionPreparing,
   isThreadUsageLocked,
@@ -12,13 +13,14 @@ import {
 /**
  * Canonical status kind for a thread across web, desktop, and mobile clients.
  * Precedence is strict and shared:
- * pending-approval -> awaiting-input -> paused (usage-locked) -> working ->
- * connecting -> error (when enabled) -> plan-ready -> completed -> null.
+ * pending-approval -> awaiting-input -> paused (usage-locked) ->
+ * waiting-for-slot -> working -> connecting -> error (when enabled) -> plan-ready -> completed -> null.
  */
 export type CanonicalThreadStatusKind =
   | "pending-approval"
   | "awaiting-input"
   | "paused"
+  | "waiting-for-slot"
   | "working"
   | "connecting"
   | "error"
@@ -38,7 +40,7 @@ export interface CanonicalThreadStatusInput {
   readonly backgroundTasks?: NonNullable<
     Parameters<typeof liveBackgroundTasks>[0]
   >["backgroundTasks"];
-  readonly pendingWork?: NonNullable<Parameters<typeof isThreadUsageLocked>[0]>["pendingWork"];
+  readonly pendingWork?: Parameters<typeof isThreadWaitingForSlot>[0]["pendingWork"];
   readonly lastVisitedAt?: string | undefined;
   /** A browser tab of the chat holds a download for an answer: an approval like any other. */
   readonly hasHeldDownloads?: boolean | undefined;
@@ -81,6 +83,8 @@ export function resolveCanonicalThreadStatus(input: {
   if (isThreadUsageLocked(thread)) {
     return "paused";
   }
+
+  if (isThreadWaitingForSlot(thread, nowMs)) return "waiting-for-slot";
 
   if (liveBackgroundTasks(thread, nowMs) !== null) return "working";
   if (thread.session?.status === "running") {

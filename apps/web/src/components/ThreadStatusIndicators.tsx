@@ -4,7 +4,14 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import type { VcsStatusResult } from "@t3tools/contracts";
-import { BotIcon, CloudIcon, FolderGit2Icon, GitPullRequestIcon, PauseIcon } from "lucide-react";
+import {
+  BotIcon,
+  CloudIcon,
+  FolderGit2Icon,
+  GitPullRequestIcon,
+  HourglassIcon,
+  PauseIcon,
+} from "lucide-react";
 import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
 import { useMemo } from "react";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
@@ -217,7 +224,12 @@ export function ThreadStatusLabel({
   compact?: boolean;
 }) {
   const tooltip = status.label === "Paused" ? "Paused for provider usage" : status.label;
-  const icon = status.label === "Paused" ? <PauseIcon aria-hidden className="size-3" /> : null;
+  const icon =
+    status.label === "Paused" ? (
+      <PauseIcon aria-hidden className="size-3" />
+    ) : status.label === "Waiting for Slot" ? (
+      <HourglassIcon aria-hidden className="size-3" />
+    ) : null;
   if (compact) {
     return (
       <Tooltip>

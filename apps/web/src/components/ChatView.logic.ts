@@ -3,7 +3,6 @@ import {
   ProjectId,
   type ModelSelection,
   type OrchestrationThreadPendingWork,
-  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadId,
@@ -345,10 +344,6 @@ export function describePendingTurnStart(input: {
   readonly sessionProviderInstanceId: string | null | undefined;
   readonly requestedProviderInstanceId: string | null | undefined;
   readonly providerName: string;
-  readonly capacityWait?: Pick<
-    ProviderMessageCapacityWait,
-    "queuePosition" | "queueTotal" | "activeCount" | "limit"
-  > | null;
 }): string | null {
   if (
     input.pendingWork?.kind !== "active-turn-recovery" ||
@@ -357,17 +352,8 @@ export function describePendingTurnStart(input: {
     return null;
   }
   if (input.pendingWork.state === "pending") {
-    if (input.pendingWork.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY) {
-      if (
-        input.capacityWait?.queuePosition != null &&
-        input.capacityWait.queueTotal != null &&
-        input.capacityWait.queuePosition > 0 &&
-        input.capacityWait.queueTotal > 0
-      ) {
-        return `Waiting for a free ${input.providerName} slot (#${input.capacityWait.queuePosition} of ${input.capacityWait.queueTotal})`;
-      }
-      return `Waiting for a free ${input.providerName} slot`;
-    }
+    // A wait for a slot has its own row. One that still gets here is held by
+    // something nearer, such as a sign-in, so it does not blame the slots.
     return `Queued for ${input.providerName}`;
   }
   if (input.pendingWork.state === "sleeping") {

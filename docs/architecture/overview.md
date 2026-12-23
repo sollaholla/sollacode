@@ -63,7 +63,13 @@ work. Scheduled VM-agent prompts and synthetic continuation prompts do
 not receive this exemption. When the cap holds one of those deliveries, the scheduler
 marks its pending obligation (`WAITING_FOR_PROVIDER_CAPACITY_REASON`), the thread shell
 reports `pendingWork.waitingFor: "provider-capacity"`, and the claim that admits it
-clears the mark.
+clears the mark. With the mark goes `pendingWork.slotWait`: which cap it hit (`provider`
+or `global`), its size, how many threads hold a slot, and the ids of at most twelve of
+them. Clients look the titles up themselves, and the scheduler writes the detail only
+when it changes. Work that is running, sleeping before a retry, or waiting for a person
+outranks marked work in the shell, so the mark never explains a wait it does not cause.
+`packages/client-runtime/src/state/slotWait.ts` holds the wording and the rule for when
+a thread only waits for a slot.
 
 Work in one thread runs in queue order, one piece at a time. The mark is the only
 exception: a pending delivery that carries it steps aside for the next explicit

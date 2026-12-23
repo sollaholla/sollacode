@@ -1281,7 +1281,8 @@ describe("describePendingTurnStart", () => {
     ).toBe(expected);
   });
 
-  it("says a pending send is waiting for a free provider slot", () => {
+  it("does not blame the slots for a send that something else holds", () => {
+    // The slot wait has its own row; a held send only gets here behind a sign-in.
     expect(
       describePendingTurnStart({
         pendingWork: {
@@ -1294,7 +1295,7 @@ describe("describePendingTurnStart", () => {
         requestedProviderInstanceId: "codex",
         providerName: "Codex",
       }),
-    ).toBe("Waiting for a free Codex slot");
+    ).toBe("Queued for Codex");
   });
 
   it("names the provider a queued send is starting", () => {

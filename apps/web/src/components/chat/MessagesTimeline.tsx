@@ -5,6 +5,7 @@ import {
   repliesSignature,
 } from "@t3tools/client-runtime/state/message-replies";
 import type { ProviderMessageCapacityWait } from "@t3tools/client-runtime/state/queued-turn-promotion";
+import type { SlotHold } from "@t3tools/client-runtime/state/slot-wait";
 import { type TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   type EnvironmentId,
@@ -88,6 +89,8 @@ interface MessagesTimelineProps {
   compactWorkingStatusLabel?: string | null;
   workingStatusLabel?: string | null;
   receivedBy?: string | null;
+  /** The server's own limits hold this chat's next turn. */
+  slotHold?: SlotHold | null;
   canPromoteCapacityQueue?: boolean;
   isPromotingCapacityQueue?: boolean;
   onPromoteCapacityQueue?: (() => void) | undefined;
@@ -190,6 +193,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   compactWorkingStatusLabel = null,
   workingStatusLabel = null,
   receivedBy = null,
+  slotHold = null,
   canPromoteCapacityQueue = false,
   isPromotingCapacityQueue = false,
   onPromoteCapacityQueue,
@@ -742,6 +746,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
+      slotHold,
       canPromoteCapacityQueue,
       isPromotingCapacityQueue,
       onPromoteCapacityQueue,
@@ -760,6 +765,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       compactWorkingStatusLabel,
       workingStatusLabel,
       receivedBy,
+      slotHold,
       canPromoteCapacityQueue,
       isPromotingCapacityQueue,
       onPromoteCapacityQueue,
