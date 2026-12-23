@@ -49,7 +49,7 @@ GPT-Live delegates once, often mid-description. What the person adds while the c
 `/api/orchestrator/live/speech` after a 4.5 s pause, or every 10 s while they keep talking, for up to
 a minute after the request once it has an answer. GPT-Live's own delegation follows words by up to
 four seconds and carries them instead. An addition starts nothing, asks for no reply, and is dropped
-when the work is over. Agent calls don't send any: there, words may be for someone else on the call
+when the work is over, or when the fast path answered the request itself; the next request carries it. Agent calls don't send any: there, words may be for someone else on the call
 or answer an approval.
 
 **Where the work stands.** `workProgress` (`voice/chatNow.ts`) sends the chat's real step, its

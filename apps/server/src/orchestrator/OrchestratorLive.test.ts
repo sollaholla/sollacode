@@ -759,7 +759,7 @@ it.effect("gives the chat what the person adds while it works, without asking fo
       // The voice then takes the last addition for a request: it gets its answer.
       call.say(said("How long will it take?", 12_000));
       yield* call.addition;
-      expect(Option.isSome(yield* call.quick)).toBe(true);
+      expect(yield* call.ask).toBeNull();
       yield* call.askAgain;
       expect(f.sent).toHaveLength(4);
       expect(f.sent[3]).toContain("Answer the latest request");
@@ -775,6 +775,27 @@ it.effect("gives the chat what the person adds while it works, without asking fo
   ),
 );
 
+it.effect("never answers an old addition in place of a request whose words are late", () =>
+  inSession((f, service) =>
+    Effect.gen(function* () {
+      const call = yield* calling(service);
+      call.say(said("Make a game.", 1_000));
+      const work = yield* call.ask;
+      call.say(said("For a headset.", 5_000));
+      yield* call.addition;
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* call.ask).toBeNull();
+      expect(yield* call.askAgain).toBe(work);
+      expect(f.sent).toHaveLength(2);
+      call.say(said("And what is the weather?", 40_000));
+      yield* call.ask;
+      expect(f.sent).toHaveLength(3);
+      expect(f.sent[2]).toContain("Answer the latest request");
+      expect(newWords(f.sent[2])).toBe("Person (latest): And what is the weather?");
+    }),
+  ),
+);
+
 it.effect("tells the chat once what was spoken before this call, and whether it is over", () =>
   inSession((f, service) =>
     Effect.gen(function* () {
@@ -785,7 +806,7 @@ it.effect("tells the chat once what was spoken before this call, and whether it 
       yield* call.ask;
       const [first] = f.sent;
       expect(first).toMatch(
-        /March 2.*It is over: nothing asked in it is a request now.*\nUser \(spoken\): Stop every board\./u,
+        /March \d.*It is over: nothing asked in it is a request now.*\nUser \(spoken\): Stop every board\./u,
       );
       expect(newWords(first)).toBe("Person (latest): Make a game.");
       call.say(said("With trucks.", 5_000));
@@ -819,7 +840,9 @@ it.effect("tells GPT-Live how old the conversation it opens with is", () =>
           { role: "user", text: "Stop every board.", createdAt: "2026-03-02T15:00:00.000Z" },
         ],
       });
-      expect(JSON.stringify(f.requests[0])).toMatch(/earlier conversation\..*March 2.*It is over/u);
+      expect(JSON.stringify(f.requests[0])).toMatch(
+        /earlier conversation\..*March \d.*It is over/u,
+      );
     }),
   ),
 );

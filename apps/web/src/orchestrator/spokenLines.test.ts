@@ -18,10 +18,10 @@ function recorded() {
 it("records a sentence the person paused in as one message", () => {
   const { add, lines, at } = recorded();
   for (const [text, pauseMs] of [
-    ["Also, did you create it in a separate", 1_500],
-    ["project or did you", 2_800],
-    ["make it in an existing", 900],
-    ["project", 0],
+    ["So should the blue car start on the left", 1_500],
+    ["side of the road or", 2_800],
+    ["wait in the", 900],
+    ["garage", 0],
     ["?", 0],
   ] as const) {
     add({ role: "user", text });
@@ -31,7 +31,7 @@ it("records a sentence the person paused in as one message", () => {
   expect(lines).toEqual([]);
   vi.advanceTimersByTime(SAME_SENTENCE_MS);
   expect(lines).toEqual([
-    "user: Also, did you create it in a separate project or did you make it in an existing project?",
+    "user: So should the blue car start on the left side of the road or wait in the garage?",
   ]);
   // Dated when it was said, not when the wait for more of it ended.
   expect(at).toEqual([lastWords]);

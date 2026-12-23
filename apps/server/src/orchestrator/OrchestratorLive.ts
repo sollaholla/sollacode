@@ -248,7 +248,11 @@ const WENT_ON =
 /** The words are already in the chat, sent as an addition before the voice took them for a request. */
 const ADDITION_IS_REQUEST =
   "(Nothing new. What the person last added is a request: answer it now.)";
+/** GPT-Live delegates words up to four seconds after they were said, so by then an addition is only that. */
+const ADDITION_IS_REQUEST_WITHIN_MS = 8_000;
 const MAX_CALL_LINES_CHARS = 12_000;
+/** Requests, and additions to them, that one session may put into the chat. */
+const MAX_SESSION_MESSAGES = 256;
 
 /** One message for the orchestrator's chat: how to take it, then what is new on the call. */
 const voiceRequestMessage = (
@@ -347,30 +351,29 @@ export const makeOrchestratorLive = Effect.gen(function* () {
   const projection = yield* ProjectionSnapshotQuery;
   const http = yield* HttpClient.HttpClient;
   const semaphore = yield* Semaphore.make(1);
-  const sessions = new Map<
-    string,
-    {
-      createdAt: number;
-      authority: OrchestratorSettings["authority"];
-      activeWorkId?: VmAgentDelegationId;
-      requests: Map<string, VmAgentDelegationId>;
-      /** Transcript fragments the chat already has (see `extractCallDelta`). */
-      forwarded: ReadonlySet<string>;
-      /** Words went to the chat as an addition since the last request (see `hear`). */
-      wentOn: boolean;
-      /** Delegations told once that their words had not arrived yet. */
-      awaitingWords: Set<string>;
-      /** The rules the chat was last told. */
-      rules: string;
-      /** What was spoken before this session and never reached the chat; "" once it has. */
-      earlier: string;
-      lastSequence: number;
-      /** The newest delegation to reach the host; the device hears only that one's stream. */
-      newest: { readonly delegationId: string; readonly sequence: number } | null;
-      /** What this session has said of the chat; null until its first request. */
-      speech: CallSpeech | null;
-    }
-  >();
+  interface LiveSession {
+    createdAt: number;
+    authority: OrchestratorSettings["authority"];
+    activeWorkId?: VmAgentDelegationId;
+    requests: Map<string, VmAgentDelegationId>;
+    /** Transcript fragments the chat already has (see `extractCallDelta`). */
+    forwarded: ReadonlySet<string>;
+    /** When words last went to the chat as an addition no request has followed (see `hear`). */
+    addedAt: number | null;
+    additions: number;
+    /** Delegations told once that their words had not arrived yet. */
+    awaitingWords: Set<string>;
+    /** The rules the chat was last told. */
+    rules: string;
+    /** What was spoken before this session and never reached the chat; "" once it has. */
+    earlier: string;
+    lastSequence: number;
+    /** The newest delegation to reach the host; the device hears only that one's stream. */
+    newest: { readonly delegationId: string; readonly sequence: number } | null;
+    /** What this session has said of the chat; null until its first request. */
+    speech: CallSpeech | null;
+  }
+  const sessions = new Map<string, LiveSession>();
   const works = new Map<VmAgentDelegationId, VoiceWork>();
   const nowMs = Effect.map(DateTime.now, DateTime.toEpochMillis);
   const prune = (now: number) => {
@@ -472,6 +475,18 @@ export const makeOrchestratorLive = Effect.gen(function* () {
           Effect.orElseSucceed(() => true),
         );
   };
+  /**
+   * Whether a delegation asked again without new words is for the ones just
+   * passed on as an addition: GPT-Live took them for a request after all.
+   */
+  const asksForAddition = (
+    session: LiveSession,
+    input: Pick<OrchestratorLiveDelegationInput, "delegationId">,
+    now: number,
+  ) =>
+    session.awaitingWords.has(input.delegationId) &&
+    session.addedAt !== null &&
+    now - session.addedAt <= ADDITION_IS_REQUEST_WITHIN_MS;
   /** Notes a delegation as it arrives: from now on older ones' streams are not heard. */
   const arrive = Effect.fnUntraced(function* (input: OrchestratorLiveDelegationInput) {
     const session = sessions.get(input.sessionId);
@@ -524,7 +539,8 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       authority: settings.authority,
       requests: new Map(),
       forwarded: new Set(),
-      wentOn: false,
+      addedAt: null,
+      additions: 0,
       awaitingWords: new Set(),
       rules: "",
       earlier,
@@ -583,7 +599,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
           takeBackUnheard(session.speech, input.delegationId, yield* nowMs);
         return existing;
       }
-      if (session.requests.size >= 256)
+      if (session.requests.size >= MAX_SESSION_MESSAGES)
         return yield* new OrchestratorLiveError({
           status: 429,
           detail: "This voice session reached its task limit. Restart voice to continue.",
@@ -594,8 +610,8 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       }
       const open = session.activeWorkId !== undefined && (yield* isOpen(session.activeWorkId));
       const delta = extractCallDelta(input.context, session.forwarded);
-      if (!delta.userText && !session.wentOn) {
-        const asksAgain = session.awaitingWords.has(input.delegationId);
+      const asksAgain = session.awaitingWords.has(input.delegationId);
+      if (!delta.userText && !(open && asksForAddition(session, input, yield* nowMs))) {
         session.awaitingWords.add(input.delegationId);
         // Still nothing new: stay with work whose answer or ending is still to be heard.
         if (!asksAgain || session.activeWorkId === undefined) return null;
@@ -619,7 +635,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
         }),
       );
       session.rules = rules;
-      session.wentOn = false;
+      session.addedAt = null;
       session.earlier = "";
       session.forwarded = new Set(delta.fragments);
       // A correction or answer joins the request still being worked on: the
@@ -647,13 +663,15 @@ export const makeOrchestratorLive = Effect.gen(function* () {
         work === undefined ||
         work !== session.activeWorkId ||
         session.newest?.delegationId !== input.delegationId ||
+        session.additions >= MAX_SESSION_MESSAGES ||
         !(yield* isOpen(work))
       )
         return;
       const delta = extractCallDelta(input.context, session.forwarded);
       if (!delta.userText || JUST_LISTENING.test(delta.userText)) return;
       yield* sendToChat(voiceRequestMessage(WENT_ON, delta.turns));
-      session.wentOn = true;
+      session.addedAt = yield* nowMs;
+      session.additions += 1;
       session.forwarded = new Set(delta.fragments);
     },
     (effect) => semaphore.withPermits(1)(effect),
@@ -672,7 +690,8 @@ export const makeOrchestratorLive = Effect.gen(function* () {
       session === undefined ||
       session.requests.has(input.delegationId) ||
       input.sequence <= session.lastSequence ||
-      (!session.wentOn && !extractCallDelta(input.context, session.forwarded).userText)
+      (!extractCallDelta(input.context, session.forwarded).userText &&
+        !asksForAddition(session, input, yield* nowMs))
     )
       return Option.none<QuickAnswerRequest>();
     const { orchestrator: settings } = yield* settingsService.getSettings;
@@ -784,7 +803,7 @@ export const makeOrchestratorLive = Effect.gen(function* () {
     const { delegationId } = input;
     const session = sessions.get(input.sessionId);
     const active = session?.activeWorkId;
-    if (session !== undefined) session.wentOn = false;
+    if (session !== undefined) session.addedAt = null;
     yield* arrive(input);
     // Work that ended on a stream nobody heard still has its ending to say.
     const running =
