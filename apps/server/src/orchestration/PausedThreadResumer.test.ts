@@ -221,6 +221,22 @@ describe("PausedThreadResumer", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("ending an agent's own work in a chat does not end the run", () =>
+    Effect.gen(function* () {
+      const { resumer, events, dispatched } = yield* harness({ a: paused, b: paused }, () => null);
+      yield* resumer.resume({ threadIds: ids("a", "b") });
+      yield* settle;
+      yield* PubSub.publish(
+        events,
+        threadEvent("a", "thread.turn-interrupt-requested", { keepQueuedMessages: true }),
+      );
+      yield* settle;
+      yield* PubSub.publish(events, replied("a"));
+      yield* settle;
+      assert.deepStrictEqual(started(dispatched), ["a", "b"]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("stop ends the run, and says when there was none", () =>
     Effect.gen(function* () {
       const { resumer, dispatched } = yield* harness({ a: paused, b: paused }, () => null);

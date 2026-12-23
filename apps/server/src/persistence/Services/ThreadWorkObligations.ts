@@ -263,11 +263,11 @@ export const CancelThreadWorkByThreadInput = Schema.Struct({
    *   transaction.
    * - `turn-interrupt` (internal session stop, provider handoff, an interrupt
    *   with `keepQueuedMessages`): cancel current work but spare
-   *   `active-turn-recovery` rows whose message has not started a provider turn — queued deliveries of real user messages
-   *   the UI has marked "Sent". A queued delivery the scheduler had already
-   *   claimed to supervise the blocking turn is handed back to `pending`
-   *   rather than cancelled; either way they dispatch once the thread is
-   *   idle.
+   *   `active-turn-recovery` rows whose message has not started a provider
+   *   turn — queued deliveries of real user messages the UI has marked "Sent".
+   *   A queued delivery the scheduler had already claimed to supervise the
+   *   blocking turn is handed back to `pending` rather than cancelled; either
+   *   way they dispatch once the thread is idle.
    * - `user-stop` (explicit Stop at any stage): cancel everything, including
    *   queued deliveries, so nothing restarts until the user sends again.
    * - `user-supersede` (a newer user send): additionally spare `claimed` and

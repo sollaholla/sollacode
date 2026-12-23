@@ -35,6 +35,7 @@ import {
   increment,
   threadWorkAuthenticationTransitionsTotal,
 } from "../../../observability/Metrics.ts";
+import { isPersonStop } from "../../turnInterrupts.ts";
 import { type ProjectionPipelineContext, type ProjectorDefinition } from "./pipelineContext.ts";
 
 export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
@@ -355,8 +356,7 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         mode:
           event.type === "thread.deleted" || event.type === "thread.settled"
             ? "thread-terminal"
-            : event.type === "thread.turn-interrupt-requested" &&
-                event.payload.keepQueuedMessages !== true
+            : isPersonStop(event)
               ? "user-stop"
               : "turn-interrupt",
       });

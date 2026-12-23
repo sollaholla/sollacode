@@ -12,6 +12,7 @@ import {
   activeTurnWorkSourceId,
   recoveryDeliverySourceMessageId,
 } from "../../agentModeContinuation.ts";
+import { isPersonStop } from "../../turnInterrupts.ts";
 import {
   extractActivityRequestId,
   forkedProjectionMessageId,
@@ -593,7 +594,7 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
             ));
         // Clear every pending launch atomically with the Stop receipt, unless the
         // queued messages those launches belong to are to be kept.
-        if (event.payload.keepQueuedMessages !== true) {
+        if (isPersonStop(event)) {
           yield* projectionTurnRepository.deleteAllPendingTurnStartsByThreadId({
             threadId: event.payload.threadId,
           });

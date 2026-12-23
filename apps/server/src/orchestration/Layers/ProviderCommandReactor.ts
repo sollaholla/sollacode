@@ -41,6 +41,7 @@ import {
   outstandingBackgroundTasks,
   agentLoopSignedOffSinceUserIntent,
 } from "../agentModeContinuation.ts";
+import { isPersonStop } from "../turnInterrupts.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
@@ -456,10 +457,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           yield* processTurnStartRequested(event, liveSteerDispatchStarted);
           return;
         case "thread.turn-interrupt-requested": {
-          const interrupt =
-            event.payload.keepQueuedMessages === true
-              ? queueKeepingInterrupts.get(event.payload.threadId)
-              : undefined;
+          const interrupt = isPersonStop(event)
+            ? undefined
+            : queueKeepingInterrupts.get(event.payload.threadId);
           yield* processTurnInterruptRequested(event).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -950,10 +950,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // can never interleave their interrupt and release steps.
           event.type === "thread.queued-message-send-now-requested"
         ) {
-          if (
-            event.type === "thread.turn-interrupt-requested" &&
-            event.payload.keepQueuedMessages === true
-          ) {
+          if (event.type === "thread.turn-interrupt-requested" && !isPersonStop(event)) {
             noteQueueKeepingInterrupt(event.payload);
           } else if (
             event.type === "thread.turn-interrupt-requested" ||

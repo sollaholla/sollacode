@@ -8,6 +8,7 @@ import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNKNOWN_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
+import { interruptAppliesToTurns } from "../../turnInterrupts.ts";
 import { makeBootRecoveryBackfill } from "./bootRecoveryBackfill.ts";
 import { type ProjectionPipelineContext } from "./pipelineContext.ts";
 
@@ -572,6 +573,8 @@ export function makeBootRecovery(ctx: ProjectionPipelineContext) {
           WHERE later.aggregate_kind = 'thread' AND later.stream_id = work.thread_id
             AND later.sequence > start.sequence
             AND later.event_type IN ('thread.session-stop-requested', 'thread.turn-interrupt-requested', 'thread.turn-start-requested')
+            AND (later.event_type <> 'thread.turn-interrupt-requested'
+              OR ${interruptAppliesToTurns(sql, "later", sql`receipt.turn_id`)})
         )
     `;
     for (const lost of lostHandoffs) {

@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
 
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
+import { isPersonStop } from "./turnInterrupts.ts";
 
 /**
  * How long a resumed chat has to be refused before it counts as working. A
@@ -294,9 +295,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       ...(input.afterThreadId === undefined ? [] : [input.afterThreadId]),
     ]);
     return engine.streamDomainEvents.pipe(
-      Stream.filter(
-        (event) => event.type === "thread.turn-interrupt-requested" && chats.has(event.aggregateId),
-      ),
+      Stream.filter((event) => isPersonStop(event) && chats.has(event.aggregateId)),
       Stream.runHead,
     );
   };

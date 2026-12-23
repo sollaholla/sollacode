@@ -9,6 +9,7 @@ import {
   TurnId,
   ProviderInstanceId,
   VmAgentDelegationId,
+  VmAgentTaskRunId,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -25,6 +26,7 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
+import { ThreadWorkObligationRepositoryLive } from "../../persistence/Layers/ThreadWorkObligations.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
@@ -47,6 +49,7 @@ import {
   clearSharedHost,
 } from "../../provider/sharedConversationRegistry.ts";
 import { ServerConfig } from "../../config.ts";
+import { makeRunDelivery, runMessageId } from "../../vm/vmAgentRunDelivery.ts";
 
 const makeProjectionPipelinePrefixedTestLayer = (prefix: string) =>
   OrchestrationProjectionPipelineLive.pipe(
@@ -5675,6 +5678,125 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
     }),
   );
 
+  it.effect("keeps a kept message's agent loop going, but not the ended run's", () =>
+    Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const sql = yield* SqlClient.SqlClient;
+      const { endRunPrompt } = yield* makeRunDelivery;
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+
+      for (const scenario of ["owner-message-kept", "run-only"] as const) {
+        const threadId = ThreadId.make(`thread-ended-run-${scenario}`);
+        const runId = VmAgentTaskRunId.make(`ended-run-${scenario}`);
+        const runTurnId = TurnId.make(`turn-run-${scenario}`);
+        const ownerTurnId = TurnId.make(`turn-owner-${scenario}`);
+        const backgroundTurnId = TurnId.make(`turn-background-${scenario}`);
+        const cmd = (suffix: string) => CommandId.make(`ended-run-${scenario}-${suffix}`);
+        const send = (messageId: MessageId, second: number) =>
+          engine.dispatch({
+            type: "thread.turn.start",
+            commandId: cmd(`send-${messageId}`),
+            threadId,
+            message: { messageId, role: "user", text: "Do the work.", attachments: [] },
+            interactionMode: "agent",
+            runtimeMode: "full-access",
+            createdAt: at(second),
+          });
+        const setSession = (activeTurnId: TurnId | null, second: number) =>
+          engine.dispatch({
+            type: "thread.session.set",
+            commandId: cmd(`session-${second}`),
+            threadId,
+            session: {
+              threadId,
+              status: activeTurnId === null ? "ready" : "running",
+              providerName: "codex",
+              providerInstanceId,
+              runtimeMode: "full-access",
+              activeTurnId,
+              lastError: null,
+              updatedAt: at(second),
+            },
+            createdAt: at(second),
+          });
+        const playTurn = (turnId: TurnId, second: number) =>
+          Effect.gen(function* () {
+            const messageId = MessageId.make(`assistant-${turnId}`);
+            yield* setSession(turnId, second);
+            yield* engine.dispatch({
+              type: "thread.message.assistant.delta",
+              commandId: cmd(`${turnId}-delta`),
+              threadId,
+              messageId,
+              delta: "That step is done; the next one is left.",
+              turnId,
+              createdAt: at(second + 1),
+            });
+            yield* engine.dispatch({
+              type: "thread.message.assistant.complete",
+              commandId: cmd(`${turnId}-complete`),
+              threadId,
+              messageId,
+              turnId,
+              createdAt: at(second + 1),
+            });
+            yield* setSession(null, second + 2);
+          });
+        const endRun = endRunPrompt({ runId, messageId: runMessageId(runId), threadId });
+        const interruptedTurns = sql<{ readonly turnId: string }>`
+          SELECT json_extract(payload_json, '$.turnId') AS "turnId"
+          FROM orchestration_events
+          WHERE stream_id = ${threadId} AND event_type = 'thread.turn-interrupt-requested'
+        `;
+
+        yield* createAgentThread({
+          projectId: ProjectId.make(`project-ended-run-${scenario}`),
+          threadId,
+          providerInstanceId,
+          suffix: `ended-run-${scenario}`,
+        });
+        yield* send(runMessageId(runId), 1);
+        yield* sql`
+          UPDATE thread_work_obligations
+          SET state = 'executing', attempt = 1, claimed_at = ${at(1)}, lease_expires_at = ${at(59)}
+          WHERE thread_id = ${threadId}
+        `;
+        // Still being handed over: there is no turn to name yet.
+        yield* endRun;
+        assert.deepEqual(yield* interruptedTurns, []);
+
+        yield* setSession(runTurnId, 2);
+        if (scenario === "owner-message-kept") {
+          yield* send(MessageId.make(`held-user-message:${scenario}`), 3);
+        }
+        yield* endRun;
+        assert.deepEqual(yield* interruptedTurns, [{ turnId: runTurnId }]);
+        yield* setSession(null, 5);
+
+        if (scenario === "owner-message-kept") yield* playTurn(ownerTurnId, 10);
+        // The provider starts this one itself, when background work finishes.
+        yield* playTurn(backgroundTurnId, 20);
+
+        const continuations = yield* sql`
+          SELECT source_turn_id AS "sourceTurnId", state
+          FROM thread_work_obligations
+          WHERE thread_id = ${threadId} AND kind = 'agent-continuation'
+          ORDER BY created_at
+        `;
+        assert.deepEqual(
+          continuations,
+          scenario === "owner-message-kept"
+            ? [
+                { sourceTurnId: ownerTurnId, state: "cancelled" },
+                { sourceTurnId: backgroundTurnId, state: "pending" },
+              ]
+            : [],
+        );
+      }
+    }).pipe(Effect.provide(ThreadWorkObligationRepositoryLive)),
+  );
+
   it.effect("retires the exact startup-resume owner when its resumed turn completes", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngineService;
@@ -9390,7 +9512,15 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
         const pipeline = yield* OrchestrationProjectionPipeline;
         const eventStore = yield* OrchestrationEventStore;
         const sql = yield* SqlClient.SqlClient;
-        for (const scenario of ["lost", "shutdown", "stopped", "newer", "projected"] as const) {
+        for (const scenario of [
+          "lost",
+          "shutdown",
+          "stopped",
+          "earlier-run-ended",
+          "ended",
+          "newer",
+          "projected",
+        ] as const) {
           const threadId = `lost-handoff-${scenario}`;
           const messageId = `message-${threadId}`;
           const targetTurnId = `agy-${threadId}`;
@@ -9449,6 +9579,25 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
               metadata: {},
               payload: { threadId: ThreadId.make(threadId), createdAt: startAt },
             });
+          // Ending an agent's run keeps the messages queued behind it.
+          if (scenario === "earlier-run-ended" || scenario === "ended")
+            yield* eventStore.append({
+              type: "thread.turn-interrupt-requested",
+              eventId: EventId.make(`end-${threadId}`),
+              aggregateKind: "thread",
+              aggregateId: ThreadId.make(threadId),
+              occurredAt: startAt,
+              commandId: CommandId.make(`end-${threadId}`),
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+              payload: {
+                threadId: ThreadId.make(threadId),
+                turnId: TurnId.make(scenario === "ended" ? targetTurnId : `old-${threadId}`),
+                keepQueuedMessages: true,
+                createdAt: startAt,
+              },
+            });
           if (scenario === "newer")
             yield* eventStore.append({
               type: "thread.turn-start-requested",
@@ -9477,7 +9626,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
             readonly status: string;
             readonly last_error: string | null;
           }>`SELECT status, last_error FROM projection_thread_sessions WHERE thread_id = ${threadId}`;
-          if (scenario === "lost" || scenario === "shutdown") {
+          if (scenario === "lost" || scenario === "shutdown" || scenario === "earlier-run-ended") {
             assert.equal(session?.status, "error");
             assert.include(session?.last_error, "Use Resume");
           } else assert.equal(session?.status, "stopped");

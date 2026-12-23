@@ -56,6 +56,7 @@ import {
   isControlOnlyAgentTurn,
   startupResumeSourceTurnId,
 } from "../../agentModeContinuation.ts";
+import { interruptAppliesToTurns } from "../../turnInterrupts.ts";
 
 export const ORCHESTRATION_PROJECTOR_NAMES = {
   projects: "projection.projects",
@@ -425,6 +426,11 @@ export const makeProjectionPipelineContext = Effect.fn("makeProjectionPipelineCo
                 AND interrupted.stream_id = source.stream_id
                 AND interrupted.event_type = 'thread.turn-interrupt-requested'
                 AND interrupted.sequence > source.sequence
+                AND ${interruptAppliesToTurns(
+                  sql,
+                  "interrupted",
+                  sql`SELECT value FROM json_each(${absorbedTurnIdsJson})`,
+                )}
             ) AS "hasLaterUserInterrupt"
           FROM orchestration_events AS source INDEXED BY idx_orch_events_turn_start_message
           WHERE source.aggregate_kind = 'thread'
