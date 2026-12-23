@@ -72,16 +72,28 @@ export const askPersonForApproval = Effect.fn("ActionApproval.askPerson")(functi
   if (existing !== null) return { status: "pending", requestId: existing, alreadyOpen: true };
 
   const prompt = yield* ActionApprovalPrompt.ActionApprovalPrompt;
-  const outcome = yield* prompt.request(proposal, {
-    threadId,
-    turnId: thread.session?.activeTurnId ?? thread.latestTurn?.turnId ?? null,
-  });
-  if (outcome.status === "unsupported") return outcome;
-  yield* broker.rememberOpen({
-    threadId,
-    requestId: outcome.requestId,
-    fingerprint,
-    ...(workStartedAt === undefined ? {} : { workStartedAt }),
-  });
-  return { ...outcome, alreadyOpen: false };
+  let remembered: ApprovalRequestId | undefined;
+  const outcome = yield* prompt
+    .request(proposal, {
+      threadId,
+      turnId: thread.session?.activeTurnId ?? thread.latestTurn?.turnId ?? null,
+      // An answer only counts for a card the broker knows, and Agent mode can
+      // answer before this call returns.
+      beforeShown: (requestId) => {
+        remembered = requestId;
+        return broker.rememberOpen({
+          threadId,
+          requestId,
+          fingerprint,
+          ...(workStartedAt === undefined ? {} : { workStartedAt }),
+        });
+      },
+    })
+    .pipe(
+      // A card that never showed must not count as open, or it would be waited for forever.
+      Effect.tapDefect(() =>
+        remembered === undefined ? Effect.void : broker.retire({ threadId, requestId: remembered }),
+      ),
+    );
+  return outcome.status === "unsupported" ? outcome : { ...outcome, alreadyOpen: false };
 });

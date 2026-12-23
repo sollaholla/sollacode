@@ -33,14 +33,25 @@ const setUp = Effect.gen(function* () {
   const artifactPath = `${yield* fs.makeTempDirectoryScoped()}/Solla-Code-0.1.96.zip`;
   yield* fs.writeFileString(artifactPath, "first build");
   const work = { startedAt: "2026-06-01T12:00:00.000Z" as string | undefined, found: true };
+  const broker = yield* ActionApprovalBroker.ActionApprovalBroker;
+  const answer = (card: number, choice: string) =>
+    broker.resolve({
+      threadId,
+      requestId: ApprovalRequestId.make(`action-approval:${card}`),
+      answers: { [ACTION_APPROVAL_QUESTION_ID]: choice },
+    });
+  /** What happens the moment a card is on screen, before the call that raised it returns. */
+  const screen = { onShown: (_card: number): Effect.Effect<unknown> => Effect.void };
   const request = vi.fn(
-    (_input: ActionApprovalInput, _scope: ActionApprovalPrompt.ActionApprovalPromptScope) =>
-      Effect.succeed({
-        status: "pending" as const,
-        requestId: ApprovalRequestId.make(`action-approval:${request.mock.calls.length}`),
+    (_input: ActionApprovalInput, scope: ActionApprovalPrompt.ActionApprovalPromptScope) =>
+      Effect.gen(function* () {
+        const card = request.mock.calls.length;
+        const requestId = ApprovalRequestId.make(`action-approval:${card}`);
+        if (scope.beforeShown !== undefined) yield* scope.beforeShown(requestId);
+        yield* screen.onShown(card);
+        return { status: "pending" as const, requestId };
       }),
   );
-  const broker = yield* ActionApprovalBroker.ActionApprovalBroker;
   const confirmation = yield* DesktopAppUpdateConfirmation.make.pipe(
     Effect.provideService(ActionApprovalPrompt.ActionApprovalPrompt, { request }),
     Effect.provideService(
@@ -77,13 +88,9 @@ const setUp = Effect.gen(function* () {
     artifactPath,
     request,
     work,
+    screen,
     ask: confirmation.confirm(inspection, threadId),
-    answer: (card: number, choice: string) =>
-      broker.resolve({
-        threadId,
-        requestId: ApprovalRequestId.make(`action-approval:${card}`),
-        answers: { [ACTION_APPROVAL_QUESTION_ID]: choice },
-      }),
+    answer,
   };
 });
 
@@ -103,7 +110,7 @@ it.effect("asks on a card in the chat, Full access included, and installs once p
     const [proposal, scope] = request.mock.calls[0]!;
     expect(proposal.summary).toBe("Install Solla Code 0.1.96");
     expect(proposal.preview).toContain(artifactPath);
-    expect(scope).toEqual({ threadId, turnId });
+    expect(scope).toMatchObject({ threadId, turnId });
 
     // Asking again while the card is open adds no second card.
     expect(yield* ask).toBe("pending");
@@ -111,6 +118,27 @@ it.effect("asks on a card in the chat, Full access included, and installs once p
 
     yield* answer(1, ACTION_APPROVAL_CHOICE);
     expect(yield* ask).toBe("confirmed");
+    expect(yield* ask).toBe("pending");
+    expect(request).toHaveBeenCalledTimes(2);
+  }).pipe(provided),
+);
+
+it.effect("counts an approval that arrives the moment the card shows, as Agent mode's does", () =>
+  Effect.gen(function* () {
+    const { request, screen, ask, answer } = yield* setUp;
+    screen.onShown = (card) => answer(card, ACTION_APPROVAL_CHOICE);
+    expect(yield* ask).toBe("pending");
+    expect(yield* ask).toBe("confirmed");
+    expect(request).toHaveBeenCalledOnce();
+  }).pipe(provided),
+);
+
+it.effect("raises a new card after one that could not be shown", () =>
+  Effect.gen(function* () {
+    const { request, screen, ask } = yield* setUp;
+    screen.onShown = () => Effect.die(new Error("the card was not saved"));
+    yield* Effect.exit(ask);
+    screen.onShown = () => Effect.void;
     expect(yield* ask).toBe("pending");
     expect(request).toHaveBeenCalledTimes(2);
   }).pipe(provided),

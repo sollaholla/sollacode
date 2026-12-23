@@ -27,6 +27,8 @@ export type ActionApprovalPromptOutcome =
 export interface ActionApprovalPromptScope {
   readonly threadId: ThreadId;
   readonly turnId: TurnId | null;
+  /** Runs before the card is on screen: Agent mode can answer it the moment it is. */
+  readonly beforeShown?: (requestId: ApprovalRequestId) => Effect.Effect<void>;
 }
 
 export class ActionApprovalPrompt extends Context.Service<
@@ -117,6 +119,7 @@ export const makeLayer = () =>
         const requestId = ApprovalRequestId.make(
           yield* nextId(ACTION_APPROVAL_REQUEST_ID_PREFIX.slice(0, -1)),
         );
+        if (scope.beforeShown !== undefined) yield* scope.beforeShown(requestId);
         yield* appendActivity({
           threadId: scope.threadId,
           // The response arrives after this MCP call and provider turn have
