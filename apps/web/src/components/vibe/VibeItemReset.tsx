@@ -51,6 +51,15 @@ function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview
   const discarded = resetDiscardLabel(preview);
   return (
     <>
+      {preview.keepWorktree ? (
+        <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] p-3">
+          <TriangleAlertIcon
+            className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+            aria-hidden="true"
+          />
+          You chose to keep this worktree. Reset removes it anyway.
+        </p>
+      ) : null}
       <ul className="list-disc space-y-1.5 pl-4 marker:text-muted-foreground">
         <li>
           The worktree
@@ -77,15 +86,6 @@ function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview
         <li>Files Git ignores, such as .env and build output, are removed without a copy.</li>
         <li>Its chats are archived. You can restore them.</li>
       </ul>
-      {preview.keepWorktree ? (
-        <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] p-3">
-          <TriangleAlertIcon
-            className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
-            aria-hidden="true"
-          />
-          You chose to keep this worktree. Reset removes it anyway.
-        </p>
-      ) : null}
     </>
   );
 }
