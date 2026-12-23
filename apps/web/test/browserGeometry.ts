@@ -18,6 +18,8 @@ export async function createPointer() {
   const session = cdp() as unknown as {
     send: (method: string, params: unknown) => Promise<unknown>;
   };
+  // Opens the connection now. While it is still opening, a tap's release could overtake its press.
+  await session.send("Page.getLayoutMetrics", {});
   // DevTools takes top-level coordinates, and the runner scales this frame to fit.
   function toTopLevel({ x, y }: Point): Point {
     const frame = window.frameElement!.getBoundingClientRect();
