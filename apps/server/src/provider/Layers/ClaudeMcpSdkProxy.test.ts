@@ -133,8 +133,9 @@ describe("ClaudeMcpSdkProxy", () => {
         );
         await vi.advanceTimersByTimeAsync(1_000);
         turn.abort("stopped");
+        // Past the call's own limit, so a call that ignored the stop ends too, as a timeout.
+        await vi.advanceTimersByTimeAsync(300_000);
         assert.match(await call, /stopped/u);
-        await vi.advanceTimersByTimeAsync(0);
         assert.deepEqual(cancelled, ["vibe_verification"]);
       } finally {
         vi.useRealTimers();
