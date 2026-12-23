@@ -157,6 +157,7 @@ import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
+import { HostMemoryProbe, makeHostMemoryShort } from "./hostMemory.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import {
   checkDeployAdmission,
@@ -702,8 +703,17 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
   }
 }
 
+/** Why queued cards wait while the computer is short of memory. Holds no reading, so the cards stay still. */
+const MEMORY_WAIT = {
+  message:
+    "Waiting because this computer is low on memory. Vibe starts this automatically once enough is free. Running work continues.",
+  neededBytes: null,
+  freeBytes: null,
+} as const;
+
 export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
+  const hostMemoryShort = makeHostMemoryShort(yield* HostMemoryProbe);
   const rawEngine = yield* OrchestrationEngine.OrchestrationEngineService;
   const engine: Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch"> = {
     dispatch: (command) =>
@@ -1541,6 +1551,26 @@ export const make = Effect.gen(function* () {
   const roundLimitMessage = (limit: number) =>
     `Review round limit (${limit}) reached. Choose Retry for more rounds or Accept as-is.`;
 
+  /**
+   * Whether a builder whose turn ended early is still at work or waiting on the
+   * owner's answer, so its item must stay where it is.
+   */
+  const builderStillEngaged = (threadId: ThreadId, countBackgroundTasks: boolean) =>
+    Effect.gen(function* () {
+      const shell = Option.getOrNull(yield* getShell(threadId));
+      return (
+        !shell ||
+        shell.hasPendingApprovals ||
+        shell.hasPendingUserInput ||
+        vibeThreadHasActiveTurn(shell) ||
+        hasActiveSharedBuilder(threadId) ||
+        (countBackgroundTasks &&
+          liveBackgroundTasks(shell, yield* Clock.currentTimeMillis) !== null) ||
+        (yield* providerBusy(threadId, true)) ||
+        (yield* threadHasLiveTrackedProcesses(threadId, true))
+      );
+    });
+
   const needsYou = (
     item: VibeItemRecord,
     kind: VibeAttentionKind,
@@ -1561,23 +1591,10 @@ export const make = Effect.gen(function* () {
       if (
         (kind === "stopped" || kind === "turn-failed") &&
         options?.builderAttempt &&
-        item.workerThreadId !== null
-      ) {
-        const threadId = item.workerThreadId;
-        const shell = Option.getOrNull(yield* getShell(threadId));
-        if (
-          !shell ||
-          shell.hasPendingApprovals ||
-          shell.hasPendingUserInput ||
-          vibeThreadHasActiveTurn(shell) ||
-          hasActiveSharedBuilder(threadId) ||
-          (kind === "turn-failed" &&
-            liveBackgroundTasks(shell, yield* Clock.currentTimeMillis) !== null) ||
-          (yield* providerBusy(threadId, true)) ||
-          (yield* threadHasLiveTrackedProcesses(threadId, true))
-        )
-          return;
-      }
+        item.workerThreadId !== null &&
+        (yield* builderStillEngaged(item.workerThreadId, kind === "turn-failed"))
+      )
+        return;
       const saved = yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status) &&
         (!options?.builderAttempt || sameBuilderAttempt(current, item)) &&
@@ -5090,15 +5107,19 @@ export const make = Effect.gen(function* () {
                   .turnInterruption(item.workerThreadId, turnId)
                   .pipe(Effect.orElseSucceed(() => null))
               : null;
-            let message = "The builder was interrupted. No reason was recorded.";
-            if (reason === "turn") message = "A stop was requested for this builder turn.";
-            if (reason === "session") message = "A stop was requested for the builder session.";
-            if (typeof reason === "number") {
-              message = silenceRestartFailure(reason, "builder");
+            if (reason === "turn" || reason === "session") {
+              if (!(yield* builderStillEngaged(item.workerThreadId, false)))
+                yield* boards.requeueStopped(item, null);
+              return;
             }
-            yield* needsYou(item, "stopped", message, {
-              builderAttempt: true,
-            });
+            yield* needsYou(
+              item,
+              "stopped",
+              typeof reason === "number"
+                ? silenceRestartFailure(reason, "builder")
+                : "The builder was interrupted. No reason was recorded.",
+              { builderAttempt: true },
+            );
             return;
           }
           if (observed.state === "error") {
@@ -5267,7 +5288,7 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     review: VibeReviewRecord,
     detail: string,
-    action: "retest" | "human" | "stopped" = "retest",
+    action: "retest" | "human" = "retest",
   ) {
     const saved = yield* boards
       .withLock(
@@ -5292,7 +5313,7 @@ export const make = Effect.gen(function* () {
               attention:
                 action !== "retest"
                   ? {
-                      kind: action === "stopped" ? "stopped" : "review-not-submitted",
+                      kind: "review-not-submitted",
                       message: detail,
                       at: now,
                     }
@@ -6464,12 +6485,7 @@ export const make = Effect.gen(function* () {
             })
           : null;
       if (interruption === "stop-requested") {
-        yield* invalidateVerdict(
-          item,
-          review,
-          "A stop was requested in the reviewer chat before grades were submitted. Choose Retry now to restart the review process.",
-          "stopped",
-        );
+        if (yield* boards.requeueStopped(item, review)) yield* cleanupReviewWorktree(item);
         return;
       }
       if (
@@ -8548,6 +8564,15 @@ export const make = Effect.gen(function* () {
     // do not fit wait in the queue with the reason on their card, and items
     // that already have a worktree start ahead of them.
     const spaceBlockedBoards = new Map<ProjectId, WorktreePause | null>();
+    // New work would push a computer that is short of memory into swapping, which
+    // stalls every chat on it. Running work goes on, and one item may always run.
+    const memoryShort = yield* hostMemoryShort;
+    const runningProjects = memoryShort
+      ? (yield* boards.slotHolders()).flatMap(({ projectId }) =>
+          liveProjects.has(projectId) ? [projectId] : [],
+        )
+      : [];
+    const holdForMemory = runningProjects.length > 0;
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
     const waitingForSpace = new Set<VibeItemId>();
     const tightDiskBoards = new Set<ProjectId>();
@@ -8596,6 +8621,17 @@ export const make = Effect.gen(function* () {
               liveContexts.set(projectId, context);
               liveProjects.set(projectId, context.detection.kind === "worktree");
             }
+          }
+          if (holdForMemory) {
+            // On a full board the cards wait for a slot first, so memory is not the reason yet.
+            const capacity =
+              context?.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
+            const full = runningProjects.filter((id) => id === projectId).length >= capacity;
+            yield* boards.syncQueuedSpaceWaits(
+              projectId,
+              new Map(full ? [] : startable.map((item) => [item.itemId, MEMORY_WAIT])),
+            );
+            continue;
           }
           if (startable.length === 0 || !context || context.detection.kind !== "worktree") {
             yield* boards.syncQueuedSpaceWaits(projectId, new Map());
@@ -8857,6 +8893,7 @@ export const make = Effect.gen(function* () {
             // turn 1 so regular queued items cannot steal their priority slot.
             if (occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity)
               continue;
+            if (holdForMemory || (memoryShort && active.length + started.length > 0)) continue;
             const claimNow = yield* nowIso;
             // On a manual board only items the owner already started may go on by themselves.
             const manualRetries =

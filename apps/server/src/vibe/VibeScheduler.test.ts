@@ -101,6 +101,7 @@ import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import {
   VIBE_PAUSE_COMMAND_PREFIX,
   VibeStore,
+  type VibeStoreShape,
   type VibeItemRecord,
   type VibeReleaseRecord,
 } from "../persistence/Services/VibeStore.ts";
@@ -119,6 +120,7 @@ import {
   formatGitFailureDetail,
   gitStderrExcerpt,
 } from "../vcs/gitDriver/failureDetail.ts";
+import { HOST_MEMORY_CACHE_MS, HostMemoryProbe, type HostMemoryReading } from "./hostMemory.ts";
 import { acquireItemRequiredResourcesTx } from "./hostResources.ts";
 import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
@@ -174,6 +176,8 @@ interface World {
   liveBackgroundTaskThread?: ThreadId | undefined;
   readonly idleWarmProviderThreads?: Set<ThreadId>;
   readonly liveTrackedProcessThreads?: Set<ThreadId>;
+  /** What the memory probe reads. Unset means it cannot be read. */
+  hostMemory?: HostMemoryReading;
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   readonly acceptedCommandIds: Set<string>;
@@ -584,6 +588,10 @@ const makeLayer = (
     : baseStoreLayer;
   const hostLayer = Layer.mergeAll(
     projections,
+    Layer.succeed(
+      HostMemoryProbe,
+      Effect.sync(() => world.hostMemory ?? null),
+    ),
     Layer.mock(ProviderService)({
       listSessions: () =>
         Effect.sync(() => [
@@ -1142,6 +1150,23 @@ describe("interrupted reviewer", () => {
     return { boards, scheduler, store, itemId, review, threadId, starts: turnStarts(world).length };
   });
 
+  const assertReviewRequeued = (
+    store: VibeStoreShape,
+    itemId: VibeItemId,
+    review: { readonly reviewId: VibeReviewId },
+  ) =>
+    Effect.gen(function* () {
+      const item = yield* getItem(itemId);
+      assert.strictEqual(item.status, "queued");
+      assert.isNull(item.attention);
+      assert.isNull(item.activeReviewId);
+      assert.include(item.resumeNote ?? "", "review was stopped");
+      assert.strictEqual(
+        Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+        "invalid",
+      );
+    });
+
   const afterGrace = Effect.gen(function* () {
     const scheduler = yield* VibeScheduler;
     yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS));
@@ -1159,7 +1184,7 @@ describe("interrupted reviewer", () => {
     it.effect(`guards a dropped shared reviewer reply on ${outcome}`, () => {
       const world = newWorld();
       return Effect.gen(function* () {
-        const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+        const { boards, store, review, threadId, itemId, starts, scheduler } = yield* start(world);
         const lastError =
           outcome === "other error"
             ? "Provider offline"
@@ -1176,7 +1201,6 @@ describe("interrupted reviewer", () => {
         yield* fail(review.promptMessageId, 2);
         assert.strictEqual(turnStarts(world).length, starts);
         if (outcome === "grades") {
-          const boards = yield* VibeBoards;
           yield* boards.submitReview({
             evidence: yield* passingEvidence(threadId),
             threadId,
@@ -1188,7 +1212,15 @@ describe("interrupted reviewer", () => {
           assert.strictEqual(turnStarts(world).filter((c) => c.threadId === threadId).length, 1);
           return;
         }
-        if (outcome === "stop") yield* recordEvent(threadId, 3);
+        if (outcome === "stop") {
+          // A manual board keeps the requeued item in place.
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          yield* recordEvent(threadId, 3);
+          yield* scheduler.drain;
+          assert.strictEqual(turnStarts(world).length, starts);
+          yield* assertReviewRequeued(store, itemId, review);
+          return;
+        }
         if (outcome === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("newer"));
         yield* scheduler.drain;
         if (outcome === "retry bounded") {
@@ -1325,7 +1357,9 @@ describe("interrupted reviewer", () => {
     it.effect(`guards reviewer startup recovery on ${signal}`, () => {
       const world = newWorld();
       return Effect.gen(function* () {
-        const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+        const { boards, store, review, threadId, itemId, starts, scheduler } = yield* start(world);
+        // A manual board keeps a requeued item in place.
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
         const messageId = review.promptMessageId;
         yield* failStart(
           threadId,
@@ -1360,12 +1394,11 @@ describe("interrupted reviewer", () => {
         if (signal === "live provider" || signal === "late") {
           assert.strictEqual(item.status, "reviewing");
           assert.isNull(item.attention);
+        } else if (signal === "stop" || signal === "session stop") {
+          yield* assertReviewRequeued(store, itemId, review);
         } else {
           assert.strictEqual(item.status, "needs-you");
-          assert.strictEqual(
-            item.attention?.kind,
-            signal === "stop" || signal === "session stop" ? "stopped" : "dispatch-failed",
-          );
+          assert.strictEqual(item.attention?.kind, "dispatch-failed");
           assert.notInclude(item.attention?.message ?? "", "private diagnostic");
           if (signal === "isolation") {
             assert.include(item.attention?.message ?? "", "refused the review");
@@ -1422,7 +1455,8 @@ describe("interrupted reviewer", () => {
   it.effect("reuses a missing dispatch ID and honors a stop during its retry window", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+      const { boards, store, review, threadId, itemId, starts, scheduler } = yield* start(world);
+      yield* boards.updateBoard({ projectId, autoDequeue: false });
       yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
       yield* scheduler.drain;
       assert.strictEqual(turnStarts(world).length, starts + 1);
@@ -1431,7 +1465,7 @@ describe("interrupted reviewer", () => {
       yield* scheduler.drain;
       yield* recordEvent(threadId, 3);
       yield* drainSettled;
-      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+      yield* assertReviewRequeued(store, itemId, review);
       assert.strictEqual(turnStarts(world).length, starts + 1);
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -1460,14 +1494,15 @@ describe("interrupted reviewer", () => {
   it.effect("never nudges a stopped reviewer even if the provider reports completion", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const { review, threadId, itemId, starts } = yield* start(world);
+      const { boards, store, review, threadId, itemId, starts } = yield* start(world);
+      yield* boards.updateBoard({ projectId, autoDequeue: false });
       yield* recordEvent(threadId, 2, review.promptMessageId);
       yield* recordEvent(threadId, 3);
       yield* settleTurn(world, { threadId, messageId: review.promptMessageId, state: "completed" });
       yield* drainSettled;
       yield* afterGrace;
       assert.strictEqual(turnStarts(world).length, starts);
-      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+      yield* assertReviewRequeued(store, itemId, review);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -1492,7 +1527,8 @@ describe("interrupted reviewer", () => {
   it.effect("honors a stop even when restart marks the reviewer incomplete", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const { review, threadId, itemId, starts } = yield* start(world);
+      const { boards, store, review, threadId, itemId, starts } = yield* start(world);
+      yield* boards.updateBoard({ projectId, autoDequeue: false });
       yield* recordEvent(threadId, 2, review.promptMessageId);
       yield* settleTurn(world, {
         threadId,
@@ -1503,7 +1539,7 @@ describe("interrupted reviewer", () => {
       yield* recordEvent(threadId, 3);
       yield* afterGrace;
       assert.strictEqual(turnStarts(world).length, starts);
-      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+      yield* assertReviewRequeued(store, itemId, review);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -1641,6 +1677,7 @@ describe("interrupted reviewer", () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const { boards, store, itemId, review, threadId, starts } = yield* start(world);
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
         const messageId = review.promptMessageId;
         if (signal !== "missing start") yield* recordEvent(threadId, 2, messageId);
         yield* interruptReview(world, threadId, messageId, reason);
@@ -1650,18 +1687,18 @@ describe("interrupted reviewer", () => {
         yield* afterGrace;
         const item = yield* getItem(itemId);
         assert.strictEqual(turnStarts(world).length, starts);
+        if (signal === "stop request" || signal === "cancelled delivery") {
+          yield* assertReviewRequeued(store, itemId, review);
+          return;
+        }
         assert.strictEqual(item.status, "needs-you");
         assert.strictEqual(item.activeReviewId, null);
         assert.strictEqual(
           Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
           "invalid",
         );
-        const stopped = signal === "stop request" || signal === "cancelled delivery";
-        assert.strictEqual(item.attention?.kind, stopped ? "stopped" : "review-not-submitted");
-        assert.include(
-          item.attention?.message ?? "",
-          stopped ? "stop was requested" : "could not confirm",
-        );
+        assert.strictEqual(item.attention?.kind, "review-not-submitted");
+        assert.include(item.attention?.message ?? "", "could not confirm");
         assert.include(item.attention?.message ?? "", "Retry now");
         assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "queued");
       }).pipe(Effect.provide(makeLayer(world)));
@@ -2379,8 +2416,8 @@ describe("VibeScheduler in a folder project", () => {
       "silence",
       "The provider sent nothing for 15 minutes. Solla tried to restart it, but the builder did not resume.",
     ],
-    ["turn", "A stop was requested for this builder turn."],
-    ["session", "A stop was requested for the builder session."],
+    ["turn", null],
+    ["session", null],
     ["older", "The builder was interrupted. No reason was recorded."],
     ["unknown", "The builder was interrupted. No reason was recorded."],
   ] as const) {
@@ -2416,8 +2453,33 @@ describe("VibeScheduler in a folder project", () => {
           state: "interrupted",
           lastError: "private diagnostic",
         });
+        const boards = yield* VibeBoards;
+        const { itemId: waitingId } = yield* boards.createItem({
+          projectId,
+          title: "Waits behind",
+          description: "",
+        });
+        // A manual board keeps a requeued item in place.
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
         yield* drainSettled;
         const paused = yield* getItem(item.itemId);
+        if (expected === null) {
+          assert.strictEqual(paused.status, "queued");
+          assert.isNull(paused.attention);
+          assert.isAbove(paused.position, (yield* getItem(waitingId)).position);
+          assert.strictEqual(paused.worktreePath, item.worktreePath);
+          // The stop already happened. Another interrupt could end a newer message's turn.
+          assert.isFalse(world.commands.some((c) => c.type === "thread.turn.interrupt"));
+          assert.lengthOf(turnStarts(world), 1);
+          yield* boards.deleteItem(waitingId);
+          yield* boards.updateBoard({ projectId, autoDequeue: true });
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.lengthOf(turnStarts(world), 2);
+          assert.strictEqual(lastTurnStart(world).threadId, threadId);
+          assert.include(lastTurnStart(world).message.text, "Your last turn was stopped.");
+          return;
+        }
         assert.strictEqual(paused.status, "needs-you");
         assert.strictEqual(paused.attention?.kind, "stopped");
         assert.strictEqual(paused.attention?.message, expected);
@@ -9493,6 +9555,45 @@ describe("VibeScheduler reviewer-edited decisions", () => {
 });
 
 describe("VibeScheduler in a git project", () => {
+  it.effect("holds queued work while the computer is short of memory", () => {
+    const world = newWorld();
+    const scratch = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-memory-hold-")),
+    );
+    world.workspaceRoot = NodePath.join(scratch, "repo");
+    makeRepository(world.workspaceRoot);
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+      world.hostMemory = { freePercent: 5, lowPercent: 25 };
+      // One item may always run, so a computer that is always short still gets work done.
+      const running = yield* startItem(world, "Runs alone");
+      const { itemId } = yield* boards.createItem({
+        projectId,
+        title: "Waits for memory",
+        description: "",
+      });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+      assert.strictEqual((yield* getItem(itemId)).status, "queued");
+      const waitOf = Effect.map(
+        boards.snapshot(projectId),
+        ({ items }) => items.find((entry) => entry.itemId === itemId)?.spaceWait,
+      );
+      assert.include((yield* waitOf)?.message ?? "", "low on memory");
+
+      world.hostMemory = { freePercent: 60, lowPercent: 25 };
+      yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(itemId)).status, "working");
+      assert.isUndefined(yield* waitOf);
+    }).pipe(
+      Effect.provide(makeLayer(world, { realGit: true })),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  });
+
   it.effect("works in its own worktree and merges back into the base branch", () => {
     const world = newWorld();
     const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-scheduler-"));

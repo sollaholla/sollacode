@@ -134,6 +134,13 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     }
     const allOn = vibeWorkerStartPrompt({ ...item, requiredResources: [estimate("CPU")] });
     expect(allOn).not.toContain("the owner turned off");
+    expect(allOn).not.toContain("Reserve `Memory`");
+    const [cpu] = item.hostResources ?? [];
+    const withMemory = vibeWorkerStartPrompt({
+      ...item,
+      hostResources: [{ ...cpu!, name: VibeHostResourceName.make("Memory") }],
+    });
+    expect(withMemory).toContain("Reserve `Memory` before starting anything");
   });
 
   it("includes a pre-submit self-audit checklist and base-branch diff inspection", () => {

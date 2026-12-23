@@ -153,6 +153,11 @@ const hostResourceLines = (
     ...(preReservedLine ? [preReservedLine] : []),
     ...(offLine ? [offLine] : []),
     `Shared device resources (${names}; percentage resources cap at 90% device-wide). Before using unreserved resources, call \`vibe_resource_lease\` (\`action: "request"\`, \`resource\`, optional \`amount\`/\`unit\`), or \`action: "revise"\` to adjust live estimates; release with \`action: "release"\`. On \`status: "waiting"\`, end immediately with AGENT_STOP.`,
+    ...(enabledKeys.has("memory")
+      ? [
+          "Reserve `Memory` before starting anything that may use about 4 GB or more, such as a game engine, a large build or a test program that loads full assets. Several at once make the whole computer swap, which stalls every chat on it.",
+        ]
+      : []),
   ];
 };
 
