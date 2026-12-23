@@ -1698,6 +1698,7 @@ describe("VibeOverviewPage", () => {
               for (const [spot, point] of spots) {
                 await tap(point);
                 await settle(100);
+                expect(menu(), `${width}px: tap on the ${spot} of ${project} was held`).toBeNull();
                 expect(
                   fixture.navigate,
                   `${width}px: tap on the ${spot} of ${project}`,

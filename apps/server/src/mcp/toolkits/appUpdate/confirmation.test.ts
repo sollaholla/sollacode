@@ -32,7 +32,7 @@ const setUp = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const artifactPath = `${yield* fs.makeTempDirectoryScoped()}/Solla-Code-0.1.96.zip`;
   yield* fs.writeFileString(artifactPath, "first build");
-  const work = { startedAt: "2026-06-01T12:00:00.000Z", found: true };
+  const work = { startedAt: "2026-06-01T12:00:00.000Z" as string | undefined, found: true };
   const request = vi.fn(
     (_input: ActionApprovalInput, _scope: ActionApprovalPrompt.ActionApprovalPromptScope) =>
       Effect.succeed({
@@ -62,7 +62,7 @@ const setUp = Effect.gen(function* () {
             Option.some({
               senderThreadId: null,
               delegationId: null,
-              workStartedAt: work.startedAt,
+              ...(work.startedAt === undefined ? {} : { workStartedAt: work.startedAt }),
             }),
           ),
       } as never),
@@ -133,6 +133,15 @@ it.effect("asks again when the file was rebuilt after the approval", () =>
     yield* fs.writeFileString(artifactPath, "a different second build");
     expect(yield* ask).toBe("pending");
     expect(request).toHaveBeenCalledTimes(2);
+  }).pipe(provided),
+);
+
+it.effect("shows no card when an approval could not be remembered for the work", () =>
+  Effect.gen(function* () {
+    const { request, work, ask } = yield* setUp;
+    work.startedAt = undefined;
+    expect(yield* ask).toBe("unavailable");
+    expect(request).not.toHaveBeenCalled();
   }).pipe(provided),
 );
 

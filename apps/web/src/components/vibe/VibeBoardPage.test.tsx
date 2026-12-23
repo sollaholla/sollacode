@@ -45,6 +45,7 @@ import {
   expectSafeScrollport,
   inBrowser,
   phoneInset,
+  settle,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
 
@@ -4084,6 +4085,10 @@ describe("VibeBoardPage", () => {
           expect(el).not.toBeNull();
           return el!;
         });
+        // The dialog slides in, so measure it only once it has come to rest.
+        while (popup!.hasAttribute("data-starting-style") || popup!.getAnimations().length > 0) {
+          await settle(20);
+        }
         const autoChipRect = autoChip.getBoundingClientRect();
         const autoTextareaRect = autoTextarea!.getBoundingClientRect();
         const autoSubmitBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(

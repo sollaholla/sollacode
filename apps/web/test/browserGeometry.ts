@@ -18,18 +18,23 @@ export async function createPointer() {
   const session = cdp() as unknown as {
     send: (method: string, params: unknown) => Promise<unknown>;
   };
+  // Opens the connection now. While it is still opening, a tap's release could overtake its press.
+  await session.send("Page.getLayoutMetrics", {});
   // DevTools takes top-level coordinates, and the runner scales this frame to fit.
   function toTopLevel({ x, y }: Point): Point {
     const frame = window.frameElement!.getBoundingClientRect();
     const scale = frame.width / innerWidth;
     return { x: frame.left + x * scale, y: frame.top + y * scale };
   }
+  function sendTouch(type: "touchStart" | "touchEnd", points: ReadonlyArray<Point>) {
+    return session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: points.map(toTopLevel),
+    });
+  }
   function touch(type: "touchStart" | "touchEnd", points: ReadonlyArray<Point>) {
     return act(async () => {
-      await session.send("Input.dispatchTouchEvent", {
-        type,
-        touchPoints: points.map(toTopLevel),
-      });
+      await sendTouch(type, points);
     });
   }
   function mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: Point) {
@@ -44,9 +49,14 @@ export async function createPointer() {
   }
   return {
     touch,
-    async tap(point: Point) {
-      await touch("touchStart", [point]);
-      await touch("touchEnd", []);
+    /**
+     * Sends the press and release together. Waiting for a reply in between would let a slow machine
+     * stretch the tap past the long-press limit, which opens the menu instead.
+     */
+    tap(point: Point) {
+      return act(async () => {
+        await Promise.all([sendTouch("touchStart", [point]), sendTouch("touchEnd", [])]);
+      });
     },
     /** Clicks, holding the button down for `holdMs`, then moves the pointer out of the way. */
     async click(point: Point, holdMs = 0) {
