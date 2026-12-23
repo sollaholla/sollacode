@@ -521,6 +521,8 @@ Vibe starts no new queued work while its computer is short of memory, because on
 
 A running job can still use up the memory by itself. If a board has a **Memory** resource, builders are told to reserve it before they start programs that use several gigabytes.
 
+The board itself stays readable on a struggling computer. If a fresh copy takes a moment, Vibe first shows the last one it had and replaces it when the new one is ready. The number of kept worktrees is counted in the background, so it can appear or change slightly later than the rest of the board.
+
 ## Host resource leases
 
 When several Vibe items need an exclusive or bounded heavy resource on the same computer—such as a single game-engine editor slot that cannot run two instances at once—configure named **Host resources** for the project so waiting builders do not tie up board concurrency slots doing nothing.

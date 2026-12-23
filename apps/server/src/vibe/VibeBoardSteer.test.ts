@@ -26,12 +26,15 @@ import {
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ownedChatImagePath, toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
@@ -40,6 +43,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
+import { VibeStore, type VibeStoreShape } from "../persistence/Services/VibeStore.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
@@ -66,6 +70,8 @@ interface TestWorld {
   defaultModel: ModelSelection | null;
   attachmentsDir?: string;
   failTurnStart?: boolean;
+  /** Replaces the lookup the cleanup count starts with. */
+  doneItemsWithWorktrees?: VibeStoreShape["listDoneItemsWithWorktrees"];
 }
 
 const makeShell = (
@@ -231,7 +237,17 @@ const makeTestLayer = (world: TestWorld) => {
     execute: () => Effect.succeed({ exitCode: 128, stdout: "", stderr: "not a git repo" } as never),
   });
 
-  const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(database));
+  const baseStoreLayer = VibeStoreLive.pipe(Layer.provideMerge(database));
+  const { doneItemsWithWorktrees } = world;
+  const storeLayer = doneItemsWithWorktrees
+    ? Layer.effect(
+        VibeStore,
+        Effect.map(VibeStore, (store) => ({
+          ...store,
+          listDoneItemsWithWorktrees: doneItemsWithWorktrees,
+        })),
+      ).pipe(Layer.provideMerge(baseStoreLayer))
+    : baseStoreLayer;
   const configLayer = world.attachmentsDir
     ? Layer.succeed(ServerConfig, { attachmentsDir: world.attachmentsDir } as never)
     : Layer.empty;
@@ -244,6 +260,52 @@ const makeTestLayer = (world: TestWorld) => {
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeBoardsLive.pipe(Layer.provideMerge(hostLayer));
 };
+
+describe("board stream", () => {
+  it.effect("sends the board while the cleanup count is still being worked out", () => {
+    const world: TestWorld = {
+      commands: [],
+      shells: new Map(),
+      defaultModel: model,
+      doneItemsWithWorktrees: () => Effect.never,
+    };
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const boards = yield* VibeBoards;
+      const first = Option.getOrThrow(yield* Stream.runHead(boards.boardStream(projectId)));
+      assert.strictEqual(first.snapshot.board.projectId, projectId);
+      assert.strictEqual(first.snapshot.keptWorktreeCount, 0);
+    }).pipe(Effect.provide(makeTestLayer(world)));
+  });
+
+  it.effect("sends the cleanup count once it is known", () => {
+    const counted = Deferred.makeUnsafe<void>();
+    const world: TestWorld = {
+      commands: [],
+      shells: new Map(),
+      defaultModel: model,
+      // The mock host has no worktree owners, so each row counts as kept.
+      doneItemsWithWorktrees: () =>
+        Deferred.await(counted).pipe(
+          Effect.as([{ itemId: "done-item", worktreePath: "/tmp/acme/vibe-done" } as never]),
+        ),
+    };
+    return Effect.gen(function* () {
+      yield* runMigrations();
+      const boards = yield* VibeBoards;
+      const counts = yield* Queue.unbounded<number | undefined>();
+      yield* boards.boardStream(projectId).pipe(
+        Stream.runForEach(({ snapshot }) => Queue.offer(counts, snapshot.keptWorktreeCount)),
+        Effect.forkScoped,
+      );
+      assert.strictEqual(yield* Queue.take(counts), 0);
+      yield* Deferred.succeed(counted, undefined);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(yield* Queue.take(counts), 1);
+    }).pipe(Effect.scoped, Effect.provide(makeTestLayer(world)));
+  });
+});
 
 describe("resolveVibeBoardSteeringState", () => {
   const threadId = ThreadId.make(`${VIBE_STEER_THREAD_ID_PREFIX}project-acme:abc123`);

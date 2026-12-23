@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -28,6 +29,10 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 const DEFAULT_VCS_STATUS_REFRESH_INTERVAL = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
+// Automatic refreshes of one repository use at most a tenth of the time, so a
+// computer too busy to answer Git quickly is not kept busy by asking again.
+const VCS_STATUS_REFRESH_REST_FACTOR = 9;
+const VCS_STATUS_REFRESH_MAX_REST = Duration.minutes(5);
 const MAX_FAILURE_DIAGNOSTIC_VALUES = 8;
 const MAX_FAILURE_DIAGNOSTIC_VALUE_LENGTH = 128;
 
@@ -137,6 +142,17 @@ interface ActiveRemotePoller {
 
 interface StreamStatusOptions {
   readonly automaticRemoteRefreshInterval?: Effect.Effect<Duration.Duration, never>;
+}
+
+/** Time until the next automatic refresh, longer after one that ran slowly. */
+export function remoteRefreshDelay(elapsedMs: number, interval: Duration.Duration) {
+  return Duration.max(
+    interval,
+    Duration.min(
+      Duration.millis(elapsedMs * VCS_STATUS_REFRESH_REST_FACTOR),
+      VCS_STATUS_REFRESH_MAX_REST,
+    ),
+  );
 }
 
 export function remoteRefreshFailureDelay(
@@ -414,13 +430,14 @@ export const make = Effect.gen(function* () {
           return activeInterval;
         }
 
+        const startedAtMs = yield* Clock.currentTimeMillis;
         const exit = yield* refreshRemoteStatus(cwd, {
           refreshUpstream: !Duration.isZero(configuredInterval),
         }).pipe(Effect.exit);
         if (Exit.isSuccess(exit)) {
           yield* Ref.set(needsInitialRefreshRef, false);
           yield* Ref.set(consecutiveFailuresRef, 0);
-          return activeInterval;
+          return remoteRefreshDelay((yield* Clock.currentTimeMillis) - startedAtMs, activeInterval);
         }
 
         const interruptionReasons = exit.cause.reasons.filter(Cause.isInterruptReason);
