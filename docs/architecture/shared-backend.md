@@ -40,7 +40,7 @@ The provider can compact or lose the conversation at any time, so each chat's re
 
 #### A replaced conversation
 
-A conversation is replaced after a disconnect, a model change, or once it is full. A full one is replaced when the last request ends, not when the next one arrives. Idle chats are let go at that point: they disappear from `listSessions`, so their next message goes through the ordinary recovery and brings the chat's history. Coming back does not install the rules again if the new conversation already has them. A message that was already on its way carries a `historyNote` instead, which points the agent to `thread_history_query`.
+A conversation is replaced after a disconnect, a model change, or once it is full. A full one is replaced when the last request ends, not when the next one arrives. Idle chats are let go at that point: they disappear from `listSessions`, so their next message goes through the ordinary recovery and brings the chat's history. For finished work the adapter shortens that history to the opening request and the newest messages, so that a fleet of returning chats does not fill the new conversation. Unfinished or stopped work brings all of it. Coming back does not install the rules again if the new conversation already has them. A message that was already on its way carries a `historyNote` instead, which points the agent to `thread_history_query`.
 
 The [drift audit](../operations/2026-12-23-shared-mode-drift-audit.md) lists what these rules fix, what the tests prove, and what still depends on the model.
 

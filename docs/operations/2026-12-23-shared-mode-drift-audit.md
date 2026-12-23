@@ -6,7 +6,7 @@ It covers what Solla sends, stores and accepts. It does not show that the model 
 
 ## How findings were reproduced
 
-Every finding was reproduced with a mock provider before anything was changed. [`sharedDrift.test.ts`](../../apps/server/src/provider/Layers/sharedDrift.test.ts) drives the real adapter, checkpoint store and receipt path through the steps below; the test names start with the finding's number. On the code before the fixes, 24 of its tests failed as described and 5 controls passed. R4 and R9 are unused numbers.
+Every numbered finding was reproduced with a mock provider before anything was changed. [`sharedDrift.test.ts`](../../apps/server/src/provider/Layers/sharedDrift.test.ts) drives the real adapter, checkpoint store and receipt path through the steps below; the test names start with the finding's number. On the code before the fixes, 24 of its tests failed as described and 5 controls passed. R4 and R9 are unused numbers.
 
 | #   | Where                   | What happened                                                                                                       | Steps                                                                                              |
 | --- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -43,8 +43,9 @@ Four smaller ones came up along the way and have tests too:
 
 ## What the tests prove
 
-- **Only its own content.** [`sharedIsolation.test.ts`](../../apps/server/src/provider/Layers/sharedIsolation.test.ts) gives every request its own mark and then sends, steers, stops, compacts, restarts, refuses, replaces and runs into usage limits in random order: 16 seeds of 160 steps. No goal, steering, folder, result or receipt went out under another chat's ID, and no reply reached a chat it was not addressed to. Breaking any one of five safeguards on purpose made it fail. It does not use images; those have their own restart test (R2).
-- **Its own state after a loss.** After a compaction, restart, reconnect, account or model switch, or usage limit, the next prompt about an unfinished request carries its goal, latest steering, folder, images and receipts.
+- **Only its own content.** [`sharedIsolation.test.ts`](../../apps/server/src/provider/Layers/sharedIsolation.test.ts) gives every request its own mark and then sends, steers, stops, compacts, restarts, refuses, replaces and runs into usage limits in random order: 16 seeds of 160 steps. No goal, steering, folder, result or receipt went out under another chat's ID, and no reply reached a chat it was not addressed to. Breaking any one of five safeguards on purpose made it fail. It does not use images.
+- **Its own state after a loss.** After a compaction, restart, reconnect, account or model switch, or usage limit, the next prompt about an unfinished request carries its goal, latest steering, folder, images and receipts. Images have their own tests for a restart (R2), a compaction and a lost connection (R3).
+- **History after a replaced conversation.** The adapter lets idle chats go (R8), and the [turn dispatcher](../../apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts) gives such a chat its history with the next message, but not a chat that is still in the conversation.
 - **Late and stale replies.** They never appear in a chat, and a reply that predates a follow-up does not close the request.
 - **Checked claims.** A Vibe submission reported without a receipt goes back to the agent once with an instruction to look first. An interrupted outcome is described as unknown until a receipt settles it.
 
@@ -66,7 +67,9 @@ Known gaps in what Solla can check:
 
 ## Cost
 
-The four [shared mode benchmarks](../../apps/server/src/provider/Layers/sharedFleetBenchmark.test.ts) give the same figures before and after: prompts, wake-ups, repeated text and usage-limit traffic. What changed is limited to moments when something was lost. Sizes are bytes of one prompt with a 380-character goal.
+**While nothing is lost, prompts are the same size as before.** The four [shared mode benchmarks](../../apps/server/src/provider/Layers/sharedFleetBenchmark.test.ts) give identical figures on both versions. None of them has chats coming back after a loss, so they say nothing about the two cases below.
+
+**After a compaction or a missed stop, one prompt is larger.** Sizes are bytes of one prompt with a 380-character goal.
 
 | Prompt                                                     | Before | After |
 | ---------------------------------------------------------- | -----: | ----: |
@@ -77,7 +80,18 @@ The four [shared mode benchmarks](../../apps/server/src/provider/Layers/sharedFl
 | First wake-up of each further chat after it (record, once) |    629 | 1,217 |
 | First follow-up after those                                |  3,154 |   836 |
 | Wake-up after a stop the provider missed (once)            |    629 |   784 |
-| First chat back after the conversation was replaced        |  6,048 | 4,861 |
-| Each further chat back                                     |  6,028 | 2,546 |
 
-The last two rows compare messages that both carry 1,800 characters of history. Before, an idle chat was not given its history back (R8), so its message was smaller than shown and the agent had to do without. A chat now brings its history once per replaced conversation, up to the usual handoff size. That is the one place where a prompt can grow by more than about 3 KB.
+**After a conversation is replaced, returning chats cost more.** This gives back part of the earlier savings. A conversation is replaced when it goes quiet after 18 requests or 256 KB. Before, chats then carried on without their history (R8), which was cheap because it was the defect. Now each brings about 3 KB: its opening request and newest messages, with a pointer to the rest. The measurement below sends 120 requests of 400 characters, each answered with 1,500. "Established" chats start with 30 earlier messages. "Read" adds up the whole conversation at every prompt.
+
+| Fleet                               | Sent before | Sent after | Read before | Read after | Conversations before | After |
+| ----------------------------------- | ----------: | ---------: | ----------: | ---------: | -------------------: | ----: |
+| 20 new chats, one at a time         |       90 KB |     395 KB |      2.4 MB |     5.0 MB |                    7 |     7 |
+| 20 new chats, six at a time         |      187 KB |     492 KB |      3.3 MB |     5.9 MB |                    7 |     7 |
+| 4 new chats, one at a time          |       90 KB |     170 KB |      2.4 MB |     3.6 MB |                    7 |     7 |
+| 20 established chats, one at a time |      757 KB |   1,075 KB |      6.7 MB |     9.5 MB |                    8 |     8 |
+| 20 established chats, six at a time |      857 KB |   1,175 KB |      7.6 MB |    10.4 MB |                    8 |     8 |
+| 4 established chats, one at a time  |      222 KB |     299 KB |      4.5 MB |     5.6 MB |                    7 |     7 |
+
+These are close to the worst case. The chats only talk, while real requests also add tool output to the conversation, which is the same on both sides and makes the added share smaller. A fleet that never goes quiet keeps its conversation for up to 128 requests and pays this less often.
+
+The first version of the fix sent the full history digest of up to 32 KB. That took the 20 established chats to 3,865 KB sent and 15 conversations instead of 8, because eight digests alone filled one. [`shortenProviderHandoffTurn`](../../apps/server/src/orchestration/ProviderHandoff.ts) replaced it. Only a chat whose last request was unfinished or stopped still brings the full digest, as it already did when it changed account.
