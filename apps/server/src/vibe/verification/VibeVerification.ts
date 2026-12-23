@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -39,6 +40,7 @@ import {
 } from "./config.ts";
 import { hashFile, isWindows, sha256Hex } from "./files.ts";
 import {
+  type ReceiptCommits,
   type ReceiptStore,
   type VerificationReceipt,
   interruptStaleRuns,
@@ -74,6 +76,22 @@ import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
 export class VibeVerificationError extends Data.TaggedError("VibeVerificationError")<{
   readonly detail: string;
 }> {}
+
+/** How long one gate may take before its answer counts as unknown. */
+export const RUNNER_GATE_TIMEOUT_MS = 30_000;
+
+/**
+ * The gate gave no answer in time, usually because the computer is busy. It
+ * says nothing about the proof: callers wait or refuse for now, and never
+ * treat it as a pass or as a missing receipt.
+ */
+export class RunnerGateUnanswered extends Data.TaggedError("RunnerGateUnanswered")<{
+  readonly timeoutMs: number;
+}> {
+  override get message() {
+    return `The verification gate gave no answer within ${this.timeoutMs / 1000} seconds.`;
+  }
+}
 
 const MAX_ARTIFACT_TEXT = 64 * 1024;
 const MAX_CHANGED_PATHS = 500;
@@ -1019,6 +1037,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
             );
       });
 
+    /** Lets the gate open only the receipts of the commit it is asked about. */
+    const receiptCommits: ReceiptCommits = new Map();
     const store = openReceiptStore(stateDir);
     if (store) {
       const receipts = store;
@@ -1033,7 +1053,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         // Runs of repositories on other volumes live beside those
         // repositories; the receipts say which repositories had runs.
         try {
-          for (const receipt of await listReceipts(receipts)) {
+          for (const receipt of await listReceipts(receipts, { known: receiptCommits })) {
             const derived = repoVolumeRunsDirectory(receipt.repositoryRoot, runsDirectory);
             if (derived) directories.add(derived);
           }
@@ -1620,19 +1640,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
       });
 
     const gate: VibeVerificationShape["gate"] = (input) =>
-      Effect.promise(() =>
-        evaluateGate(input).catch(() => ({
+      Effect.promise((signal) =>
+        evaluateGate(input, signal).catch(() => ({
           provenReceipts: new Map<string, ProvenReceipt>(),
           blockers: ["The runner's receipts could not be read; approvals wait until they can"],
           available: false,
         })),
       );
 
-    const evaluateGate = async ({
-      repositoryRoot,
-      worktreePath,
-      commit,
-    }: Parameters<VibeVerificationShape["gate"]>[0]): Promise<RunnerGate> => {
+    /** Stops reading once `signal` aborts, so an abandoned gate leaves no scan behind. */
+    const evaluateGate = async (
+      { repositoryRoot, worktreePath, commit }: Parameters<VibeVerificationShape["gate"]>[0],
+      signal: AbortSignal,
+    ): Promise<RunnerGate> => {
       const setup = configured(repositoryRoot, worktreePath);
       if (!("project" in setup)) {
         if (setup.broken) {
@@ -1645,18 +1665,21 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const adHoc = adHocHostReady(repositoryRoot, worktreePath);
         const proven = new Map<string, ProvenReceipt>();
         if (adHoc && commit) {
-          const receipts = (await listReceipts(adHoc.store)).filter(
+          const receipts = (
+            await listReceipts(adHoc.store, { commit, known: receiptCommits, signal })
+          ).filter(
             (receipt) =>
               receipt.adHoc === true &&
-              sameVerificationRepositoryRoot(receipt.repositoryRoot, adHoc.repositoryRoot) &&
-              receipt.commit === commit,
+              sameVerificationRepositoryRoot(receipt.repositoryRoot, adHoc.repositoryRoot),
           );
           for (const receipt of receipts) {
             if (
-              await receiptProves(adHoc.store, receipt, {
-                commit,
-                commandHash: receipt.commandHash,
-              })
+              await receiptProves(
+                adHoc.store,
+                receipt,
+                { commit, commandHash: receipt.commandHash },
+                signal,
+              )
             ) {
               proven.set(receipt.receiptId, adHocProof(receipt));
             }
@@ -1681,10 +1704,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
       const { project } = setup;
       const proven = new Map<string, ProvenReceipt>();
       const blockers: string[] = [];
-      const receipts = (await listReceipts(setup.store)).filter(
-        (receipt) =>
-          sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot) &&
-          receipt.commit === commit,
+      const receipts = (
+        await listReceipts(setup.store, { commit, known: receiptCommits, signal })
+      ).filter((receipt) =>
+        sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot),
       );
       for (const command of project.commands) {
         const hash = commandHash(project, command);
@@ -1693,7 +1716,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           if (
             !receipt.adHoc &&
             receipt.commandId === command.id &&
-            (await receiptProves(setup.store, receipt, { commit, commandHash: hash }))
+            (await receiptProves(setup.store, receipt, { commit, commandHash: hash }, signal))
           )
             passed.push(receipt);
         for (const receipt of passed)
@@ -1719,10 +1742,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
       for (const receipt of receipts) {
         if (
           receipt.adHoc === true &&
-          (await receiptProves(setup.store, receipt, {
-            commit,
-            commandHash: receipt.commandHash,
-          }))
+          (await receiptProves(
+            setup.store,
+            receipt,
+            { commit, commandHash: receipt.commandHash },
+            signal,
+          ))
         ) {
           proven.set(receipt.receiptId, adHocProof(receipt));
         }
@@ -1760,9 +1785,21 @@ export const noRunnerGate: RunnerGate = {
   available: false,
 };
 
+/**
+ * The runner's answer for one commit, or `RunnerGateUnanswered` when it does
+ * not come in time. Every approval and release goes through here.
+ */
 export const runnerGateFor = (input: Parameters<VibeVerificationShape["gate"]>[0]) =>
   Effect.serviceOption(VibeVerification).pipe(
     Effect.flatMap((service) =>
-      Option.isSome(service) ? service.value.gate(input) : Effect.succeed(noRunnerGate),
+      Option.isSome(service)
+        ? service.value.gate(input).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(RUNNER_GATE_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(new RunnerGateUnanswered({ timeoutMs: RUNNER_GATE_TIMEOUT_MS })),
+            }),
+          )
+        : Effect.succeed(noRunnerGate),
     ),
   );

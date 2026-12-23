@@ -286,6 +286,24 @@ export function isVibeReleaseRetestPause(
   );
 }
 
+/** Opens the pause for a check the computer was too busy to answer for a long time. */
+export const VIBE_COMPUTER_BUSY_PREFIX = "This computer is too busy";
+
+/**
+ * True when Vibe gave up waiting for an answer about an item's verification
+ * receipts. Nothing is known to be wrong with the work: its review and grades
+ * stand, and Retry repeats the same check.
+ */
+export function isVibeComputerBusyPause(
+  item: Pick<VibeItem, "status" | "attention"> | null | undefined,
+): boolean {
+  return (
+    item?.status === "needs-you" &&
+    item.attention?.kind === "scheduler-timeout" &&
+    item.attention.message.startsWith(VIBE_COMPUTER_BUSY_PREFIX)
+  );
+}
+
 /** Opens the `merge-blocked` pause the owner gets by cancelling a merge. */
 export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
 
@@ -1467,16 +1485,22 @@ export function describeVibeAcceptOutcome(input: {
 }
 
 /** Paused work keeps its slot until it is resolved or returned to the queue, except a merged
- * recovery that only waits for its deploy: no agent has anything left to do on it.
+ * recovery that only waits for its deploy and a worktree item that only waits for a busy
+ * computer: no agent has anything left to do on either. A folder item keeps its slot, since
+ * other work would change the files its review covers.
  * Keep this separate from live turns so a paused item stays editable and retryable. */
 export function vibeItemReservesAgentCapacity(
   item: Pick<VibeItem, "status"> &
-    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
+    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery" | "workspaceKind">>,
 ) {
   return (
     vibeItemHoldsAgentSlot(item.status) ||
     (item.status === "needs-you" &&
       item.attention?.kind !== "reviewer-edit-cancelled" &&
+      !(
+        item.workspaceKind === "worktree" &&
+        isVibeComputerBusyPause({ status: item.status, attention: item.attention ?? null })
+      ) &&
       !vibeRecoveryAwaitsRedeploy(item))
   );
 }
