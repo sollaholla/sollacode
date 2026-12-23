@@ -545,3 +545,31 @@ describe("orchestrator silence timeout", () => {
     expect(() => decodeOrchestratorSettings({ silenceTimeoutSeconds: 10_000 })).toThrow();
   });
 });
+
+describe("background turn limits", () => {
+  it("defaults to 6 per provider and 12 in total", () => {
+    const defaults = { perProvider: 6, global: 12 };
+    expect(DEFAULT_SERVER_SETTINGS.backgroundTurnLimits).toEqual(defaults);
+    expect(decodeServerSettings({ backgroundTurnLimits: {} }).backgroundTurnLimits).toEqual(
+      defaults,
+    );
+    expect(
+      decodeServerSettings({ backgroundTurnLimits: { global: 20 } }).backgroundTurnLimits,
+    ).toEqual({ perProvider: 6, global: 20 });
+  });
+
+  it("rejects limits below one, fractions and numbers past the maximum", () => {
+    for (const patch of [
+      { perProvider: 0 },
+      { perProvider: 1.5 },
+      { perProvider: 33 },
+      { global: 0 },
+      { global: 65 },
+    ]) {
+      expect(() => decodeServerSettingsPatch({ backgroundTurnLimits: patch })).toThrow();
+    }
+    expect(
+      decodeServerSettingsPatch({ backgroundTurnLimits: { global: 1 } }).backgroundTurnLimits,
+    ).toEqual({ global: 1 });
+  });
+});

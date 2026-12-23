@@ -26,6 +26,11 @@ export function settingsRowAnchor(title: string): string {
     .replace(/^-+|-+$/g, "")}`;
 }
 
+/** Where the Vibe board's warning about automatic turns links to. */
+export const BACKGROUND_TURNS_PER_PROVIDER_ANCHOR = settingsRowAnchor(
+  "Automatic turns per provider",
+);
+
 function entries(
   tab: SettingsSectionPath,
   tabLabel: string,
@@ -136,6 +141,22 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
         "alerts",
         "calls",
       ],
+    },
+    {
+      title: "Automatic turns per provider",
+      keywords: [
+        "background",
+        "limit",
+        "concurrency",
+        "slot",
+        "scheduled tasks",
+        "queue",
+        "waiting",
+      ],
+    },
+    {
+      title: "Automatic turns in total",
+      keywords: ["background", "limit", "concurrency", "slot", "scheduled tasks", "global"],
     },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
     {

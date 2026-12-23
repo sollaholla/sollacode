@@ -698,8 +698,6 @@ describe("ProviderCommandReactor", () => {
     readonly providerSilenceRestartMs?: number;
     readonly providerMidTurnSilenceRestartMs?: number;
     readonly staleSteerReconcileGraceMs?: number;
-    /** Turns the scheduler admits per provider before automatic work waits. */
-    readonly maxPerProvider?: number;
     readonly wrapProjectionSnapshotQuery?: (
       query: ProjectionSnapshotQueryShape,
     ) => ProjectionSnapshotQueryShape;
@@ -1093,7 +1091,6 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(SqlitePersistenceMemory),
     );
     const threadWorkSchedulerLayer = makeThreadWorkSchedulerLive({
-      ...(input?.maxPerProvider === undefined ? {} : { maxPerProvider: input.maxPerProvider }),
       pollIntervalMs: 60_000,
       claimLeaseMs: 60_000,
       heartbeatIntervalMs: 30_000,
@@ -12312,7 +12309,7 @@ describe("ProviderCommandReactor", () => {
     const turnOf = (messageId: string) => asTurnId(`turn-for-${messageId}`);
     const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
     const harness = await createHarness({
-      maxPerProvider: 1,
+      serverSettings: { backgroundTurnLimits: { perProvider: 1, global: 12 } },
       // Like a provider: a send joins the live turn, or starts one of its own.
       sendTurnEffect: (rawInput, sessions) =>
         Effect.sync(() => {
@@ -12494,6 +12491,17 @@ describe("ProviderCommandReactor", () => {
     await waitFor(async () => (await work(chat, task))?.state === "completed");
     expect(sent()).toEqual([busyTask, ...typed, task]);
   });
+
+  effectIt.live("starts a waiting task as soon as the saved turn limit has room for it", () =>
+    Effect.gen(function* () {
+      const { harness, task, busyTask, sent } = yield* Effect.promise(holdScheduledTaskForSlot);
+      expect(sent()).toEqual([busyTask]);
+      // The other chat's turn still runs; only the setting changed.
+      yield* harness.policySettings.updateSettings({ backgroundTurnLimits: { perProvider: 2 } });
+      yield* Effect.promise(() => waitFor(() => sent().includes(task)));
+      expect(sent()).toEqual([busyTask, task]);
+    }),
+  );
 
   it("never sends a scheduled task that was withdrawn while it waited for a slot", async () => {
     const {

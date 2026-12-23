@@ -30,10 +30,6 @@ import type {
   ThreadWorkSchedulerShape,
 } from "../../Services/ThreadWorkScheduler.ts";
 
-// Sized for the real workflow: several long-running agent threads plus their
-// side chats, concurrently, on one provider.
-export const DEFAULT_MAX_GLOBAL = 12;
-export const DEFAULT_MAX_PER_PROVIDER = 6;
 export const DEFAULT_MAX_RECOVERY_PER_PROVIDER = 2;
 export const DEFAULT_WINDOW_SIZE = 256;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
@@ -51,6 +47,7 @@ export const THREAD_WORK_KINDS: ReadonlyArray<ThreadWorkKind> = [
 ];
 
 export interface ThreadWorkSchedulerLiveOptions {
+  /** Limits until `setConcurrencyLimits` is called; by default those of a new environment. */
   readonly maxGlobal?: number;
   readonly maxPerProvider?: number;
   readonly maxRecoveryPerProvider?: number;
@@ -149,7 +146,7 @@ export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   );
 };
 
-interface AdmissionCaps {
+export interface AdmissionCaps {
   readonly maxGlobal: number;
   readonly maxPerProvider: number;
 }
@@ -279,8 +276,6 @@ export function makeAdmissionController(deps: {
   readonly runtimeObservations: Ref.Ref<ReadonlyMap<ThreadId, ActiveRuntimeObservation>>;
   readonly obligations: ThreadWorkObligationRepositoryShape;
   readonly runtimeLeases: RuntimeLeaseRegistryShape;
-  readonly maxGlobal: number;
-  readonly maxPerProvider: number;
   readonly maxRecoveryPerProvider: number;
   readonly wake: ThreadWorkSchedulerShape["wake"];
 }) {
@@ -289,20 +284,18 @@ export function makeAdmissionController(deps: {
     runtimeObservations,
     obligations,
     runtimeLeases,
-    maxGlobal,
-    maxPerProvider,
     maxRecoveryPerProvider,
     wake,
   } = deps;
 
-  const tryReserve = (obligation: ThreadWorkObligation) =>
+  const tryReserve = (obligation: ThreadWorkObligation, caps: AdmissionCaps) =>
     Ref.modify(admissions, (current) => {
       const providerKey = String(obligation.providerInstanceId);
       const activeForProvider = current.activeByProvider.get(providerKey) ?? 0;
       const activeRecoveryForProvider = current.activeRecoveryByProvider.get(providerKey) ?? 0;
       const recovery = recoveryKind(obligation.kind);
       if (
-        reachedCap(current, obligation, { maxGlobal, maxPerProvider }) !== null ||
+        reachedCap(current, obligation, caps) !== null ||
         (recovery && activeRecoveryForProvider >= maxRecoveryPerProvider) ||
         current.activeThreads.has(obligation.threadId)
       ) {

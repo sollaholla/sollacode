@@ -1,3 +1,4 @@
+import { followBackgroundTurnLimits } from "./providerCommandReactor/backgroundTurnLimits.ts";
 import { followSharedBackend } from "./providerCommandReactor/sharedBackendHandoff.ts";
 import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
@@ -1029,6 +1030,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }),
         Effect.forkScoped,
       );
+      yield* followBackgroundTurnLimits(ctx);
       yield* threadWorkScheduler.start();
       yield* threadWorkScheduler.wake();
     });

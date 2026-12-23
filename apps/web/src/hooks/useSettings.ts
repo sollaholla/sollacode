@@ -495,15 +495,21 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
           ? await persistServerSettings({ environmentId, input: { patch: serverPatch } })
           : null;
         if (result?._tag !== "Success") {
+          const failureTitle =
+            serverPatch.providerInstanceChanges !== undefined
+              ? "Could not save provider instance changes"
+              : serverPatch.backgroundTurnLimits !== undefined
+                ? "Could not save the automatic turn limits"
+                : null;
           if (
-            serverPatch.providerInstanceChanges !== undefined &&
+            failureTitle !== null &&
             options?.reportFailure !== false &&
             !(result && isAtomCommandInterrupted(result))
           ) {
             const error = result ? squashAtomCommandFailure(result) : null;
             toastManager.add({
               type: "error",
-              title: "Could not save provider instance changes",
+              title: failureTitle,
               description:
                 error instanceof Error ? error.message : "Check the host connection and try again.",
             });

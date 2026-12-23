@@ -368,8 +368,9 @@ startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
 Explicit user sends and Vibe board prompts do not wait for unrelated threads to finish
 under the server's background concurrency limits. Sends within the same thread remain
 serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
-limits, and only they count towards them, so your own messages, Vibe's chats and turns
-resumed after a restart never use up a place. When one of them is held because as many
+[limits](#automatic-turn-limits), and only they count towards them. Your own messages, Vibe's prompts and turns
+resumed after a restart never use up a place, but a Vibe chat that carries on by itself after
+a prompt does. When one of them is held because as many
 automatic turns are already running as Solla starts at once, the chat says which limit it hit, such as **Waiting for a free Codex slot · limit
 of 6 reached**, or **Waiting for a free slot · limit of 12 across all providers reached**.
 Below that it names the chats using the slots; select one to open it. The wait clears by
@@ -392,6 +393,23 @@ If recovery stops with a session error, the error banner offers **Resume** even 
 assistant response or turn record survived. Resume keeps your unsent draft and starts a
 continuation using the thread's saved history. A delivered message whose turn state was lost
 during a provider switch is marked for this explicit recovery rather than silently replayed.
+
+### Automatic turn limits
+
+By default, 6 automatic turns run at once on each provider and 12 across all providers
+together. To see or change the limits, open **Settings › General › Threads**:
+
+- **Automatic turns per provider** goes from 1 to 32, and never above the total.
+- **Automatic turns in total** goes up to 64, and never below the number per provider. To raise
+  the number per provider past the total, raise the total first.
+
+A change takes effect right away, without a restart. A higher limit starts waiting work at once.
+A lower one never stops a turn that is already running; it only holds new ones until enough have
+finished. The reset arrow restores both defaults together. Each computer keeps its own
+limits.
+
+Vibe boards can use up these places too. See
+[when boards can fill the automatic turn limit](./vibe.md#when-boards-can-fill-the-automatic-turn-limit).
 
 ## Messages written while offline
 

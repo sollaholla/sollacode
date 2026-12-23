@@ -93,6 +93,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.chatMode !== DEFAULT_UNIFIED_SETTINGS.chatMode || isSharedBackendDirty
         ? ["Shared Backend"]
         : []),
+      ...(!Equal.equals(
+        settings.backgroundTurnLimits,
+        DEFAULT_UNIFIED_SETTINGS.backgroundTurnLimits,
+      )
+        ? ["Automatic turn limits"]
+        : []),
       ...(settings.newWorktreesStartFromOrigin !==
       DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin
         ? ["New worktrees start from origin"]
@@ -135,6 +141,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.addProjectBaseDirectory,
       settings.backupWorktreesDir,
       settings.defaultThreadEnvMode,
+      settings.backgroundTurnLimits,
       settings.newWorktreesStartFromOrigin,
       settings.diffIgnoreWhitespace,
       settings.environmentIdentificationMode,
@@ -196,6 +203,7 @@ export function useSettingsRestore(onRestored?: () => void) {
           Object.keys(settings.sharedBackend.instances).map((id) => [id, null]),
         ),
       },
+      backgroundTurnLimits: DEFAULT_UNIFIED_SETTINGS.backgroundTurnLimits,
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,

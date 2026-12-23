@@ -28,6 +28,7 @@ import {
   SettingsSection,
 } from "../settingsLayout";
 import { AppearanceSettingsSections } from "./AppearanceSettingsPanel";
+import { BackgroundTurnLimitRows } from "./BackgroundTurnLimitRows";
 import {
   AboutVersionSection,
   AboutVersionTitle,
@@ -160,6 +161,7 @@ function GeneralCoreSections() {
 
         <GeneralChatModeRow />
         <SharedUsageRow />
+        <BackgroundTurnLimitRows />
 
         <SettingsRow
           title="Resume unfinished threads on startup"

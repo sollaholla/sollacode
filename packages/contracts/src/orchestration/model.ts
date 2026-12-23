@@ -427,7 +427,8 @@ export const SLOT_WAIT_MAX_HOLDERS = 12;
  * `scope` is "provider" (the turns one provider runs at once, named by
  * `providerInstanceId`) or "global" (the turns of all providers together).
  * Open string for the same reason as `kind`. `holderCount` may be above `limit`:
- * messages a person sends start regardless of the limit but still count.
+ * lowering the limit, or answering a question that freed a slot, never stops a
+ * running turn.
  */
 export const OrchestrationThreadSlotWait = Schema.Struct({
   scope: TrimmedNonEmptyString,

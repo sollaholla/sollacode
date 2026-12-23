@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { SETTINGS_NAV_ITEMS } from "./SettingsSidebarNav";
-import { SETTINGS_SEARCH_INDEX, searchSettings, settingsRowAnchor } from "./settingsSearchIndex";
+import {
+  BACKGROUND_TURNS_PER_PROVIDER_ANCHOR,
+  SETTINGS_SEARCH_INDEX,
+  searchSettings,
+  settingsRowAnchor,
+} from "./settingsSearchIndex";
 
 describe("settingsSearchIndex", () => {
   it("derives stable row anchors from titles", () => {
@@ -91,6 +96,17 @@ describe("settingsSearchIndex", () => {
         (result) => result.tab === "/settings/permissions",
       ),
     ).toBe(true);
+  });
+
+  it("finds the automatic turn limits by what people call them", () => {
+    for (const query of ["background limit", "concurrency", "slot"]) {
+      expect(searchSettings(query).map((entry) => entry.title)).toEqual(
+        expect.arrayContaining(["Automatic turns per provider", "Automatic turns in total"]),
+      );
+    }
+    expect(BACKGROUND_TURNS_PER_PROVIDER_ANCHOR).toBe(
+      settingsRowAnchor(searchSettings("automatic turns per provider")[0]!.title),
+    );
   });
 
   it("finds project management by what people call it", () => {

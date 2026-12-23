@@ -57,6 +57,51 @@ const makeFailingSecretStoreLayer = (cause: ServerSecretStore.SecretStoreError) 
   );
 
 it.layer(NodeServices.layer)("server settings", (it) => {
+  it.effect("saves a valid pair of turn limits and refuses one that contradicts itself", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const limits = service.getSettings.pipe(Effect.map((next) => next.backgroundTurnLimits));
+      assert.deepEqual(yield* limits, { perProvider: 6, global: 12 });
+
+      yield* service.updateSettings({ backgroundTurnLimits: { perProvider: 8 } });
+      assert.deepEqual(yield* limits, { perProvider: 8, global: 12 });
+
+      const before = yield* fs.readFileString(config.settingsPath);
+      for (const patch of [{ global: 7 }, { perProvider: 13 }, { perProvider: 5, global: 4 }]) {
+        const refused = yield* service
+          .updateSettings({
+            backgroundTurnLimits: patch,
+            orchestrator: { openAiApiKey: "fixture-never-stored" },
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "must be at least the limit per provider");
+      }
+      assert.deepEqual(yield* limits, { perProvider: 8, global: 12 });
+      assert.strictEqual(yield* fs.readFileString(config.settingsPath), before);
+      assert.isFalse((yield* service.getSettings).orchestrator.openAiApiKeyConfigured);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect(
+    "saves other settings when the settings file holds a contradictory pair of limits",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(
+          config.settingsPath,
+          '{ "backgroundTurnLimits": { "perProvider": 10, "global": 4 }, "agentModeAnswers": true }',
+        );
+        const saved = yield* service.updateSettings({ startChatsInAgentMode: true });
+        assert.isTrue(saved.agentModeAnswers);
+        assert.isTrue(saved.startChatsInAgentMode);
+        assert.deepEqual(saved.backgroundTurnLimits, { perProvider: 10, global: 4 });
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect(
     "keeps the previous key and removes a staged replacement when settings persistence fails",
     () =>

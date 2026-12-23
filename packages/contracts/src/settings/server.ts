@@ -131,6 +131,41 @@ export const SharedBackendSettingsPatch = Schema.Struct({
 });
 export type SharedBackendSettingsPatch = typeof SharedBackendSettingsPatch.Type;
 
+/**
+ * How many automatic turns (scheduled tasks, chats continuing on their own)
+ * run at once on this environment. More wait their turn; messages a person
+ * sends are never held.
+ */
+export const MIN_BACKGROUND_TURN_LIMIT = 1;
+export const MAX_BACKGROUND_TURNS_PER_PROVIDER = 32;
+export const MAX_BACKGROUND_TURNS_GLOBAL = 64;
+export const DEFAULT_BACKGROUND_TURNS_PER_PROVIDER = 6;
+export const DEFAULT_BACKGROUND_TURNS_GLOBAL = 12;
+const BackgroundTurnsPerProvider = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_BACKGROUND_TURN_LIMIT,
+    maximum: MAX_BACKGROUND_TURNS_PER_PROVIDER,
+  }),
+);
+const BackgroundTurnsGlobal = Schema.Int.check(
+  Schema.isBetween({ minimum: MIN_BACKGROUND_TURN_LIMIT, maximum: MAX_BACKGROUND_TURNS_GLOBAL }),
+);
+
+/**
+ * `global` must be at least `perProvider`. The server checks that when the
+ * limits are saved, not here: a settings file that fails to decode loses every
+ * setting in it.
+ */
+export const BackgroundTurnLimits = Schema.Struct({
+  perProvider: BackgroundTurnsPerProvider.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BACKGROUND_TURNS_PER_PROVIDER)),
+  ),
+  global: BackgroundTurnsGlobal.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BACKGROUND_TURNS_GLOBAL)),
+  ),
+}).pipe(Schema.withDecodingDefault(Effect.succeed({})));
+export type BackgroundTurnLimits = typeof BackgroundTurnLimits.Type;
+
 export const MIN_ATTACHMENT_RETENTION_HOURS = 1;
 export const MAX_ATTACHMENT_RETENTION_HOURS = 8_760;
 export const DEFAULT_ATTACHMENT_RETENTION_HOURS = 48;
@@ -314,6 +349,7 @@ export const ServerSettings = Schema.Struct({
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("local" as const satisfies ThreadEnvMode)),
   ),
+  backgroundTurnLimits: BackgroundTurnLimits,
   chatMode: ChatMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_MODE))),
   sharedBackend: SharedBackendSettings,
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
@@ -470,6 +506,12 @@ export const ServerSettingsPatch = Schema.Struct({
   providerHealthRefreshInterval: Schema.optionalKey(Schema.DurationFromMillis),
   backgroundActivityProfile: Schema.optionalKey(BackgroundActivityProfile),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
+  backgroundTurnLimits: Schema.optionalKey(
+    Schema.Struct({
+      perProvider: Schema.optionalKey(BackgroundTurnsPerProvider),
+      global: Schema.optionalKey(BackgroundTurnsGlobal),
+    }),
+  ),
   chatMode: Schema.optionalKey(ChatMode),
   sharedBackend: Schema.optionalKey(SharedBackendSettingsPatch),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),

@@ -70,6 +70,18 @@ If the builder folder disappears, retry the item from Vibe. Vibe keeps the chat,
 
 If a previously working builder exhausts two consecutive prompts without a reply, **Retry now** and **Move to end of queue** can start a fresh builder chat at the next pickup. Both respect the queue and worker limits. Vibe checks for pending work and late delivery first. The new chat gets the same checkout, unfinished changes, item brief, attachments and open review findings. The earlier chat keeps its history. If the fresh builder also fails, check its delivery error and the selected account and model before retrying.
 
+## When boards can fill the automatic turn limit
+
+Each computer runs a limited number of [automatic turns](./composer.md#automatic-turn-limits) per provider at once, 6 unless you change it. Prompts from Vibe start regardless, but when a Builder, Reviewer, Advisor or Release chat carries on by itself afterwards, that turn takes one of those places. If the boards on a computer can run as many agents as the limit, they can take every place on a provider, and scheduled agent tasks then wait or miss their run.
+
+A warning in the board's settings says so, names the boards and shows how many agents each may run, for example **Acme Web (4), Acme API (2)**. On a computer it is at the top of **Models and board settings**. On a phone it is there too, and in the **Board menu** under the agent count.
+
+- It counts the **Concurrent agents** setting of every running board on that computer. Paused boards and boards of removed projects do not count. Snoozed ones do, because they keep working.
+- It appears when the boards together reach the limit per provider, even if they use different providers, and goes away as soon as they are below it.
+- To clear it, lower **Concurrent agents** on a board, pause a board, or select **Change the limit**. For a board on another computer, change the limit in Settings on that computer.
+
+It is only a warning. The boards keep working as before.
+
 ## When an agent takes time to start
 
 The board keeps an item in progress while its chat is starting or waiting for an automatic retry. Previously, Vibe treated a missing provider turn ID as a lost prompt after two minutes, even when the server was still delivering it. Vibe now checks delivery for that specific message before resending it.

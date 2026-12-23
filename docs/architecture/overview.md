@@ -51,7 +51,13 @@ The [checkpoint reactor](../../apps/server/src/orchestration/Layers/CheckpointRe
 ### User delivery admission
 
 The durable work scheduler limits automatic work to twelve active turns globally and
-six per provider by default, with a separate authentication recovery throttle. Explicit
+six per provider by default, with a separate authentication recovery throttle. Both
+limits are the server setting `backgroundTurnLimits`. The provider command reactor hands
+them to the scheduler at startup and on every change (`followBackgroundTurnLimits`), so
+they apply to the next admission without a restart, and a lowered limit never stops a
+running turn. The server refuses to save a global limit below the per-provider one; the
+schema does not check the pair, because settings that fail to decode are all lost.
+Explicit
 user-message deliveries bypass the global and provider caps and take up no place under
 them, but still acquire the thread's exclusive runtime lease and show in the active
 counts. Long-running turns in other threads therefore never delay a user send, and user
@@ -59,7 +65,7 @@ sends never fill the caps for scheduled work. Turns a restart cut off (`startup-
 are exempt in the same way, because they were already running side by side. Vibe board
 prompts (`vibe:` message ids) are explicit deliveries too: item chats run only while
 their item holds one of its board's concurrency slots, and the rest are one-off board
-work. Scheduled VM-agent prompts and synthetic continuation prompts do
+work. Scheduled VM-agent prompts and synthetic continuation prompts, including those of Vibe item chats, do
 not receive this exemption. When the cap holds one of those deliveries, the scheduler
 marks its pending obligation (`WAITING_FOR_PROVIDER_CAPACITY_REASON`), the thread shell
 reports `pendingWork.waitingFor: "provider-capacity"`, and the claim that admits it

@@ -92,6 +92,24 @@ const normalizeServerSettings = (
     ),
   );
 
+/**
+ * Rejects a patch that leaves fewer turns in total than for one provider. Only
+ * patches that touch the limits are checked, so a pair edited by hand into the
+ * settings file never blocks saving something else.
+ */
+const checkBackgroundTurnLimits = (
+  next: ServerSettings,
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> => {
+  const { perProvider, global } = next.backgroundTurnLimits;
+  if (patch.backgroundTurnLimits === undefined || global >= perProvider) return Effect.void;
+  const detail = `The total limit for automatic turns (${global}) must be at least the limit per provider (${perProvider}).`;
+  return Effect.fail(
+    new ServerSettingsError({ settingsPath, operation: "normalize", detail, cause: detail }),
+  );
+};
+
 function providerEnvironmentSecretName(input: {
   readonly instanceId: string;
   readonly name: string;
@@ -309,6 +327,7 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
               applyServerSettingsPatch(currentSettings, patch),
             ),
           ),
+          Effect.tap((next) => checkBackgroundTurnLimits(next, patch, "<memory>")),
           Effect.flatMap(normalizeServerSettings),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.tap((nextSettings) => PubSub.publish(changes, nextSettings)),
@@ -924,6 +943,7 @@ const make = Effect.gen(function* () {
       current,
       applyServerSettingsPatch(current, patch),
     );
+    yield* checkBackgroundTurnLimits(basePatched, patch, settingsPath);
     const removedApiKeys = providerApiKeys.prepareInstanceRemovals(basePatched, removedInstanceIds);
     const nextPersisted = yield* persistProviderEnvironmentSecrets(
       current,

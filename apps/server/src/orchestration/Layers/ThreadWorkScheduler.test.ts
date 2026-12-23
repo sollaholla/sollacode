@@ -1,4 +1,10 @@
-import { MessageId, ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
+import {
+  DEFAULT_BACKGROUND_TURNS_GLOBAL,
+  MessageId,
+  ProviderInstanceId,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -25,7 +31,6 @@ import { ThreadWorkScheduler } from "../Services/ThreadWorkScheduler.ts";
 import { ThreadSubscriptionRegistry } from "../Services/ThreadSubscriptionRegistry.ts";
 import { ThreadSubscriptionRegistryLive } from "./ThreadSubscriptionRegistry.ts";
 import { makeThreadWorkSchedulerLive } from "./ThreadWorkScheduler.ts";
-import { DEFAULT_MAX_GLOBAL } from "./threadWorkScheduler/admissions.ts";
 
 const persistenceLayer = ThreadWorkObligationRepositoryLive.pipe(
   Layer.provideMerge(SqlitePersistenceMemory),
@@ -438,7 +443,7 @@ layer("ThreadWorkScheduler", (it) => {
         const release = yield* Deferred.make<void>();
         const now = DateTime.formatIso(yield* DateTime.now);
         const providerInstanceId = ProviderInstanceId.make("startup-uncapped-provider");
-        const interrupted = DEFAULT_MAX_GLOBAL + 2;
+        const interrupted = DEFAULT_BACKGROUND_TURNS_GLOBAL + 2;
         yield* scheduler.registerHandler("startup-resume", () =>
           Deferred.await(release).pipe(Effect.as({ state: "completed" as const })),
         );
@@ -1651,6 +1656,91 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
   );
 });
 
+const codex = ProviderInstanceId.make("codex");
+const claude = ProviderInstanceId.make("claudeAgent");
+const grok = ProviderInstanceId.make("grok");
+
+/** Chats whose turns run until `finish(chat)`, and what a held chat is told. */
+const makeChats = (name: string) =>
+  Effect.gen(function* () {
+    const repository = yield* ThreadWorkObligationRepository;
+    const scheduler = yield* ThreadWorkScheduler;
+    const sql = yield* SqlClient.SqlClient;
+    const releases = new Map<string, Deferred.Deferred<void>>();
+    const started = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const idOf = (chat: string) => ThreadId.make(`${name}-${chat}`);
+    const run = (work: ThreadWorkObligation) =>
+      Ref.update(started, (chats) => new Set([...chats, String(work.threadId)])).pipe(
+        Effect.andThen(Deferred.await(releases.get(work.threadId)!)),
+        Effect.as({ state: "completed" as const }),
+      );
+    yield* scheduler.registerHandler("agent-continuation", run);
+    yield* scheduler.registerHandler("active-turn-recovery", run);
+    yield* scheduler.start();
+
+    const insert = (
+      chat: string,
+      providerInstanceId: ProviderInstanceId,
+      kind: "agent-continuation" | "active-turn-recovery",
+      messageId: string,
+    ) =>
+      Effect.gen(function* () {
+        releases.set(idOf(chat), yield* Deferred.make<void>());
+        yield* repository.insert({
+          obligationId: idOf(chat),
+          threadId: idOf(chat),
+          sourceTurnId: activeTurnWorkSourceId(MessageId.make(messageId)),
+          kind,
+          state: "pending",
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: at,
+          updatedAt: at,
+        });
+        yield* scheduler.wake();
+      });
+    const awaitStarted = (chat: string) =>
+      waitUntil(
+        Ref.get(started).pipe(Effect.map((chats) => chats.has(idOf(chat)))),
+        `${chat} to start`,
+      );
+    const start = (chat: string, provider: ProviderInstanceId, messageId?: string) =>
+      insert(
+        chat,
+        provider,
+        messageId === undefined ? "agent-continuation" : "active-turn-recovery",
+        messageId ?? `${name}-${chat}-turn`,
+      ).pipe(Effect.andThen(awaitStarted(chat)));
+    const finish = (chat: string) =>
+      Deferred.succeed(releases.get(idOf(chat))!, undefined).pipe(
+        Effect.andThen(
+          waitUntil(
+            repository
+              .getById(idOf(chat))
+              .pipe(Effect.map((row) => Option.getOrThrow(row).state === "completed")),
+            `${chat} to finish`,
+          ),
+        ),
+      );
+    const slotWait = (chat: string) =>
+      sql<{ readonly reason: string | null; readonly detail: string | null }>`
+        SELECT blocked_reason AS "reason", slot_wait_json AS "detail"
+        FROM thread_work_obligations WHERE obligation_id = ${idOf(chat)}
+      `.pipe(
+        Effect.map((rows) =>
+          rows[0]!.reason === WAITING_FOR_PROVIDER_CAPACITY_REASON && rows[0]!.detail !== null
+            ? (JSON.parse(rows[0]!.detail) as unknown)
+            : null,
+        ),
+      );
+    return { sql, scheduler, idOf, insert, awaitStarted, start, finish, slotWait };
+  });
+
 const slotWaitLayer = it.layer(
   makeThreadWorkSchedulerLive({ maxGlobal: 3, maxPerProvider: 2, pollIntervalMs: 60_000 }).pipe(
     Layer.provideMerge(persistenceLayer),
@@ -1660,91 +1750,6 @@ const slotWaitLayer = it.layer(
 );
 
 slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
-  const codex = ProviderInstanceId.make("codex");
-  const claude = ProviderInstanceId.make("claudeAgent");
-  const grok = ProviderInstanceId.make("grok");
-
-  /** Chats whose turns run until `finish(chat)`, and what a held chat is told. */
-  const makeChats = (name: string) =>
-    Effect.gen(function* () {
-      const repository = yield* ThreadWorkObligationRepository;
-      const scheduler = yield* ThreadWorkScheduler;
-      const sql = yield* SqlClient.SqlClient;
-      const releases = new Map<string, Deferred.Deferred<void>>();
-      const started = yield* Ref.make<ReadonlySet<string>>(new Set());
-      const at = DateTime.formatIso(yield* DateTime.now);
-      const idOf = (chat: string) => ThreadId.make(`${name}-${chat}`);
-      const run = (work: ThreadWorkObligation) =>
-        Ref.update(started, (chats) => new Set([...chats, String(work.threadId)])).pipe(
-          Effect.andThen(Deferred.await(releases.get(work.threadId)!)),
-          Effect.as({ state: "completed" as const }),
-        );
-      yield* scheduler.registerHandler("agent-continuation", run);
-      yield* scheduler.registerHandler("active-turn-recovery", run);
-      yield* scheduler.start();
-
-      const insert = (
-        chat: string,
-        providerInstanceId: ProviderInstanceId,
-        kind: "agent-continuation" | "active-turn-recovery",
-        messageId: string,
-      ) =>
-        Effect.gen(function* () {
-          releases.set(idOf(chat), yield* Deferred.make<void>());
-          yield* repository.insert({
-            obligationId: idOf(chat),
-            threadId: idOf(chat),
-            sourceTurnId: activeTurnWorkSourceId(MessageId.make(messageId)),
-            kind,
-            state: "pending",
-            providerInstanceId,
-            attempt: 0,
-            nextAttemptAt: null,
-            claimedAt: null,
-            leaseExpiresAt: null,
-            blockedReason: null,
-            createdAt: at,
-            updatedAt: at,
-          });
-          yield* scheduler.wake();
-        });
-      const awaitStarted = (chat: string) =>
-        waitUntil(
-          Ref.get(started).pipe(Effect.map((chats) => chats.has(idOf(chat)))),
-          `${chat} to start`,
-        );
-      const start = (chat: string, provider: ProviderInstanceId, messageId?: string) =>
-        insert(
-          chat,
-          provider,
-          messageId === undefined ? "agent-continuation" : "active-turn-recovery",
-          messageId ?? `${name}-${chat}-turn`,
-        ).pipe(Effect.andThen(awaitStarted(chat)));
-      const finish = (chat: string) =>
-        Deferred.succeed(releases.get(idOf(chat))!, undefined).pipe(
-          Effect.andThen(
-            waitUntil(
-              repository
-                .getById(idOf(chat))
-                .pipe(Effect.map((row) => Option.getOrThrow(row).state === "completed")),
-              `${chat} to finish`,
-            ),
-          ),
-        );
-      const slotWait = (chat: string) =>
-        sql<{ readonly reason: string | null; readonly detail: string | null }>`
-          SELECT blocked_reason AS "reason", slot_wait_json AS "detail"
-          FROM thread_work_obligations WHERE obligation_id = ${idOf(chat)}
-        `.pipe(
-          Effect.map((rows) =>
-            rows[0]!.reason === WAITING_FOR_PROVIDER_CAPACITY_REASON && rows[0]!.detail !== null
-              ? (JSON.parse(rows[0]!.detail) as unknown)
-              : null,
-          ),
-        );
-      return { sql, scheduler, idOf, insert, awaitStarted, start, finish, slotWait };
-    });
-
   it.effect("tells a held task which provider limit it hit and follows who fills it", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1860,6 +1865,78 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
         yield* chats.awaitStarted("held");
         assert.isNull(yield* chats.slotWait("held"));
         for (const chat of ["held", "codex", "claude"]) yield* chats.finish(chat);
+      }),
+    ),
+  );
+});
+
+// Its own scheduler: these tests change the limits the others rely on.
+const changingLimitsLayer = it.layer(
+  makeThreadWorkSchedulerLive({ maxGlobal: 4, maxPerProvider: 2, pollIntervalMs: 60_000 }).pipe(
+    Layer.provideMerge(persistenceLayer),
+    Layer.provideMerge(RuntimeLeaseRegistryLive),
+    Layer.provideMerge(ThreadSubscriptionRegistryLive),
+  ),
+);
+
+changingLimitsLayer("ThreadWorkScheduler changing limits", (it) => {
+  it.effect("starts held work once a limit is raised, and holds the next once it is lowered", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chats = yield* makeChats("limits");
+        const awaitLimit = (chat: string, limit: number) =>
+          waitUntil(
+            chats
+              .slotWait(chat)
+              .pipe(Effect.map((wait) => (wait as { limit: number } | null)?.limit === limit)),
+            `${chat} to wait at a limit of ${limit}`,
+          );
+        yield* chats.start("first", codex);
+        yield* chats.start("second", codex);
+        yield* chats.insert("third", codex, "active-turn-recovery", "vm-task:third");
+        yield* awaitLimit("third", 2);
+
+        // Nothing finished: the new limit alone lets it start.
+        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 3, global: 4 });
+        yield* chats.awaitStarted("third");
+        assert.isNull(yield* chats.slotWait("third"));
+        yield* chats.insert("fourth", codex, "active-turn-recovery", "vm-task:fourth");
+        yield* awaitLimit("fourth", 3);
+
+        // Lowering it stops nobody, and the held chat names the new limit.
+        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 4 });
+        yield* awaitLimit("fourth", 1);
+        assert.deepEqual(yield* chats.slotWait("fourth"), {
+          scope: "provider",
+          limit: 1,
+          holderCount: 3,
+          providerInstanceId: codex,
+          holderThreadIds: ["first", "second", "third"].map(chats.idOf),
+        });
+        assert.strictEqual((yield* chats.scheduler.snapshot).activeByProvider.codex, 3);
+
+        // It starts only when the running turns are down to the new limit.
+        yield* chats.finish("first");
+        yield* chats.finish("second");
+        yield* waitUntil(
+          chats
+            .slotWait("fourth")
+            .pipe(
+              Effect.map((wait) => (wait as { holderCount: number } | null)?.holderCount === 1),
+            ),
+          "the last running turn to be the only holder",
+        );
+        yield* chats.finish("third");
+        yield* chats.awaitStarted("fourth");
+
+        // The total applies live too.
+        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 1 });
+        yield* chats.insert("fifth", claude, "active-turn-recovery", "vm-task:fifth");
+        yield* awaitLimit("fifth", 1);
+        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 2 });
+        yield* chats.awaitStarted("fifth");
+        yield* chats.finish("fourth");
+        yield* chats.finish("fifth");
       }),
     ),
   );

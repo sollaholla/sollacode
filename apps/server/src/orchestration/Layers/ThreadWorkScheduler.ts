@@ -1,4 +1,10 @@
-import { OrchestrationThreadSlotWait, ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_BACKGROUND_TURNS_GLOBAL,
+  DEFAULT_BACKGROUND_TURNS_PER_PROVIDER,
+  OrchestrationThreadSlotWait,
+  ProviderInstanceId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -30,8 +36,6 @@ import {
 import {
   DEFAULT_CLAIM_LEASE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
-  DEFAULT_MAX_GLOBAL,
-  DEFAULT_MAX_PER_PROVIDER,
   DEFAULT_MAX_RECOVERY_PER_PROVIDER,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_WINDOW_SIZE,
@@ -41,6 +45,7 @@ import {
   isCapacityExempt,
   makeAdmissionController,
   type ActiveRuntimeObservation,
+  type AdmissionCaps,
   type AdmissionState,
   type ThreadWorkSchedulerLiveOptions,
 } from "./threadWorkScheduler/admissions.ts";
@@ -68,8 +73,10 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
     const providerCursor = yield* Ref.make<ProviderInstanceId | null>(null);
     const lastPrunedAt = yield* Ref.make(0);
 
-    const maxGlobal = Math.max(1, options?.maxGlobal ?? DEFAULT_MAX_GLOBAL);
-    const maxPerProvider = Math.max(1, options?.maxPerProvider ?? DEFAULT_MAX_PER_PROVIDER);
+    const caps = yield* Ref.make<AdmissionCaps>({
+      maxGlobal: Math.max(1, options?.maxGlobal ?? DEFAULT_BACKGROUND_TURNS_GLOBAL),
+      maxPerProvider: Math.max(1, options?.maxPerProvider ?? DEFAULT_BACKGROUND_TURNS_PER_PROVIDER),
+    });
     const maxRecoveryPerProvider = Math.max(
       1,
       options?.maxRecoveryPerProvider ?? DEFAULT_MAX_RECOVERY_PER_PROVIDER,
@@ -94,6 +101,22 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
           });
         }
         yield* Queue.offer(wakeQueue, undefined);
+      });
+
+    const setConcurrencyLimits: ThreadWorkSchedulerShape["setConcurrencyLimits"] = (limits) =>
+      Effect.gen(function* () {
+        const changed = yield* Ref.modify(caps, (current) => {
+          const next = {
+            maxGlobal: Math.max(1, limits.global),
+            maxPerProvider: Math.max(1, limits.perProvider),
+          };
+          return next.maxGlobal === current.maxGlobal &&
+            next.maxPerProvider === current.maxPerProvider
+            ? [false, current]
+            : [true, next];
+        });
+        // Work held at the old limit may fit now, or waits for another number.
+        if (changed) yield* wake();
       });
 
     const observeRuntime: ThreadWorkSchedulerShape["observeRuntime"] = (input) =>
@@ -125,8 +148,6 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
         runtimeObservations,
         obligations,
         runtimeLeases,
-        maxGlobal,
-        maxPerProvider,
         maxRecoveryPerProvider,
         wake,
       });
@@ -174,16 +195,13 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
     // offer them. The drain runs every second, so it writes only what changed.
     // Succeeds with whether the row now carries the mark. A failed write must
     // not end the drain that admits everything else.
-    const noteCapacityWait = (candidate: ThreadWorkObligation) => {
+    const noteCapacityWait = (candidate: ThreadWorkObligation, limits: AdmissionCaps) => {
       const marked =
         candidate.state === "pending" &&
         candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON;
       return Effect.gen(function* () {
         if (candidate.state !== "pending") return false;
-        const slotWait = describeSlotWait(yield* Ref.get(admissions), candidate, {
-          maxGlobal,
-          maxPerProvider,
-        });
+        const slotWait = describeSlotWait(yield* Ref.get(admissions), candidate, limits);
         const waiting = slotWait !== null;
         const slotWaitJson = waiting ? encodeSlotWait(slotWait) : null;
         if (waiting === marked && (!waiting || slotWaitJson === (candidate.slotWaitJson ?? null))) {
@@ -266,6 +284,8 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
         0,
       );
       let reconciledAdmissions = false;
+      // One reading per pass, so the limit a held chat names is the one that held it.
+      const limits = yield* Ref.get(caps);
       // A thread's second row in a page may only pass a first one this pass
       // left held for capacity, and only if the caps do not apply to it. Without
       // that a second scheduled task could take a slot freed mid-pass ahead of
@@ -281,7 +301,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
           if (handler === undefined) continue;
           if (offeredBefore === "blocking") continue;
           if (offeredBefore === "held" && !isCapacityExempt(candidate)) {
-            yield* noteCapacityWait(candidate);
+            yield* noteCapacityWait(candidate, limits);
             continue;
           }
 
@@ -297,19 +317,19 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
             continue;
           }
 
-          let admission = yield* tryReserve(candidate);
+          let admission = yield* tryReserve(candidate, limits);
           if (Option.isNone(admission) && !reconciledAdmissions) {
             // Admission state is process-local, while its owner is durable.
             // Only pay for the reconciliation when admission pressure actually
             // blocks schedulable work; live runtime leases make the common
-            // saturated case an in-memory check, and at most twelve owners can
-            // need a database lookup.
+            // saturated case an in-memory check, so few owners need a database
+            // lookup.
             yield* reconcileOrphanedAdmissions(nowMs);
             reconciledAdmissions = true;
-            admission = yield* tryReserve(candidate);
+            admission = yield* tryReserve(candidate, limits);
           }
           if (Option.isNone(admission)) {
-            const held = yield* noteCapacityWait(candidate);
+            const held = yield* noteCapacityWait(candidate, limits);
             if (held && offeredBefore === undefined) {
               offeredThreads.set(candidate.threadId, "held");
             }
@@ -396,8 +416,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
         );
         yield* wake();
         yield* Effect.logInfo("thread-work.scheduler.started", {
-          maxGlobal,
-          maxPerProvider,
+          ...(yield* Ref.get(caps)),
           maxRecoveryPerProvider,
           windowSize,
           pollIntervalMs,
@@ -443,6 +462,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
     return {
       start,
       wake,
+      setConcurrencyLimits,
       registerHandler: (kind, handler) =>
         Ref.update(handlers, (current) => {
           const next = new Map(current);

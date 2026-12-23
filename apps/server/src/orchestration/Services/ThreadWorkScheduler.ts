@@ -1,4 +1,9 @@
-import type { ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
+import type {
+  BackgroundTurnLimits,
+  ProviderInstanceId,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
@@ -57,6 +62,13 @@ export interface ThreadWorkSchedulerShape {
 
   /** Coalesced wakeup; callers do not create one timer/fiber per obligation. */
   readonly wake: (providerInstanceId?: ProviderInstanceId) => Effect.Effect<void>;
+
+  /**
+   * Replace how many automatic turns run at once. Applies to the next
+   * admission: raising a limit starts held work, lowering one never stops a
+   * turn that is already running.
+   */
+  readonly setConcurrencyLimits: (limits: BackgroundTurnLimits) => Effect.Effect<void>;
 
   readonly registerHandler: (
     kind: ThreadWorkKind,

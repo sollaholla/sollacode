@@ -768,6 +768,7 @@ describe("ProviderRuntimeIngestion", () => {
     const threadWorkSchedulerLayer = Layer.succeed(ThreadWorkScheduler, {
       start: () => Effect.void,
       wake: () => Effect.void,
+      setConcurrencyLimits: () => Effect.void,
       registerHandler: () => Effect.void,
       unregisterHandler: () => Effect.void,
       observeRuntime: (input) =>

@@ -313,7 +313,7 @@ A user-created task is approved immediately. A custom agent can use its `agent_w
 The server scheduler is independent of an open page. When work becomes due it:
 
 1. claims one task for that agent;
-2. waits if the dedicated conversation is already running, or if every slot for its provider is in use;
+2. waits if the dedicated conversation is already running, or if every slot for its provider is in use (see [automatic turn limits](./composer.md#automatic-turn-limits));
 3. sends the saved prompt to the dedicated conversation;
 4. records the result and notification.
 
