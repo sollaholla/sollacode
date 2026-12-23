@@ -812,10 +812,10 @@ export class SharedContextState {
   ): boolean {
     const current = this.activeRecords.get(chatId);
     if (!current || current.requestId !== requestId) return false;
+    // The host does not know what the interruption cost it, so its next prompt has to say it.
+    this.heldByHost.delete(chatId);
     // If a terminal submission receipt is already recorded, outcome is KNOWN, not unknown.
     if (hasOwnSubmission(current)) return false;
-    // The host does not know this about itself, so its next prompt has to say it.
-    this.heldByHost.delete(chatId);
     return this.applyCompactUpdate({
       chatId,
       requestId,

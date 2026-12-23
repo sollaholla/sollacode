@@ -256,4 +256,8 @@ describe("many chats on one shared conversation", () => {
         assert.isAbove(held, 0);
       }),
   );
+
+  it.effect("gives back a submitted request's record after a refused follow-up (seed 2037)", () =>
+    simulate(2037).pipe(Effect.scoped),
+  );
 });
