@@ -6,7 +6,7 @@ It covers what Solla sends, stores and accepts. It does not show that the model 
 
 ## How findings were reproduced
 
-Every numbered finding was reproduced with a mock provider before anything was changed. [`sharedDrift.test.ts`](../../apps/server/src/provider/Layers/sharedDrift.test.ts) drives the real adapter, checkpoint store and receipt path through the steps below; the test names start with the finding's number. On the code before the fixes, 24 of its tests failed as described and 5 controls passed. R4 and R9 are unused numbers.
+Every numbered finding was reproduced with a mock provider before anything was changed. [`sharedDrift.test.ts`](../../apps/server/src/provider/Layers/sharedDrift.test.ts) drives the real adapter, checkpoint store and receipt path through the steps below; the test names start with the finding's number. Its first version had 29 tests. On the code before the fixes, 24 of them failed as described and 5 controls passed. More tests have been added since. R4 and R9 are unused numbers.
 
 | #   | Where                   | What happened                                                                                                       | Steps                                                                                              |
 | --- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -27,12 +27,16 @@ Every numbered finding was reproduced with a mock provider before anything was c
 | R17 | Every request           | Text that Solla adds around a message was saved as the goal and its limits.                                         | Send a message with the introduction attached.                                                     |
 | R18 | Account switch          | The new account knew nothing of the interrupted request.                                                            | Interrupt on one account, continue on another.                                                     |
 | R19 | Account switch          | A saved request on the old account could come back after newer work elsewhere.                                      | Interrupt on A, finish other work on B, restart, return to A.                                      |
+| R20 | Follow-up               | Grok ends its message when a new prompt is sent. Another chat's half-written reply in it was lost.                  | Write half of one chat's reply, send another chat a follow-up, write the rest.                     |
 
-Four smaller ones came up along the way and have tests too:
+**R5 on Antigravity.** The fix for R5 compares when a message began with when the follow-up was sent. Its first version broke Antigravity, which kept adding to one message across a follow-up: a correct answer counted as too early, was shown twice and cost an extra prompt. Antigravity now starts a new message when a follow-up replaces its prompt. Doing that when the follow-up is _sent_ would be simpler, but then an answer the first prompt is still writing counts as the follow-up's. [Tests through the real Antigravity adapter](../../apps/server/src/provider/Layers/AntigravityAdapter.test.ts) and a scripted `agy` cover both, and R20 on Antigravity.
+
+Five smaller ones came up along the way and have tests too:
 
 - Vibe's recovery messages replaced the goal of the item they were meant to recover.
 - A question the person had already answered stayed on record as waiting.
 - A request stayed marked as uncertain after its submission was recorded.
+- If the provider refused a follow-up to a request that had already submitted, the next prompt left out that chat's record.
 - The reminder added to a recorded submission could tell the agent to finish the chat's _next_ request, if the call had outlived its own.
 
 ### Checked and found sound
@@ -43,7 +47,7 @@ Four smaller ones came up along the way and have tests too:
 
 ## What the tests prove
 
-- **Only its own content.** [`sharedIsolation.test.ts`](../../apps/server/src/provider/Layers/sharedIsolation.test.ts) gives every request its own mark and then sends, steers, stops, compacts, restarts, refuses, replaces and runs into usage limits in random order: 16 seeds of 160 steps. No goal, steering, folder, result or receipt went out under another chat's ID, and no reply reached a chat it was not addressed to. Breaking any one of five safeguards on purpose made it fail. It does not use images.
+- **Only its own content.** [`sharedIsolation.test.ts`](../../apps/server/src/provider/Layers/sharedIsolation.test.ts) gives every request its own mark and then sends, steers, stops, compacts, restarts, refuses, replaces and runs into usage limits in random order: 17 seeds of 160 steps. A single run over 1,200 more seeds found nothing else. No goal, steering, folder, result or receipt went out under another chat's ID, and no reply reached a chat it was not addressed to. Breaking any one of five safeguards on purpose made it fail. It does not use images.
 - **Its own state after a loss.** After a compaction, restart, reconnect, account or model switch, or usage limit, the next prompt about an unfinished request carries its goal, latest steering, folder, images and receipts. Images have their own tests for a restart (R2), a compaction and a lost connection (R3).
 - **History after a replaced conversation.** The adapter lets idle chats go (R8), and the [turn dispatcher](../../apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts) gives such a chat its history with the next message, but not a chat that is still in the conversation.
 - **Late and stale replies.** They never appear in a chat, and a reply that predates a follow-up does not close the request.
@@ -63,6 +67,7 @@ Known gaps in what Solla can check:
 - The second final after such a check always counts, whatever it says, so that a chat can never get stuck. The first is shown as an update, never hidden.
 - If a stopped agent makes a new tool call after the chat's next request has begun, the call looks like the new request's.
 - A provider can accept a follow-up while the model is still finishing a step that has not read it. A reply that starts after that moment counts as an answer.
+- The Antigravity tests use a scripted `agy` that ends the earlier prompt when a follow-up arrives, as the adapter's code describes. The order in which the real one writes was not measured.
 - Work the person stopped is remembered until Solla restarts. Unfinished work survives a restart.
 
 ## Cost

@@ -37,6 +37,7 @@ The provider can compact or lose the conversation at any time, so each chat's re
 - **Whose receipt it is.** The MCP server notes the running request before a tool call starts. A result that arrives after that request ended is credited to it, never to the chat's next one.
 - **Results and stops that were not delivered.** If the provider refuses a wake-up, its results stay queued. A prompt about some chats leaves the results of the others in the queue. A stop the provider did not hear is named in the next prompt.
 - **Replies that settle nothing yet.** A final that was begun before a follow-up arrived is shown as an update, and the request stays open. So is the first final of a Vibe chat that [says it submitted](../../apps/server/src/provider/sharedClaimCheck.ts) without a receipt: the agent is told to look at the current state and submit only if it is missing. The second final always counts.
+- **When a reply began.** That is when its message began, so a provider adapter has to start a new message for the text that answers a new prompt. If a message ends halfway through a reply, the reader completes the reply from the next message and keeps the time it began.
 
 #### A replaced conversation
 
