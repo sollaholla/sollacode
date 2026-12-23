@@ -96,6 +96,8 @@ Solla's link to Claude dropped any tool call after 60 seconds, even when the cal
 | `run` results lost                         | 26 of 191, 38 minutes | 14 return their result, 5 return "still running", 7 could not be matched to a run |
 | `get` calls that only said "still running" |             56 of 112 |                                                                                 9 |
 
+Not covered: 3 of 90 `list` calls also took over 60 seconds and are still dropped, because `list` does not ask to wait.
+
 "After" is a calculation from recorded run times, not a live measurement. Each call saved is also one less model turn, so this lowers usage.
 
 One-off test through Solla's real endpoint and link: checks taking 70 and 235 seconds came back in one call. A tool that had not asked to wait was still stopped at 60.
