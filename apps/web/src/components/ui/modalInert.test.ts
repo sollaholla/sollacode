@@ -55,6 +55,69 @@ describe("syncAriaHiddenInert", () => {
     expect(insideButton.inert).toBe(false);
   });
 
+  it("skips the board behind an open modal, and does not run at all while the person types or the keyboard moves", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const icons = Array.from({ length: 200 }, () => {
+      const button = document.createElement("button");
+      const icon = document.createElement("span");
+      icon.setAttribute("aria-hidden", "true");
+      button.append(icon);
+      appRoot.append(button);
+      return icon;
+    });
+    // A hidden control outside every isolated subtree still has to be found.
+    const strayPortal = document.createElement("div");
+    const strayButton = document.createElement("button");
+    strayButton.setAttribute("aria-hidden", "true");
+    strayPortal.append(strayButton);
+    const portal = document.createElement("div");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    const textarea = document.createElement("textarea");
+    dialog.append(textarea);
+    portal.append(dialog);
+    makeVisible(dialog);
+    document.body.append(appRoot, portal, strayPortal);
+
+    const host = document.createElement("div");
+    const Hook = () => {
+      useModalInertBackground();
+      return null;
+    };
+    const nextFrame = () =>
+      act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    const contains = vi.spyOn(Node.prototype, "contains");
+    const query = vi.spyOn(document, "querySelectorAll");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(Hook)));
+      await nextFrame();
+      expect(appRoot.inert).toBe(true);
+      expect(strayButton.inert).toBe(true);
+      const examined = new Set(contains.mock.calls.map(([node]) => node));
+      expect(icons.filter((icon) => examined.has(icon))).toHaveLength(0);
+
+      query.mockClear();
+      for (const value of ["T", "Ti", "Tidy"]) {
+        textarea.value = value;
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        portal.style.height = `${400 + value.length}px`;
+        window.dispatchEvent(new Event("resize"));
+        await nextFrame();
+      }
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+    }
+    expect(appRoot.inert).toBe(false);
+    expect(strayButton.inert).toBe(false);
+  });
+
   it("exempts only the topmost active dialog when a lower dialog is hidden behind it", () => {
     const lowerSheet = document.createElement("div");
     lowerSheet.setAttribute("role", "dialog");

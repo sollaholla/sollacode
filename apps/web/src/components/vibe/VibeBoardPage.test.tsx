@@ -12,6 +12,7 @@ import {
   type HostVitals,
   type IsoDateTime,
   type ModelSelection,
+  type OrchestrationShellSnapshot,
   type ProviderAccountSwitchState,
   type ProviderApiKeyAccounts,
   type ProviderInstanceConfig,
@@ -36,8 +37,8 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/unstable/reactivity";
-import { act, StrictMode, type ReactNode } from "react";
+import { AsyncResult, type Atom } from "effect/unstable/reactivity";
+import { act, Profiler, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
@@ -98,6 +99,8 @@ const fixture = vi.hoisted(() => ({
     readonly scripts?: ReadonlyArray<ProjectScript>;
   }>,
   projectThreads: [] as Array<Record<string, unknown>>,
+  /** Hands `projectThreads` to the thread atoms the board really subscribes to. */
+  publishProjectThreads: () => {},
   vcsStatusByScope: new Map<string, VcsStatusResult | null>(),
   defaultVcsStatus: null as VcsStatusResult | null,
   vcsStatusQueries: [] as Array<{ readonly environmentId: string; readonly cwd: string }>,
@@ -260,18 +263,26 @@ const fixture = vi.hoisted(() => ({
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
 
-vi.mock("@effect/atom-react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@effect/atom-react")>()),
-  useAtomValue: (atom: unknown) => {
-    if (atom === fixture.configsAtom) return fixture.configs;
-    if (atom === fixture.serverConfigAtom) return null;
-    if (atom === fixture.vcsActionStateAtom) {
-      return { isRunning: false, operation: null, error: null };
-    }
-    return fixture.boardResult;
-  },
-  useAtomRefresh: () => fixture.refreshBoard,
-}));
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    ...actual,
+    useAtomValue: (atom: unknown) => {
+      if (atom === fixture.configsAtom) return fixture.configs;
+      if (atom === fixture.serverConfigAtom) return null;
+      if (atom === fixture.vcsActionStateAtom) {
+        return { isRunning: false, operation: null, error: null };
+      }
+      // Chat lists stay real, so a test sees exactly the redraws their updates cause.
+      const { label } = atom as Atom.Atom<unknown>;
+      if (label?.[0].startsWith("environment-thread-shell")) {
+        return actual.useAtomValue(atom as Atom.Atom<unknown>);
+      }
+      return fixture.boardResult;
+    },
+    useAtomRefresh: () => fixture.refreshBoard,
+  };
+});
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -298,6 +309,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 vi.mock("../../hooks/useNowMinute", () => ({
+  subscribeNowMinute: () => () => {},
   useNowMinuteValue: <T,>(select: (nowMinute: string) => T) =>
     select(new Date(fixture.nowMs).toISOString().slice(0, 16)),
 }));
@@ -334,7 +346,6 @@ vi.mock("../../state/entities", async (importOriginal) => ({
   useProjects: () => fixture.projects,
   useThreadShell: () => null,
   useThreadShells: () => [],
-  useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
 vi.mock("../../state/environments", () => ({
@@ -525,12 +536,32 @@ vi.mock("./VibeBoardTerminalDrawer", () => ({
   ),
 }));
 
-vi.mock("../../state/threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/threads")>()),
-  threadEnvironment: {
-    interruptTurn: { _tag: "interruptTurn" },
-  },
-}));
+vi.mock("../../state/threads", async (importOriginal) => {
+  const { createClientThreadBindings } =
+    await import("@t3tools/client-runtime/state/client-bindings");
+  const { connectionAtomRuntime } = await import("../../connection/runtime");
+  const { Atom } = await import("effect/unstable/reactivity");
+  const { appAtomRegistry } = await import("../../rpc/atomRegistry");
+  const snapshotAtom = Atom.make<OrchestrationShellSnapshot | null>(null).pipe(Atom.keepAlive);
+  fixture.publishProjectThreads = () =>
+    appAtomRegistry.set(snapshotAtom, {
+      threads: fixture.projectThreads.map((thread) =>
+        "projectId" in thread ? thread : Object.assign(thread, { projectId: "proj-1" }),
+      ),
+    } as unknown as OrchestrationShellSnapshot);
+  return {
+    ...(await importOriginal<typeof import("../../state/threads")>()),
+    threadEnvironment: {
+      interruptTurn: { _tag: "interruptTurn" },
+    },
+    environmentThreadShells: createClientThreadBindings({
+      labelPrefix: "test",
+      runtime: connectionAtomRuntime,
+      catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+      snapshotAtom: () => snapshotAtom,
+    }).environmentThreadShells,
+  };
+});
 
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
@@ -650,6 +681,7 @@ vi.mock("./VibeReleaseDialog", () => ({
 }));
 
 import { astraModel, expectedAstra } from "../../../test/vibeCodex";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SidebarProvider } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { TooltipProvider } from "../ui/tooltip";
@@ -769,20 +801,25 @@ function makeSnapshot(overrides: {
   };
 }
 
-function renderBoard(container: HTMLDivElement) {
+function renderBoard(container: HTMLDivElement, onRedraw: () => void = () => {}) {
   const root = createRoot(container);
   return {
     root,
     async render(environmentId = ENV_ID) {
-      await act(async () =>
+      await act(async () => {
+        fixture.publishProjectThreads();
         root.render(
-          <TooltipProvider>
-            <SidebarProvider className="h-full">
-              <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
-            </SidebarProvider>
-          </TooltipProvider>,
-        ),
-      );
+          <AppAtomRegistryProvider>
+            <TooltipProvider>
+              <SidebarProvider className="h-full">
+                <Profiler id="board" onRender={onRedraw}>
+                  <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
+                </Profiler>
+              </SidebarProvider>
+            </TooltipProvider>
+          </AppAtomRegistryProvider>,
+        );
+      });
     },
     async unmount() {
       await act(async () => root.unmount());
@@ -8951,6 +8988,74 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("does not redraw the board for other chats or for a steering run's tool calls, only when the run ends", async () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
+    const startedAt = "2026-12-10T11:59:00.000Z";
+    const running = (id: string, latestToolSummary: string) => ({
+      id,
+      title: id,
+      createdAt: startedAt,
+      archivedAt: null,
+      session: { status: "running", activeTurnId: `turn-${id}` },
+      latestTurn: { turnId: `turn-${id}`, state: "running", startedAt, completedAt: null },
+      pendingWork: null,
+      backgroundTasks: null,
+      latestToolSummary,
+    });
+    fixture.projectThreads = [running("worker-1", "Reading"), running(steerThreadId, "Reading")];
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: Array.from({ length: 20 }, (_, index) => makeItem(`queued-${index}`, "queued")),
+        steering: {
+          active: true,
+          threadId: steerThreadId,
+          startedAt: startedAt as IsoDateTime,
+          promptSummary: "Tidy the queue",
+        },
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const onRedraw = vi.fn();
+    const board = renderBoard(container, onRedraw);
+    const publish = (threads: typeof fixture.projectThreads) =>
+      act(async () => {
+        fixture.projectThreads = threads;
+        fixture.publishProjectThreads();
+      });
+    const strip = () => container.querySelector('[data-testid="vibe-board-steering-strip"]');
+    try {
+      await board.render();
+      expect(strip()).not.toBeNull();
+      onRedraw.mockClear();
+      for (let call = 0; call < 20; call += 1) {
+        await publish([
+          running("worker-1", `Tool call ${call}`),
+          running(steerThreadId, `Tool call ${call}`),
+        ]);
+      }
+      expect(onRedraw).toHaveBeenCalledTimes(0);
+
+      await publish([
+        running("worker-1", "Reading"),
+        {
+          ...running(steerThreadId, "Done"),
+          session: { status: "ready", activeTurnId: null },
+          latestTurn: {
+            turnId: "turn-steer",
+            state: "completed",
+            startedAt,
+            completedAt: "2026-12-10T12:00:00.000Z",
+          },
+        },
+      ]);
+      expect(strip()).toBeNull();
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
   it("moves a queued card by the queue's current order, even when the card itself did not redraw", async () => {
     const queued = ["a", "b", "c", "d", "e"].map((id, position) => ({
       ...makeItem(id, "queued"),
@@ -13105,6 +13210,173 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  defineTest.runIf(inBrowser).each([
+    { width: 320, theme: "light" },
+    { width: 375, theme: "dark" },
+    { width: 430, theme: "light" },
+  ] as const)(
+    "puts the phone board back in place and in use after every kind of Steer closes the keyboard at $width px",
+    async ({ width, theme }) => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const { restorePageAfterKeyboard } = await import("../../lib/restorePageAfterKeyboard");
+      const height = 812;
+      const keyboardHeight = 300;
+      const drift = 267;
+      const html = document.documentElement;
+      const wasDark = html.classList.contains("dark");
+      const noTransitions = html.classList.contains("no-transitions");
+      const visualViewport = window.visualViewport!;
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? ({ matches: true, media: query } as MediaQueryList)
+          : matchMedia(query),
+      );
+      const viewportHeight = vi.spyOn(visualViewport, "height", "get").mockReturnValue(height);
+
+      const startedAt = new Date(fixture.nowMs).toISOString();
+      fixture.projectThreads = [
+        {
+          id: `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}`,
+          title: "Auto: Sort the sidebar",
+          createdAt: startedAt,
+          archivedAt: null,
+          session: { status: "running", activeTurnId: "turn-1" },
+          latestTurn: { state: "running", startedAt, completedAt: null },
+          pendingWork: null,
+          backgroundTasks: null,
+          latestToolSummary: null,
+        },
+      ];
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          status: "running",
+          items: Array.from({ length: 12 }, (_, index) => ({
+            ...makeItem(`${index}`, "queued"),
+            position: index,
+          })),
+        }),
+      );
+      const container = document.createElement("div");
+      container.id = "root";
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const dispose = restorePageAfterKeyboard(window);
+
+      const frame = () =>
+        act(async () => {
+          await new Promise(requestAnimationFrame);
+        });
+      const setKeyboard = async (open: boolean) => {
+        viewportHeight.mockReturnValue(open ? height - keyboardHeight : height);
+        visualViewport.dispatchEvent(new Event("resize"));
+        await frame();
+        await frame();
+      };
+      const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+      const fields = {
+        board: '[data-slot="dialog-popup"] textarea',
+        item: 'textarea[aria-label="Steering instruction for Item 1"]',
+        intake: 'textarea[aria-label="Steering instruction for Sort the sidebar"]',
+      };
+      const open = {
+        board: async () => {
+          await act(async () => button('[data-testid="vibe-board-mobile-menu-toggle"]').click());
+          await act(async () => button('[data-testid="vibe-board-mobile-steer-button"]').click());
+          await vi.waitFor(() => expect(container.inert).toBe(true));
+          await frame();
+          expect(document.activeElement?.matches("textarea")).toBe(false);
+        },
+        item: () => act(async () => button('button[aria-label="Steer Item 1"]').click()),
+        intake: () => act(async () => button('button[aria-label^="Steer Auto-route"]').click()),
+      };
+
+      try {
+        await page.viewport(width, height);
+        html.classList.toggle("dark", theme === "dark");
+        html.classList.add("no-transitions");
+        // Room for the page to move, as iOS makes when its keyboard opens.
+        html.style.minHeight = `${height + keyboardHeight}px`;
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+
+        for (const kind of ["board", "item", "intake"] as const) {
+          for (const finish of ["cancel", "submit"] as const) {
+            await open[kind]();
+            const field = document.querySelector<HTMLTextAreaElement>(fields[kind])!;
+            await act(async () => field.focus({ preventScroll: true }));
+            window.scrollTo(0, drift);
+            await setKeyboard(true);
+            expect(window.scrollY).toBe(drift);
+            await act(async () => {
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+                field,
+                "Put the phone fixes first",
+              );
+              field.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+            const form = field.closest("form")!;
+            await act(async () =>
+              [...form.querySelectorAll("button")]
+                .find((candidate) =>
+                  finish === "submit"
+                    ? candidate.type === "submit"
+                    : candidate.textContent?.trim() === "Cancel",
+                )!
+                .click(),
+            );
+            await vi.waitFor(() => expect(document.querySelector(fields[kind])).toBeNull());
+            expect(window.scrollY).toBe(drift);
+            await setKeyboard(false);
+
+            const label = `${kind} ${finish}`;
+            expect(window.scrollY, label).toBe(0);
+            expect(container.getBoundingClientRect().top, label).toBe(0);
+            expect(container.getBoundingClientRect().bottom, label).toBe(height);
+            const menu = button('[data-testid="vibe-board-mobile-menu-toggle"]');
+            const menuBox = menu.getBoundingClientRect();
+            expect(menuBox.top, label).toBeGreaterThanOrEqual(0);
+            expect(menuBox.bottom, label).toBeLessThan(80);
+            // Nothing invisible is left over the board, and focus is on a control, not in a field.
+            expect(
+              menu.contains(
+                document.elementFromPoint(
+                  menuBox.left + menuBox.width / 2,
+                  menuBox.top + menuBox.height / 2,
+                ),
+              ),
+              label,
+            ).toBe(true);
+            expect(container.inert, label).toBe(false);
+            expect(container.hasAttribute("aria-hidden"), label).toBe(false);
+            expect(document.activeElement?.tagName, label).toBe("BUTTON");
+            const list = [
+              ...container.querySelectorAll<HTMLElement>(
+                `${boardScrollportSelector}, ${boardScrollportSelector} *`,
+              ),
+            ].find(
+              (el) =>
+                el.scrollHeight > el.clientHeight + 100 &&
+                /auto|scroll/.test(getComputedStyle(el).overflowY),
+            )!;
+            list.scrollTop = 80;
+            expect(list.scrollTop, label).toBe(80);
+            list.scrollTop = 0;
+          }
+        }
+      } finally {
+        dispose();
+        await unmount();
+        container.remove();
+        html.style.minHeight = "";
+        html.classList.toggle("dark", wasDark);
+        html.classList.toggle("no-transitions", noTransitions);
+      }
+    },
+  );
 
   defineTest.runIf(inBrowser)(
     "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",

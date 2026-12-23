@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 
 /** Minimum delta between layout and visual viewport height to treat a software keyboard as open. */
-const KEYBOARD_OPEN_THRESHOLD_PX = 80;
+export const KEYBOARD_OPEN_THRESHOLD_PX = 80;
 
 export interface VisualViewportSnapshot {
   readonly height: number;

@@ -283,7 +283,17 @@ export function syncAriaHiddenInert(): void {
     disconnectInlineModalObserver();
   }
 
-  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))) {
+  // Subtrees isolated above are already inert, so the page behind the modal and
+  // its hundreds of hidden icons are skipped without being searched.
+  const hiddenOutsideTargets = Array.from(document.body.children).flatMap((child) =>
+    child instanceof HTMLElement && !nextTargets.has(child)
+      ? [
+          ...(child.matches('[aria-hidden="true"]') ? [child] : []),
+          ...child.querySelectorAll<HTMLElement>('[aria-hidden="true"]'),
+        ]
+      : [],
+  );
+  for (const el of hiddenOutsideTargets) {
     if (ariaHiddenManagedElements.has(el)) {
       continue;
     }

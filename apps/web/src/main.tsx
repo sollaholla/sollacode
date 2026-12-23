@@ -13,6 +13,7 @@ import "@xterm/xterm/css/xterm.css";
 
 import { preventPagePinchZoom } from "./lib/preventPagePinchZoom";
 import { preventPageHistorySwipe } from "./lib/preventPageHistorySwipe";
+import { restorePageAfterKeyboard } from "./lib/restorePageAfterKeyboard";
 import { APP_VERSION } from "./branding";
 import { isElectron } from "./env";
 import { syncDocumentIosWebKitClass } from "./browser/isIosWebKit";
@@ -42,6 +43,8 @@ const removePageHistorySwipeGuard = preventPageHistorySwipe(document, (outcome) 
   recordWebPageLifecycleEvent(`history-edge-${outcome}`),
 );
 if (import.meta.hot) import.meta.hot.dispose(removePageHistorySwipeGuard);
+const removeKeyboardRestore = restorePageAfterKeyboard(window);
+if (import.meta.hot) import.meta.hot.dispose(removeKeyboardRestore);
 
 const OrchestratorBubbleApp = lazy(() =>
   import("./orchestrator/OrchestratorBubbleApp").then((module) => ({

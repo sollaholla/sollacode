@@ -130,6 +130,13 @@ export function useThreadShellsForProjectRefs(
   return useAtomValue(environmentThreadShells.threadShellsForProjectRefsAtom(refs));
 }
 
+/** A project's Vibe Auto-route chats, without following its other chats. */
+export function useVibeIntakeThreadShells(
+  ref: ScopedProjectRef,
+): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(environmentThreadShells.vibeIntakeThreadShellsAtom(ref));
+}
+
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   return useAtomValue(ref === null ? EMPTY_PROJECT_ATOM : environmentProjects.projectAtom(ref));
 }

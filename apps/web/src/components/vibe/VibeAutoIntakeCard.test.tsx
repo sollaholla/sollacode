@@ -386,6 +386,51 @@ describe("VibeAutoIntakeCard and VibeQueuedAutoIntakeCard on reused Auto-route c
     });
   });
 
+  it("returns focus to Steer without scrolling the page, after cancelling and after sending", async () => {
+    const thread = makeIntakeThread(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1`);
+    const onSteer = vi.fn(async () => {});
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <VibeAutoIntakeCard
+          environmentId={ENV_ID}
+          thread={thread}
+          cancelling={false}
+          onSteer={onSteer}
+          onCancel={() => {}}
+        />,
+      ),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Steer Auto-route"]',
+    )!;
+    const triggerFocus = vi.spyOn(trigger, "focus");
+    const field = () => host.querySelector<HTMLTextAreaElement>("textarea");
+
+    await act(async () => trigger.click());
+    expect(document.activeElement).toBe(field());
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Cancel steering"]')!.click(),
+    );
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    await act(async () => trigger.click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field()!,
+        "Only the phone layout",
+      );
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith("turn-1", "Only the phone layout");
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(triggerFocus.mock.calls).toEqual([[{ preventScroll: true }], [{ preventScroll: true }]]);
+    await act(async () => root.unmount());
+  });
+
   it("renders a neutral cancelled state without pending indicator, error messaging, or retry controls during teardown", async () => {
     const sharedThreadId = ThreadId.make(`${VIBE_INTAKE_THREAD_ID_PREFIX}proj-1`);
     const thread = makeIntakeThread(sharedThreadId, {

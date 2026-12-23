@@ -37,7 +37,8 @@ function startTimer(): void {
   );
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls `listener` on every new minute. For a store that also follows something else. */
+export function subscribeNowMinute(listener: () => void): () => void {
   if (listeners.size === 0) {
     startTimer();
   }
@@ -65,7 +66,7 @@ function getSnapshot(): string {
 }
 
 export function useNowMinute(): string {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribeNowMinute, getSnapshot, getSnapshot);
 }
 
 /**
@@ -76,5 +77,5 @@ export function useNowMinute(): string {
  */
 export function useNowMinuteValue<T>(select: (nowMinute: string) => T): T {
   const getSelected = () => select(getSnapshot());
-  return useSyncExternalStore(subscribe, getSelected, getSelected);
+  return useSyncExternalStore(subscribeNowMinute, getSelected, getSelected);
 }

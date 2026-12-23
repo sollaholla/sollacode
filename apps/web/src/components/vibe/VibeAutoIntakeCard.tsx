@@ -157,7 +157,7 @@ export function VibeAutoIntakeCard({
   const close = () => {
     setDraft(null);
     setError(null);
-    trigger.current?.focus();
+    trigger.current?.focus({ preventScroll: true });
   };
   const submit = async () => {
     const message = draft?.trim();

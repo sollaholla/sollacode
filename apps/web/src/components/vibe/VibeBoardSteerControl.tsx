@@ -15,6 +15,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
@@ -43,6 +44,7 @@ import {
   DialogPanel,
   DialogTitle,
 } from "../ui/dialog";
+import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_CARD_LINK_CONTROL_CLASS,
@@ -359,6 +361,7 @@ export function VibeBoardSteerDialog({
   stopping = false,
   onStop,
   onSteer,
+  finalFocus,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (nextOpen: boolean) => void;
@@ -368,6 +371,8 @@ export function VibeBoardSteerDialog({
   readonly stopping?: boolean | undefined;
   readonly onStop?: (() => void) | undefined;
   readonly onSteer: VibeBoardSteerHandler;
+  /** Where focus goes on close, for when the control that opened the dialog is gone by then. */
+  readonly finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
 }) {
   const baseId = useId();
   const textareaId = `${baseId}-prompt`;
@@ -406,7 +411,8 @@ export function VibeBoardSteerDialog({
   useEffect(() => {
     if (open) {
       setError(null);
-      if (!steering?.active) {
+      // On touch the person taps the field, so the keyboard doesn't cover the dialog as it opens.
+      if (!steering?.active && !isCoarsePointerDevice()) {
         const frame = window.requestAnimationFrame(() => {
           textareaRef.current?.focus();
         });
@@ -456,16 +462,14 @@ export function VibeBoardSteerDialog({
         setSubmitting(false);
         setError(outcome.error || "Could not start board steering.");
       });
-      textareaRef.current?.focus();
+      if (!isCoarsePointerDevice()) textareaRef.current?.focus();
       return;
     }
 
-    flushSync(() => {
-      setSubmitting(false);
-      setDraft("");
-      attachmentState.clearAttachments();
-      setError(null);
-    });
+    setSubmitting(false);
+    setDraft("");
+    attachmentState.clearAttachments();
+    setError(null);
     onOpenChange(false);
   }, [
     attachmentState.attachmentsRef,
@@ -507,7 +511,7 @@ export function VibeBoardSteerDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-lg" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <VibeActionIcon
@@ -726,7 +730,7 @@ export function VibeBoardSteerDialog({
                     onClick={() => {
                       setDraft(suggestion);
                       setError(null);
-                      textareaRef.current?.focus();
+                      if (!isCoarsePointerDevice()) textareaRef.current?.focus();
                     }}
                     className="inline-flex h-6 items-center rounded-full border border-border/75 bg-muted/35 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                   >

@@ -8,7 +8,7 @@ import {
   VIBE_STEER_THREAD_ID_PREFIX,
   type VibeBoardSteeringState,
 } from "@t3tools/contracts";
-import { act, type ReactNode } from "react";
+import { act, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -500,6 +500,85 @@ describe("VibeBoardSteeringStrip", () => {
 });
 
 describe("VibeBoardSteerDialog", () => {
+  it.each(["submit", "cancel"] as const)(
+    "on touch, keeps the keyboard down on open and hands back an interactive board after %s",
+    async (finish) => {
+      vi.spyOn(window, "matchMedia").mockImplementation(
+        (query) => ({ matches: query === "(pointer: coarse)", media: query }) as MediaQueryList,
+      );
+      // happy-dom measures nothing, and a dialog without a size doesn't count as open.
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 375, 500),
+      );
+      const fieldFocus = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+      container!.id = "root";
+      const outcomes: VibeBoardSteerOutcome[] = [
+        { ok: false, error: "Board model not configured." },
+        { ok: true, steering: makeSteering() },
+      ];
+      function Board() {
+        const [open, setOpen] = useState(false);
+        const menuRef = useRef<HTMLButtonElement>(null);
+        return (
+          <>
+            <button ref={menuRef} type="button" onClick={() => setOpen(true)}>
+              Board menu
+            </button>
+            <VibeBoardSteerDialog
+              open={open}
+              onOpenChange={setOpen}
+              environmentId={ENV_ID}
+              projectTitle="Acme"
+              steering={null}
+              onSteer={async () => outcomes.shift()!}
+              finalFocus={menuRef}
+            />
+          </>
+        );
+      }
+      const settle = () =>
+        act(async () => {
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        });
+      const button = (label: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+          (candidate) => candidate.textContent?.trim() === label,
+        )!;
+      try {
+        await act(async () => root!.render(<Board />));
+        const menu = button("Board menu");
+        const menuFocus = vi.spyOn(menu, "focus");
+        await act(async () => menu.click());
+        await settle();
+        expect(container!.inert).toBe(true);
+        expect(container!.getAttribute("aria-hidden")).toBe("true");
+
+        await act(async () => button("Merge duplicate tickets and refine briefs").click());
+        if (finish === "submit") {
+          await act(async () => button("Start steering").click());
+          expect(document.querySelector('[role="alert"]')?.textContent).toContain("not configured");
+          await act(async () => button("Start steering").click());
+        } else {
+          await act(async () => button("Cancel").click());
+        }
+        await settle();
+
+        expect(document.querySelector("textarea")).toBeNull();
+        expect(fieldFocus).not.toHaveBeenCalled();
+        expect(container!.inert).toBe(false);
+        expect(container!.hasAttribute("aria-hidden")).toBe(false);
+        expect(document.documentElement.style.overflow).toBe("");
+        expect(document.body.style.overflow).toBe("");
+        expect(document.activeElement).toBe(menu);
+        expect(menuFocus.mock.calls).toEqual([[{ preventScroll: true }]]);
+      } finally {
+        await act(async () => root!.unmount());
+        root = createRoot(container!);
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
   it("submits a prompt, preserves draft on error, and exposes previous/active steering chat links", async () => {
     const onOpenChange = vi.fn();
     let nextOutcome: VibeBoardSteerOutcome = { ok: false, error: "Board model not configured." };

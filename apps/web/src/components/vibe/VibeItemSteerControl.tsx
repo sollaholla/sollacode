@@ -29,6 +29,7 @@ import { useLatestRef } from "../../hooks/useLatestRef";
 import { VibeActionIcon } from "./VibeActionIcon";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_DETAIL_ACTION_CONTROL_CLASS,
@@ -209,7 +210,7 @@ export function useVibeItemSteer({
     setOpen(false);
     setError(null);
     if (options?.restoreFocus) {
-      triggerRef.current?.focus();
+      triggerRef.current?.focus({ preventScroll: true });
     }
   }, []);
 
@@ -269,7 +270,8 @@ export function useVibeItemSteer({
         setSending(false);
         setError(outcome.error || "Could not send steering instruction.");
       });
-      textareaRef.current?.focus();
+      // On touch this would bring the keyboard back over the error.
+      if (!isCoarsePointerDevice()) textareaRef.current?.focus();
       return;
     }
 
@@ -281,7 +283,7 @@ export function useVibeItemSteer({
       setOpen(false);
       setConfirmation(outcome.delivery);
     });
-    triggerRef.current?.focus();
+    triggerRef.current?.focus({ preventScroll: true });
     confirmTimerRef.current = window.setTimeout(() => {
       confirmTimerRef.current = null;
       if (mountedRef.current && activeItemIdRef.current === submittedItemId) {

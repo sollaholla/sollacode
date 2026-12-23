@@ -400,6 +400,52 @@ describe("VibeItemSteerControl", () => {
     }
   });
 
+  it("returns focus without scrolling the page, and on touch leaves the keyboard down after an error", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) => ({ matches: query === "(pointer: coarse)", media: query }) as MediaQueryList,
+    );
+    const onSteer = vi
+      .fn<VibeItemSteerHandler>()
+      .mockResolvedValueOnce({ ok: false, error: "Temporary network error." })
+      .mockResolvedValueOnce({ ok: true, delivery: "queued" });
+    const { container, unmount } = await renderHarness({ item: makeItem(), onSteer });
+    const trigger = container.querySelector<HTMLButtonElement>("button")!;
+    const triggerFocus = vi.spyOn(trigger, "focus");
+    const field = () => container.querySelector<HTMLTextAreaElement>("textarea");
+    const submit = () =>
+      act(async () => {
+        container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+      });
+    try {
+      // Opening still focuses the field inside the tap, which is what shows the iOS keyboard.
+      await act(async () => trigger.click());
+      expect(document.activeElement).toBe(field());
+      await act(async () => {
+        field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(field()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      await act(async () => trigger.click());
+      await act(async () => setTextareaValue(field()!, "Check the phone layout"));
+      const fieldFocus = vi.spyOn(field()!, "focus");
+      await submit();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Temporary network");
+      expect(fieldFocus).not.toHaveBeenCalled();
+
+      await submit();
+      expect(field()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(triggerFocus.mock.calls).toEqual([
+        [{ preventScroll: true }],
+        [{ preventScroll: true }],
+      ]);
+    } finally {
+      await unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("explains that steering an in-review item interrupts review and sends to the builder", async () => {
     const onSteer = vi.fn<VibeItemSteerHandler>();
     const { container, unmount } = await renderHarness({

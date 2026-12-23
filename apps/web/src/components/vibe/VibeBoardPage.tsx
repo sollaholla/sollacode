@@ -203,7 +203,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { useProviderUsageStore } from "../../providerUsageStore";
-import { useProjects, useThreadShellsForProjectRefs } from "../../state/entities";
+import { readThreadShell, useProjects, useVibeIntakeThreadShells } from "../../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { terminalEnvironment } from "../../state/terminal";
 import { useKnownTerminalSessions, useTerminalMetadataLoaded } from "../../state/terminalSessions";
@@ -277,7 +277,6 @@ import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoard
 import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
 import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import {
-  resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
   VibeBoardSteeringStrip,
   type VibeBoardSteerOutcome,
@@ -377,6 +376,7 @@ import {
   VibeLiveDataChip,
   vibeConnectionCopy,
 } from "./VibeLiveConnection";
+import { useBoardSteeringActive } from "./useBoardSteeringActive";
 import { useVibeLiveDataStatus } from "./useVibeLiveDataStatus";
 import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
 import {
@@ -5291,24 +5291,8 @@ export function VibeBoardPage({
     selected: selectedItemId === item.itemId,
     roleModelConfig: listRoleModelConfig,
   });
-  const projectRefs = useMemo(
-    () => [scopeProjectRef(environmentId, projectId)],
-    [environmentId, projectId],
-  );
-  const projectThreads = useThreadShellsForProjectRefs(projectRefs);
   const snapshotSteering = snapshot?.steering ?? null;
-  const steeringThread = useMemo(() => {
-    if (!snapshotSteering) return null;
-    return projectThreads.find((thread) => thread.id === snapshotSteering.threadId) ?? null;
-  }, [projectThreads, snapshotSteering]);
-  const boardSteeringActive = useNowMinuteValue(
-    () =>
-      resolveEffectiveBoardSteering({
-        snapshotSteering,
-        threadShell: steeringThread,
-        nowMs: Date.now(),
-      })?.active ?? false,
-  );
+  const boardSteeringActive = useBoardSteeringActive(environmentId, snapshotSteering);
   const boardSteering = useMemo(
     () => (snapshotSteering ? { ...snapshotSteering, active: boardSteeringActive } : null),
     [boardSteeringActive, snapshotSteering],
@@ -5348,6 +5332,7 @@ export function VibeBoardPage({
   const handleStopBoardSteer = useCallback(async () => {
     if (!boardSteering?.active || stoppingBoardSteer) return;
     setStoppingBoardSteer(true);
+    const steeringThread = readThreadShell(scopeThreadRef(environmentId, boardSteering.threadId));
     const result = await interruptThreadTurn({
       environmentId,
       input: steeringThread
@@ -5365,20 +5350,21 @@ export function VibeBoardPage({
         });
       }
     }
-  }, [boardSteering, environmentId, interruptThreadTurn, steeringThread, stoppingBoardSteer]);
+  }, [boardSteering, environmentId, interruptThreadTurn, stoppingBoardSteer]);
+  const intakeThreads = useVibeIntakeThreadShells(scopeProjectRef(environmentId, projectId));
   const activeAutoIntakeKey = useNowMinuteValue(() =>
-    selectActiveAutoIntakeThreads(projectThreads, Date.now())
+    selectActiveAutoIntakeThreads(intakeThreads, Date.now())
       .map((thread) => thread.id)
       .join("\0"),
   );
   const activeAutoIntakeThreads = useMemo(() => {
     if (activeAutoIntakeKey.length === 0) return [];
-    const threadsById = new Map(projectThreads.map((thread) => [thread.id, thread] as const));
+    const threadsById = new Map(intakeThreads.map((thread) => [thread.id, thread] as const));
     return activeAutoIntakeKey.split("\0").flatMap((id) => {
       const thread = threadsById.get(id as ThreadId);
       return thread ? [thread] : [];
     });
-  }, [activeAutoIntakeKey, projectThreads]);
+  }, [activeAutoIntakeKey, intakeThreads]);
   const [cancellingIntakeKeys, setCancellingIntakeKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -10516,6 +10502,10 @@ export function VibeBoardPage({
         stopping={stoppingBoardSteer}
         onStop={() => void handleStopBoardSteer()}
         onSteer={handleSteerBoard}
+        // On phones the menu row that opened the dialog has closed with its menu.
+        finalFocus={() =>
+          mobileMenuToggleRef.current?.offsetWidth ? mobileMenuToggleRef.current : true
+        }
       />
     </div>
   );
