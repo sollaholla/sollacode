@@ -28,6 +28,7 @@ import { readMcpProviderSession } from "../../mcp/McpProviderSession.ts";
 import {
   isProviderHandoffTurnInput,
   providerHandoffTurnRequest,
+  shortenProviderHandoffTurn,
 } from "../../orchestration/ProviderHandoff.ts";
 import * as Equal from "effect/Equal";
 import * as Queue from "effect/Queue";
@@ -1954,17 +1955,25 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           }),
         );
       }),
-    sendTurn: (input, opts) =>
+    sendTurn: (received, opts) =>
       Effect.suspend(() => {
-        const { threadId } = input;
+        const { threadId } = received;
         const notFound = () => new ProviderAdapterSessionNotFoundError({ provider, threadId });
         if (!sessions.has(threadId)) {
           return withoutHistory.has(threadId)
             ? Effect.fail(notFound())
-            : native.sendTurn(input, opts);
+            : native.sendTurn(received, opts);
         }
         return lock.withPermits(1)(
           Effect.gen(function* () {
+            // Every idle chat comes back after a replaced conversation. Whole histories would
+            // fill the new one at once, so finished work brings only its newest messages.
+            const input =
+              received.input !== undefined &&
+              withoutHistory.has(threadId) &&
+              contextState.priorWork(threadId)?.ending === "finished"
+                ? { ...received, input: shortenProviderHandoffTurn(received.input) }
+                : received;
             const session = sessions.get(threadId);
             const previous = pending.get(threadId);
             // Let go with the old conversation while this message waited for the lock.

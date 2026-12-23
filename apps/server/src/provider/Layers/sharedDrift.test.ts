@@ -155,39 +155,47 @@ describe("receipts belong to the request that earned them", () => {
   );
 });
 
-describe("the goal a request is judged by", () => {
-  const image = (id: string, sizeBytes: number): ChatImageAttachment => ({
+/** A real attachments folder with one saved image, removed when the test ends. */
+const savedImage = Effect.gen(function* () {
+  const attachmentsDir = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-drift-")),
+  );
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => NodeFS.rmSync(attachmentsDir, { recursive: true, force: true })),
+  );
+  const id = "11111111-1111-4111-8111-111111111111";
+  const imagePath = NodePath.join(attachmentsDir, `${id}.png`);
+  NodeFS.writeFileSync(imagePath, "pixels");
+  const image: ChatImageAttachment = {
     type: "image",
     id,
     name: "layout.png",
     mimeType: "image/png",
-    sizeBytes,
-  });
+    sizeBytes: 6,
+  };
+  const storage = {
+    attachmentsDir,
+    fileSystem: yield* FileSystem.FileSystem,
+    path: yield* Path.Path,
+  };
+  return { image, imagePath, storage };
+});
+const imagePaths = (record: SharedEnvelopeRecord | undefined) =>
+  record?.images?.map((entry) => entry.path);
 
+describe("the goal a request is judged by", () => {
   it.effect("R2: a restart keeps the unfinished goal and its image", () =>
     Effect.gen(function* () {
       yield* runMigrations();
       const checkpointStore = makeSharedConversationCheckpointStore(yield* SqlClient.SqlClient);
-      const storage = {
-        attachmentsDir: NodeFS.realpathSync(
-          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-drift-")),
-        ),
-        fileSystem: yield* FileSystem.FileSystem,
-        path: yield* Path.Path,
-      };
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => NodeFS.rmSync(storage.attachmentsDir, { recursive: true, force: true })),
-      );
-      const id = "11111111-1111-4111-8111-111111111111";
-      const imagePath = NodePath.join(storage.attachmentsDir, `${id}.png`);
-      NodeFS.writeFileSync(imagePath, "pixels");
+      const { image, imagePath, storage } = yield* savedImage;
       const a = chat("r2");
       const boot = makeSharedConversationHarness({ options: { checkpointStore }, storage });
 
       const before = yield* boot;
       yield* before.start(a);
       yield* before.send(a, "Match the pricing page to this layout", {
-        attachments: [image(id, 6)],
+        attachments: [image],
         messageId: MessageId.make("message-1"),
       });
       yield* before.adapter.stopAll();
@@ -197,10 +205,7 @@ describe("the goal a request is judged by", () => {
       yield* after.send(a, "Continue");
       const record = recordFor(after.envelope(-1), a);
       assert.equal(record?.originalIntent, "Match the pricing page to this layout");
-      assert.deepEqual(
-        record?.images?.map((entry) => entry.path),
-        [imagePath],
-      );
+      assert.deepEqual(imagePaths(record), [imagePath]);
       yield* after.adapter.stopAll();
 
       // An image deleted since is left out rather than pointed at.
@@ -431,6 +436,29 @@ describe("compaction", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("R3: a compaction or a lost connection does not lose the request's image", () =>
+    Effect.gen(function* () {
+      const { image, imagePath, storage } = yield* savedImage;
+      const h = yield* makeSharedConversationHarness({ storage });
+      const id = chat("compact-image");
+      yield* h.start(id);
+      const { turnId } = yield* h.send(id, "Match this layout", { attachments: [image] });
+      yield* h.reply(id, turnId, "working");
+
+      yield* h.emitHostEvent("thread.state.changed", { state: "compacted" });
+      publishSharedThreadObservation(id, exited("layout-build"));
+      yield* h.settle;
+      assert.equal(h.envelope(-1).type, "eventWake");
+      assert.deepEqual(imagePaths(recordFor(h.envelope(-1), id)), [imagePath]);
+
+      yield* h.emitHostEvent("session.exited", { reason: "lost", exitKind: "error" });
+      yield* h.start(id);
+      yield* h.send(id, "Continue");
+      assert.equal(recordFor(h.envelope(-1), id)?.originalIntent, "Match this layout");
+      assert.deepEqual(imagePaths(recordFor(h.envelope(-1), id)), [imagePath]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("R3: a refused prompt does not count as delivering the record", () =>
     Effect.gen(function* () {
       const { h, a } = yield* twoOpenChats;
@@ -552,6 +580,41 @@ describe("a replaced conversation", () => {
           [false, false],
         ],
       );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("R8: finished work comes back short, unfinished work with its whole history", () =>
+    Effect.gen(function* () {
+      const h = yield* makeSharedConversationHarness();
+      const finished = chat("r8-finished");
+      const cutOff = chat("r8-cut-off");
+      yield* h.start(finished);
+      yield* h.start(cutOff);
+      const { turnId } = yield* h.send(finished, "Explain the cache");
+      yield* h.reply(finished, turnId, "final", "It is a cache.");
+      yield* h.send(cutOff, "Explain the queue");
+      yield* h.emitHostEvent("session.exited", { reason: "restarted", exitKind: "error" });
+
+      const messages = Array.from({ length: 24 }, (_, index) => ({
+        role: index % 2 === 0 ? "user" : "assistant",
+        text: `Message ${index}. ${"detail ".repeat(150)}`,
+      }));
+      const back = (request: string) =>
+        buildProviderHandoffTurnInput({
+          summary: JSON.stringify({ history: { omittedMessages: 6, messages } }),
+          currentRequest: request,
+        });
+      yield* h.start(finished);
+      yield* h.send(finished, back("And how big is it?"));
+      const short = h.envelope(-1).message ?? "";
+      assert.isBelow(short.length, 4_000);
+      assert.include(short, "And how big is it?");
+      assert.include(short, "Message 23.");
+      assert.notInclude(short, "Message 12.");
+      yield* h.start(cutOff);
+      yield* h.send(cutOff, back("Continue"));
+      assert.equal(h.envelope(-1).message, back("Continue"));
+      assert.equal(recordFor(h.envelope(-1), cutOff)?.originalIntent, "Explain the queue");
     }).pipe(Effect.scoped),
   );
 
