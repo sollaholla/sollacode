@@ -14,7 +14,7 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { page } from "vite-plus/test/browser";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import "../../index.css";
 
@@ -34,6 +34,9 @@ const fixture = vi.hoisted(() => ({
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   updateItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  steerItem: vi.fn(
+    async (_args?: unknown) => ({ _tag: "Success", value: { delivery: "thread" } }) as unknown,
+  ),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
 }));
 
@@ -108,9 +111,14 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "updateItem" ? fixture.updateItem : fixture.noopCommand,
+    command._tag === "updateItem"
+      ? fixture.updateItem
+      : command._tag === "steerItem"
+        ? fixture.steerItem
+        : fixture.noopCommand,
 }));
 
+import { restorePageAfterKeyboard } from "../../lib/restorePageAfterKeyboard";
 import { TooltipProvider } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 
@@ -377,4 +385,117 @@ describe("VibeItemDetailPanel attachment preview geometry", () => {
       host.remove();
     }
   });
+});
+
+describe("VibeItemDetailPanel Steer on a phone", () => {
+  beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it.each([320, 375, 430])(
+    "leaves the page in place and the board usable after Steer closes the keyboard at %i px",
+    async (width) => {
+      const height = 812;
+      const keyboardHeight = 300;
+      const drift = 267;
+      const html = document.documentElement;
+      const visualViewport = window.visualViewport!;
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? ({ matches: true, media: query } as MediaQueryList)
+          : matchMedia(query),
+      );
+      const viewportHeight = vi.spyOn(visualViewport, "height", "get").mockReturnValue(height);
+      const setKeyboard = async (open: boolean) => {
+        viewportHeight.mockReturnValue(open ? height - keyboardHeight : height);
+        visualViewport.dispatchEvent(new Event("resize"));
+        await act(waitLayout);
+      };
+
+      await page.viewport(width, height);
+      // Room for the page to move, as iOS makes when its keyboard opens.
+      html.style.minHeight = `${height + keyboardHeight}px`;
+      const container = document.createElement("div");
+      container.id = "root";
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      const dispose = restorePageAfterKeyboard(window);
+      const renderPanel = (open: boolean) =>
+        act(async () => {
+          root.render(
+            <TooltipProvider>
+              <button type="button">Board</button>
+              {open ? (
+                <VibeItemDetailPanel
+                  environmentId={ENV_ID}
+                  item={makeItem([])}
+                  notes={[]}
+                  reviews={[]}
+                  onClose={() => {}}
+                />
+              ) : null}
+            </TooltipProvider>,
+          );
+        });
+      const findField = () =>
+        document.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label^="Steering instruction for"]',
+        );
+      const findButton = (scope: ParentNode, label: string) =>
+        [...scope.querySelectorAll("button")].find((el) => el.textContent?.trim() === label)!;
+
+      try {
+        for (const finish of ["Cancel", "Send"]) {
+          await renderPanel(true);
+          await vi.waitFor(() => expect(container.inert).toBe(true));
+          const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
+          await act(async () => findButton(panel, "Steer").click());
+          const field = findField()!;
+          expect(document.activeElement).toBe(field);
+          window.scrollTo(0, drift);
+          await setKeyboard(true);
+          expect(window.scrollY).toBe(drift);
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              field,
+              "Put the phone fixes first",
+            );
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await act(async () => findButton(field.closest("form")!, finish).click());
+          await vi.waitFor(() => expect(findField()).toBeNull());
+          await setKeyboard(false);
+
+          expect(window.scrollY, finish).toBe(0);
+          const box = panel.getBoundingClientRect();
+          expect(box.top, finish).toBeGreaterThanOrEqual(0);
+          expect(box.bottom, finish).toBeLessThanOrEqual(height);
+          expect(document.activeElement, finish).toBe(findButton(panel, "Steer"));
+
+          await renderPanel(false);
+          await act(waitLayout);
+          expect(container.inert, finish).toBe(false);
+          expect(container.hasAttribute("aria-hidden"), finish).toBe(false);
+          expect(window.scrollY, finish).toBe(0);
+          const board = findButton(container, "Board");
+          const boardBox = board.getBoundingClientRect();
+          expect(document.elementFromPoint(boardBox.left + 5, boardBox.top + 5), finish).toBe(
+            board,
+          );
+        }
+        expect(fixture.steerItem).toHaveBeenCalledTimes(1);
+      } finally {
+        dispose();
+        await act(async () => root.unmount());
+        container.remove();
+        html.style.minHeight = "";
+        fixture.steerItem.mockClear();
+      }
+    },
+  );
 });
