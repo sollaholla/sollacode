@@ -363,7 +363,7 @@ limits. When one of them is held because as many turns are already running as So
 at once, the chat says which limit it hit, such as **Waiting for a free Codex slot · limit
 of 6 reached**, or **Waiting for a free slot · limit of 12 across all providers reached**.
 Below that it names the chats using the slots; select one to open it. The wait clears by
-itself when a slot frees and the turn starts. Web, desktop and mobile show the same. A
+itself when a slot frees and the turn starts. The desktop app and the web app, also on a phone, show the same. A
 message you send while a scheduled task in the same chat is held
 this way goes ahead of the task and is answered right away, and so does an incoming text or
 a message from another chat. The task keeps its place and runs once when a slot is free.

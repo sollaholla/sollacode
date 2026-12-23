@@ -22,7 +22,6 @@ import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useThreadPr } from "../../state/use-thread-pr";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { resolveThreadListV2Status, type ThreadListV2Status } from "./threadListV2";
-import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { formatThreadListV2StatusMeta, resolveVibeWorkflowBadge } from "./threadPresentation";
 import { ThreadProvenanceIndicators } from "./thread-provenance-indicators";
 import { threadProvenanceAccessibilityLabel } from "./thread-provenance";
@@ -50,7 +49,6 @@ const STATUS_LABEL_BY_STATUS: Partial<
   approval: { label: "Approval", className: "text-amber-800 dark:text-amber-300" },
   input: { label: "Input", className: "text-indigo-600 dark:text-indigo-300" },
   paused: { label: "Paused", className: "text-amber-800 dark:text-amber-300" },
-  "waiting-for-slot": { label: WAITING_FOR_SLOT_LABEL, className: "text-foreground-muted" },
   working: { label: "Working", className: "text-sky-700 dark:text-sky-400" },
   failed: { label: "Failed", className: "text-red-700 dark:text-red-300" },
 };

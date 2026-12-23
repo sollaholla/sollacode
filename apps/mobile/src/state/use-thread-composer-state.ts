@@ -97,13 +97,9 @@ export function useThreadComposerState() {
     () => (selectedThreadKey ? (queuedMessagesByThreadKey[selectedThreadKey] ?? []) : []),
     [queuedMessagesByThreadKey, selectedThreadKey],
   );
-  const hasRunningBackgroundTask = liveBackgroundTasks(selectedThreadShell, Date.now()) !== null;
   const selectedThreadFeed = useMemo(
-    () =>
-      selectedThreadDetail
-        ? buildThreadFeed(selectedThreadDetail, { hasRunningBackgroundTask })
-        : [],
-    [hasRunningBackgroundTask, selectedThreadDetail],
+    () => (selectedThreadDetail ? buildThreadFeed(selectedThreadDetail) : []),
+    [selectedThreadDetail],
   );
 
   const selectedDraft = selectedThreadKey ? composerDrafts[selectedThreadKey] : null;

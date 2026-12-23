@@ -14,9 +14,7 @@ import { ThreadWorkGroupToggle, ThreadWorkLog } from "../thread-work-log";
 import { SollaToolUpdateChipRow } from "./threadFeedMessageChrome";
 import { renderFeedMessageEntry, type FeedMessageEntryProps } from "./threadFeedMessageEntries";
 import { isSharedTurnActive } from "@t3tools/client-runtime/state/queued-turn-promotion";
-import { WAITING_FOR_SLOT_LABEL } from "@t3tools/client-runtime/state/slot-wait";
 import { FoldedThoughtRow, WorkingTimelineRow } from "./threadFeedRows";
-import { SlotWaitTimelineRow } from "./SlotWaitTimelineRow";
 
 export { useReviewCommentColors, type ReviewCommentColors } from "./threadFeedReviewComment";
 
@@ -38,18 +36,6 @@ function renderInnerFeedEntry(
 ) {
   const entry = info.item;
   const { markdownStyles, iconSubtleColor } = props;
-
-  if (entry.type === "working" && entry.slotHold) {
-    return (
-      <SlotWaitTimelineRow
-        environmentId={props.environmentId}
-        iconColor={iconSubtleColor}
-        label={entry.label ?? WAITING_FOR_SLOT_LABEL}
-        wait={entry.slotHold.wait}
-        onOpenChat={props.onOpenSenderThread}
-      />
-    );
-  }
 
   if (entry.type === "working") {
     return (

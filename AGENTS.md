@@ -2,17 +2,25 @@
 
 Solla Code is an independently maintained fork of [T3 Code](https://github.com/pingdotgg/t3code). This repository is not the official T3 Tools distribution. Preserve upstream attribution in the license and history, but describe this product, its maintainers, downloads, and services as Solla Code.
 
-A Node.js server coordinates coding-provider CLIs and serves web, Electron desktop, and React Native mobile clients. Internal `@t3tools/*` package names, `T3CODE_*` settings, and the `t3` executable remain compatibility identifiers. See [Fork identity](docs/reference/fork-identity.md).
+A Node.js server coordinates coding-provider CLIs and serves a web client, which also runs on phones, and an Electron desktop client. Internal `@t3tools/*` package names, `T3CODE_*` settings, and the `t3` executable remain compatibility identifiers. See [Fork identity](docs/reference/fork-identity.md).
 
 ## Product principles
 
 - Keep the source open and contributions understandable.
 - Preserve performance: bound WebSocket payloads, avoid unnecessary renders, and avoid continuously repainting animations.
 - Support local and remote environments without baking localhost into client bundles.
-- Follow changes through web, desktop, and mobile; shared client logic belongs in `packages/client-runtime`.
+- Follow changes through web, desktop, and the phone layout; shared client logic belongs in `packages/client-runtime`.
 - Prefer the smallest design that makes correct behavior clear. Do not add machinery without a concrete requirement.
 
 The upstream architecture and engineering principles remain valuable; upstream adoption figures, release plans, hosted services, and maintainer identities are not claims about this fork. This app may be hosting the agent doing the work, so protect its live state and running processes.
+
+## There is no native mobile app
+
+We do not develop a native iOS app. Decided by the maintainer on 2026-12-22, for every agent.
+
+- **"Mobile" and "phone" mean the web app at phone width**, usually saved to the home screen. Build it in `apps/web` and check it at 320 to 430 px.
+- `apps/mobile` and `apps/spark-ios` are retired and waiting to be removed. Do not develop, build, run or test them, start a simulator for them, or file work for them, even when a brief or an older document names them. If a shared change stops `apps/mobile` from compiling before it is gone, make the smallest edit that fixes the types and nothing more.
+- Do not propose or start another native app.
 
 ## A small glossary
 
@@ -23,7 +31,8 @@ We need to be on the same page with terminology. When communicating, use this la
 - **user** means the person using Solla Code to direct coding agents.
 - **agent** means the coding agent a user runs inside Solla Code. Depending on context, that may also include you.
 - **provider** means the agent runtime or harness Solla Code talks to, such as Codex, Claude, Cursor, or OpenCode.
-- **client** means the web, desktop, or mobile UI.
+- **client** means the web or desktop UI.
+- **mobile** means the web UI on a phone, not a native app.
 - **environment** means one running T3 server and the machine, filesystem, provider credentials, and state it owns.
 - **project** means an environment-local workspace record rooted at a directory.
 - **thread** means the durable conversation and work history for a project.
@@ -50,9 +59,9 @@ Everything committed here is published, and you read private things all day: the
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
 
 - **Entry points.** A behavior reachable from the chat view is usually also reachable from Settings, the command palette, and a keybinding. Fixing one is not fixing the feature.
-- **Clients.** Web, desktop (wraps web, adds Electron shell/IPC), and mobile (React Native, separate navigation). Shared logic lives in `packages/client-runtime`
+- **Clients.** Web, the same web app at phone width, and desktop (wraps web, adds Electron shell/IPC). Shared logic lives in `packages/client-runtime`
 - **Providers.** Codex, Claude, Cursor, Grok, and OpenCode each have an adapter. Provider-shaped features need a decision per adapter, even if the decision is "not supported here".
-- **Contracts.** Anything crossing the wire is typed in `packages/contracts`. Change the schema and the server, web, mobile, and desktop all follow.
+- **Contracts.** Anything crossing the wire is typed in `packages/contracts`. Change the schema and the server, web, and desktop all follow.
 - **Reverse states.** If you added a way in, add the way out and the way to see it. Snooze needs unsnooze. Close needs reopen. A one-way door is a bug.
 - **Connection modes.** Local, remote/relay, and tunnel behave differently. Multi-device and multi-environment cases are real.
 - **Docs.** `docs/` mirrors this structure. Behavior changes that a user would notice belong in `docs/user/`; architecture changes in `docs/architecture/`; new vocabulary in `docs/reference/encyclopedia.md`.
@@ -91,7 +100,7 @@ An empty database is a bad test. Seed your worktree's `.t3` with a copy of real 
 - **Do not run repo-wide checks.** No `vp check`, no `vp run -r test`, no `vp run -r typecheck` unless I ask. CI owns the full suite.
 - Backend behavior changes ship with focused tests for that behavior.
 - The server is event-sourced and its async flows emit typed receipts. Wait on receipts and worker drains, never on sleeps or polling. A test that needs a timeout to pass is wrong.
-- Upon request, user-visible frontend changes should get one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile. The primary agent does this once after integrating. Subagents do not launch their own dev servers. Ask permission before doing computer use or spinning up browsers.
+- Upon request, user-visible frontend changes should get one integrated pass in a real client with `test-t3-app`, at phone width too when the change shows there. The primary agent does this once after integrating. Subagents do not launch their own dev servers. Ask permission before doing computer use or spinning up browsers.
 
 ## Pull requests
 
@@ -112,10 +121,10 @@ Full glossary with file links: `docs/reference/encyclopedia.md`
 ## Where code lives
 
 - `apps/server` - WebSocket, orchestration, providers, checkpointing. Effect-heavy: read `docs/operations/effect-fn-checklist.md` before writing Effect code.
-- `apps/web` - React/Vite UI. `apps/desktop` wraps it, `apps/mobile` is React Native, `apps/marketing` is the site.
+- `apps/web` - React/Vite UI. `apps/desktop` wraps it, `apps/marketing` is the site.
 - `packages/contracts` - Effect/Schema contracts. Schema only, no runtime logic.
 - `packages/shared` - shared runtime utils, subpath exports, no barrel.
-- `packages/client-runtime` - client code shared by web and mobile.
+- `packages/client-runtime` - client state and logic with no UI in it.
 
 ## Taste
 

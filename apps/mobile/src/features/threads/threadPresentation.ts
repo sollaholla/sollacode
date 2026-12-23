@@ -16,7 +16,6 @@ export type ThreadStatusKind =
   | "pending-approval"
   | "awaiting-input"
   | "paused"
-  | "waiting-for-slot"
   | "working"
   | "connecting"
   | "error"
@@ -66,14 +65,6 @@ export function resolveThreadStatus(
         label: "Paused",
         pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
         textClassName: "text-amber-800 dark:text-amber-300",
-        pulse: false,
-      };
-    case "waiting-for-slot":
-      return {
-        kind: "waiting-for-slot",
-        label: "Waiting for Slot",
-        pillClassName: "bg-subtle",
-        textClassName: "text-foreground-muted",
         pulse: false,
       };
     case "working":

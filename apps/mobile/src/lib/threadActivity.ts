@@ -2,7 +2,6 @@ import {
   sharedTimelineStatus,
   sharedAgentStatus,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
-import { slotWaitLabel } from "@t3tools/client-runtime/state/slot-wait";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
@@ -277,8 +276,6 @@ export function buildThreadFeed(
   thread: OrchestrationThread,
   options?: {
     readonly loadedMessages?: ReadonlyArray<OrchestrationThread["messages"][number]>;
-    /** Tasks the chat's finished turn left running; only the shell reports them. */
-    readonly hasRunningBackgroundTask?: boolean;
   },
 ): ThreadFeedEntry[] {
   const loadedMessages = options?.loadedMessages ?? thread.messages;
@@ -319,7 +316,6 @@ export function buildThreadFeed(
   const {
     progress,
     capacityWait,
-    slotHold,
     waitingForSlot,
     handoff: sharedState,
     startedAt,
@@ -331,13 +327,11 @@ export function buildThreadFeed(
     isWorking: thread.session?.status === "running",
     startupPending: thread.pendingWork?.kind === "startup-resume",
     pendingWork: thread.pendingWork,
-    hasRunningBackgroundTask: options?.hasRunningBackgroundTask === true,
   });
   const effectiveProgress = waitingForSlot ? "waiting" : progress;
   if (newest && (effectiveProgress || sharedState)) {
     const providerKey =
       capacityWait?.providerInstanceId ??
-      slotHold?.wait?.providerInstanceId ??
       (activeId || startedAt
         ? (thread.session?.providerName ?? thread.modelSelection.instanceId)
         : thread.modelSelection.instanceId);
@@ -355,16 +349,13 @@ export function buildThreadFeed(
       id: "working-indicator-row",
       createdAt: startedAt ?? newest.createdAt,
       ...(sharedState ? { sharedState } : {}),
-      ...(slotHold ? { slotHold } : {}),
       label:
         sharedAgentStatus(sharedState, name) ??
-        (slotHold
-          ? slotWaitLabel(name, slotHold.wait)
-          : effectiveProgress === "waiting"
-            ? `Queued${positionSuffix} · ${busyDetail}`
-            : effectiveProgress === "received"
-              ? `Received by ${name} · Working`
-              : "Working"),
+        (effectiveProgress === "waiting"
+          ? `Queued${positionSuffix} · ${busyDetail}`
+          : effectiveProgress === "received"
+            ? `Received by ${name} · Working`
+            : "Working"),
     });
   }
   return feed;
