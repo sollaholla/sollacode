@@ -5686,7 +5686,8 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
       const providerInstanceId = ProviderInstanceId.make("codex");
       const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
 
-      for (const scenario of ["owner-message-kept", "run-only"] as const) {
+      for (const scenario of ["owner-message-kept", "owner-signed-out", "run-only"] as const) {
+        const ownerMessageKept = scenario !== "run-only";
         const threadId = ThreadId.make(`thread-ended-run-${scenario}`);
         const runId = VmAgentTaskRunId.make(`ended-run-${scenario}`);
         const runTurnId = TurnId.make(`turn-run-${scenario}`);
@@ -5720,7 +5721,7 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
             },
             createdAt: at(second),
           });
-        const playTurn = (turnId: TurnId, second: number) =>
+        const playTurn = (turnId: TurnId, second: number, reply: string) =>
           Effect.gen(function* () {
             const messageId = MessageId.make(`assistant-${turnId}`);
             yield* setSession(turnId, second);
@@ -5729,7 +5730,7 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
               commandId: cmd(`${turnId}-delta`),
               threadId,
               messageId,
-              delta: "That step is done; the next one is left.",
+              delta: reply,
               turnId,
               createdAt: at(second + 1),
             });
@@ -5767,29 +5768,46 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
         assert.deepEqual(yield* interruptedTurns, []);
 
         yield* setSession(runTurnId, 2);
-        if (scenario === "owner-message-kept") {
+        if (ownerMessageKept) {
           yield* send(MessageId.make(`held-user-message:${scenario}`), 3);
         }
         yield* endRun;
         assert.deepEqual(yield* interruptedTurns, [{ turnId: runTurnId }]);
         yield* setSession(null, 5);
 
-        if (scenario === "owner-message-kept") yield* playTurn(ownerTurnId, 10);
+        const unfinished = "That step is done; the next one is left.";
+        if (ownerMessageKept) yield* playTurn(ownerTurnId, 10, unfinished);
         // The provider starts this one itself, when background work finishes.
-        yield* playTurn(backgroundTurnId, 20);
+        yield* playTurn(
+          backgroundTurnId,
+          20,
+          scenario === "owner-signed-out"
+            ? "Failed to authenticate: OAuth session expired and could not be refreshed"
+            : unfinished,
+        );
 
-        const continuations = yield* sql`
-          SELECT source_turn_id AS "sourceTurnId", state
+        const followUps = yield* sql`
+          SELECT source_turn_id AS "sourceTurnId", kind, state
           FROM thread_work_obligations
-          WHERE thread_id = ${threadId} AND kind = 'agent-continuation'
+          WHERE thread_id = ${threadId} AND kind IN ('agent-continuation', 'authentication-resume')
           ORDER BY created_at
         `;
         assert.deepEqual(
-          continuations,
-          scenario === "owner-message-kept"
+          followUps,
+          ownerMessageKept
             ? [
-                { sourceTurnId: ownerTurnId, state: "cancelled" },
-                { sourceTurnId: backgroundTurnId, state: "pending" },
+                { sourceTurnId: ownerTurnId, kind: "agent-continuation", state: "cancelled" },
+                scenario === "owner-signed-out"
+                  ? {
+                      sourceTurnId: backgroundTurnId,
+                      kind: "authentication-resume",
+                      state: "blocked-authentication",
+                    }
+                  : {
+                      sourceTurnId: backgroundTurnId,
+                      kind: "agent-continuation",
+                      state: "pending",
+                    },
               ]
             : [],
         );
