@@ -271,7 +271,8 @@ than through a second composer.
   The agent's side chats act as the agent here, so they can delegate too.
 - Incoming delegated tasks run in separate worker chats, including tasks addressed to a named agent.
   The named agent's main conversation keeps its own messages and active turn. Canceling or expiring
-  a delegation stops its worker; it does not stop unrelated work in the main conversation.
+  a delegation stops its worker; it does not stop unrelated work in the main conversation. A prompt
+  that is still queued is taken back, so canceled work never starts later.
 - Delegation is requested in the agent's chat or one of its side chats, so normal tools and
   approval policy remain in control. The UI does not create work behind the root agent's back.
 - Questions from a worker appear as **Waiting for your answer**. Replies, delivery state, completed
@@ -744,5 +745,7 @@ not been delivered, an explicit stop, or a pending user decision still takes pre
 recovery does not create another visible user message or require reopening the chat.
 
 Scheduled tasks remain saved while their agent is stopped. Their cards show “waiting for agent,” and agent scheduling tools report that execution is blocked instead of promising a run. Starting the agent first asks how to handle overdue work. A scheduled task waits for its target conversation to become free, not for unrelated side chats.
+
+Stopping an agent also takes back a scheduled prompt that is still queued. The chat says that run did not happen, and one-time work stays on the schedule for when the agent starts again.
 
 When starting an agent with overdue work, choose **Combine and start**, **Skip backlog and start**, or **Cancel**. Combine sends one catch-up task containing the retained instructions and asks the agent to reconcile them against current progress. Skip consumes the missed occurrences without sending them. Recurring tasks move to their next future run; old one-off tasks remain paused for review. Cancel keeps the agent stopped and does not change the backlog. AI-initiated starts also require this choice rather than releasing overdue tasks automatically.

@@ -21,6 +21,7 @@ import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
@@ -1705,7 +1706,36 @@ const makePostedRun = () => {
     chatBusy: false,
     /** Set to let delivery win the race against a withdrawal. */
     refuseWithdrawal: false,
+    agentStatus: "running" as VmAgent["status"],
+    activeTurnId: null as string | null,
+    /** Set to make the run delegated work, in the same chat. */
+    delegation: null as null | { readonly completedAt: string | null },
+    /** Runs while the run is prepared, before its prompt is posted. */
+    preparing: Effect.void as Effect.Effect<void>,
+    /** Runs while the prompt is being posted, before it is in the queue. */
+    posting: Effect.void as Effect.Effect<void>,
   };
+  const delegation = () =>
+    Effect.sync(() =>
+      state.delegation === null
+        ? Option.none()
+        : Option.some({
+            delegationId: VmAgentDelegationId.make("delegation-posted"),
+            sourceVmAgentId: vmAgentId,
+            workerThreadId: threadId,
+            target: { kind: "ephemeral", label: "Helper" },
+            title: "Sort the inbox",
+            task: "Sort the inbox.",
+            requestedCapabilities: [],
+            startedAt: epoch,
+            ...state.delegation,
+          } as never as VmAgentDelegation),
+    );
+  /** What cancelling delegated work writes: its run is no longer followed. */
+  const cancelDelegation = Effect.sync(() => {
+    state.delegation = { completedAt: epoch };
+    live = false;
+  });
   const log: string[] = [];
   const completions: Array<{ status: string; turnId: string | null; error: string | null }> = [];
   let live = true;
@@ -1757,7 +1787,9 @@ const makePostedRun = () => {
               completions.push({ status: input.status, turnId: input.turnId, error: input.error });
             }),
         }),
-        Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(agent)) }),
+        Layer.mock(VmAgentStore)({
+          getById: () => Effect.sync(() => Option.some({ ...agent, status: state.agentStatus })),
+        }),
         // Idle by default, so a run wrongly taken for stalled would be retried.
         Layer.mock(ProjectionSnapshotQuery)({
           getThreadShellById: () =>
@@ -1765,6 +1797,7 @@ const makePostedRun = () => {
               Option.some({
                 latestTurn: { state: state.chatBusy ? "running" : "completed" },
                 pendingWork: null,
+                session: { activeTurnId: state.activeTurnId },
               } as never),
             ),
         }),
@@ -1773,8 +1806,10 @@ const makePostedRun = () => {
           snapshot: () => Effect.succeed({ notificationPreferences: { enabled: false } } as never),
         }),
         Layer.mock(VmAgentCollaborationStore)({
-          getByRunId: () => Effect.succeed(Option.none()),
-          getByTaskId: () => Effect.succeed(Option.none()),
+          getByRunId: delegation,
+          getByTaskId: delegation,
+          markRunning: () => Effect.suspend(() => state.preparing),
+          listMessages: () => Effect.succeed([]),
           listExpired: () => Effect.succeed([]),
           complete: () => Effect.void,
         }),
@@ -1782,6 +1817,12 @@ const makePostedRun = () => {
           dispatch: (command) =>
             Effect.suspend(() => {
               log.push(command.type);
+              if (command.type === "thread.turn.start") {
+                return state.posting.pipe(Effect.as({ sequence: log.length }));
+              }
+              if (command.type === "thread.turn.interrupt") {
+                assert.strictEqual(command.turnId, state.activeTurnId);
+              }
               if (command.type === "thread.queued-message.remove") {
                 assert.strictEqual(command.threadId, threadId);
                 assert.strictEqual(command.messageId, messageId);
@@ -1817,7 +1858,12 @@ const makePostedRun = () => {
     });
   const start = Effect.flatMap(VmAgentTaskScheduler, (scheduler) => scheduler.start());
 
-  return { layer, state, log, completions, pass, start };
+  const stopAgent = Effect.gen(function* () {
+    state.agentStatus = "stopped";
+    yield* (yield* VmAgentTaskScheduler).interruptAgent(vmAgentId);
+  });
+
+  return { layer, state, log, completions, pass, start, stopAgent, cancelDelegation };
 };
 
 const REPORTED_AS_NOT_RUN = [
@@ -1968,6 +2014,154 @@ it.effect("retries a prompt that is queued but not held, then withdraws and repo
       ]).flat();
       assert.deepStrictEqual(log, [...retries, ...REPORTED_AS_NOT_RUN]);
       assert.include(completions[0]?.error ?? "", "never started");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect("withdraws the held prompt of a stopped agent and settles its run", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, pass, start, stopAgent } = makePostedRun();
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("1 minute");
+      assert.deepStrictEqual(log, []);
+
+      yield* stopAgent;
+      assert.deepStrictEqual(log, REPORTED_AS_NOT_RUN);
+      assert.deepStrictEqual(state.row, WITHDRAWN);
+      assert.strictEqual(completions[0]?.status, "failed");
+      // Null is what keeps a one-time task on the schedule.
+      assert.strictEqual(completions[0]?.turnId, null);
+      assert.include(completions[0]?.error ?? "", "The agent is stopped");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
+
+it.effect(
+  "withdraws a stopped agent's queued prompt before interrupting the turn ahead of it",
+  () =>
+    Effect.gen(function* () {
+      const { layer, state, log, stopAgent } = makePostedRun();
+      state.row = BEHIND_TURN;
+      state.activeTurnId = "turn-ahead";
+      yield* stopAgent.pipe(Effect.provide(layer));
+      assert.deepStrictEqual(log, [...REPORTED_AS_NOT_RUN, "thread.turn.interrupt"]);
+    }),
+);
+
+it.effect("only interrupts a stopped agent whose scheduled turn is running", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, stopAgent } = makePostedRun();
+    // Even without a delivered row, a turn proves that the prompt arrived.
+    state.row = HELD;
+    state.turn = { turnId: "turn-own", state: "running" };
+    state.activeTurnId = "turn-own";
+    yield* stopAgent.pipe(Effect.provide(layer));
+    assert.deepStrictEqual(log, ["thread.turn.interrupt"]);
+    assert.deepStrictEqual(completions, []);
+  }),
+);
+
+it.effect("does not report a stopped agent's run whose delivery had just begun", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, completions, stopAgent } = makePostedRun();
+    state.refuseWithdrawal = true;
+    yield* stopAgent.pipe(Effect.provide(layer));
+    assert.deepStrictEqual(log, ["thread.queued-message.remove"]);
+    assert.deepStrictEqual(completions, []);
+  }),
+);
+
+it.effect(
+  "still interrupts when the queued prompt cannot be read, then settles the run later",
+  () =>
+    Effect.gen(function* () {
+      const { layer, state, log, pass, start, stopAgent } = makePostedRun();
+      state.readFails = true;
+      state.activeTurnId = "turn-ahead";
+      yield* Effect.gen(function* () {
+        yield* start;
+        yield* stopAgent;
+        yield* pass("1 second");
+        assert.deepStrictEqual(log, ["thread.turn.interrupt"]);
+
+        state.readFails = false;
+        yield* pass("1 second");
+        assert.deepStrictEqual(log, ["thread.turn.interrupt", ...REPORTED_AS_NOT_RUN]);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+);
+
+/** Starts a run again and holds it while its prompt is being posted. */
+const holdWhilePosting = (posted: ReturnType<typeof makePostedRun>) =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    posted.state.row = { state: "pending", blockedReason: null };
+    posted.state.posting = Deferred.succeed(reached, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+      Effect.andThen(
+        Effect.sync(() => {
+          posted.state.row = HELD;
+          posted.log.push("prompt-queued");
+        }),
+      ),
+    );
+    yield* posted.start;
+    yield* posted.pass("2 minutes");
+    yield* Deferred.await(reached);
+    return { release: Deferred.succeed(release, undefined) };
+  });
+
+it.effect("withdraws a prompt that was being posted when its agent was stopped", () =>
+  Effect.gen(function* () {
+    const posted = makePostedRun();
+    yield* Effect.gen(function* () {
+      const { release } = yield* holdWhilePosting(posted);
+      const stopping = yield* posted.stopAgent.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* release;
+      yield* Fiber.join(stopping);
+      assert.deepStrictEqual(posted.log, [
+        "restart",
+        "thread.turn.start",
+        "prompt-queued",
+        ...REPORTED_AS_NOT_RUN,
+      ]);
+    }).pipe(Effect.provide(posted.layer), Effect.scoped);
+  }),
+);
+
+it.effect("withdraws a prompt that was being posted when its delegated work was cancelled", () =>
+  Effect.gen(function* () {
+    const posted = makePostedRun();
+    posted.state.delegation = { completedAt: null };
+    yield* Effect.gen(function* () {
+      const { release } = yield* holdWhilePosting(posted);
+      yield* posted.cancelDelegation;
+      yield* release;
+      yield* posted.pass("1 second");
+      assert.deepStrictEqual(posted.log, [
+        "restart",
+        "thread.turn.start",
+        "prompt-queued",
+        "thread.queued-message.remove",
+      ]);
+      assert.deepStrictEqual(posted.state.row, WITHDRAWN);
+    }).pipe(Effect.provide(posted.layer), Effect.scoped);
+  }),
+);
+
+it.effect("never posts the prompt of delegated work cancelled while it was being prepared", () =>
+  Effect.gen(function* () {
+    const { layer, state, log, pass, start, cancelDelegation } = makePostedRun();
+    state.row = { state: "pending", blockedReason: null };
+    state.delegation = { completedAt: null };
+    state.preparing = cancelDelegation;
+    yield* Effect.gen(function* () {
+      yield* start;
+      yield* pass("2 minutes");
+      yield* pass("1 second");
+      assert.deepStrictEqual(log, ["restart"]);
     }).pipe(Effect.provide(layer), Effect.scoped);
   }),
 );

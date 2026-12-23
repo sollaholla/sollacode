@@ -11,6 +11,7 @@ import {
   VmAgentDelegationListItem,
   VmAgentId,
   VmAgentTaskId,
+  VmAgentTaskRunId,
   ThreadId,
   TurnId,
   type OrchestrationCommand,
@@ -21,6 +22,13 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { PersistenceSqlError } from "../persistence/Errors.ts";
+import {
+  QUEUED_MESSAGE_REMOVED_REASON,
+  type ThreadWorkObligation,
+  ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
+} from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -119,6 +127,7 @@ for (const status of ["queued", "pending-approval"] as const) {
       Layer.mock(VmAgentStore)({}),
       Layer.mock(ProjectionSnapshotQuery)({}),
       Layer.mock(OrchestrationEngineService)({}),
+      Layer.mock(ThreadWorkObligationRepository)({}),
       Layer.mock(VmAgentCollaborationStore)({
         getById: () => Effect.succeed(Option.some(delegation)),
         appendMessage: (input) =>
@@ -177,6 +186,7 @@ it.effect("grants agent management only when the server asks for it", () => {
     Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(source)) }),
     Layer.mock(ProjectionSnapshotQuery)({}),
     Layer.mock(OrchestrationEngineService)({}),
+    Layer.mock(ThreadWorkObligationRepository)({}),
     Layer.mock(VmAgentCollaborationStore)({
       getByIdempotencyKey: () => Effect.succeed(Option.none()),
       countActiveForRoot: () => Effect.succeed(0),
@@ -349,6 +359,7 @@ for (const ownership of ["worker", "legacy-owned", "legacy-unrelated"] as const)
                 : Option.none(),
             ),
         }),
+        Layer.mock(ThreadWorkObligationRepository)({}),
         Layer.mock(OrchestrationEngineService)({
           dispatch: (command) =>
             Effect.sync(() => {
@@ -383,3 +394,136 @@ for (const ownership of ["worker", "legacy-owned", "legacy-unrelated"] as const)
     },
   );
 }
+
+/**
+ * Delegated work whose prompt was already posted, with the work row that
+ * delivers it. `order` is what cancelling it did.
+ */
+const makePostedDelegation = (input: {
+  readonly chat: "worker" | "legacy-main";
+  readonly row: Pick<ThreadWorkObligation, "state" | "blockedReason">;
+  readonly activeTurn?: boolean;
+  readonly withdrawalFails?: boolean;
+}) => {
+  const runId = VmAgentTaskRunId.make("run-posted-delegation");
+  const threadId = ThreadId.make(`${input.chat}-chat`);
+  const order: string[] = [];
+  const state = {
+    row: input.row,
+    delegation: {
+      ...makeDelegation(),
+      status: "running",
+      completedAt: null,
+      runId,
+      target: { kind: "agent", vmAgentId: agentId },
+      targetVmAgentId: agentId,
+      workerThreadId: input.chat === "worker" ? threadId : null,
+    } as VmAgentDelegation,
+  };
+  const layer = VmAgentCollaborationLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(VmAgentStore)({
+          getById: () => Effect.succeed(Option.some({ threadId } as never)),
+        }),
+        Layer.mock(VmAgentCollaborationStore)({
+          getById: () => Effect.sync(() => Option.some(state.delegation)),
+          cancel: () =>
+            Effect.sync(() => {
+              order.push("cancel");
+              state.delegation = { ...state.delegation, status: "cancelled" };
+            }),
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () =>
+            Effect.succeed(
+              Option.some({
+                session: { activeTurnId: input.activeTurn ? "turn-active" : null },
+                latestTurn: null,
+              } as never),
+            ),
+          getActiveTurnDelegation: () => Effect.succeed(Option.none()),
+        }),
+        Layer.mock(ThreadWorkObligationRepository)({
+          getByKey: (key) =>
+            Effect.sync(() => {
+              assert.strictEqual(key.threadId, threadId);
+              return Option.some(state.row as ThreadWorkObligation);
+            }),
+        }),
+        Layer.mock(OrchestrationEngineService)({
+          dispatch: (command) =>
+            Effect.suspend(() => {
+              order.push(command.type);
+              if (command.type === "thread.queued-message.remove") {
+                assert.strictEqual(command.threadId, threadId);
+                assert.strictEqual(command.messageId, `vm-task:${runId}`);
+                if (input.withdrawalFails) {
+                  return Effect.fail(
+                    new PersistenceSqlError({ operation: "test", detail: "busy" }),
+                  );
+                }
+                state.row = { state: "cancelled", blockedReason: QUEUED_MESSAGE_REMOVED_REASON };
+              }
+              return Effect.succeed({ sequence: order.length });
+            }),
+        }),
+      ),
+    ),
+  );
+  const cancel = Effect.flatMap(VmAgentCollaboration, (service) =>
+    service.cancel({ kind: "user" }, state.delegation.delegationId),
+  );
+  return { layer, order, state, cancel };
+};
+
+const HELD = { state: "pending", blockedReason: WAITING_FOR_PROVIDER_CAPACITY_REASON } as const;
+
+it.effect("withdraws the held prompt of delegated work before cancelling it", () => {
+  const { layer, order, state, cancel } = makePostedDelegation({ chat: "worker", row: HELD });
+  return Effect.gen(function* () {
+    const receipt = yield* cancel;
+    assert.strictEqual(receipt.status, "cancelled");
+    assert.deepStrictEqual(order, ["thread.queued-message.remove", "cancel"]);
+    assert.strictEqual(state.row.blockedReason, QUEUED_MESSAGE_REMOVED_REASON);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("only interrupts cancelled work whose prompt the provider already has", () => {
+  const { layer, order, cancel } = makePostedDelegation({
+    chat: "worker",
+    row: { state: "completed", blockedReason: null },
+    activeTurn: true,
+  });
+  return Effect.gen(function* () {
+    yield* cancel;
+    assert.deepStrictEqual(order, ["cancel", "thread.turn.interrupt"]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("withdraws a held prompt from a main chat without interrupting its own turn", () => {
+  const { layer, order, cancel } = makePostedDelegation({
+    chat: "legacy-main",
+    row: HELD,
+    activeTurn: true,
+  });
+  return Effect.gen(function* () {
+    yield* cancel;
+    assert.deepStrictEqual(order, ["thread.queued-message.remove", "cancel"]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("keeps delegated work cancellable when its prompt could not be withdrawn", () => {
+  const { layer, order, state, cancel } = makePostedDelegation({
+    chat: "worker",
+    row: HELD,
+    withdrawalFails: true,
+  });
+  return Effect.gen(function* () {
+    const error = yield* Effect.flip(cancel);
+    assert.strictEqual(error._tag, "VmAgentCollaborationOperationError");
+    assert.include(error.message, "withdrawing the queued prompt");
+    assert.deepStrictEqual(order, ["thread.queued-message.remove"]);
+    assert.strictEqual(state.delegation.status, "running");
+  }).pipe(Effect.provide(layer));
+});

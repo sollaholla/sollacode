@@ -405,7 +405,7 @@ export const handleAgentBuilder = Effect.fn("AgentBuilder.handle")(function* (
       yield* scheduler.interruptAgent(agent.vmAgentId);
       return {
         action: input.action,
-        status: `Agent "${agent.name}" stopped. Its running turn was interrupted and scheduled tasks are ignored until it is started again.`,
+        status: `Agent "${agent.name}" stopped. Its running turn was interrupted, any scheduled prompt still queued was withdrawn, and scheduled tasks are ignored until it is started again.`,
         agent: stopped,
       };
     }

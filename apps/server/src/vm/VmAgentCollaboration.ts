@@ -44,6 +44,7 @@ import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEng
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
+import { makeRunDelivery, runMessageId } from "./vmAgentRunDelivery.ts";
 
 type CollaborationListener = (snapshot: VmAgentCollaborationSnapshot) => Effect.Effect<void>;
 type LegacyCollaborationListener = (
@@ -374,6 +375,7 @@ export const make = Effect.gen(function* () {
   const agents = yield* VmAgentStore;
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const { withdrawRunMessage } = yield* makeRunDelivery;
   const listeners = new Set<CollaborationListener>();
   const legacyListeners = new Set<LegacyCollaborationListener>();
 
@@ -891,6 +893,14 @@ export const make = Effect.gen(function* () {
           operation: "cancel",
         });
       }
+      const threadId = yield* targetThread(delegation).pipe(Effect.orElseSucceed(() => null));
+      // Before anything is recorded: a prompt still waiting for a slot would
+      // otherwise start later, and once the work is cancelled a retry is refused.
+      if (delegation.runId !== null) {
+        yield* withdrawRunMessage(delegation.runId, runMessageId(delegation.runId), threadId).pipe(
+          Effect.mapError(operationError("withdrawing the queued prompt")),
+        );
+      }
       const completedAt = yield* nowIso;
       yield* store
         .cancel({
@@ -900,7 +910,6 @@ export const make = Effect.gen(function* () {
           completedAt,
         })
         .pipe(Effect.mapError(operationError("cancelling delegated work")));
-      const threadId = yield* targetThread(delegation).pipe(Effect.orElseSucceed(() => null));
       if (threadId !== null) {
         const thread = yield* projections
           .getThreadShellById(threadId)

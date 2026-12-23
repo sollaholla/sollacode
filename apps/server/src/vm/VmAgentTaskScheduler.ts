@@ -36,19 +36,8 @@ import type * as Scope from "effect/Scope";
 import { startedChatInteractionModeFrom } from "../agentMode/agentModeSettings.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
-import {
-  activeTurnWorkSourceId,
-  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
-} from "../orchestration/agentModeContinuation.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
-import {
-  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
-  QUEUED_MESSAGE_REMOVED_REASON,
-  type ThreadWorkObligation,
-  ThreadWorkObligationRepository,
-  WAITING_FOR_PROVIDER_CAPACITY_REASON,
-} from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentCollaborationStore } from "../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentScheduledSideChatStore } from "../persistence/Services/VmAgentScheduledSideChats.ts";
@@ -58,6 +47,7 @@ import {
 } from "../persistence/Services/VmAgentWorkspaces.ts";
 import { ScheduledSideChatRetention } from "./ScheduledSideChatRetention.ts";
 import { VmAgentCollaboration } from "./VmAgentCollaboration.ts";
+import { makeRunDelivery, runDeliveryPhase, runMessageId } from "./vmAgentRunDelivery.ts";
 import { VmAgentWorkspace } from "./VmAgentWorkspace.ts";
 
 const POLL_INTERVAL_MS = 1_000;
@@ -123,9 +113,10 @@ export interface VmAgentTaskSchedulerShape {
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   readonly wake: () => Effect.Effect<void>;
   /**
-   * Interrupt the agent's in-flight turn, if any. Used when an agent is
-   * stopped: the status flip keeps new work from being claimed, this ends the
-   * work already running. Best-effort; never fails.
+   * End what a stopped agent still has under way. Used once its status says
+   * stopped: that keeps new work from being claimed, this withdraws the prompt
+   * of a run that is still queued and settles that run, then interrupts the
+   * in-flight turn, if any. Best-effort; never fails.
    */
   readonly interruptAgent: (vmAgentId: VmAgentId) => Effect.Effect<void>;
 }
@@ -137,11 +128,6 @@ export class VmAgentTaskScheduler extends Context.Service<
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
-// Built from the shared prefix: the continuation budget and the turn-start
-// launch path both recognize scheduled prompts by it, so drift here would
-// silently reclassify every run prompt as a synthetic continuation.
-const runMessageId = (runId: VmAgentTaskRunId) =>
-  MessageId.make(`${VM_AGENT_TASK_MESSAGE_ID_PREFIX}${runId}`);
 const runFailureMessageId = (runId: VmAgentTaskRunId) => MessageId.make(`vm-task-failed:${runId}`);
 const runCommandId = (runId: VmAgentTaskRunId, attempt = 0) =>
   CommandId.make(attempt === 0 ? `vm-task:${runId}` : `vm-task:${runId}:retry:${attempt}`);
@@ -216,54 +202,6 @@ const elapsedMs = (from: string | null, to: string): number | null => {
   }
 };
 
-/**
- * How far a run's prompt has got, read from the work row that delivers it.
- *
- * - `none`: no row, so nothing is left that could start it.
- * - `held`: waiting for a provider slot. Healthy, only bounded.
- * - `behind-turn`: waiting for another turn in the same chat. Also healthy.
- * - `retrying`: an attempt did not send it and the next one is booked. That
- *   attempt gave its slot back, so once due it can wait for a slot again, and
- *   such a row never carries the capacity mark. Healthy for the same reason.
- * - `in-flight`: being handed to the provider right now.
- * - `delivered`: the provider has it.
- * - `withdrawn`: taken back for good; it can never start.
- * - `queued`: anything else that has not been sent.
- */
-type RunDeliveryPhase =
-  | "none"
-  | "held"
-  | "behind-turn"
-  | "retrying"
-  | "in-flight"
-  | "delivered"
-  | "withdrawn"
-  | "queued";
-
-const runDeliveryPhase = (row: ThreadWorkObligation | null): RunDeliveryPhase => {
-  if (row === null) return "none";
-  switch (row.state) {
-    case "completed":
-    case "waiting-approval":
-    case "waiting-user-input":
-      return "delivered";
-    case "claimed":
-      return "in-flight";
-    case "executing":
-      return row.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON
-        ? "behind-turn"
-        : "in-flight";
-    case "sleeping":
-      return "retrying";
-    case "pending":
-      return row.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON ? "held" : "queued";
-    case "cancelled":
-      return row.blockedReason === QUEUED_MESSAGE_REMOVED_REASON ? "withdrawn" : "queued";
-    default:
-      return "queued";
-  }
-};
-
 /** Why a run that waited out `RUN_DISPATCH_DEADLINE_MS` is given up on. */
 const NEVER_BECAME_FREE_DETAIL =
   "The agent never became free to run this, so the occurrence was skipped. Its conversation was busy, or the agent was under manual control, for the whole hour it waited.";
@@ -277,6 +215,9 @@ const WAITED_OUT_DETAIL = {
   retrying: STILL_RETRYING_DETAIL,
 } as const;
 
+/** Why a run of a stopped agent did not happen. */
+const AGENT_STOPPED_DETAIL = "The agent is stopped. Start it to resume scheduled work.";
+
 const errorText = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).slice(0, 4_000);
 
@@ -286,7 +227,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverSettings = yield* ServerSettingsService;
   const store = yield* VmAgentWorkspaceStore;
-  const obligations = yield* ThreadWorkObligationRepository;
+  const { readRunDeliveryRow, withdrawRunMessage } = yield* makeRunDelivery;
   const collaboration = yield* VmAgentCollaborationStore;
   const collaborationUpdates = yield* VmAgentCollaboration;
   const workspace = yield* VmAgentWorkspace;
@@ -372,54 +313,20 @@ export const make = Effect.gen(function* () {
     return Option.getOrNull(yield* agents.getById(vmAgentId))?.threadId ?? null;
   });
 
-  const readRunDeliveryRow = (threadId: ThreadId, messageId: MessageId) =>
-    obligations
-      .getByKey({
-        threadId,
-        sourceTurnId: activeTurnWorkSourceId(messageId),
-        kind: "active-turn-recovery",
-      })
-      .pipe(Effect.map(Option.getOrNull));
+  const isAgentStopped = (vmAgentId: VmAgentId) =>
+    agents
+      .getById(vmAgentId)
+      .pipe(Effect.map((agent) => Option.isSome(agent) && agent.value.status === "stopped"));
 
   /**
-   * Takes a run's undelivered prompt back out of the chat's queue, so it can
-   * never start later. Every report that a run did not happen goes through here
-   * first.
-   *
-   * Succeeds with `delivered` when the provider has the prompt, or is being
-   * handed it: the run may not be reported as not run. `none` means there was
-   * no prompt to take back. Fails when that cannot be established, which must
-   * not be read as either.
+   * Whether a run's delegated work was cancelled or expired. A failed read
+   * answers no: it must not end a run that is otherwise healthy.
    */
-  const withdrawRunMessage = Effect.fn("VmAgentTaskScheduler.withdrawRunMessage")(function* (
-    runId: VmAgentTaskRunId,
-    messageId: MessageId,
-    threadId: ThreadId | null,
-  ) {
-    if (threadId === null) return "none" as const;
-    const row = yield* readRunDeliveryRow(threadId, messageId);
-    const phase = runDeliveryPhase(row);
-    if (phase === "none" || phase === "delivered" || phase === "withdrawn") return phase;
-    yield* engine
-      .dispatch({
-        type: "thread.queued-message.remove",
-        // Fresh every time: a refusal is receipted against its command id, so a
-        // fixed one would stay refused after the delivery went back to waiting.
-        commandId: CommandId.make(`vm-task-withdraw:${runId}:${NodeCrypto.randomUUID()}`),
-        threadId,
-        messageId,
-        createdAt: yield* nowIso,
-      })
-      .pipe(
-        // Refused because delivery began first, or because the chat was deleted.
-        // The row says which.
-        Effect.catchTag("OrchestrationCommandInvariantError", () => Effect.void),
-      );
-    const after = yield* readRunDeliveryRow(threadId, messageId);
-    return after === null || after.state === "cancelled"
-      ? ("withdrawn" as const)
-      : ("delivered" as const);
-  });
+  const delegationHasEnded = (run: VmAgentTaskRun) =>
+    collaboration.getByTaskId(run.taskId).pipe(
+      Effect.map((current) => Option.isSome(current) && current.value.completedAt != null),
+      Effect.orElseSucceed(() => false),
+    );
 
   const readRunDelivery = Effect.fn("VmAgentTaskScheduler.readRunDelivery")(function* (
     run: VmAgentTaskRun,
@@ -703,11 +610,7 @@ export const make = Effect.gen(function* () {
       if (agent.value.status !== "running") {
         // Claimed before the agent was stopped. Due tasks of a stopped agent
         // are no longer claimed at all, so this only settles the straggler.
-        yield* failRun(
-          task,
-          run,
-          new Error("The agent is stopped. Start it to resume scheduled work."),
-        );
+        yield* failRun(task, run, new Error(AGENT_STOPPED_DETAIL));
         return;
       }
       if (!(yield* canStart(run).pipe(Effect.orElseSucceed(() => false)))) return;
@@ -831,6 +734,8 @@ export const make = Effect.gen(function* () {
       const sender = Option.isSome(delegated)
         ? yield* agents.getById(delegated.value.sourceVmAgentId)
         : Option.none();
+      // Forking the worker chat takes long enough to be cancelled meanwhile.
+      if (Option.isSome(delegated) && (yield* delegationHasEnded(run))) return;
       yield* engine.dispatch({
         type: "thread.turn.start",
         commandId: runCommandId(run.runId, attempt),
@@ -850,6 +755,14 @@ export const make = Effect.gen(function* () {
         interactionMode,
         createdAt: startedAt,
       });
+      // A cancel that landed while the prompt was being posted found nothing to
+      // withdraw, and nothing follows a cancelled run any more.
+      if (Option.isSome(delegated) && (yield* delegationHasEnded(run))) {
+        yield* withdrawRunMessage(run.runId, messageId, threadId).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+        return;
+      }
       for (const pendingMessage of pendingMessages) {
         yield* collaboration.markMessageDelivered({
           messageId: pendingMessage.messageId,
@@ -1030,6 +943,15 @@ export const make = Effect.gen(function* () {
           }
           continue;
         }
+        // Stopping the agent settles its run at once. This catches one whose
+        // prompt could not be withdrawn then, or came back to waiting since.
+        if (yield* isAgentStopped(run.vmAgentId).pipe(Effect.orElseSucceed(() => false))) {
+          const task = yield* getTask(run);
+          yield* failRun(task, run, new Error(AGENT_STOPPED_DETAIL)).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
+          continue;
+        }
         if (usageLimitDetail !== null) {
           const task = yield* getTask(observation.run);
           yield* failRun(task, observation.run, new Error(usageLimitDetail)).pipe(
@@ -1149,8 +1071,37 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Settles a stopped agent's live run unless its turn has begun, withdrawing
+   * the prompt first. It is reported as failed, not cancelled: a one-time task
+   * whose run never started then stays on the schedule instead of being retired.
+   */
+  const settleStoppedRun = Effect.fn("VmAgentTaskScheduler.settleStoppedRun")(function* (
+    vmAgentId: VmAgentId,
+  ) {
+    // An agent has at most one live run.
+    const findLiveRun = store
+      .listRunObservations()
+      .pipe(Effect.map((live) => live.find(({ run }) => run.vmAgentId === vmAgentId)));
+    let observation = yield* findLiveRun;
+    const posting = observation && activeRuns.get(observation.run.runId);
+    if (posting !== undefined) {
+      // Settling it before its prompt lands would leave that prompt queued.
+      yield* Fiber.await(posting);
+      observation = yield* findLiveRun;
+    }
+    if (observation === undefined || observation.projectionTurnId !== null) return;
+    // It may have been started again while its prompt was being posted.
+    if (!(yield* isAgentStopped(vmAgentId))) return;
+    const { run } = observation;
+    yield* failRun(yield* getTask(run), run, new Error(AGENT_STOPPED_DETAIL));
+  });
+
   const interruptAgent: VmAgentTaskSchedulerShape["interruptAgent"] = (vmAgentId) =>
     Effect.gen(function* () {
+      // First, and on its own: an interrupt only parks a queued prompt, where it
+      // could still be sent, and a failure here must not skip the interrupt.
+      yield* settleStoppedRun(vmAgentId).pipe(Effect.ignoreCause({ log: true }));
       const agent = yield* agents.getById(vmAgentId);
       if (Option.isNone(agent) || agent.value.threadId === null) return;
       const threadId = agent.value.threadId;
