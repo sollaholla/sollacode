@@ -277,6 +277,8 @@ export function buildThreadFeed(
   thread: OrchestrationThread,
   options?: {
     readonly loadedMessages?: ReadonlyArray<OrchestrationThread["messages"][number]>;
+    /** Tasks the chat's finished turn left running; only the shell reports them. */
+    readonly hasRunningBackgroundTask?: boolean;
   },
 ): ThreadFeedEntry[] {
   const loadedMessages = options?.loadedMessages ?? thread.messages;
@@ -329,6 +331,7 @@ export function buildThreadFeed(
     isWorking: thread.session?.status === "running",
     startupPending: thread.pendingWork?.kind === "startup-resume",
     pendingWork: thread.pendingWork,
+    hasRunningBackgroundTask: options?.hasRunningBackgroundTask === true,
   });
   const effectiveProgress = waitingForSlot ? "waiting" : progress;
   if (newest && (effectiveProgress || sharedState)) {

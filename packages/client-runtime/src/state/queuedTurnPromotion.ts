@@ -176,6 +176,8 @@ export function sharedTimelineStatus(input: {
   readonly isWorking: boolean;
   readonly startupPending: boolean;
   readonly pendingWork?: OrchestrationThreadPendingWork | null | undefined;
+  /** Tasks the chat's finished turn left running. */
+  readonly hasRunningBackgroundTask?: boolean;
   readonly newestUserMessageId?: string | null | undefined;
   /** When the newest message was sent, to tell its own wait from older held work's. */
   readonly newestUserMessageCreatedAt?: string | null | undefined;
@@ -206,8 +208,14 @@ export function sharedTimelineStatus(input: {
         activeThreadCapacityWait(activities, turnId))
       : null;
   const providerSlotWait = progress === "waiting" || capacityWait !== null;
+  // A continuation resumes when the chat's own tasks report back, so while they
+  // run it is them it waits for, and not a slot.
+  const waitsForOwnTasks =
+    pendingWork?.kind === "agent-continuation" && input.hasRunningBackgroundTask === true;
   const heldWork =
-    !working && pendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
+    !working &&
+    !waitsForOwnTasks &&
+    pendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
       ? pendingWork
       : null;
   const waitingForSlot = !authenticationPaused && (providerSlotWait || heldWork !== null);

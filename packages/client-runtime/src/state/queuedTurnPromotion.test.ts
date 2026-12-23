@@ -319,6 +319,17 @@ it("reports the limit and its holders only while they are what holds the chat", 
   expect(sharedTimelineStatus(held).slotHold).toEqual({ wait: slotWait });
   expect(sharedTimelineStatus({ ...held, isWorking: true }).slotHold).toBeNull();
   expect(sharedTimelineStatus({ ...held, authenticationPaused: true }).slotHold).toBeNull();
+  // A continuation waits for the chat's own tasks first; a scheduled task does not.
+  const continuation = { ...held.pendingWork, kind: "agent-continuation" as const };
+  expect(sharedTimelineStatus({ ...held, pendingWork: continuation }).slotHold).toEqual({
+    wait: slotWait,
+  });
+  expect(
+    sharedTimelineStatus({ ...held, pendingWork: continuation, hasRunningBackgroundTask: true }),
+  ).toMatchObject({ slotHold: null, waitingForSlot: false });
+  expect(sharedTimelineStatus({ ...held, hasRunningBackgroundTask: true }).slotHold).toEqual({
+    wait: slotWait,
+  });
   const { waitingFor: _, slotWait: __, ...claimed } = held.pendingWork;
   expect(
     sharedTimelineStatus({ ...held, pendingWork: { ...claimed, state: "claimed" } }).slotHold,

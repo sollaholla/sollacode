@@ -1737,6 +1737,33 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
     ),
   );
 
+  it.effect("tells a held continuation the same until a slot frees", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chats = yield* makeChats("continuation");
+        yield* chats.start("first", codex);
+        yield* chats.start("second", codex);
+        yield* chats.insert("held", codex, "agent-continuation", "continuation-held-turn");
+        yield* waitUntil(
+          chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)),
+          "the held continuation to say what it waits for",
+        );
+        assert.deepEqual(yield* chats.slotWait("held"), {
+          scope: "provider",
+          limit: 2,
+          holderCount: 2,
+          providerInstanceId: codex,
+          holderThreadIds: [chats.idOf("first"), chats.idOf("second")],
+        });
+        yield* chats.finish("first");
+        yield* chats.awaitStarted("held");
+        assert.isNull(yield* chats.slotWait("held"));
+        yield* chats.finish("held");
+        yield* chats.finish("second");
+      }),
+    ),
+  );
+
   it.effect("tells a held task when the limit across providers is what it hit", () =>
     Effect.scoped(
       Effect.gen(function* () {

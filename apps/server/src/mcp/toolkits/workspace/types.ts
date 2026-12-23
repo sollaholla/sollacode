@@ -149,10 +149,10 @@ export const WorkspaceThreadSummary = Schema.Struct({
   ),
   /**
    * Doing work now, or about to: the sidebar's Working and Waiting for slot. A
-   * session or turn in
-   * flight, scheduled work for it (`pendingWork`), or background tasks its
-   * finished turn left running (`backgroundTaskCount`). A terminal with a
-   * running subprocess is listed under `terminals` and does not count.
+   * session or turn in flight, scheduled work for it (`pendingWork`), or
+   * background tasks its finished turn left running (`backgroundTaskCount`). A
+   * terminal with a running subprocess is listed under `terminals` and does not
+   * count.
    */
   isWorking: Schema.Boolean,
   /** Sub-agents, workflows, and backgrounded commands still reporting after the turn ended. */

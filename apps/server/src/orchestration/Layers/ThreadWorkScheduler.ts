@@ -167,7 +167,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
       yield* Ref.set(lastPrunedAt, nowMs);
     });
 
-    // Records which limit a delivery waits for and which chats fill it, and
+    // Records which limit a piece of work waits for and which chats fill it, and
     // drops the mark once it waits for something else; the claim clears it on
     // admission. The chat says why the work has not started, and deliveries
     // exempt from the limits may pass it: a new mark wakes the scheduler to
@@ -179,9 +179,7 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
         candidate.state === "pending" &&
         candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON;
       return Effect.gen(function* () {
-        if (candidate.kind !== "active-turn-recovery" || candidate.state !== "pending") {
-          return false;
-        }
+        if (candidate.state !== "pending") return false;
         const slotWait = describeSlotWait(yield* Ref.get(admissions), candidate, {
           maxGlobal,
           maxPerProvider,

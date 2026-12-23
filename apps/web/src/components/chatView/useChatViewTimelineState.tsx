@@ -489,30 +489,6 @@ export function useChatViewTimelineState(
   const newestUserMessageCreatedAt = timelineMessages.findLast(
     (message) => message.id === newestUserMessageId,
   )?.createdAt;
-  const shared = useMemo(
-    () =>
-      sharedTimelineStatus({
-        session: activeThread?.session,
-        activities: threadActivities,
-        authenticationPaused: activeProviderAuthenticationPaused,
-        isWorking,
-        startupPending: startupAutoResumePending,
-        pendingWork: serverPendingWork,
-        newestUserMessageId,
-        newestUserMessageCreatedAt,
-      }),
-    [
-      activeThread?.session,
-      threadActivities,
-      activeProviderAuthenticationPaused,
-      isWorking,
-      startupAutoResumePending,
-      serverPendingWork,
-      newestUserMessageId,
-      newestUserMessageCreatedAt,
-    ],
-  );
-  const { visibleStartupAutoResumePending } = shared;
   // A backgrounded task keeps running after the turn that launched it ends —
   // that is the point of backgrounding one — and the harness re-invokes the
   // agent when it exits. The server knows this and parks the continuation
@@ -526,6 +502,32 @@ export function useChatViewTimelineState(
     [providerTasks],
   );
   const hasRunningBackgroundTask = runningBackgroundTasks.length > 0;
+  const shared = useMemo(
+    () =>
+      sharedTimelineStatus({
+        session: activeThread?.session,
+        activities: threadActivities,
+        authenticationPaused: activeProviderAuthenticationPaused,
+        isWorking,
+        startupPending: startupAutoResumePending,
+        pendingWork: serverPendingWork,
+        hasRunningBackgroundTask,
+        newestUserMessageId,
+        newestUserMessageCreatedAt,
+      }),
+    [
+      activeThread?.session,
+      threadActivities,
+      activeProviderAuthenticationPaused,
+      isWorking,
+      startupAutoResumePending,
+      serverPendingWork,
+      hasRunningBackgroundTask,
+      newestUserMessageId,
+      newestUserMessageCreatedAt,
+    ],
+  );
+  const { visibleStartupAutoResumePending } = shared;
   const backgroundInterruptionFor = useCallback(
     (selection: ModelSelection, text: string) => {
       const session = activeThread?.session;
@@ -574,13 +576,14 @@ export function useChatViewTimelineState(
     setThreadError,
   });
 
+  // Held for a slot, the continuation is not about to run; its own row says so.
+  const agentAutoResuming = agentAutoResumePending && shared.slotHold === null;
   const visibleAgentAutoResumePending = shouldAnnounceAgentAutoResume({
-    pending: agentAutoResumePending,
+    pending: agentAutoResuming,
     isWorking: shared.working,
     hasRunningBackgroundTask,
   });
-  const timelineIsWorking =
-    shared.working || agentAutoResumePending || visibleStartupAutoResumePending;
+  const timelineIsWorking = shared.working || agentAutoResuming || visibleStartupAutoResumePending;
   // The turn settled but the tasks it started are still running: the
   // transcript keeps a working row naming them rather than reading as done.
   const showsBackgroundWork = hasRunningBackgroundTask && !shared.working;
@@ -589,7 +592,7 @@ export function useChatViewTimelineState(
     : visibleStartupAutoResumePending
       ? (startupAutoResumeStartedAt ??
         (serverStartupAutoResumePending ? (serverPendingWork?.since ?? null) : null))
-      : agentAutoResumePending
+      : agentAutoResuming
         ? (serverPendingWork?.since ?? activeLatestTurn?.completedAt ?? activeWorkStartedAt)
         : activeWorkStartedAt;
   const timelineEntries = useMemo(
@@ -784,7 +787,7 @@ export function useChatViewTimelineState(
     pushToTalkCancelRef,
     voiceNoteStream,
     serverPendingWork,
-    agentAutoResumePending,
+    agentAutoResumePending: agentAutoResuming,
     startupAutoResumeStartedAt,
     startupAutoResumeStalled,
     serverStartupAutoResumePending,
