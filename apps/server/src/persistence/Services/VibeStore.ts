@@ -47,7 +47,7 @@ import {
   type VibeItemStatus,
   VibeReleaseId,
   type VibeWorkspaceKind,
-  type VibeReviewId,
+  VibeReviewId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -131,6 +131,11 @@ export const VibeItemRecord = Schema.Struct({
   promptAttempts: NonNegativeInt,
   resumeNote: Schema.NullOr(Schema.String),
   submittedAt: Schema.NullOr(IsoDateTime),
+  /**
+   * The cancelled review a handed-in item resumes at its next pickup, unless the work
+   * or instructions changed. Dropped whenever `submittedAt` is cleared.
+   */
+  resumeReviewId: Schema.optionalKey(Schema.NullOr(VibeReviewId)),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,

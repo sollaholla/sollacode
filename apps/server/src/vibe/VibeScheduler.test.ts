@@ -1705,6 +1705,428 @@ describe("interrupted reviewer", () => {
       }).pipe(Effect.provide(makeLayer(world)));
     });
   }
+
+  /** Stops the board and lets the interrupted chats confirm it, as a real pause does. */
+  const pauseAndResume = Effect.fn("test.pauseAndResume")(function* () {
+    const boards = yield* VibeBoards;
+    const store = yield* VibeStore;
+    yield* boards.updateBoard({ projectId, status: "paused" });
+    for (const stop of yield* store.listPendingInterrupts(projectId)) {
+      yield* store.recordInterruptOutcome({
+        threadId: stop.threadId,
+        commandId: stop.commandId,
+        stopped: true,
+      });
+    }
+  });
+
+  /** An item whose inspected work is committed and under review by a real Git checkout. */
+  const startCancellable = Effect.fn("test.startCancellable")(function* (world: World) {
+    const boards = yield* setUp;
+    yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: false });
+    const { itemId } = yield* boards.createItem({
+      projectId,
+      title: "Add a settings page",
+      description: "[inspection] Inspect the settings page source.",
+    });
+    yield* boards.startItem(itemId);
+    const scheduler = yield* VibeScheduler;
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const { worktreePath, workerThreadId } = yield* getItem(itemId);
+    assert.ok(worktreePath && workerThreadId);
+    NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "settings page\n");
+    const review = yield* handInAndOpenReview(world, itemId);
+    // The checks run in standard mode, so a resumed round must pass the inspection gate.
+    assert.isNotTrue(review.fastMode);
+    assert.ok((yield* getItem(itemId)).inspection);
+    return { boards, scheduler, itemId, review, worktreePath, workerThreadId };
+  });
+
+  const builderTurns = (world: World, threadId: ThreadId) =>
+    turnStarts(world).filter((command) => command.threadId === threadId).length;
+
+  const openReview = Effect.gen(function* () {
+    const scheduler = yield* VibeScheduler;
+    for (let step = 0; step < 4; step++) yield* scheduler.drain;
+  });
+
+  const startAgain = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      yield* (yield* VibeBoards).startItem(itemId);
+    });
+
+  /** Every way an item leaves review, each returning how the owner starts it again. */
+  const waysOutOfReview = {
+    "a board pause": (_world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        yield* pauseAndResume();
+        return Effect.gen(function* () {
+          yield* (yield* VibeBoards).updateBoard({ projectId, status: "running" });
+          yield* startAgain(itemId);
+        });
+      }),
+    "a stop in the Reviewer chat": (
+      world: World,
+      itemId: VibeItemId,
+      review: { readonly reviewerThreadId: ThreadId; readonly promptMessageId: MessageId },
+    ) =>
+      Effect.gen(function* () {
+        yield* recordEvent(review.reviewerThreadId, 2, review.promptMessageId);
+        yield* recordEvent(review.reviewerThreadId, 3);
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "interrupted",
+        });
+        yield* drainSettled;
+        return startAgain(itemId);
+      }),
+    "Stop on the card": (_world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        return startAgain(itemId);
+      }),
+    "a return to Queue": (_world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* boards.moveItem({ itemId, beforeItemId: null });
+        return startAgain(itemId);
+      }),
+    "a swap by Start on another item": (_world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const other = yield* boards.createItem({
+          projectId,
+          title: "Urgent item",
+          description: "",
+        });
+        yield* boards.startItem(other.itemId, { replaceItemId: itemId });
+        return Effect.gen(function* () {
+          yield* (yield* VibeBoards).startItem(itemId, { replaceItemId: other.itemId });
+        });
+      }),
+    "an interruption that needs Retry": (
+      world: World,
+      itemId: VibeItemId,
+      review: { readonly reviewerThreadId: ThreadId; readonly promptMessageId: MessageId },
+    ) =>
+      Effect.gen(function* () {
+        yield* interruptReview(world, review.reviewerThreadId, review.promptMessageId);
+        yield* drainSettled;
+        yield* afterGrace;
+        assert.strictEqual((yield* getItem(itemId)).attention?.kind, "review-not-submitted");
+        yield* (yield* VibeBoards).retryItem(itemId, "front");
+        return startAgain(itemId);
+      }),
+  };
+
+  for (const [name, leave] of Object.entries(waysOutOfReview)) {
+    it.effect(`goes straight back to review after ${name}`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { boards, itemId, review, workerThreadId } = yield* startCancellable(world);
+          const store = yield* VibeStore;
+          const before = yield* getItem(itemId);
+          const builderPrompts = builderTurns(world, workerThreadId);
+
+          const restart = yield* leave(world, itemId, review);
+          const waiting = yield* getItem(itemId);
+          assert.strictEqual(waiting.status, "queued");
+          assert.strictEqual(waiting.resumeReviewId, review.reviewId);
+          assert.strictEqual(waiting.submittedAt, before.submittedAt);
+          assert.strictEqual(waiting.reviewRoundLimit, before.reviewRoundLimit + 1);
+          const card = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.itemId === itemId,
+          );
+          assert.isTrue(card?.reviewNext);
+
+          // The cancelled round is over, so grades that arrive now change nothing.
+          yield* Effect.flip(
+            boards.submitReview({
+              threadId: review.reviewerThreadId,
+              grades: passingGrades,
+              evidence: yield* passingEvidence(review.reviewerThreadId),
+              summary: "Late verdict.",
+            }),
+          );
+          assert.deepStrictEqual(yield* getItem(itemId), waiting);
+
+          yield* restart;
+          yield* openReview;
+          const resumed = yield* getItem(itemId);
+          assert.strictEqual(resumed.status, "reviewing");
+          assert.strictEqual(resumed.reviewRound, 2);
+          assert.isUndefined(resumed.resumeReviewId);
+          assert.isNull(resumed.resumeNote);
+          const next = Option.getOrThrow(
+            yield* store.getReview(VibeReviewId.make(resumed.activeReviewId!)),
+          );
+          assert.strictEqual(next.status, "running");
+          assert.strictEqual(next.reviewerThreadId, review.reviewerThreadId);
+          assert.strictEqual(next.workspaceFingerprint, review.workspaceFingerprint);
+          assert.strictEqual(lastTurnStart(world).message.messageId, next.promptMessageId);
+          assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "invalid",
+          );
+        }),
+      ),
+    );
+  }
+
+  const changes = {
+    "a file changed": ({ worktreePath }) =>
+      Effect.sync(() =>
+        NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "edited while queued\n"),
+      ),
+    "it was steered": ({ itemId }) =>
+      Effect.gen(function* () {
+        yield* (yield* VibeBoards).steerItem({ itemId, message: "Use the blue header." });
+      }),
+    "its description was edited": ({ itemId }) =>
+      Effect.gen(function* () {
+        yield* (yield* VibeBoards).updateItem({
+          itemId,
+          description: "[inspection] Inspect the new settings page source.",
+        });
+      }),
+    "an image was added to its brief": ({ itemId }) =>
+      Effect.gen(function* () {
+        yield* (yield* VibeBoards).updateItem({ itemId, addAttachments: [mockupUpload] });
+      }),
+    "its Builder chat got a message": ({ workerThreadId }) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* TestClock.adjust(Duration.seconds(1));
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_thread_messages
+            (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+          VALUES ('owner-note', ${workerThreadId}, 'user', 'Use the blue header.', 0, ${now}, ${now})
+        `;
+      }),
+  } satisfies Record<
+    string,
+    (context: {
+      readonly itemId: VibeItemId;
+      readonly worktreePath: string;
+      readonly workerThreadId: ThreadId;
+    }) => Effect.Effect<void, unknown, VibeBoards | SqlClient.SqlClient>
+  >;
+
+  for (const [name, change] of Object.entries(changes)) {
+    it.effect(`gives the Builder the item first when ${name} while it waited`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const context = yield* startCancellable(world);
+          const { boards, itemId, review, workerThreadId } = context;
+          const store = yield* VibeStore;
+          const builderPrompts = builderTurns(world, workerThreadId);
+          yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+          yield* change(context);
+          yield* boards.startItem(itemId);
+          yield* openReview;
+          const item = yield* getItem(itemId);
+          assert.strictEqual(item.status, "working");
+          assert.strictEqual(item.reviewRound, 1);
+          assert.isNull(item.submittedAt);
+          assert.isUndefined(item.resumeReviewId);
+          assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts + 1);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.latestReview(itemId)).reviewId,
+            review.reviewId,
+          );
+          if (name === "it was steered")
+            assert.include(lastTurnStart(world).message.text, "Use the blue header.");
+        }),
+      ),
+    );
+  }
+
+  for (const change of ["steer", "edit"] as const) {
+    it.effect(`gives the Builder an interrupted item first after a ${change} under Needs you`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { boards, itemId, review, workerThreadId } = yield* startCancellable(world);
+          yield* interruptReview(world, review.reviewerThreadId, review.promptMessageId);
+          yield* drainSettled;
+          yield* afterGrace;
+          assert.strictEqual((yield* getItem(itemId)).resumeReviewId, review.reviewId);
+          if (change === "steer")
+            yield* boards.steerItem({ itemId, message: "Use the blue header." });
+          else yield* boards.updateItem({ itemId, title: "Add a blue settings page" });
+          assert.isUndefined((yield* getItem(itemId)).resumeReviewId);
+          const builderPrompts = builderTurns(world, workerThreadId);
+          yield* boards.retryItem(itemId, "front");
+          yield* boards.startItem(itemId);
+          yield* openReview;
+          const item = yield* getItem(itemId);
+          assert.strictEqual(item.status, "working");
+          assert.strictEqual(item.reviewRound, 1);
+          assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts + 1);
+        }),
+      ),
+    );
+  }
+
+  it.effect("opens the next round only once the cancelled Reviewer has stopped", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, review } = yield* startCancellable(world);
+        const before = yield* getItem(itemId);
+        const idle = world.shells.get(review.reviewerThreadId)!;
+        const stopLater = Effect.gen(function* () {
+          yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+          resumeBuilderChat(world, review.reviewerThreadId);
+          yield* boards.startItem(itemId);
+          yield* scheduler.drain;
+          const waiting = yield* getItem(itemId);
+          assert.strictEqual(waiting.status, "working");
+          assert.strictEqual(waiting.reviewRound, 1);
+          assert.strictEqual(waiting.resumeReviewId, review.reviewId);
+          return waiting;
+        });
+        yield* stopLater;
+        // Stopping it again before its review opened keeps the review next, and the one
+        // cancelled round is only given back once.
+        const waiting = yield* stopLater;
+        assert.strictEqual(waiting.reviewRoundLimit, before.reviewRoundLimit + 1);
+        yield* Effect.flip(
+          boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+            summary: "Late verdict.",
+          }),
+        );
+
+        world.shells.set(review.reviewerThreadId, idle);
+        yield* openReview;
+        const resumed = yield* getItem(itemId);
+        assert.strictEqual(resumed.status, "reviewing");
+        assert.strictEqual(resumed.reviewRound, 2);
+      }),
+    ),
+  );
+
+  it.effect("asks the owner when a cancelled Reviewer never stops", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, review } = yield* startCancellable(world);
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        resumeBuilderChat(world, review.reviewerThreadId);
+        yield* boards.startItem(itemId);
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.minutes(5));
+        yield* scheduler.drain;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(item.status, "needs-you");
+        assert.include(item.attention?.message ?? "", "Reviewer chat did not stop");
+      }),
+    ),
+  );
+
+  it.effect("sends a failed resumed review to the Builder with only its findings", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, workerThreadId } = yield* startCancellable(world);
+        const store = yield* VibeStore;
+        const builderPrompts = builderTurns(world, workerThreadId);
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        const resumed = Option.getOrThrow(yield* store.latestReview(itemId));
+        assert.strictEqual(resumed.round, 2);
+        yield* gradeAndSettle(world, resumed, failingGrades);
+        yield* scheduler.drain;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(item.status, "working");
+        assert.strictEqual(item.reviewRound, 2);
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts + 1);
+        const prompt = lastTurnStart(world);
+        assert.strictEqual(prompt.threadId, workerThreadId);
+        assert.include(prompt.message.text, "The save button has no label");
+        assert.notInclude(prompt.message.text, "Returned from review");
+      }),
+    ),
+  );
+
+  it.effect("keeps a resumed review with the Reviewer when its round is started over", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, itemId, workerThreadId } = yield* startCancellable(world);
+        const store = yield* VibeStore;
+        const builderPrompts = builderTurns(world, workerThreadId);
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        const resumed = Option.getOrThrow(yield* store.latestReview(itemId));
+        // A round that closes without a verdict hands the same work in again.
+        yield* store.saveReview({ ...resumed, status: "invalid" });
+        yield* openReview;
+        yield* drainSettled;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(item.status, "reviewing");
+        assert.strictEqual(item.reviewRound, 3);
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
+      }),
+    ),
+  );
+
+  it.effect("leaves unlimited rounds unlimited when a review is cancelled", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, itemId } = yield* startCancellable(world);
+        const store = yield* VibeStore;
+        const unlimited = Effect.gen(function* () {
+          yield* store.saveItem({
+            ...(yield* getItem(itemId)),
+            reviewRoundLimit: NonNegativeInt.make(0),
+          });
+        });
+        yield* unlimited;
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        assert.strictEqual((yield* getItem(itemId)).reviewRoundLimit, 0);
+        yield* boards.startItem(itemId);
+        yield* openReview;
+        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+        const other = yield* boards.createItem({ projectId, title: "Urgent", description: "" });
+        yield* boards.startItem(other.itemId, { replaceItemId: itemId });
+        assert.strictEqual((yield* getItem(itemId)).reviewRoundLimit, 0);
+      }),
+    ),
+  );
+
+  it.effect("does not reserve device resources for a review that comes next", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, itemId, workerThreadId } = yield* startCancellable(world);
+        const store = yield* VibeStore;
+        const builderPrompts = builderTurns(world, workerThreadId);
+        yield* boards.updateBoard({
+          projectId,
+          hostResources: [
+            { name: "GPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "gpu" },
+          ],
+        });
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        yield* boards.updateItem({
+          itemId,
+          requiredResources: [{ resource: "GPU", amount: 40, unit: "percent" }],
+        });
+        assert.lengthOf((yield* getItem(itemId)).requiredResources ?? [], 1);
+        // Auto picks it up, which is the path that reserves resources for a Builder.
+        yield* boards.updateBoard({ projectId, autoDequeue: true });
+        yield* openReview;
+        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+        assert.isEmpty(yield* store.listItemResourceLeases(itemId));
+        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
+      }),
+    ),
+  );
 });
 
 describe("Vibe repository bootstrap", () => {
@@ -6995,6 +7417,7 @@ describe("VibeScheduler deploy failure recovery", () => {
         const working = yield* startItem(world, "Working item");
         const reviewing = yield* startItem(world, "Reviewing item");
         const review = yield* handInAndOpenReview(world, reviewing.itemId);
+        const handedIn = yield* getItem(reviewing.itemId);
         const queued = yield* boards.createItem({
           projectId,
           title: "Existing queue",
@@ -7115,7 +7538,15 @@ describe("VibeScheduler deploy failure recovery", () => {
           const paused = yield* getItem(item.itemId);
           assert.strictEqual(paused.status, "queued");
           assert.strictEqual(paused.activeReviewId, null);
-          assert.strictEqual(paused.promptMessageId, null);
+          // The cancelled review comes next, so its Builder prompt is kept as answered.
+          assert.strictEqual(
+            paused.resumeReviewId ?? null,
+            item === reviewing ? review.reviewId : null,
+          );
+          assert.strictEqual(
+            paused.promptMessageId,
+            item === reviewing ? handedIn.promptMessageId : null,
+          );
           assert.strictEqual(paused.advisorThreadId, null);
           assert.include(paused.resumeNote, "v1.2.0");
           const latestNote = snapshot.notes.findLast((note) => note.itemId === item.itemId);
@@ -7185,13 +7616,17 @@ describe("VibeScheduler deploy failure recovery", () => {
         );
         assert.notEqual(runGit(world.workspaceRoot, ["show", "main:deploy-fix.txt"]).exitCode, 0);
 
-        for (const item of [working, reviewing]) {
-          const resumed = yield* getItem(item.itemId);
-          assert.strictEqual(resumed.status, "working");
-          assert.strictEqual(resumed.workerThreadId, item.workerThreadId);
-          assert.strictEqual(resumed.resumeNote, null);
-          assert.include(resumed.promptText, "Paused after the deploy for v1.2.0 failed");
-        }
+        const resumed = yield* getItem(working.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.strictEqual(resumed.workerThreadId, working.workerThreadId);
+        assert.strictEqual(resumed.resumeNote, null);
+        assert.include(resumed.promptText, "Paused after the deploy for v1.2.0 failed");
+        // The handed-in item goes straight back to review, without another Builder prompt.
+        const reviewedAgain = yield* getItem(reviewing.itemId);
+        assert.strictEqual(reviewedAgain.status, "reviewing");
+        assert.strictEqual(reviewedAgain.promptMessageId, handedIn.promptMessageId);
+        assert.notStrictEqual(reviewedAgain.activeReviewId, review.reviewId);
+        assert.strictEqual(reviewedAgain.resumeNote, null);
         assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
 
         // A distinct failed attempt after the fix landed reuses the project's shared
@@ -26965,7 +27400,11 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               const after = yield* getItem(before.itemId);
               assert.isNull(after.attention);
               assert.isNull(after.activeReviewId);
-              assert.isNull(after.promptMessageId);
+              // A cancelled review comes next, so its Builder prompt is kept as answered.
+              assert.strictEqual(
+                after.promptMessageId,
+                before.status === "reviewing" ? before.promptMessageId : null,
+              );
               assert.isNull(after.advisorThreadId);
               assert.isNull(after.releaseThreadId);
               assert.isNull(after.acceptedReleaseId ?? null);

@@ -1471,6 +1471,22 @@ function VibeItemCard({
         ) : null}
       </div>
 
+      {item.reviewNext ? (
+        <div className="flex min-w-0 items-center">
+          <span
+            data-testid={`vibe-item-review-next-${item.itemId}`}
+            title="Its review was cancelled, so the same work is reviewed next, without another Builder turn."
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+            )}
+          >
+            <ShieldCheckIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Review next</span>
+          </span>
+        </div>
+      ) : null}
+
       {workerActivity ? (
         <div className="flex flex-wrap items-center gap-1">
           <span

@@ -166,6 +166,8 @@ export interface InactiveVibeChatState {
   readonly workerThreadId: string | null;
   readonly advisorThreadId: string | null;
   readonly reviewStatus: string | null;
+  /** The item goes back to review when it is picked up, without its Builder. */
+  readonly reviewNext?: boolean;
 }
 
 /** Says why a Vibe chat cannot start a turn now and what the person can do. */
@@ -195,6 +197,11 @@ export function describeInactiveVibeChat(
       return formatVibeChatInactiveDetail(
         "wait",
         "The current review round is not running. The board sends its next prompt here.",
+      );
+    if (item.reviewNext && (item.status === "working" || item.status === "queued"))
+      return formatVibeChatInactiveDetail(
+        "wait",
+        "This item's review was cancelled. A new round starts when the board picks the item up, unless the work or instructions changed.",
       );
     if (item.status === "working" || item.status === "queued")
       return formatVibeChatInactiveDetail(
@@ -734,9 +741,11 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           worker_thread_id: string | null;
           advisor_thread_id: string | null;
           review_status: string | null;
+          review_next: number;
         }>`
           SELECT i.status, i.worker_thread_id, i.advisor_thread_id,
-            r.status AS review_status
+            r.status AS review_status,
+            (i.submitted_at IS NOT NULL AND i.resume_review_id IS NOT NULL) AS review_next
           FROM vibe_items i
           LEFT JOIN vibe_reviews r ON r.review_id=i.active_review_id AND r.item_id=i.item_id
           WHERE i.item_id=${itemId} LIMIT 1
@@ -752,6 +761,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           workerThreadId: row.worker_thread_id,
           advisorThreadId: row.advisor_thread_id,
           reviewStatus: row.review_status,
+          reviewNext: row.review_next === 1,
         },
       ),
     });

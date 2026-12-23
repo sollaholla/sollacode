@@ -2969,6 +2969,24 @@ export function VibeItemDetailPanel({
             </section>
           ) : null}
 
+          {item.reviewNext ? (
+            <section
+              aria-label="Review next"
+              data-testid="vibe-detail-review-next"
+              className="flex items-start gap-2 rounded-xl border border-sky-500/30 bg-sky-500/[0.06] p-3"
+            >
+              <ShieldCheckIcon
+                className="mt-0.5 size-3.5 shrink-0 text-sky-700 dark:text-sky-300"
+                aria-hidden="true"
+              />
+              <p className="min-w-0 flex-1 wrap-anywhere text-xs leading-relaxed text-foreground">
+                Its review was cancelled, so the same work is reviewed next, without another Builder
+                turn. If you steer it, edit its brief or change its files, the Builder gets it
+                first.
+              </p>
+            </section>
+          ) : null}
+
           {item.status === "waiting-merge" && item.mergeWait ? (
             <section
               aria-label="Merge wait dependency"

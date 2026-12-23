@@ -915,6 +915,15 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           "wait",
           "The item is back with its Builder. The next review round starts here after it hands in.",
         ],
+        ...["queued", "working"].map(
+          (status) =>
+            [
+              "vibe-review:a",
+              item(status, { reviewNext: true }),
+              "wait",
+              "This item's review was cancelled. A new round starts when the board picks the item up, unless the work or instructions changed.",
+            ] as const,
+        ),
         [
           "vibe-item:a:2",
           item("queued"),

@@ -212,11 +212,15 @@ import {
   storeFailure,
   VibeBoards,
   displayDeployRef,
+  dropResumableReview,
+  limitWithoutCancelledRound,
   vibeItemTargetBranch,
+  vibeReviewIsNext,
   vibeThreadHasActiveTurn,
   providerHasThreadWork,
   syncSharedWorkerActivity,
   type VibeProjectContext,
+  type VibeReviewNextItem,
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
@@ -273,6 +277,7 @@ import {
 } from "../vcs/gitDriver/failureDetail.ts";
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
+  extractQueuedSteeringSection,
   isPureQueuedSteeringNote,
   ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
@@ -645,6 +650,16 @@ function reviewerStartProblem(reason: string | null): string | null {
   if (detail.startsWith("Provider startup timed out") || retryableExhaustion(reason)) return null;
   return "Reviewer delivery was cancelled before a turn started. Check the reviewer chat.";
 }
+
+/** How long a chat may take to stop after its review was cancelled before the owner is asked. */
+const VIBE_CANCELLED_REVIEW_STOP_MS = 5 * 60_000;
+
+/**
+ * Clears what a cancelled review left on its item once the review reopens. The note told
+ * the Builder to verify and hand in again, which no longer applies.
+ */
+const resumedReviewFields = (item: VibeItemRecord): Partial<VibeItemRecord> =>
+  item.resumeReviewId == null ? {} : { resumeReviewId: null, resumeNote: null };
 
 const sameBuilderAttempt = (current: VibeItemRecord, item: VibeItemRecord) =>
   current.status === "working" &&
@@ -1607,6 +1622,7 @@ export const make = Effect.gen(function* () {
               ...current,
               status: "needs-you",
               reviewAcknowledgment: null,
+              ...(kind === "low-disk" ? {} : { resumeReviewId: null }),
               ...(options?.invalidateReviews
                 ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current) }
                 : {}),
@@ -3612,6 +3628,7 @@ export const make = Effect.gen(function* () {
               attention: null,
               activeReviewId: null,
               reviewAcknowledgment: null,
+              ...resumedReviewFields(current),
               releaseApprovedAt: current.releaseApprovedAt ?? now,
               releaseTargetBranch: targetBranch,
               releaseThreadId: null,
@@ -3863,48 +3880,52 @@ export const make = Effect.gen(function* () {
       };
       const saved = yield* boards
         .withLock(
-          Effect.gen(function* () {
-            const latest = yield* store.getItem(item.itemId);
-            if (Option.isNone(latest)) return null;
-            const current = latest.value;
-            if (
-              !sameBuilderAttempt(current, item) ||
-              current.reviewRound !== item.reviewRound ||
-              current.submittedAt === null
-            ) {
-              return null;
-            }
-            // The limit may have been reached since this tick read the item.
-            if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
-              const capped: VibeItemRecord = {
+          store.withTransaction(
+            Effect.gen(function* () {
+              const latest = yield* store.getItem(item.itemId);
+              if (Option.isNone(latest)) return null;
+              const current = latest.value;
+              if (
+                !sameBuilderAttempt(current, item) ||
+                current.reviewRound !== item.reviewRound ||
+                current.submittedAt === null
+              ) {
+                return null;
+              }
+              // The limit may have been reached since this tick read the item.
+              if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
+                const capped: VibeItemRecord = {
+                  ...current,
+                  status: "needs-you",
+                  reviewAcknowledgment: null,
+                  resumeReviewId: null,
+                  attention: {
+                    kind: "review-cap",
+                    message: roundLimitMessage(current.reviewRoundLimit),
+                    at: now,
+                  },
+                  updatedAt: now,
+                };
+                yield* store.saveItem(capped);
+                return capped;
+              }
+              yield* store.insertReview(review);
+              const next: VibeItemRecord = {
                 ...current,
-                status: "needs-you",
+                status: "reviewing",
+                reviewRound: round,
+                activeReviewId: reviewId,
                 reviewAcknowledgment: null,
-                attention: {
-                  kind: "review-cap",
-                  message: roundLimitMessage(current.reviewRoundLimit),
-                  at: now,
-                },
+                ...resumedReviewFields(current),
+                workerActivityState: "running",
+                lastWorkerActivityAt: now,
+                consecutiveInterruptCount: NonNegativeInt.make(0),
                 updatedAt: now,
               };
-              yield* store.saveItem(capped);
-              return capped;
-            }
-            yield* store.insertReview(review);
-            const next: VibeItemRecord = {
-              ...latest.value,
-              status: "reviewing",
-              reviewRound: round,
-              activeReviewId: reviewId,
-              reviewAcknowledgment: null,
-              workerActivityState: "running",
-              lastWorkerActivityAt: now,
-              consecutiveInterruptCount: NonNegativeInt.make(0),
-              updatedAt: now,
-            };
-            yield* store.saveItem(next);
-            return next;
-          }),
+              yield* store.saveItem(next);
+              return next;
+            }),
+          ),
         )
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
@@ -3916,13 +3937,94 @@ export const make = Effect.gen(function* () {
       yield* boards.wake;
       yield* note(
         saved,
-        reusingWarmReviewer
+        (reusingWarmReviewer
           ? `Review round ${round} continuing in reviewer side chat (preserving prompt cache).`
           : board.reuseChats !== false
             ? `Review round ${round} started in reviewer side chat.`
-            : `Review round ${round} started with a fresh, independent reviewer.`,
+            : `Review round ${round} started with a fresh, independent reviewer.`) +
+          (item.resumeReviewId != null
+            ? " Nothing changed since the cancelled review, so the Builder was not run again."
+            : ""),
       );
     });
+
+  /** Why the Builder must run before a cancelled review can resume, or `null`. */
+  const changedSinceCancelledReview = Effect.fn("VibeScheduler.changedSinceCancelledReview")(
+    function* (
+      item: VibeReviewNextItem,
+      review: VibeReviewRecord | null,
+      context: VibeProjectContext,
+    ) {
+      const replied =
+        item.workerThreadId !== null &&
+        (yield* store
+          .hasHumanReplyAfter({ threadId: item.workerThreadId, since: item.submittedAt })
+          .pipe(Effect.mapError(storeFailure("checking for new instructions"))));
+      if (replied || extractQueuedSteeringSection(item.resumeNote) !== null)
+        return "there are new instructions for it";
+      if (
+        review?.itemId !== item.itemId ||
+        review.status !== "invalid" ||
+        review.round !== item.reviewRound ||
+        review.round <= (item.reviewInvalidatedThroughRound ?? 0)
+      )
+        return "the cancelled review no longer covers this work";
+      const current =
+        review.workspaceFingerprint === null
+          ? null
+          : yield* workspaceFingerprint(boards.git, workingDirectory(item, context)).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+      if (current === null) return "the files could not be compared with the cancelled review";
+      return current === review.workspaceFingerprint
+        ? null
+        : "the files changed since they were handed in";
+    },
+  );
+
+  /**
+   * Reopens review for an item that left it unfinished. Returns the item when its work
+   * or instructions changed, so the Builder takes it from there, and `null` otherwise.
+   */
+  const resumeCancelledReview = Effect.fn("VibeScheduler.resumeCancelledReview")(function* (
+    item: VibeReviewNextItem,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) {
+    // A verdict is matched to its review by chat, so the cancelled turn must end before
+    // a new round opens there. A Builder that is still busy may be changing the files.
+    const cancelled = Option.getOrNull(
+      yield* store
+        .getReview(item.resumeReviewId)
+        .pipe(Effect.mapError(storeFailure("reading the cancelled review"))),
+    );
+    for (const threadId of [cancelled?.reviewerThreadId ?? null, item.workerThreadId]) {
+      const shell = threadId === null ? null : Option.getOrNull(yield* getShell(threadId));
+      if (shell === null || !vibeThreadHasActiveTurn(shell)) continue;
+      const pickedUpAt = isoMs(item.lastWorkerActivityAt ?? null) ?? isoMs(item.updatedAt) ?? 0;
+      if ((yield* Clock.currentTimeMillis) - pickedUpAt >= VIBE_CANCELLED_REVIEW_STOP_MS) {
+        yield* needsYou(
+          item,
+          "stopped",
+          `The ${threadId === item.workerThreadId ? "Builder" : "Reviewer"} chat did not stop after its review was cancelled. Stop that chat, then choose Retry now.`,
+        );
+      }
+      return null;
+    }
+    const changed = yield* changedSinceCancelledReview(item, cancelled, context);
+    if (changed === null) {
+      yield* startReview(item, board, context);
+      return null;
+    }
+    const saved = yield* patchItem(item, (latest, now) =>
+      sameBuilderAttempt(latest, item) && latest.resumeReviewId === item.resumeReviewId
+        ? { ...latest, ...dropResumableReview(latest), updatedAt: now }
+        : null,
+    );
+    if (saved === null) return null;
+    yield* note(saved, `The Builder goes before the next review: ${changed}.`);
+    return saved;
+  });
 
   const failedReviewsForItem = (item: Pick<VibeItemRecord, "projectId" | "itemId">) =>
     store.listReviews(item.projectId).pipe(
@@ -4837,6 +4939,11 @@ export const make = Effect.gen(function* () {
           return;
         }
       }
+      if (vibeReviewIsNext(item)) {
+        const changed = yield* resumeCancelledReview(item, board, context);
+        if (changed === null) return;
+        item = changed;
+      }
       const missingCheckout =
         item.workspaceKind === "worktree" &&
         !!item.worktreePath &&
@@ -5299,7 +5406,8 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     review: VibeReviewRecord,
     detail: string,
-    action: "retest" | "human" = "retest",
+    /** `interrupted` is `human` for a round that ended early: Retry may resume it as is. */
+    action: "retest" | "human" | "interrupted" = "retest",
   ) {
     const saved = yield* boards
       .withLock(
@@ -5331,7 +5439,12 @@ export const make = Effect.gen(function* () {
                   : null,
               reviewAcknowledgment: null,
               activeReviewId: null,
-              submittedAt: now,
+              ...(action === "interrupted"
+                ? {
+                    resumeReviewId: review.reviewId,
+                    reviewRoundLimit: limitWithoutCancelledRound(current, true),
+                  }
+                : { submittedAt: now }),
               updatedAt: now,
             };
             yield* store.saveItem(next);
@@ -6792,7 +6905,7 @@ export const make = Effect.gen(function* () {
                 item,
                 review,
                 reason + " Check the reviewer chat, then choose Retry now.",
-                "human",
+                "interrupted",
               );
               return;
             }
@@ -6807,7 +6920,7 @@ export const make = Effect.gen(function* () {
                 item,
                 review,
                 "The review was interrupted and Vibe could not check the provider. Confirm the reviewer chat is idle, then choose Retry now.",
-                "human",
+                "interrupted",
               );
               return;
             }
@@ -8958,7 +9071,8 @@ export const make = Effect.gen(function* () {
               continue;
             }
             const now = yield* nowIso;
-            if ((next.value.requiredResources?.length ?? 0) > 0) {
+            // Handing in gave these back, and a review runs without them.
+            if ((next.value.requiredResources?.length ?? 0) > 0 && !vibeReviewIsNext(next.value)) {
               const resourceOutcome = yield* store.withTransaction(
                 Effect.gen(function* () {
                   const outcome = yield* acquireItemRequiredResourcesTx({
@@ -9550,6 +9664,7 @@ export const make = Effect.gen(function* () {
                   lastWorkerActivityAt: now,
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  resumeReviewId: null,
                   updatedAt: now,
                 }
               : null,
@@ -9711,6 +9826,7 @@ export const make = Effect.gen(function* () {
                   lastWorkerActivityAt: now,
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  resumeReviewId: null,
                   updatedAt: now,
                 }
               : null,

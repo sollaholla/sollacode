@@ -1407,6 +1407,7 @@ export function toVibeItem(
     reviewRoundLimit: record.reviewRoundLimit,
     reviewInvalidatedThroughRound: record.reviewInvalidatedThroughRound ?? null,
     submittedSummary: record.submittedSummary,
+    ...(vibeReviewIsNext(record) ? { reviewNext: true } : {}),
     ...(resourceWait ? { resourceWait } : {}),
     ...(mergeWait ? { mergeWait } : {}),
     attention:
@@ -1619,6 +1620,65 @@ export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(functio
   return next;
 });
 
+/** A handed-in item whose cancelled review comes next. */
+export type VibeReviewNextItem = VibeItemRecord & {
+  readonly resumeReviewId: VibeReviewId;
+  readonly submittedAt: IsoDateTime;
+};
+
+/**
+ * Whether picking this item up resumes its cancelled review instead of running the
+ * Builder. The scheduler still checks that the work and instructions are unchanged.
+ */
+export const vibeReviewIsNext = (item: VibeItemRecord): item is VibeReviewNextItem =>
+  (item.status === "queued" || item.status === "working") &&
+  item.submittedAt !== null &&
+  item.resumeReviewId != null;
+
+/**
+ * What an item keeps when its review is cancelled, so its next pickup can resume that
+ * review: the hand-in, the review it belonged to, and the Builder prompt it answered.
+ * Spread it after the cleared review and prompt fields.
+ */
+const resumableReview = (
+  item: VibeItemRecord,
+  reviewCancelled: boolean,
+): Partial<VibeItemRecord> => {
+  const reviewId =
+    item.status === "reviewing"
+      ? reviewCancelled && item.activeReviewId !== null
+        ? VibeReviewId.make(item.activeReviewId)
+        : null
+      : vibeReviewIsNext(item)
+        ? item.resumeReviewId
+        : null;
+  // Steering that was never delivered is for the Builder, so it goes first.
+  if (
+    reviewId === null ||
+    item.submittedAt === null ||
+    extractQueuedSteeringSection(item.resumeNote) !== null
+  )
+    return {};
+  return {
+    submittedAt: item.submittedAt,
+    resumeReviewId: reviewId,
+    promptText: item.promptText,
+    promptMessageId: item.promptMessageId,
+    promptDispatchedAt: item.promptDispatchedAt,
+    promptAttempts: item.promptAttempts,
+  };
+};
+
+/** New instructions reached an item waiting to resume its review, so the Builder goes first. */
+export const dropResumableReview = (item: VibeItemRecord): Partial<VibeItemRecord> =>
+  item.resumeReviewId == null
+    ? {}
+    : { ...CLEARED_PROMPT_FIELDS, submittedAt: null, resumeReviewId: null };
+
+/** A limit of 0 means unlimited, so a cancelled round never raises it into a cap. */
+export const limitWithoutCancelledRound = (item: VibeItemRecord, reviewCancelled: boolean) =>
+  reviewCancelled && item.reviewRoundLimit > 0 ? item.reviewRoundLimit + 1 : item.reviewRoundLimit;
+
 const isBuilderDispatchFailure = (
   item: VibeItemRecord,
 ): item is VibeItemRecord & { workerThreadId: ThreadId; promptMessageId: MessageId } =>
@@ -1647,7 +1707,7 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
     ...scheduleUpdates,
     status: "working",
     startedAt: item.startedAt ?? now,
-    promptMessageId: item.resumeNote ? item.promptMessageId : null,
+    promptMessageId: item.resumeNote || vibeReviewIsNext(item) ? item.promptMessageId : null,
     workerActivityState: "running",
     lastWorkerActivityAt: IsoDateTime.make(now),
     consecutiveInterruptCount: NonNegativeInt.make(0),
@@ -2097,6 +2157,7 @@ const CLEARED_REVIEW_FIELDS = {
   activeReviewId: null,
   reviewAcknowledgment: null,
   submittedAt: null,
+  resumeReviewId: null,
 } as const satisfies Partial<VibeItemRecord>;
 
 const CLEARED_RELEASE_AUDIT_FIELDS = {
@@ -2158,6 +2219,8 @@ const boardPauseResumeNote = (
   const prior = item.resumeNote?.trim() || null;
   // The Builder has not had its first brief yet, so it still gets that one.
   if (item.promptSeq === 0) return prior;
+  // Its review never reopened, so the note from when that was cancelled still holds.
+  if (vibeReviewIsNext(item)) return prior;
   const base = (() => {
     switch (item.status) {
       case "reviewing":
@@ -2267,6 +2330,7 @@ const cancelledHold = (
     status: "queued",
     position,
     attention: null,
+    ...dropResumableReview(item),
     ...(attention === null
       ? {}
       : {
@@ -8172,6 +8236,15 @@ export const make = Effect.gen(function* () {
           attachments: nextAttachments,
           updatedAt: now,
         };
+        // A changed brief is a new instruction, so a cancelled review no longer resumes.
+        if (
+          next.title !== item.title ||
+          next.description !== item.description ||
+          addedAttachments.length > 0 ||
+          removedAttachments.length > 0
+        ) {
+          next = { ...next, ...dropResumableReview(item) };
+        }
 
         const builderModelChanged =
           input.builderModelSelection !== undefined &&
@@ -8665,7 +8738,7 @@ export const make = Effect.gen(function* () {
         const { next, placedAtFront, pausedBoard, switchedToManual } = yield* store
           .withTransaction(
             Effect.gen(function* () {
-              let bumpedReviewRoundLimit = item.reviewRoundLimit;
+              let reviewCancelled = false;
               if (returningToQueue && item.status === "reviewing" && item.activeReviewId !== null) {
                 const abandoned = yield* abandonActiveReview(
                   item,
@@ -8675,9 +8748,7 @@ export const make = Effect.gen(function* () {
                 if (abandoned.reviewerThreadId !== null) {
                   threadsToInterrupt.push(abandoned.reviewerThreadId);
                 }
-                if (abandoned.invalidated) {
-                  bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
-                }
+                reviewCancelled = abandoned.invalidated;
               }
 
               let position: number;
@@ -8724,11 +8795,13 @@ export const make = Effect.gen(function* () {
                     ...(cancellingRelease
                       ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null }
                       : CLEARED_RELEASE_AUDIT_FIELDS),
+                    ...resumableReview(item, reviewCancelled),
                     status: "queued",
                     position,
                     attention: null,
-                    reviewRoundLimit: bumpedReviewRoundLimit,
+                    reviewRoundLimit: limitWithoutCancelledRound(item, reviewCancelled),
                     resumeNote: (() => {
+                      if (vibeReviewIsNext(item)) return item.resumeNote;
                       const base = resolvingMerge
                         ? "Returned to the queue while finishing its merge. Pick the merge resolution up where you left off."
                         : item.status === "reviewing"
@@ -10419,6 +10492,13 @@ export const make = Effect.gen(function* () {
                   ? `The owner retried this item after a verification-only review stop (${item.attention.message}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
                   : `It stopped because: ${item.attention.message}`;
         const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+        // Only an interrupted review and a disk pause leave the hand-in ready to review
+        // again. Any other stop needs its Builder.
+        const resumesReview =
+          item.resumeReviewId != null &&
+          item.submittedAt !== null &&
+          !migrateFolder &&
+          (item.attention.kind === "review-not-submitted" || item.attention.kind === "low-disk");
         const reason = resolvingMerge
           ? `Retried while finishing its merge. It stopped because: ${item.attention.message}`
           : baseResumeNote;
@@ -10427,8 +10507,9 @@ export const make = Effect.gen(function* () {
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a
           // prompt ID tells pickup to reconcile that delivery before sending.
-          ...(isBuilderDispatchFailure(item) ? {} : CLEARED_PROMPT_FIELDS),
+          ...(isBuilderDispatchFailure(item) || resumesReview ? {} : CLEARED_PROMPT_FIELDS),
           ...CLEARED_ADVISOR_FIELDS,
+          ...(resumesReview ? {} : { resumeReviewId: null }),
           status: "queued",
           position,
           attention: null,
@@ -10586,7 +10667,7 @@ export const make = Effect.gen(function* () {
             const { started, returnedReplace } = yield* store
               .withTransaction(
                 Effect.gen(function* () {
-                  let bumpedReviewRoundLimit = replaceItem.reviewRoundLimit;
+                  let reviewCancelled = false;
                   if (replaceItem.status === "reviewing" && replaceItem.activeReviewId !== null) {
                     const abandoned = yield* abandonActiveReview(
                       replaceItem,
@@ -10596,9 +10677,7 @@ export const make = Effect.gen(function* () {
                     if (abandoned.reviewerThreadId !== null) {
                       threadsToInterrupt.push(abandoned.reviewerThreadId);
                     }
-                    if (abandoned.invalidated) {
-                      bumpedReviewRoundLimit = replaceItem.reviewRoundLimit + 1;
-                    }
+                    reviewCancelled = abandoned.invalidated;
                   }
 
                   const frontPosition =
@@ -10609,11 +10688,13 @@ export const make = Effect.gen(function* () {
                     ...CLEARED_PROMPT_FIELDS,
                     ...CLEARED_ADVISOR_FIELDS,
                     ...CLEARED_RELEASE_AUDIT_FIELDS,
+                    ...resumableReview(replaceItem, reviewCancelled),
                     status: "queued",
                     position: frontPosition,
                     attention: null,
-                    reviewRoundLimit: bumpedReviewRoundLimit,
+                    reviewRoundLimit: limitWithoutCancelledRound(replaceItem, reviewCancelled),
                     resumeNote: (() => {
+                      if (vibeReviewIsNext(replaceItem)) return replaceItem.resumeNote;
                       const base =
                         replaceItem.status === "reviewing"
                           ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
@@ -10959,6 +11040,7 @@ export const make = Effect.gen(function* () {
               : existingAttachments;
           const next: VibeItemRecord = {
             ...item,
+            ...dropResumableReview(item),
             attachments: nextAttachments,
             resumeNote: nextResumeNote,
             updatedAt: now,
@@ -11192,6 +11274,17 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.mapError(storeFailure("clearing pending hand-in after steering")));
             nextItem = steeredWorking;
           }
+        } else if (roleLabel === "builder" && item.resumeReviewId != null) {
+          const steered: VibeItemRecord = {
+            ...item,
+            submittedAt: null,
+            resumeReviewId: null,
+            updatedAt: now,
+          };
+          yield* store
+            .saveItem(steered)
+            .pipe(Effect.mapError(storeFailure("clearing the review to resume after steering")));
+          nextItem = steered;
         } else if (isOwnerQuestion && canClearOwnerQuestion) {
           const gate = yield* activationGate(item.projectId);
           if (!gate.pendingInterrupts) {
@@ -15194,6 +15287,7 @@ export const make = Effect.gen(function* () {
           ...(stillAsking ? {} : { status: "working" as const, attention: null }),
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
+          resumeReviewId: null,
           workerActivityState: stillAsking ? "queued" : "running",
           lastWorkerActivityAt: now,
           consecutiveInterruptCount: 0,
@@ -15455,10 +15549,12 @@ export const make = Effect.gen(function* () {
         options.boardPause && item.reviewRoundLimit > 0 && item.status === "merging"
           ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
           : item.reviewRoundLimit;
+      let reviewCancelled = false;
       if (item.activeReviewId !== null) {
         const abandoned = yield* abandonActiveReview(item, now, options.activity);
-        if (abandoned.invalidated && item.reviewRoundLimit > 0) {
-          bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
+        reviewCancelled = abandoned.invalidated;
+        if (reviewCancelled) {
+          bumpedReviewRoundLimit = limitWithoutCancelledRound(item, reviewCancelled);
         }
         if (abandoned.reviewerThreadId !== null && !options.alreadyStopped) {
           threads.add(abandoned.reviewerThreadId);
@@ -15474,6 +15570,7 @@ export const make = Effect.gen(function* () {
           : item.status === "merging" && !holdsMergeApproval(item)
             ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null }
             : CLEARED_RELEASE_AUDIT_FIELDS),
+        ...resumableReview(item, reviewCancelled),
         status: options.lowDisk ? "needs-you" : "queued",
         attention: options.lowDisk
           ? { kind: "low-disk", message: options.activity, at: now }
@@ -15485,6 +15582,7 @@ export const make = Effect.gen(function* () {
         // Owner steering survives the pause so explicit waivers are not lost.
         resumeNote: (() => {
           if (options.boardPause) return options.resumeNote(item);
+          if (vibeReviewIsNext(item)) return item.resumeNote;
           const priorSteering = extractQueuedSteeringSection(item.resumeNote);
           return priorSteering && !options.resumeNote.includes(priorSteering)
             ? `${options.resumeNote}\n\n${priorSteering}`
@@ -16668,6 +16766,8 @@ export const make = Effect.gen(function* () {
       reviewRound: prior?.reviewRound ?? 0,
       reviewRoundLimit: (prior?.reviewRound ?? 0) + board.maxReviewRounds,
       reviewInvalidatedThroughRound: prior ? nextInvalidatedReviewRound(prior) : null,
+      // The recovery is new work, even when its item had a cancelled review to resume.
+      ...(retained ? dropResumableReview(retained) : {}),
       ...(retained?.status === "queued" ? { position: item.position } : {}),
       ...(!manual && retained?.status === "needs-you" && prior?.mergePriority === false
         ? {

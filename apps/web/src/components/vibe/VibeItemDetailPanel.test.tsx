@@ -4317,6 +4317,23 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  it("explains that a cancelled review comes next and what sends it to the Builder", async () => {
+    for (const reviewNext of [true, undefined]) {
+      const panel = await renderPanel({
+        item: makeItem({ status: "queued", ...(reviewNext ? { reviewNext } : {}) }),
+      });
+      try {
+        const text = panel.container.querySelector(
+          '[data-testid="vibe-detail-review-next"]',
+        )?.textContent;
+        if (reviewNext) expect(text).toContain("the Builder gets it first");
+        else expect(text).toBeUndefined();
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
+
   it("displays waiting-merge details with target title, reason, and owner Clear wait & resume override", async () => {
     fixture.clearMergeWait.mockClear();
     const panel = await renderPanel({

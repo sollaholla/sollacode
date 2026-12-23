@@ -2634,6 +2634,33 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("marks an item whose review comes next, while it is queued and while it starts", async () => {
+    const queued = { ...makeItem("queued-review", "queued"), reviewNext: true } as VibeItem;
+    const starting = {
+      ...makeItem("starting-review", "working"),
+      reviewNext: true,
+      mergePriority: true,
+    } as VibeItem;
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [queued, starting, makeItem("fresh", "queued")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const label = (id: string) =>
+        container.querySelector(`[data-testid="vibe-item-review-next-${id}"]`)?.textContent;
+      expect(label("queued-review")).toBe("Review next");
+      // A merge-priority badge does not hide it.
+      expect(label("starting-review")).toBe("Review next");
+      expect(label("fresh")).toBeUndefined();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   const freshChatTradeoff =
     "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 
