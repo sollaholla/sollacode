@@ -28,6 +28,13 @@ export const askPersonForApproval = Effect.fn("ActionApproval.askPerson")(functi
   proposal: ActionApprovalInput,
   threadId: ThreadId,
   thread: Pick<OrchestrationThreadShell, "session" | "latestTurn">,
+  options?: {
+    /**
+     * For a tool that only acts on a remembered approval: show no card when
+     * the answer could not be matched to this work, since it would ask forever.
+     */
+    readonly requireRememberedAnswer?: boolean;
+  },
 ): Effect.fn.Return<
   AskPersonOutcome,
   ActionApprovalOperationFailedError,
@@ -57,6 +64,9 @@ export const askPersonForApproval = Effect.fn("ActionApproval.askPerson")(functi
     (yield* broker.wasApproved({ threadId, fingerprint, workStartedAt }))
   ) {
     return { status: "approved" };
+  }
+  if (workStartedAt === undefined && options?.requireRememberedAnswer) {
+    return { status: "unsupported" };
   }
   const existing = yield* broker.findOpen({ threadId, fingerprint });
   if (existing !== null) return { status: "pending", requestId: existing, alreadyOpen: true };

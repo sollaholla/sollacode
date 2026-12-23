@@ -70,6 +70,7 @@ export const make = Effect.gen(function* () {
         }),
         threadId,
         thread.value,
+        { requireRememberedAnswer: true },
       ).pipe(
         Effect.provideService(ProjectionSnapshotQuery, projection),
         Effect.provideService(ActionApprovalBroker.ActionApprovalBroker, broker),
