@@ -498,7 +498,9 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
           const failureTitle =
             serverPatch.providerInstanceChanges !== undefined
               ? "Could not save provider instance changes"
-              : serverPatch.backgroundTurnLimits !== undefined
+              : // Restoring every default sends this too, and may fail over another setting.
+                serverPatch.backgroundTurnLimits !== undefined &&
+                  Object.keys(serverPatch).length === 1
                 ? "Could not save the automatic turn limits"
                 : null;
           if (

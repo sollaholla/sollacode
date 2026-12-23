@@ -659,7 +659,7 @@ vi.mock("./VibeItemDetailPanel", () => ({
 // Its own browser test covers when it shows and what it says.
 vi.mock("./VibeBackgroundLimitNotice", () => ({
   VibeBackgroundLimitNotice: ({ environmentId }: { environmentId: string }) => (
-    <div data-testid="background-limit-notice" data-environment-id={environmentId} />
+    <div hidden data-testid="background-limit-notice" data-environment-id={environmentId} />
   ),
 }));
 

@@ -206,3 +206,35 @@ it.each(["rejected", "disconnected", "accepted"] as const)(
     }
   },
 );
+
+it("names the automatic turn limits in a failure only when they were all that was saved", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.toast.mockReset();
+  fixture.environment = { environmentId: EnvironmentId.make("studio") };
+  fixture.save.mockReset().mockResolvedValue({
+    _tag: "Failure",
+    cause: Cause.fail(new Error("Host rejected this edit.")),
+  });
+  const root = createRoot(document.createElement("div"));
+  let updateSettings!: ReturnType<typeof useUpdatePrimarySettings>;
+  function Harness() {
+    updateSettings = useUpdatePrimarySettings();
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Harness />));
+    const { backgroundTurnLimits } = DEFAULT_SERVER_SETTINGS;
+    // Restoring every default sends the limits along with the rest.
+    expect(await updateSettings({ backgroundTurnLimits, chatMode: "standard" })).toBe(false);
+    expect(fixture.toast).not.toHaveBeenCalled();
+    expect(await updateSettings({ backgroundTurnLimits })).toBe(false);
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith({
+      type: "error",
+      title: "Could not save the automatic turn limits",
+      description: "Host rejected this edit.",
+    });
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

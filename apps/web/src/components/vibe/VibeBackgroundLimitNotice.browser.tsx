@@ -132,6 +132,12 @@ it("appears when the boards reach the limit together and leaves when they drop b
     // Settings edits this window's own computer, so there is nowhere to send them.
     expect(notice()!.querySelector("a")).toBeNull();
 
+    await laptop.boards(["shop", 1]);
+    await laptop.limit(1);
+    expect(notice()?.textContent).toContain(
+      "can run 1 agent at once, and the limit is 1 automatic turn per provider.",
+    );
+
     await studio.limit(6);
     await studio.boards(["docs", 3], ["web", 4], ["api", 2]);
     await show("studio");

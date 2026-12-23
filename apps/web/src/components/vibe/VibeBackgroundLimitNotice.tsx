@@ -60,9 +60,9 @@ export function VibeBackgroundLimitNotice({
       <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
       <p className="min-w-0 wrap-anywhere">
         Boards on {isPrimary ? "this computer" : (hostLabel ?? "this board’s computer")} can run{" "}
-        {pressure.agents} agents at once, and the limit is {pressure.limit} automatic{" "}
-        {pressure.limit === 1 ? "turn" : "turns"} per provider. Scheduled tasks may be unable to
-        start while these boards’ chats continue on their own:{" "}
+        {pressure.agents} {pressure.agents === 1 ? "agent" : "agents"} at once, and the limit is{" "}
+        {pressure.limit} automatic {pressure.limit === 1 ? "turn" : "turns"} per provider. Scheduled
+        tasks may be unable to start while these boards’ chats continue on their own:{" "}
         {pressure.boards.map(({ title, agents }) => `${title} (${agents})`).join(", ")}.
         {isPrimary ? (
           <>
