@@ -1,13 +1,12 @@
 import { EnvironmentId, ORCHESTRATOR_THREAD_ID } from "@t3tools/contracts";
 import { isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
-import { useCanGoBack, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router";
+import { useCanGoBack, useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import { PhoneIcon, PhoneOffIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useAgentRecord, useEnvironmentAgentCalls } from "../../agentCall/agentCallData";
 import { endedAgentCallTitle, isAgentCallPhaseOpen } from "../../agentCall/agentCallLogic";
 import { useAgentCallContext } from "../../agentCall/AgentCallProvider";
-import { isPhoneAppWebView } from "../../agentCall/phoneAppBridge";
 import { useOpenAgentCallRequest } from "../../agentCall/useOpenAgentCallRequest";
 import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { AgentGlyph } from "../agents/AgentGlyph";
@@ -15,31 +14,17 @@ import { Button } from "../ui/button";
 import { agentCallNeedsKeyHint, useAgentCallsAvailable } from "./AgentCallButton";
 import { CallRoundButton } from "./AgentCallScreen";
 import { IncomingCallSheet } from "./IncomingCallSheet";
-import { answersOnOpen, isEmbeddedCallPage } from "./embeddedCall";
 
 /**
- * `/call/$environmentId/$callId`: where a call notification and Spark's
- * call screen land.
+ * `/call/$environmentId/$callId`: where a call notification lands.
  *
  * A ringing call shows the ringing sheet (the overlay draws it; Answer is the
  * tap that unlocks the microphone), a call live on this device shows the call
  * screen, a call held elsewhere can be ended from here, and a finished one
- * offers Call back. `?embedded=1` is Spark hosting this page in its
- * own call screen: no app chrome, a call that app placed is joined straight
- * away, and this page answers only its own call (the overlay never rings in
- * Spark) and never places another (no Call back). `&answer=1` is
- * Spark having already rung the person and got their Answer: the
- * page answers the ringing call once, without a second tap.
+ * offers Call back.
  */
 export function AgentCallRoute() {
   const params = useParams({ from: "/call/$environmentId/$callId" });
-  const search = useSearch({ strict: false }) as {
-    readonly embedded?: unknown;
-    readonly answer?: unknown;
-    readonly openRequest?: unknown;
-  };
-  const embedded = isEmbeddedCallPage("/call/", search);
-  const answerOnOpen = answersOnOpen(search);
   const environmentId = EnvironmentId.make(params.environmentId);
   const callId = params.callId;
   const api = useAgentCallContext();
@@ -51,8 +36,6 @@ export function AgentCallRoute() {
   const router = useRouter();
   const canGoBack = useCanGoBack();
   const openRequest = useOpenAgentCallRequest();
-  const canOpenRequest =
-    !isPhoneAppWebView() || search.openRequest === 1 || search.openRequest === "1";
 
   const active = api?.activeCall ?? null;
   const isThisCall =
@@ -77,7 +60,6 @@ export function AgentCallRoute() {
     void navigate({
       to: "/call/$environmentId/$callId",
       params: { environmentId, callId: movedTo },
-      search: true,
       replace: true,
     });
   }, [environmentId, movedTo, navigate]);
@@ -87,16 +69,6 @@ export function AgentCallRoute() {
   useEffect(() => {
     if (onThisDevice) setMinimised?.(false);
   }, [onThisDevice, setMinimised]);
-
-  // Spark placed this call and opened this page to carry its voice.
-  const joinedRef = useRef(false);
-  useEffect(() => {
-    if (!embedded || joinedRef.current || api === null || agent === null) return;
-    if (call === null || call.direction !== "outgoing" || call.status !== "ringing") return;
-    if (onThisDevice) return;
-    joinedRef.current = true;
-    api.answer(environmentId, call, agent);
-  }, [agent, api, call, embedded, environmentId, onThisDevice]);
 
   const close = () => {
     if (canGoBack) {
@@ -129,11 +101,11 @@ export function AgentCallRoute() {
     showEnd = true;
   } else {
     title = endedAgentCallTitle(call?.status ?? null);
-    showCallBack = agent !== null && !embedded;
+    showCallBack = agent !== null;
   }
   // The overlay's ringing sheet answers a ring. When the overlay isn't ringing
-  // this call (always in Spark, which buzzes itself, or after an
-  // answer failed on this device), the page offers its own silent Answer.
+  // this call (after an answer failed on this device), the page offers its own
+  // silent Answer.
   const overlayRingsIt =
     api?.ringing != null &&
     api.ringing.environmentId === environmentId &&
@@ -146,13 +118,6 @@ export function AgentCallRoute() {
     !isThisCall &&
     !declinedHere &&
     !overlayRingsIt;
-
-  const answeredOnOpen = useRef(false);
-  useEffect(() => {
-    if (!answerOnOpen || !showIncoming || answeredOnOpen.current) return;
-    answeredOnOpen.current = true;
-    api.answer(environmentId, call, agent);
-  }, [agent, answerOnOpen, api, call, environmentId, showIncoming]);
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-background text-foreground">
@@ -171,8 +136,7 @@ export function AgentCallRoute() {
         <h1 className="max-w-full text-2xl font-semibold break-words">{title}</h1>
         {detail ? <p className="text-sm text-muted-foreground">{detail}</p> : null}
         {/* A call this device can join but did not place (opened from a link). */}
-        {!embedded &&
-        api !== null &&
+        {api !== null &&
         call?.status === "ringing" &&
         call.direction === "outgoing" &&
         !onThisDevice ? (
@@ -208,32 +172,30 @@ export function AgentCallRoute() {
           </div>
         ) : null}
       </div>
-      {!embedded ? (
-        <div className="flex shrink-0 justify-center gap-2 px-6 pt-4 pb-[max(env(safe-area-inset-bottom),2rem)]">
-          {call !== null ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                void (isOrchestratorCaller(call.vmAgentId)
-                  ? navigate({
-                      to: "/$environmentId/$threadId",
-                      params: { environmentId, threadId: ORCHESTRATOR_THREAD_ID },
-                    })
-                  : navigate({
-                      to: "/agents/$environmentId/$agentId",
-                      params: { environmentId, agentId: call.vmAgentId },
-                    }))
-              }
-            >
-              Open chat
-            </Button>
-          ) : null}
-          <Button type="button" variant="ghost" onClick={close}>
-            Close
+      <div className="flex shrink-0 justify-center gap-2 px-6 pt-4 pb-[max(env(safe-area-inset-bottom),2rem)]">
+        {call !== null ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() =>
+              void (isOrchestratorCaller(call.vmAgentId)
+                ? navigate({
+                    to: "/$environmentId/$threadId",
+                    params: { environmentId, threadId: ORCHESTRATOR_THREAD_ID },
+                  })
+                : navigate({
+                    to: "/agents/$environmentId/$agentId",
+                    params: { environmentId, agentId: call.vmAgentId },
+                  }))
+            }
+          >
+            Open chat
           </Button>
-        </div>
-      ) : null}
+        ) : null}
+        <Button type="button" variant="ghost" onClick={close}>
+          Close
+        </Button>
+      </div>
       {showIncoming ? (
         <IncomingCallSheet
           call={call}
@@ -251,20 +213,17 @@ export function AgentCallRoute() {
             setDeclinedHere(true);
             api.startReply(environmentId, call);
           }}
-          {...(canOpenRequest
-            ? {
-                onOpenChat: () =>
-                  openRequest({
-                    environmentId,
-                    call,
-                    agentName: name,
-                    decline: () => {
-                      setDeclinedHere(true);
-                      api.decline(environmentId, call.callId);
-                    },
-                  }),
-              }
-            : {})}
+          onOpenChat={() =>
+            openRequest({
+              environmentId,
+              call,
+              agentName: name,
+              decline: () => {
+                setDeclinedHere(true);
+                api.decline(environmentId, call.callId);
+              },
+            })
+          }
         />
       ) : null}
     </div>

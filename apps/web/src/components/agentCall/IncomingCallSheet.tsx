@@ -28,7 +28,7 @@ export function IncomingCallSheet(props: {
   readonly onDecline: () => void;
   /** Absent where the host cannot take a written reply. */
   readonly onReply?: () => void;
-  readonly onOpenChat?: () => void;
+  readonly onOpenChat: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalInertBackground();
@@ -65,15 +65,7 @@ export function IncomingCallSheet(props: {
         <h1 className="max-w-full text-3xl font-semibold break-words">{agent.name} is calling</h1>
         {reason ? <CallReason text={reason} className="max-w-md" /> : null}
       </div>
-      <div
-        className={`relative flex shrink-0 items-start justify-center pt-4 pb-[max(env(safe-area-inset-bottom),3rem)] ${
-          props.onOpenChat
-            ? "gap-1 px-2 sm:gap-8 sm:px-6 lg:gap-12"
-            : props.onReply
-              ? "gap-8 px-6 sm:gap-12"
-              : "gap-16 px-6"
-        }`}
-      >
+      <div className="relative flex shrink-0 items-start justify-center gap-1 px-2 pt-4 pb-[max(env(safe-area-inset-bottom),3rem)] sm:gap-8 sm:px-6 lg:gap-12">
         <CallRoundButton
           label="Decline"
           icon={<PhoneOffIcon />}
@@ -88,14 +80,12 @@ export function IncomingCallSheet(props: {
             onClick={props.onReply}
           />
         ) : null}
-        {props.onOpenChat ? (
-          <CallRoundButton
-            label="Go to chat"
-            icon={<MessageSquareIcon />}
-            tone="neutral"
-            onClick={props.onOpenChat}
-          />
-        ) : null}
+        <CallRoundButton
+          label="Go to chat"
+          icon={<MessageSquareIcon />}
+          tone="neutral"
+          onClick={props.onOpenChat}
+        />
         <CallRoundButton
           label="Answer"
           icon={<PhoneIcon />}

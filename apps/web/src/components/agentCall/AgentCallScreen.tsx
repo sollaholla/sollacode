@@ -268,8 +268,6 @@ export function AgentCallScreen(props: {
   readonly live: AgentCallLive;
   readonly call: ActiveAgentCall;
   readonly agent: CallScreenAgent;
-  /** Hosted by Spark: no minimise, no in-app chat. */
-  readonly embedded: boolean;
   readonly onOpenChat: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -307,7 +305,7 @@ export function AgentCallScreen(props: {
     >
       <CallBackdrop agent={agent} />
       <div className="relative flex h-14 shrink-0 items-center justify-between px-4 pt-[env(safe-area-inset-top)]">
-        {!props.embedded && open ? (
+        {open ? (
           <button
             type="button"
             aria-label="Minimise call"
@@ -386,14 +384,12 @@ export function AgentCallScreen(props: {
               accessory={<MicrophoneMenu onChoose={api.chooseMicrophone} />}
             />
             <AddParticipantMenu call={call} disabled={!canAdd} onAdd={api.addParticipant} />
-            {!props.embedded ? (
-              <CallRoundButton
-                label="Chat"
-                icon={<MessageSquareIcon />}
-                tone="neutral"
-                onClick={props.onOpenChat}
-              />
-            ) : null}
+            <CallRoundButton
+              label="Chat"
+              icon={<MessageSquareIcon />}
+              tone="neutral"
+              onClick={props.onOpenChat}
+            />
             <CallRoundButton
               label="End"
               icon={<PhoneOffIcon />}
@@ -404,15 +400,12 @@ export function AgentCallScreen(props: {
         ) : (
           <>
             <CallRoundButton label="Close" icon={<XIcon />} tone="neutral" onClick={api.dismiss} />
-            {/* Spark places its own calls. */}
-            {!props.embedded ? (
-              <CallRoundButton
-                label="Call back"
-                icon={<PhoneIcon />}
-                tone="accept"
-                onClick={api.callBack}
-              />
-            ) : null}
+            <CallRoundButton
+              label="Call back"
+              icon={<PhoneIcon />}
+              tone="accept"
+              onClick={api.callBack}
+            />
           </>
         )}
       </div>

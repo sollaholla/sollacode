@@ -9,7 +9,7 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { useLocation, useParams } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 import { type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -25,7 +25,6 @@ import {
 } from "lucide-react";
 
 import { cn } from "~/lib/utils";
-import { isEmbeddedCallPage } from "~/components/agentCall/embeddedCall";
 import { buttonVariants } from "~/components/ui/button";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -565,15 +564,10 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
 function Toasts({ position }: { position: ToastPosition }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
-  const embeddedCall = useLocation({
-    select: (location) =>
-      isEmbeddedCallPage(location.pathname, location.search as { readonly embedded?: unknown }),
-  });
   const isTop = position.startsWith("top");
-  // Spark's call screen shows only the call.
-  const visibleToasts = embeddedCall
-    ? []
-    : toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef));
+  const visibleToasts = toasts.filter((toast) =>
+    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
+  );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
   const clearableIds = new Set(clearableToastIds(visibleToasts));
   const clearable = visibleToasts.filter((toast) => clearableIds.has(toast.id));

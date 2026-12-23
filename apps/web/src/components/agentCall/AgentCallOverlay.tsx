@@ -1,6 +1,6 @@
 import { ORCHESTRATOR_THREAD_ID, type AgentCall, type EnvironmentId } from "@t3tools/contracts";
 import { isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 
 import { useAgentRecord } from "../../agentCall/agentCallData";
@@ -15,17 +15,6 @@ import { AgentCallPill, AgentCallScreen } from "./AgentCallScreen";
 import { CallQuickReplyDialog } from "./CallQuickReply";
 import { IncomingCallSheet } from "./IncomingCallSheet";
 
-/** `/call/...?embedded=1`: Spark's call screen, which brings its own chrome. */
-function isEmbeddedCallLocation(location: {
-  readonly pathname: string;
-  readonly search: unknown;
-}): boolean {
-  if (!location.pathname.startsWith("/call/")) return false;
-  const search = location.search as { readonly embedded?: unknown } | null;
-  const embedded = search?.embedded;
-  return embedded === true || embedded === 1 || embedded === "1";
-}
-
 /**
  * Every call surface over the app: the ringing sheet, the call screen, and
  * the pill a minimised call folds into. Mounted once beside the provider.
@@ -34,7 +23,6 @@ export function AgentCallOverlay() {
   const api = useAgentCallContext();
   const live = useAgentCallLive();
   const navigate = useNavigate();
-  const embedded = useLocation({ select: isEmbeddedCallLocation });
   const call = api?.activeCall ?? null;
   const record = useAgentRecord(call?.environmentId ?? null, call?.agent.vmAgentId ?? null);
   if (api === null) return null;
@@ -53,7 +41,7 @@ export function AgentCallOverlay() {
   return (
     <>
       {call !== null && agent !== null ? (
-        api.minimised && !embedded ? (
+        api.minimised ? (
           <AgentCallPill api={api} call={call} agent={agent} />
         ) : (
           <AgentCallScreen
@@ -61,7 +49,6 @@ export function AgentCallOverlay() {
             live={live}
             call={call}
             agent={agent}
-            embedded={embedded}
             onOpenChat={() => {
               api.setMinimised(true);
               void (isOrchestratorCaller(call.agent.vmAgentId)

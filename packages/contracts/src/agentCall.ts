@@ -61,27 +61,6 @@ export const AGENT_CALL_SESSION_HEARTBEAT_PATH = "/api/agents/call/session/heart
 export const AGENT_CALL_HEARTBEAT_SECONDS = 15;
 export const AGENT_CALL_LEASE_SECONDS = 50;
 
-/**
- * Messages the call page posts to Spark, the phone app that hosts it in a WebView
- * (`window.ReactNativeWebView.postMessage(JSON.stringify(message))`): `held`
- * when the page places or answers a call, `connected` once the host accepted
- * this page's claim (the call is live on this phone), `released` when it hangs
- * up or the call ends, `failed` with the reason when voice couldn't start or
- * dropped, and `open-request` to open the durable card linked to the call. A
- * `released` for a call hung up to transfer the person carries
- * `transfer:<vmAgentId>` in `detail` (see `@t3tools/shared/agentCallBridge`).
- *
- * Spark closes its call screen shortly after `released` and marks the call
- * ended on `failed`. It ignores the other events and every `detail`.
- */
-export const AGENT_CALL_NATIVE_MESSAGE_TYPE = "solla-agent-call";
-export type AgentCallNativeMessage = {
-  readonly type: typeof AGENT_CALL_NATIVE_MESSAGE_TYPE;
-  readonly event: "held" | "connected" | "released" | "failed" | "open-request";
-  readonly callId: string;
-  readonly detail?: string;
-};
-
 export const AgentCallId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
   Schema.brand("AgentCallId"),
 );

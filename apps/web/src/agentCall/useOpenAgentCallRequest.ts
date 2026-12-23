@@ -6,7 +6,6 @@ import { useNavigate } from "@tanstack/react-router";
 
 import { useNotificationHighlight } from "../state/threadNotifications";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { isPhoneAppWebView, postAgentCallNativeMessage } from "./phoneAppBridge";
 
 export function useOpenAgentCallRequest() {
   const navigate = useNavigate();
@@ -18,10 +17,6 @@ export function useOpenAgentCallRequest() {
     readonly decline: () => void;
   }) => {
     const { environmentId, call, agentName } = input;
-    if (isPhoneAppWebView()) {
-      postAgentCallNativeMessage("open-request", call.callId);
-      return;
-    }
     input.decline();
     const notification = notificationForAgentCallRequest(environmentId, call, agentName);
     if (notification !== null) {

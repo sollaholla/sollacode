@@ -25,7 +25,6 @@ import {
   type AgentCallLocation,
   type EnvironmentAgentCalls,
 } from "./agentCallLogic";
-import { isPhoneAppWebView, postAgentCallNativeMessage } from "./phoneAppBridge";
 import { playMuteTone } from "./ringtone";
 import { AgentCallsObserver, AgentsObserver } from "./provider/agentCallObservers";
 import {
@@ -164,8 +163,6 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   const agentsRef = useRef<AgentRegistrySnapshot | null>(null);
   /** The participants the voice was last told about, and the call they were on. */
   const toldParticipantsRef = useRef<ToldParticipantsSnapshot | null>(null);
-  // Spark's bridge is injected before the page loads; it never comes or goes.
-  const [inPhoneApp] = useState(isPhoneAppWebView);
 
   const commitActive = useCallback(
     (next: HeldCall | null | ((current: HeldCall | null) => HeldCall | null)) => {
@@ -245,8 +242,6 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
         },
         "connecting",
       );
-      // Said before the host confirms; a refused claim says "failed".
-      postAgentCallNativeMessage("held", call.callId);
       openSession(next, async () => ({
         callId: call.callId,
         history: await readRecentCallHistory(environmentId, agent?.threadId ?? null),
@@ -392,15 +387,13 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
       : null;
   const ringing = useMemo(
     () =>
-      inPhoneApp
-        ? null
-        : ringingCallForDevice({
-            environments: environmentCalls,
-            activeCallKey,
-            dismissed,
-            now: clock,
-          }),
-    [activeCallKey, clock, dismissed, environmentCalls, inPhoneApp],
+      ringingCallForDevice({
+        environments: environmentCalls,
+        activeCallKey,
+        dismissed,
+        now: clock,
+      }),
+    [activeCallKey, clock, dismissed, environmentCalls],
   );
   const ringingInComposer = useCallback(
     (environmentId: EnvironmentId, threadId: ThreadId) =>

@@ -1,4 +1,3 @@
-import { agentCallRoutePath } from "@t3tools/shared/agentCallBridge";
 import {
   ApprovalRequestId,
   ORCHESTRATOR_THREAD_ID,
@@ -41,6 +40,10 @@ import { VmAgentWorkspace, type VmAgentBlockerEvent } from "./VmAgentWorkspace.t
 /** A request older than this is a replay (a restart, a reconnect), not something to ring for. */
 const LIVE_REQUEST_MAX_AGE_MS = 2 * 60_000;
 const decodeRequestId = Schema.decodeUnknownOption(Schema.Struct({ requestId: ApprovalRequestId }));
+
+/** The web page a call notification opens, to answer or join the call. */
+const agentCallRoutePath = (environmentId: string, callId: string): string =>
+  `/call/${encodeURIComponent(environmentId)}/${encodeURIComponent(callId)}`;
 
 const REASON_TEXT: Record<AgentCall["reason"], string> = {
   user: "Calling.",

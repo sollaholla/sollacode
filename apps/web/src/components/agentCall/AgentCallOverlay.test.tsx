@@ -3,12 +3,10 @@
 import {
   AGENT_CALL_DELEGATION_PATH,
   AGENT_CALL_HEARTBEAT_SECONDS,
-  AGENT_CALL_NATIVE_MESSAGE_TYPE,
   AGENT_CALL_SESSION_HEARTBEAT_PATH,
   AGENT_CALL_SESSION_PATH,
   AGENT_CALL_SESSION_RELEASE_PATH,
   AgentCallId,
-  ApprovalRequestId,
   EnvironmentId,
   ThreadId,
   VmAgentBlockerId,
@@ -84,7 +82,6 @@ const mocks = vi.hoisted(() => {
     navigate: vi.fn(),
     closeCallNotifications: vi.fn(),
     params: { environmentId: "host-1", callId: "call-1" },
-    search: {} as Record<string, unknown>,
     connected: true,
     /** Settles when the host's connection is ready (or gives up). */
     connecting: Promise.resolve() as Promise<void>,
@@ -173,12 +170,8 @@ vi.mock("~/components/agents/AgentGlyph", () => ({
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
-  useLocation: (options: {
-    readonly select: (location: { pathname: string; search: object }) => unknown;
-  }) => options.select({ pathname: "/", search: {} }),
   useParams: (options?: { readonly select?: (params: object) => unknown }) =>
     options?.select ? options.select(mocks.params) : mocks.params,
-  useSearch: () => mocks.search,
   useRouter: () => ({ history: { back: vi.fn() } }),
   useCanGoBack: () => false,
 }));
@@ -304,10 +297,8 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   mocks.session.state = "idle";
-  mocks.search = {};
   mocks.connected = true;
   mocks.connecting = Promise.resolve();
-  delete (window as { ReactNativeWebView?: unknown }).ReactNativeWebView;
   useNotificationHighlight.getState().show(null);
 });
 
@@ -902,123 +893,10 @@ describe("call page", () => {
     });
   });
 
-  it("offers Call back for a finished call, except inside Spark's call screen", () => {
+  it("offers Call back for a finished call", () => {
     mocks.calls = [{ ...activeCall, status: "ended", endedAt: new Date().toISOString() }];
     render({ route: true });
     expect(container.querySelector('button[aria-label="Call back"]')).not.toBeNull();
-    mocks.search = { embedded: "1" };
-    render({ route: true });
-    expect(container.querySelector('button[aria-label="Call back"]')).toBeNull();
-  });
-});
-
-describe("inside Spark", () => {
-  function phoneApp() {
-    const postMessage = vi.fn();
-    Object.defineProperty(window, "ReactNativeWebView", {
-      configurable: true,
-      value: { postMessage },
-    });
-    mocks.search = { embedded: "1" };
-    return {
-      messages: () =>
-        postMessage.mock.calls.map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>),
-    };
-  }
-
-  it("never rings: Spark owns incoming calls", () => {
-    phoneApp();
-    render();
-    expect(container.querySelector('[data-testid="agent-call-incoming"]')).toBeNull();
-    expect(mocks.startRingtone).not.toHaveBeenCalled();
-  });
-
-  it("posts a linked request to the app hosting the page by call id", async () => {
-    const app = phoneApp();
-    mocks.search = { embedded: "1", openRequest: 1 };
-    mocks.calls = [
-      {
-        ...ringingCall,
-        requestTarget: {
-          kind: "input",
-          threadId: ThreadId.make("side-chat"),
-          requestId: ApprovalRequestId.make("ask-2"),
-        },
-      },
-    ];
-    render({ route: true });
-
-    await act(async () => button("Go to chat").click());
-
-    expect(app.messages()).toContainEqual({
-      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
-      event: "open-request",
-      callId: "call-1",
-    });
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
-  });
-
-  it("posts Go to chat to the app hosting the page even when a call has no requestTarget", async () => {
-    const app = phoneApp();
-    mocks.search = { embedded: "1", openRequest: 1 };
-    mocks.calls = [ringingCall];
-    render({ route: true });
-
-    await act(async () => button("Go to chat").click());
-
-    expect(app.messages()).toContainEqual({
-      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
-      event: "open-request",
-      callId: "call-1",
-    });
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
-  });
-
-  it("answers its own call from the call page and posts that it holds it", async () => {
-    const app = phoneApp();
-    render({ route: true });
-    // The page's own Answer, silent: Spark buzzes.
-    expect(container.querySelectorAll('[data-testid="agent-call-incoming"]')).toHaveLength(1);
-    expect(mocks.startRingtone).not.toHaveBeenCalled();
-    await answer();
-    expect(app.messages()).toEqual([
-      { type: AGENT_CALL_NATIVE_MESSAGE_TYPE, event: "held", callId: "call-1" },
-    ]);
-    await act(async () => {
-      button("End").click();
-    });
-    expect(app.messages().at(-1)).toEqual({
-      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
-      event: "released",
-      callId: "call-1",
-    });
-  });
-
-  it("posts that it is connected once the host gives it the call", async () => {
-    const app = phoneApp();
-    render({ route: true });
-    await answer();
-    await claimed();
-    await claimed();
-    expect(app.messages()).toEqual([
-      { type: AGENT_CALL_NATIVE_MESSAGE_TYPE, event: "held", callId: "call-1" },
-      { type: AGENT_CALL_NATIVE_MESSAGE_TYPE, event: "connected", callId: "call-1" },
-    ]);
-  });
-
-  it("reports a failure with its reason", async () => {
-    const app = phoneApp();
-    render({ route: true });
-    await answer();
-    await failSession("Answered on Mac");
-    expect(app.messages().at(-1)).toEqual({
-      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
-      event: "failed",
-      callId: "call-1",
-      detail: "Answered on Mac",
-    });
   });
 });
 
@@ -1065,12 +943,6 @@ function callScreenText() {
 
 describe("transfer by voice", () => {
   it("moves the call to the agent the voice names: a quiet plain end, then a call to them", async () => {
-    const postMessage = vi.fn();
-    Object.defineProperty(window, "ReactNativeWebView", {
-      configurable: true,
-      value: { postMessage },
-    });
-    mocks.search = { embedded: "1" };
     const gregg = { ...nova, vmAgentId: greggEntry.vmAgentId, name: "Gregg", threadId: "thread-2" };
     mocks.agents = [nova, gregg] as Array<VmAgent>;
     mocks.roster.entries = [greggEntry, notesEntry];
@@ -1117,34 +989,16 @@ describe("transfer by voice", () => {
       environmentId: "host-1",
       input: { vmAgentId: "agent-2" },
     });
-    const posted = postMessage.mock.calls.map(
-      ([raw]) => JSON.parse(String(raw)) as Record<string, unknown>,
-    );
-    expect(posted.map((message) => `${String(message.event)}:${String(message.callId)}`)).toEqual([
-      "held:call-1",
-      "connected:call-1",
-      "released:call-1",
-      "held:call-2",
-    ]);
-    // The release says where the call went.
-    expect(posted[2]?.detail).toBe("transfer:agent-2");
     // The page the person was on follows them to the new call.
     render({ route: true });
     expect(mocks.navigate).toHaveBeenCalledWith({
       to: "/call/$environmentId/$callId",
       params: { environmentId: "host-1", callId: "call-2" },
-      search: true,
       replace: true,
     });
   });
 
-  it("reports a transfer the host refused against the old call", async () => {
-    const postMessage = vi.fn();
-    Object.defineProperty(window, "ReactNativeWebView", {
-      configurable: true,
-      value: { postMessage },
-    });
-    mocks.search = { embedded: "1" };
+  it("shows why the host refused a transfer", async () => {
     mocks.roster.entries = [greggEntry];
     mocks.placeCall.mockResolvedValueOnce({
       _tag: "Failure",
@@ -1160,24 +1014,14 @@ describe("transfer by voice", () => {
     await act(async () => {
       await expect(options.live?.startBody?.()).rejects.toThrow();
     });
-    const messages = () =>
-      postMessage.mock.calls.map(([raw]) => JSON.parse(String(raw)) as Record<string, unknown>);
-    // Said as soon as the host refuses, before the new session gives up
-    // opening the microphone: Spark's screen is about to close.
-    expect(
-      messages().map((message) => `${String(message.event)}:${String(message.callId)}`),
-    ).toEqual(["held:call-1", "connected:call-1", "released:call-1", "failed:call-1"]);
-    expect(messages().at(-1)?.detail).toBe("You're already on a call with Gregg.");
-    // The new session fails as its start does; saying so again changes nothing.
     await act(async () => {
       mocks.session.state = "error";
       sessionCallbacks().onStateChange?.("error");
     });
-    expect(messages().at(-1)).toMatchObject({
-      event: "failed",
-      callId: "call-1",
-      detail: "You're already on a call with Gregg.",
-    });
+    expect(callScreenText()).toContain("You're already on a call with Gregg.");
+    expect(callScreenText()).not.toContain("Call ended");
+    // The page stays on the call it was opened for: there is no new one to follow.
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it("an End from another device while the transfer is announced ends the call there", async () => {

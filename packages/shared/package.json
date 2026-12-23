@@ -131,10 +131,6 @@
       "types": "./src/userQuestionPrompt.ts",
       "import": "./src/userQuestionPrompt.ts"
     },
-    "./agentCallBridge": {
-      "types": "./src/agentCallBridge.ts",
-      "import": "./src/agentCallBridge.ts"
-    },
     "./agentCallReply": {
       "types": "./src/agentCallReply.ts",
       "import": "./src/agentCallReply.ts"

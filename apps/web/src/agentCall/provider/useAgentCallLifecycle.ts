@@ -11,7 +11,6 @@ import {
   type VmAgentId,
 } from "@t3tools/contracts";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection/model";
-import { agentCallTransferDetail } from "@t3tools/shared/agentCallBridge";
 import { useCallback, useEffect, type Dispatch, type RefObject, type SetStateAction } from "react";
 
 import { getClientSettings } from "../../hooks/useSettings";
@@ -33,7 +32,6 @@ import {
   type AgentCallPhase,
 } from "../agentCallLogic";
 import { createGrokCallSession } from "../grokCallSession";
-import { postAgentCallNativeMessage } from "../phoneAppBridge";
 import { playHangUpTone } from "../ringtone";
 import {
   HOST_CONNECTION_TIMEOUT_MS,
@@ -181,24 +179,7 @@ export function useAgentCallLifecycle(
         const cues = resolveVoiceCuePolicy(getClientSettings());
         if (cues.enabled) playHangUpTone(cues.volume);
       }
-      if (
-        current.callId === null &&
-        current.transferredFrom !== null &&
-        outcome.phase === "failed"
-      ) {
-        // A transfer that failed before the host placed the new call: Spark's
-        // screen still shows the old call, so the reason goes there.
-        postAgentCallNativeMessage("failed", current.transferredFrom, outcome.error);
-      }
       if (current.callId !== null) {
-        // A transfer's release says where the call is going.
-        postAgentCallNativeMessage(
-          outcome.phase === "failed" ? "failed" : "released",
-          current.callId,
-          options.transferTo === undefined
-            ? outcome.error
-            : agentCallTransferDetail(options.transferTo),
-        );
         // A call this device finished never rings here again: a failed or
         // unclaimed answer leaves it ringing on the host for the other
         // devices, and a cancelled ring takes a moment to leave the snapshot.
@@ -240,8 +221,6 @@ export function useAgentCallLifecycle(
       const markClaimed = () => {
         if (sessionRef.current !== session || claimedRef.current) return;
         claimedRef.current = true;
-        const callId = activeRef.current?.callId;
-        if (callId) postAgentCallNativeMessage("connected", callId);
       };
       const session: VoiceSession = (grok ? createGrokCallSession : createLiveVoiceSession)(
         {
@@ -511,11 +490,6 @@ export function useAgentCallLifecycle(
         if (result._tag !== "Success") {
           const error = commandFailureMessage(result.cause, "The call could not be placed.");
           updateActive(call.generation, { error });
-          // Spark's screen is still on the call this replaced, and
-          // closes on its own soon after that call ended: say why now, not
-          // once the microphone and network have finished opening.
-          if (transferredFrom !== null && call.generation === generationRef.current)
-            postAgentCallNativeMessage("failed", transferredFrom, error);
           throw new Error(error);
         }
         const callId = result.value.callId;
@@ -525,7 +499,6 @@ export function useAgentCallLifecycle(
           throw new Error("The call was cancelled.");
         }
         updateActive(call.generation, { callId, phase: "connecting" });
-        postAgentCallNativeMessage("held", callId);
         return { callId, history: await history };
       });
     },
