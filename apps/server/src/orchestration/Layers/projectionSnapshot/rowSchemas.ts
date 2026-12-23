@@ -232,6 +232,13 @@ export const ThreadDeliveredMessagesInput = Schema.Struct({
   threadId: ThreadId,
   since: Schema.String,
 });
+export const ThreadWithdrawnMessagesInput = Schema.Struct({
+  threadId: ThreadId,
+  messageIds: Schema.Array(Schema.String),
+});
+export const ProjectionWithdrawnMessageRowSchema = Schema.Struct({
+  messageId: MessageId,
+});
 export const ThreadTurnLookupInput = Schema.Struct({
   threadId: ThreadId,
   turnId: TurnId,
@@ -724,20 +731,18 @@ export function mapMessageRow(
 }
 
 /**
- * States each held message's queue status from the durable obligations.
+ * States where each queued message got to, for the messages the map knows.
  *
- * Only held ids are stamped, and only when an obligation actually says
- * something: everything else is left untouched, so the field never has to mean
- * anything for an ordinary message and an obligation pruned after its
- * retention window leaves the client on its existing receipt-based fallback
- * rather than on a guess.
+ * The map's sources only ever name held messages and, for clients, withdrawn
+ * scheduled prompts. Everything else is left untouched, so the field never has
+ * to mean anything for an ordinary message, and one nothing is on record for
+ * leaves the client on its receipt-based fallback rather than on a guess.
  */
 export function stampHeldMessageQueueState(
   messages: ReadonlyArray<OrchestrationMessage>,
   queueStateByMessageId: ReadonlyMap<string, "queued" | "delivered" | "removed">,
 ): ReadonlyArray<OrchestrationMessage> {
   return messages.map((message) => {
-    if (!isHeldMessageId(message.id)) return message;
     const queueState = queueStateByMessageId.get(message.id);
     return queueState === undefined ? message : { ...message, queueState };
   });

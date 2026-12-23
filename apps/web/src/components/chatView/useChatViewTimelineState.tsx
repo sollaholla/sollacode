@@ -416,6 +416,7 @@ export function useChatViewTimelineState(
     timelineMessages,
     pendingMessageIds,
     deliveredMessageIds,
+    withdrawnPromptIds,
     newestUserMessageId,
   } = messageAttachments;
 
@@ -568,6 +569,7 @@ export function useChatViewTimelineState(
     timelineMessages,
     pendingMessageIds,
     deliveredMessageIds,
+    withdrawnPromptIds,
     newestUserMessageId,
     isWorking,
     activeWorkStartedAt,

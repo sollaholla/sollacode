@@ -119,6 +119,7 @@ export function ChatViewTimelinePane({
     resumableRuntimeErrorActivityId,
     pendingMessageIds,
     deliveredMessageIds,
+    withdrawnPromptIds,
     newestUserMessageId,
     unsentMessage,
     sendUnsentMessageAgain,
@@ -367,6 +368,7 @@ export function ChatViewTimelinePane({
           onInitialSettle={handleTimelineInitialSettle}
           environmentUnreachable={threadEnvironmentUnreachable}
           deliveredMessageIds={deliveredMessageIds}
+          withdrawnPromptIds={withdrawnPromptIds}
           pendingMessageIds={pendingMessageIds}
           deliveryProviderName={effectiveDeliveryProvider.name}
           deliveryReceiptsExpected={effectiveDeliveryProvider.receiptsExpected}

@@ -151,6 +151,8 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
     // happened aloud — they are never dispatched to a provider, so a delivery
     // indicator would show "Queued" forever.
     row.message.voiceTranscript !== true &&
+    // Taken back for good. The note beside it says the task did not run.
+    !ctx.withdrawnPromptIds.has(row.message.id) &&
     shouldShowDeliveryIndicator({
       isOptimistic: ctx.pendingMessageIds.has(row.message.id),
       isDelivered,

@@ -319,7 +319,7 @@ The server scheduler is independent of an open page. When work becomes due it:
 
 Claims and run identifiers survive a server restart. A missed repeating interval advances to the next interval rather than launching a burst of catch-up runs. At most one scheduled run is active per agent.
 
-A run waits up to an hour for the conversation and a provider slot to come free. If it still cannot start, the agent's chat says that the scheduled task did not run, and its message is taken out of the queue first, so it never starts later on its own. A one-time task is tried again a few minutes later. A repeating one waits for its next occurrence.
+A run waits up to an hour for the conversation and a provider slot to come free. If it still cannot start, the agent's chat says that the scheduled task did not run, and its message is taken out of the queue first, so it never starts later on its own. The message stays in the chat but no longer says it is queued. A one-time task is tried again a few minutes later. A repeating one waits for its next occurrence.
 
 ## Notifications
 

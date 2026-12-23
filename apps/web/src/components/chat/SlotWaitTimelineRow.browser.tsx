@@ -36,7 +36,11 @@ vi.mock("../../lib/chatNavigation", async (importOriginal) => ({
 }));
 
 import { MessagesTimeline } from "./MessagesTimeline";
-import { buildProps, buildUserTimelineEntry } from "./MessagesTimeline.fixtures";
+import {
+  buildProps,
+  buildUserTimelineEntry,
+  buildWithdrawnPromptEntries,
+} from "./MessagesTimeline.fixtures";
 
 const providerWait: OrchestrationThreadSlotWait = {
   scope: "provider",
@@ -140,6 +144,67 @@ it("names the limit and the chats that fill it at phone and desktop widths, with
     expect(container.querySelector("[data-slot-wait-row]")!.textContent).toBe(
       "Waiting for a free Claude slot",
     );
+  } finally {
+    document.documentElement.classList.remove("dark");
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows a withdrawn scheduled prompt with its note and no queue label at phone and desktop widths", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const { entries, promptId } = buildWithdrawnPromptEntries();
+  const render = (withdrawn: boolean, dark: boolean) =>
+    act(async () => {
+      document.documentElement.classList.toggle("dark", dark);
+      container.className = "w-full bg-background p-3 text-foreground";
+      root.render(
+        <div className="mx-auto flex h-80 w-full flex-col">
+          <MessagesTimeline
+            {...buildProps()}
+            resolvedTheme={dark ? "dark" : "light"}
+            timelineEntries={entries}
+            newestUserMessageId={promptId}
+            deliveryReceiptsExpected
+            deliveryProviderName="Claude"
+            withdrawnPromptIds={new Set(withdrawn ? [promptId] : [])}
+          />
+        </div>,
+      );
+    });
+
+  try {
+    for (const dark of [false, true]) {
+      for (const width of [320, 390, 900]) {
+        await page.viewport(width, 420);
+        for (const withdrawn of [false, true]) {
+          await render(withdrawn, dark);
+          const chip = page.getByRole("button", { name: "Scheduled task: Nightly report" });
+          await expect.element(chip).toBeVisible();
+          await expect.element(page.getByText("The scheduled task did not run.")).toBeVisible();
+          expect(container.innerHTML.includes("Queued for Claude")).toBe(!withdrawn);
+          for (const element of [container, chip.element()]) {
+            expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(width + 1);
+          }
+          expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+          if (import.meta.env.VITE_SLOT_WAIT_SHOTS) {
+            await Promise.allSettled(
+              document
+                .getAnimations()
+                .filter((animation) => animation instanceof CSSTransition)
+                .map((animation) => animation.finished),
+            );
+            await page.screenshot({
+              path: `${import.meta.env.VITE_SLOT_WAIT_SHOTS}/${withdrawn ? "withdrawn" : "before"}-${width}-${dark ? "dark" : "light"}.png`,
+            });
+          }
+        }
+      }
+    }
   } finally {
     document.documentElement.classList.remove("dark");
     await act(async () => root.unmount());

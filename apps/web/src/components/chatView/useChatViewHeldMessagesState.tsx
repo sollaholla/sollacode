@@ -56,6 +56,7 @@ export interface UseChatViewHeldMessagesStateOptions {
   readonly timelineMessages: ReadonlyArray<ChatMessage>;
   readonly pendingMessageIds: ReadonlySet<string>;
   readonly deliveredMessageIds: ReadonlySet<string>;
+  readonly withdrawnPromptIds: ReadonlySet<string>;
   readonly newestUserMessageId: MessageId | null;
   readonly isWorking: boolean;
   readonly activeWorkStartedAt: string | null;
@@ -83,6 +84,7 @@ export function useChatViewHeldMessagesState(
     timelineMessages,
     pendingMessageIds,
     deliveredMessageIds,
+    withdrawnPromptIds,
     newestUserMessageId,
     isWorking,
     activeWorkStartedAt,
@@ -465,6 +467,7 @@ export function useChatViewHeldMessagesState(
       activities: threadActivities,
       newestUserMessage: message,
       delivered: deliveredMessageIds,
+      withdrawn: withdrawnPromptIds,
       deliveryInFlight:
         isWorking ||
         (serverPendingWork ?? null) !== null ||
@@ -479,6 +482,7 @@ export function useChatViewHeldMessagesState(
     serverPendingWork,
     threadActivities,
     timelineMessages,
+    withdrawnPromptIds,
   ]);
   // The timeline's row context is memoized; a fresh callback every render
   // would re-render every row.

@@ -1,4 +1,5 @@
 import {
+  buildWithdrawnPromptEntries,
   buildProps,
   buildUserTimelineEntry,
   MESSAGE_CREATED_AT,
@@ -636,6 +637,37 @@ describe("MessagesTimeline", () => {
     };
     expect(render(entries.slice(0, 1))).toContain("Waiting for a free Claude slot");
     expect(render(entries)).not.toContain("Waiting for a free Claude slot");
+  });
+
+  it("drops the delivery state of a withdrawn scheduled prompt and keeps its note", () => {
+    const { entries, promptId } = buildWithdrawnPromptEntries();
+    const render = (props: Partial<Parameters<typeof MessagesTimeline>[0]>) =>
+      renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          timelineEntries={entries}
+          newestUserMessageId={promptId}
+          deliveryReceiptsExpected
+          deliveryProviderName="Claude"
+          {...props}
+        />,
+      );
+    const withdrawnPromptIds = new Set([promptId]);
+
+    // The same chat before the withdrawal is known: this is the false claim.
+    expect(render({})).toContain("Queued for Claude");
+
+    for (const props of [
+      {},
+      { deliveryWaitingForCapacity: true },
+      // Marked by send order, because a later message was delivered.
+      { deliveredMessageIds: new Set([promptId]) },
+    ]) {
+      const markup = render({ ...props, withdrawnPromptIds });
+      expect(markup).toContain("Scheduled task: Nightly report");
+      expect(markup).toContain("The scheduled task did not run.");
+      expect(markup).not.toMatch(/Queued for|Waiting for a free|Received by|Send again/);
+    }
   });
 
   it("keeps the capacity queue status row and Move to front button visible on queued Vibe builder pickups", () => {

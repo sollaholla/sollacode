@@ -132,6 +132,7 @@ interface MessagesTimelineProps {
   skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
   deliveredMessageIds?: ReadonlySet<string>;
+  withdrawnPromptIds?: ReadonlySet<string>;
   newestUserMessageId?: MessageId | null;
   pendingMessageIds?: ReadonlySet<string>;
   deliveryProviderName?: string;
@@ -226,6 +227,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   skills = EMPTY_TIMELINE_SKILLS,
   slashCommands = EMPTY_TIMELINE_SLASH_COMMANDS,
   deliveredMessageIds = EMPTY_DELIVERED_MESSAGE_IDS,
+  withdrawnPromptIds = EMPTY_DELIVERED_MESSAGE_IDS,
   newestUserMessageId = null,
   pendingMessageIds = EMPTY_DELIVERED_MESSAGE_IDS,
   deliveryProviderName = "provider CLI",
@@ -576,6 +578,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   // re-render each mounted row for nothing.
   const stableTurnFileReferences = useSameContents(turnFileReferences, sameTurnFileReferences);
   const stableDeliveredMessageIds = useSameContents(deliveredMessageIds, sameSetContents);
+  const stableWithdrawnPromptIds = useSameContents(withdrawnPromptIds, sameSetContents);
   const stablePendingMessageIds = useSameContents(pendingMessageIds, sameSetContents);
   // Rebuilt only when a reply arrives: replies are posted whole and never
   // stream, so streamed text elsewhere leaves the map (and every row) alone.
@@ -654,6 +657,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       skills,
       slashCommands,
       deliveredMessageIds: stableDeliveredMessageIds,
+      withdrawnPromptIds: stableWithdrawnPromptIds,
       repliesByMessageId: repliesByTarget,
       editsByOriginalId,
       newestUserMessageId,
@@ -702,6 +706,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       skills,
       slashCommands,
       stableDeliveredMessageIds,
+      stableWithdrawnPromptIds,
       repliesByTarget,
       editsByOriginalId,
       newestUserMessageId,

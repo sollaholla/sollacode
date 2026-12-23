@@ -1,4 +1,7 @@
-import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
+import {
+  PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/automaticMessages";
 import { NonNegativeInt, type ThreadId } from "@t3tools/contracts";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import * as Effect from "effect/Effect";
@@ -16,6 +19,8 @@ import {
   ThreadIdLookupInput,
   ThreadMessageLookupInput,
   ThreadDeliveredMessagesInput,
+  ThreadWithdrawnMessagesInput,
+  ProjectionWithdrawnMessageRowSchema,
   ThreadTurnLookupInput,
   ProjectionThreadTurnStartContextRowSchema,
   ProjectionDeliveredMessageRowSchema,
@@ -435,10 +440,32 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
   });
 
   /**
+   * Which of the given messages were taken back out of the queue.
+   *
+   * The kind stays a literal: a bound value would stop SQLite from using the
+   * partial index idx_projection_activities_queue_removed_message.
+   */
+  const listWithdrawnMessageRows = SqlSchema.findAll({
+    Request: ThreadWithdrawnMessagesInput,
+    Result: ProjectionWithdrawnMessageRowSchema,
+    execute: ({ threadId, messageIds }) =>
+      sql`
+        SELECT json_extract(payload_json, '$.messageId') AS "messageId"
+        FROM projection_thread_activities
+        WHERE thread_id = ${threadId}
+          AND kind = 'queue.message-removed'
+          AND json_extract(payload_json, '$.messageId') IN ${sql.in(messageIds)}
+      `,
+  });
+
+  /**
    * Queue states for the held messages in a window of message rows: the work
    * obligation when one is left, otherwise the receipts. Messages neither can
    * answer stay unstamped, as before — including one whose obligation the
    * projector has not written yet.
+   *
+   * Scheduled task prompts are only ever stated as "removed". They wait in the
+   * chat rather than the queue panel, so nothing else about them is needed.
    */
   const resolveHeldMessageQueueStates = (
     threadId: ThreadId,
@@ -448,10 +475,29 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
   ) =>
     Effect.gen(function* () {
       const states = clientHeldMessageQueueStates(obligationRows);
+      const scheduledPromptIds: Array<string> = [];
       let since: string | null = null;
       for (const row of messageRows) {
+        if (row.messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX)) {
+          scheduledPromptIds.push(row.messageId);
+          continue;
+        }
         if (!isHeldMessageId(row.messageId) || states.has(row.messageId)) continue;
         if (since === null || row.createdAt < since) since = row.createdAt;
+      }
+      if (scheduledPromptIds.length > 0) {
+        const withdrawnRows = yield* listWithdrawnMessageRows({
+          threadId,
+          messageIds: scheduledPromptIds,
+        }).pipe(
+          Effect.mapError(
+            toPersistenceSqlOrDecodeError(
+              `ProjectionSnapshotQuery.${operation}:listWithdrawnPrompts:query`,
+              `ProjectionSnapshotQuery.${operation}:listWithdrawnPrompts:decodeRows`,
+            ),
+          ),
+        );
+        for (const { messageId } of withdrawnRows) states.set(messageId, "removed");
       }
       if (since === null) return states;
       const receiptRows = yield* listHeldMessageReceiptRows({ threadId, since }).pipe(

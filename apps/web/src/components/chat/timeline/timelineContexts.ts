@@ -66,6 +66,8 @@ export interface TimelineRowSharedState {
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   /** Message ids the provider has confirmed pulling into its agent loop. */
   deliveredMessageIds: ReadonlySet<string>;
+  /** Scheduled prompts taken back out of the queue; they show no delivery state. */
+  withdrawnPromptIds: ReadonlySet<string>;
   /** Agent replies posted to each of the person's messages, by the message they answer. */
   repliesByMessageId: ReadonlyMap<string, ReadonlyArray<TimelineMessage>>;
   /** Follow-up edited messages linked to each original message id, oldest first. */

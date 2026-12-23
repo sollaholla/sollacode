@@ -268,7 +268,8 @@ export const OrchestrationMessage = Schema.Struct({
   /** Agent messages posted with reply_to_message: the person's message they answer. */
   replyTo: Schema.optional(OrchestrationMessageReplyTo),
   /**
-   * Held (queued) user messages only: where the delivery got to.
+   * Held (queued) user messages: where the delivery got to. Scheduled task
+   * prompts carry it too, but only ever as "removed".
    *
    * Clients used to infer this from `provider.queue.promoted` /
    * `message.delivered` / `queue.message-removed` activities, but a thread
@@ -278,8 +279,10 @@ export const OrchestrationMessage = Schema.Struct({
    * both. Read from the durable work obligation instead, so it does not age.
    *
    * Three states, not a boolean: "removed" and "delivered" are both "no longer
-   * queued" but belong in different places — a cancelled message appears
-   * nowhere, a delivered one belongs in the timeline like any other.
+   * queued" but belong in different places — a cancelled held message appears
+   * nowhere, a delivered one belongs in the timeline like any other. A
+   * withdrawn scheduled prompt stays in the timeline, beside the note saying
+   * its task did not run.
    *
    * Once the obligation is pruned (7-day retention), snapshots and history
    * pages read the message's receipt activities instead. Absent when the

@@ -3735,6 +3735,128 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
+  it.effect("states a withdrawn scheduled prompt after its removal left the activity window", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-withdrawn-prompt");
+      const withdrawn = asMessageId("vm-task:withdrawn");
+      const waiting = asMessageId("vm-task:waiting");
+      const ordinary = asMessageId("message-ordinary");
+
+      yield* sql`DELETE FROM projection_thread_activities`;
+      yield* sql`DELETE FROM projection_thread_messages`;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_projects`;
+      yield* sql`DELETE FROM thread_work_obligations`;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json,
+          scripts_json, created_at, updated_at, deleted_at
+        ) VALUES (
+          'project-withdrawn-prompt', 'Withdrawn', '/tmp/withdrawn-prompt', NULL, '[]',
+          '2026-08-02T00:00:00.000Z', '2026-08-02T00:00:00.000Z', NULL
+        )
+      `;
+      for (const id of [threadId, "thread-other"]) {
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+            branch, worktree_path, latest_turn_id, latest_user_message_at, pending_approval_count,
+            pending_user_input_count, has_actionable_proposed_plan, created_at, updated_at, deleted_at
+          ) VALUES (
+            ${id}, 'project-withdrawn-prompt', 'Withdrawn',
+            '{"provider":"codex","model":"gpt-5-codex"}', 'full-access', 'default',
+            NULL, NULL, NULL, NULL, 0, 0, 0,
+            '2026-08-02T00:00:00.000Z', '2026-08-02T00:00:00.000Z', NULL
+          )
+        `;
+      }
+      for (const [index, messageId] of [withdrawn, waiting, ordinary].entries()) {
+        yield* sql`
+          INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at
+          ) VALUES (
+            ${messageId}, ${threadId}, NULL, 'user', ${`text ${index}`}, 0,
+            ${`2026-08-02T00:00:0${index}.000Z`}, ${`2026-08-02T00:00:0${index}.000Z`}
+          )
+        `;
+      }
+      const insertActivity = (
+        id: string,
+        thread: string,
+        kind: string,
+        payload: unknown,
+        at: string,
+      ) =>
+        sql`
+          INSERT INTO projection_thread_activities (
+            activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at
+          ) VALUES (
+            ${id}, ${thread}, NULL, 'info', ${kind}, ${kind}, ${encodeUnknownJson(payload)}, NULL, ${at}
+          )
+        `;
+      yield* insertActivity(
+        "removal",
+        threadId,
+        "queue.message-removed",
+        { messageId: withdrawn },
+        "2026-08-02T00:01:00.000Z",
+      );
+      // Another chat's removal says nothing about this one.
+      yield* insertActivity(
+        "removal-elsewhere",
+        "thread-other",
+        "queue.message-removed",
+        { messageId: waiting },
+        "2026-08-02T00:01:00.000Z",
+      );
+      for (let index = 0; index < 210; index += 1) {
+        yield* insertActivity(
+          `later-${index}`,
+          threadId,
+          "tool.completed",
+          { toolCallId: `call-${index}` },
+          `2026-08-02T00:02:00.${String(index).padStart(3, "0")}Z`,
+        );
+      }
+
+      const queueStates = (messages: ReadonlyArray<OrchestrationMessage>) =>
+        messages.map(({ id, queueState }) => ({ id, queueState }));
+      const expected: ReturnType<typeof queueStates> = [
+        { id: withdrawn, queueState: "removed" },
+        { id: waiting, queueState: undefined },
+        { id: ordinary, queueState: undefined },
+      ];
+
+      const snapshot = Option.getOrThrow(yield* snapshotQuery.getThreadDetailSnapshot(threadId));
+      assert.isFalse(
+        snapshot.thread.activities.some((activity) => activity.kind === "queue.message-removed"),
+      );
+      assert.deepEqual(queueStates(snapshot.thread.messages), expected);
+
+      const getThreadHistoryPage = snapshotQuery.getThreadHistoryPage;
+      if (getThreadHistoryPage === undefined) {
+        return yield* Effect.die("Thread history paging is unavailable");
+      }
+      const page = Option.getOrThrow(
+        yield* getThreadHistoryPage(threadId, {
+          beforeMessageCreatedAt: "2026-08-03T00:00:00.000Z",
+          beforeMessageId: asMessageId("message-zzz"),
+        }),
+      );
+      assert.equal(page.activities.length, 0);
+      assert.deepEqual(queueStates(page.messages), expected);
+
+      // The release logic never sees scheduled prompts as queued messages.
+      const reactorView = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+      assert.deepEqual(
+        reactorView.messages.map(({ queueState }) => queueState),
+        [undefined, undefined, undefined],
+      );
+    }),
+  );
+
   it.effect("a bounded detail read still returns every held message that is queued", () =>
     Effect.gen(function* () {
       const snapshotQuery = yield* ProjectionSnapshotQuery;

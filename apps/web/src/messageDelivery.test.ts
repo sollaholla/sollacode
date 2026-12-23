@@ -1,4 +1,4 @@
-import type { OrchestrationThreadActivity } from "@t3tools/contracts";
+import { MessageId, type OrchestrationThreadActivity } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -7,6 +7,7 @@ import {
   derivePromotedQueuedMessageIds,
   deriveSteeredQueuedMessageIds,
   deriveUnsentMessage,
+  deriveWithdrawnPromptIds,
   messageDeliveryLabel,
   messageDeliveryState,
   shouldShowDeliveryIndicator,
@@ -243,6 +244,46 @@ describe("expandDeliveredMessageIds", () => {
   });
 });
 
+describe("deriveWithdrawnPromptIds", () => {
+  const prompt = { id: MessageId.make("vm-task:nightly") };
+  const removal = (messageId: string) => activity("queue.message-removed", { messageId });
+  const derive = (input: Partial<Parameters<typeof deriveWithdrawnPromptIds>[0]>) => [
+    ...deriveWithdrawnPromptIds({
+      activities: [],
+      messages: [prompt],
+      receipted: new Set(),
+      ...input,
+    }),
+  ];
+
+  it("reads a withdrawal from its activity, or from the message once that is not loaded", () => {
+    expect(derive({ activities: [removal(prompt.id)] })).toEqual([prompt.id]);
+    expect(derive({ messages: [{ ...prompt, queueState: "removed" }] })).toEqual([prompt.id]);
+  });
+
+  it("leaves a prompt that is still waiting alone", () => {
+    expect(derive({ activities: [removal("vm-task:another")] })).toEqual([]);
+  });
+
+  it("lets the prompt's own receipt win", () => {
+    expect(
+      derive({
+        activities: [removal(prompt.id)],
+        messages: [{ ...prompt, queueState: "removed" }],
+        receipted: new Set([prompt.id]),
+      }),
+    ).toEqual([]);
+  });
+
+  it("says nothing about messages the person sent", () => {
+    const messages = ["held-user-message:a", "message-a"].map((id) => ({
+      id: MessageId.make(id),
+      queueState: "removed" as const,
+    }));
+    expect(derive({ activities: messages.map(({ id }) => removal(id)), messages })).toEqual([]);
+  });
+});
+
 describe("deriveUnsentMessage", () => {
   const newestUserMessage = { id: "m1", createdAt: "2026-08-01T00:00:00.000Z" };
   const failure = (payload: unknown, createdAt = "2026-08-01T00:00:05.000Z") => ({
@@ -257,6 +298,7 @@ describe("deriveUnsentMessage", () => {
       activities,
       newestUserMessage,
       delivered: new Set(),
+      withdrawn: new Set(),
       deliveryInFlight: false,
       answeredAfter: false,
       ...overrides,
@@ -268,6 +310,14 @@ describe("deriveUnsentMessage", () => {
     expect(
       derive([failure({ detail: "Invalid params", messageId: "m1", deliveryCancelled: true })]),
     ).toEqual({ messageId: "m1", detail: "Invalid params" });
+  });
+
+  it("does not offer to resend a prompt that was withdrawn", () => {
+    expect(
+      derive([failure({ detail: "Invalid params", messageId: "m1", deliveryCancelled: true })], {
+        withdrawn: new Set(["m1"]),
+      }),
+    ).toBeNull();
   });
 
   it("stays quiet while a tagged failure is still being retried", () => {

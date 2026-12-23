@@ -1,4 +1,6 @@
-import type { OrchestrationThreadActivity } from "@t3tools/contracts";
+import type { OrchestrationMessage, OrchestrationThreadActivity } from "@t3tools/contracts";
+import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
+import { removedHeldMessageIds } from "@t3tools/shared/heldMessages";
 import {
   collectPromotedQueuedMessageIds,
   expandDeliveredMessageIds,
@@ -60,6 +62,29 @@ export function derivePromotedQueuedMessageIds(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
 ): ReadonlySet<string> {
   return collectPromotedQueuedMessageIds(activities);
+}
+
+/**
+ * Scheduled task prompts taken back out of the queue because their task did not
+ * run. They stay in the chat, but nothing will deliver them any more.
+ *
+ * The removal activity covers a withdrawal seen live; `queueState` covers one
+ * whose activity is older than the loaded ones. `receipted` must be the raw
+ * receipts, not the set {@link expandDeliveredMessageIds} widens by send order:
+ * only a prompt's own receipt proves the provider got it after all.
+ */
+export function deriveWithdrawnPromptIds(input: {
+  readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
+  readonly messages: ReadonlyArray<Pick<OrchestrationMessage, "id" | "queueState">>;
+  readonly receipted: ReadonlySet<string>;
+}): ReadonlySet<string> {
+  const removed = removedHeldMessageIds(input.activities);
+  const withdrawn = new Set<string>();
+  for (const { id, queueState } of input.messages) {
+    if (!id.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX) || input.receipted.has(id)) continue;
+    if (queueState === "removed" || removed.has(id)) withdrawn.add(id);
+  }
+  return withdrawn;
 }
 
 /**
@@ -189,6 +214,8 @@ export function deriveUnsentMessage(input: {
   readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
   readonly newestUserMessage: { readonly id: string; readonly createdAt: string } | undefined;
   readonly delivered: ReadonlySet<string>;
+  /** Taken back for good, so the server would ignore "Send again". */
+  readonly withdrawn: ReadonlySet<string>;
   /** A running turn or queued server work could still deliver it. */
   readonly deliveryInFlight: boolean;
   /** The provider replied after the message was sent. */
@@ -196,7 +223,7 @@ export function deriveUnsentMessage(input: {
 }): UnsentMessage | null {
   const message = input.newestUserMessage;
   if (message === undefined || input.deliveryInFlight || input.answeredAfter) return null;
-  if (input.delivered.has(message.id)) return null;
+  if (input.delivered.has(message.id) || input.withdrawn.has(message.id)) return null;
   let unsent: UnsentMessage | null = null;
   for (const activity of input.activities) {
     if (activity.kind !== PROVIDER_TURN_START_FAILED_ACTIVITY_KIND) continue;

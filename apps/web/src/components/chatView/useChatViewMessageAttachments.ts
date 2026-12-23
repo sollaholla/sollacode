@@ -6,6 +6,7 @@ import { displayAssetThumbnailUrl, useAssetUrlStates } from "../../assets/assetU
 import {
   derivePromotedQueuedMessageIds,
   deriveSteeredQueuedMessageIds,
+  deriveWithdrawnPromptIds,
   expandDeliveredMessageIds,
 } from "../../messageDelivery";
 import { type ChatMessage } from "../../types";
@@ -420,6 +421,16 @@ export function useChatViewMessageAttachments(
     [receiptedMessageIds, timelineMessages],
   );
 
+  const withdrawnPromptIds = useMemo(
+    () =>
+      deriveWithdrawnPromptIds({
+        activities: threadActivities,
+        messages: timelineMessages,
+        receipted: receiptedMessageIds,
+      }),
+    [receiptedMessageIds, threadActivities, timelineMessages],
+  );
+
   const newestUserMessageId = useMemo(() => {
     for (let index = timelineMessages.length - 1; index >= 0; index -= 1) {
       const message = timelineMessages[index];
@@ -446,6 +457,7 @@ export function useChatViewMessageAttachments(
     timelineMessages,
     pendingMessageIds,
     deliveredMessageIds,
+    withdrawnPromptIds,
     newestUserMessageId,
   };
 }

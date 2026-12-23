@@ -54,3 +54,26 @@ export function buildUserTimelineEntry(text: string) {
     },
   };
 }
+
+/** A scheduled prompt that was taken back out of the queue, and the note saying so. */
+export function buildWithdrawnPromptEntries() {
+  const prompt = buildUserTimelineEntry("[Scheduled task: Nightly report]\n\nWrite the report.");
+  const promptId = MessageId.make("vm-task:nightly");
+  const noteId = MessageId.make("vm-task-failed:nightly");
+  return {
+    promptId,
+    entries: [
+      { ...prompt, id: promptId, message: { ...prompt.message, id: promptId } },
+      {
+        ...prompt,
+        id: noteId,
+        message: {
+          ...prompt.message,
+          id: noteId,
+          role: "assistant" as const,
+          text: "The scheduled task did not run. No provider slot came free within an hour.",
+        },
+      },
+    ],
+  };
+}
