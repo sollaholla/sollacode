@@ -478,32 +478,34 @@ export function SharedUsageView({
                       "border-b border-border/60 text-left text-muted-foreground",
                     )}
                   >
-                    <th className="py-1 pr-2 font-medium">Task</th>
-                    <th className="py-1 pr-2 font-medium">Host</th>
-                    <th className="py-1 pr-2 font-medium">Status</th>
-                    <th className="py-1 pr-2 text-right font-medium">Calls</th>
+                    <th className="py-1 pr-1.5 sm:pr-2 font-medium">Task</th>
+                    <th className="py-1 pr-1.5 sm:pr-2 font-medium">Host</th>
+                    <th className="py-1 pr-1.5 sm:pr-2 font-medium">Status</th>
+                    <th className="py-1 pr-1.5 sm:pr-2 text-right font-medium">Calls</th>
                     <th className="py-1 text-right font-medium">Usage</th>
                   </tr>
                 </thead>
                 <tbody>
                   {recentTasks.slice(0, 12).map((task) => (
                     <tr key={task.taskKey} className="border-b border-border/40 last:border-0">
-                      <td className="py-1.5 pr-2 font-mono text-caption text-foreground">
+                      <td className="py-1.5 pr-1.5 sm:pr-2 font-mono text-caption text-foreground">
                         {task.chatId.slice(-10)}
                       </td>
-                      <td className="py-1.5 pr-2 text-muted-foreground">{task.hostInstanceId}</td>
-                      <td className="py-1.5 pr-2 capitalize text-muted-foreground">
+                      <td className="py-1.5 pr-1.5 sm:pr-2 text-muted-foreground">
+                        {task.hostInstanceId}
+                      </td>
+                      <td className="py-1.5 pr-1.5 sm:pr-2 capitalize text-muted-foreground">
                         {task.status}
                       </td>
-                      <td className="py-1.5 pr-2 text-right tabular-nums text-muted-foreground">
+                      <td className="py-1.5 pr-1.5 sm:pr-2 text-right tabular-nums text-muted-foreground">
                         {task.usage.modelCalls}
                       </td>
                       <td className="py-1.5 text-right tabular-nums text-foreground">
                         {task.usage.weightedUsage > 0
-                          ? `${formatWeighted(task.usage.weightedUsage)} wu`
+                          ? `${formatWeighted(task.usage.weightedUsage)}\u00a0wu`
                           : task.usage.estimatedWeightedUsage > 0
-                            ? `${formatWeighted(task.usage.estimatedWeightedUsage)} wu (est.)`
-                            : "0 wu"}
+                            ? `${formatWeighted(task.usage.estimatedWeightedUsage)}\u00a0wu (est.)`
+                            : "0\u00a0wu"}
                       </td>
                     </tr>
                   ))}
