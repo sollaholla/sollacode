@@ -319,7 +319,8 @@ describe("vibeSchedule next-run calculations", () => {
     };
     expect(isVibePriorityRunDue(due, nowMs)).toBe(true);
     expect(isVibePriorityRunDue(due, nowMs - 1)).toBe(false);
-    expect(isVibePriorityRunDue({ ...due, nextRunAt: null }, nowMs)).toBe(false);
+    // Nothing holds it back, so it may start: a one-time run whose trigger was already used.
+    expect(isVibePriorityRunDue({ ...due, nextRunAt: null }, nowMs)).toBe(true);
     expect(isVibePriorityRunDue({ ...due, status: "working" }, nowMs)).toBe(false);
     expect(
       isVibePriorityRunDue({ ...due, startedAt: iso("2026-12-15T09:00:00.000Z") }, nowMs),

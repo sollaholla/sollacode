@@ -301,6 +301,7 @@ import {
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
   vibeCanResume,
+  vibeItemPriorityRank,
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
@@ -320,10 +321,13 @@ import {
   computeNextVibeRunAt,
   countAdditionalElapsedVibeRuns,
   isVibeItemSchedulePaused,
+  isVibePriorityRunDue,
   isVibeScheduleEnabled,
+  isVibeSchedulePriority,
   isVibeScheduleRecurring,
   normalizeVibeScheduleIso,
   validateAndNormalizeVibeItemSchedule,
+  vibeScheduleTimingsEqual,
   vibeSchedulesEqual,
 } from "@t3tools/shared/vibeSchedule";
 import { isPersonOnlyQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
@@ -1078,6 +1082,23 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     options?: Omit<VibeItemStartInput, "itemId">,
   ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Saves an active item back into the queue so another can take its slot, cancelling its
+   * open review in a way that resumes later. Call it under `withLock`, inside a store
+   * transaction, and pass the returned chats to `stopSwappedChats` once that commits.
+   * Without a `position` it goes ahead of the ordinary queued work.
+   */
+  readonly returnSwappedItem: (input: {
+    readonly item: VibeItemRecord;
+    readonly now: string;
+    readonly position?: number;
+    readonly reviewReason: string;
+  }) => Effect.Effect<
+    { readonly returned: VibeItemRecord; readonly threadIds: ReadonlyArray<ThreadId> },
+    ProjectionRepositoryError
+  >;
+  /** Stops the chats of an item that gave up its slot; a failed stop is only logged. */
+  readonly stopSwappedChats: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<void>;
   /** Owner decision on a deploy-recovery board hold; `actor` names who decided, for the notes. */
   readonly decideHold: (
     input: VibeItemHoldDecisionInput,
@@ -2437,6 +2458,59 @@ const swapTargetRefusal = (item: VibeItemRecord, replaceItem: VibeItemRecord): s
     return "Priority recovery or release-merge items cannot be swapped out.";
   }
   return null;
+};
+
+/**
+ * The active item to pause so a due priority-scheduled run can start on a full board, or
+ * `null` when nothing may be paused. Lowest ticket priority goes first, then building
+ * before in review, then the most recently started, so nearly finished work is kept.
+ *
+ * Stricter than an owner's own swap: it also leaves alone other priority-scheduled
+ * tickets, any item its release already touched, a reviewer edit the owner accepted, and
+ * folder items, whose half-done edits the next ticket would inherit. `busy` items are in
+ * the middle of a scheduler step.
+ */
+export const choosePriorityRunSwap = (
+  run: VibeItemRecord,
+  active: ReadonlyArray<VibeItemRecord>,
+  busy: ReadonlySet<VibeItemId>,
+): VibeItemRecord | null =>
+  active
+    .filter(
+      (item) =>
+        swapTargetRefusal(run, item) === null &&
+        !isVibeSchedulePriority(item.schedule) &&
+        item.mergeResolution == null &&
+        item.releaseThreadId === null &&
+        item.releaseDecision === null &&
+        item.reviewAcknowledgment == null &&
+        item.workspaceKind !== "folder" &&
+        !busy.has(item.itemId),
+    )
+    .toSorted(
+      (left, right) =>
+        vibeItemPriorityRank(right.priority) - vibeItemPriorityRank(left.priority) ||
+        Number(left.status === "reviewing") - Number(right.status === "reviewing") ||
+        (right.startedAt ?? "").localeCompare(left.startedAt ?? "") ||
+        left.itemId.localeCompare(right.itemId),
+    )[0] ?? null;
+
+/**
+ * Where a queued item goes to sit ahead of the ordinary work in `queue` (sorted, without
+ * the item itself) but behind holds and due priority-scheduled runs. `null` when no
+ * ordinary work is queued.
+ */
+const aheadOfOrdinaryWork = (
+  queue: ReadonlyArray<VibeItemRecord>,
+  nowMs: number,
+): { readonly before: VibeItemRecord; readonly position: number } | null => {
+  const index = queue.findIndex(
+    (item) => !item.mergePriority && !isVibePriorityRunDue(item, nowMs),
+  );
+  const before = queue[index];
+  const first = queue[0];
+  if (before === undefined || first === undefined) return null;
+  return { before, position: positionBefore(queue, index) ?? first.position - 1 };
 };
 
 /**
@@ -8570,8 +8644,12 @@ export const make = Effect.gen(function* () {
             let nextRunAt: IsoDateTime | null;
             if (!isVibeScheduleEnabled(nextSchedule)) {
               nextRunAt = null;
-            } else if (vibeSchedulesEqual(item.schedule, nextSchedule) && item.nextRunAt != null) {
-              nextRunAt = item.nextRunAt;
+            } else if (
+              vibeScheduleTimingsEqual(item.schedule, nextSchedule) &&
+              // Priority alone never moves the next run, and never re-runs a spent one-time ticket.
+              (item.nextRunAt != null || !vibeSchedulesEqual(item.schedule, nextSchedule))
+            ) {
+              nextRunAt = item.nextRunAt ?? null;
             } else if (
               item.status === "queued" &&
               item.startedAt === null &&
@@ -11535,6 +11613,52 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
+  const returnSwappedItem: VibeBoardsShape["returnSwappedItem"] = Effect.fn(
+    "VibeBoards.returnSwappedItem",
+  )(function* ({ item, now, position, reviewReason }) {
+    const threadIds = [item.advisorThreadId, item.workerThreadId].filter((id) => id !== null);
+    let reviewCancelled = false;
+    if (item.status === "reviewing" && item.activeReviewId !== null) {
+      const abandoned = yield* abandonActiveReview(item, now, reviewReason);
+      if (abandoned.reviewerThreadId !== null) threadIds.push(abandoned.reviewerThreadId);
+      reviewCancelled = abandoned.invalidated;
+    }
+    const queue =
+      position === undefined
+        ? yield* store.listProjectItemsByStatus(item.projectId, ["queued"])
+        : [];
+    const returned: VibeItemRecord = {
+      ...item,
+      ...CLEARED_REVIEW_FIELDS,
+      ...CLEARED_PROMPT_FIELDS,
+      ...CLEARED_ADVISOR_FIELDS,
+      ...CLEARED_RELEASE_AUDIT_FIELDS,
+      ...resumableReview(item, reviewCancelled),
+      status: "queued",
+      position:
+        position ??
+        aheadOfOrdinaryWork(queue, Date.parse(now))?.position ??
+        (queue.at(-1)?.position ?? 0) + 1,
+      attention: null,
+      reviewRoundLimit: limitWithoutCancelledRound(item, reviewCancelled),
+      resumeNote: (() => {
+        if (vibeReviewIsNext(item)) return item.resumeNote;
+        const base =
+          item.status === "reviewing"
+            ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+            : "Returned to the queue while in progress. Pick up right where you left off.";
+        const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+        return priorSteering ? `${base}\n\n${priorSteering}` : base;
+      })(),
+      updatedAt: now,
+    };
+    yield* store.saveItem(returned);
+    return { returned, threadIds };
+  });
+
+  const stopSwappedChats: VibeBoardsShape["stopSwappedChats"] = (threadIds) =>
+    Effect.forEach(threadIds, interruptThreadIfRunning, { discard: true });
+
   /**
    * Starts a queued item. `prelude` runs first under the same board lock and may
    * move the item into the queue (Escalate); a record it returns outside the
@@ -11608,67 +11732,26 @@ export const make = Effect.gen(function* () {
                 entry.itemId !== item.itemId &&
                 entry.itemId !== replaceItem.itemId,
             );
-            const threadsToInterrupt: Array<ThreadId> = [];
-            if (replaceItem.advisorThreadId !== null) {
-              threadsToInterrupt.push(replaceItem.advisorThreadId);
-            }
-            if (replaceItem.workerThreadId !== null) {
-              threadsToInterrupt.push(replaceItem.workerThreadId);
-            }
-
-            const { started, returnedReplace } = yield* store
+            const { started, returned, threadIds } = yield* store
               .withTransaction(
                 Effect.gen(function* () {
-                  let reviewCancelled = false;
-                  if (replaceItem.status === "reviewing" && replaceItem.activeReviewId !== null) {
-                    const abandoned = yield* abandonActiveReview(
-                      replaceItem,
-                      now,
-                      "Interrupted when another item was started in its slot.",
-                    );
-                    if (abandoned.reviewerThreadId !== null) {
-                      threadsToInterrupt.push(abandoned.reviewerThreadId);
-                    }
-                    reviewCancelled = abandoned.invalidated;
-                  }
-
-                  const frontPosition =
-                    remainingQueue.length === 0 ? 1 : (positionBefore(remainingQueue, 0) ?? 0);
-                  const returnedReplace: VibeItemRecord = {
-                    ...replaceItem,
-                    ...CLEARED_REVIEW_FIELDS,
-                    ...CLEARED_PROMPT_FIELDS,
-                    ...CLEARED_ADVISOR_FIELDS,
-                    ...CLEARED_RELEASE_AUDIT_FIELDS,
-                    ...resumableReview(replaceItem, reviewCancelled),
-                    status: "queued",
-                    position: frontPosition,
-                    attention: null,
-                    reviewRoundLimit: limitWithoutCancelledRound(replaceItem, reviewCancelled),
-                    resumeNote: (() => {
-                      if (vibeReviewIsNext(replaceItem)) return replaceItem.resumeNote;
-                      const base =
-                        replaceItem.status === "reviewing"
-                          ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                          : "Returned to the queue while in progress. Pick up right where you left off.";
-                      const priorSteering = extractQueuedSteeringSection(replaceItem.resumeNote);
-                      return priorSteering ? `${base}\n\n${priorSteering}` : base;
-                    })(),
-                    updatedAt: now,
-                  };
+                  const swapped = yield* returnSwappedItem({
+                    item: replaceItem,
+                    now,
+                    position:
+                      remainingQueue.length === 0 ? 1 : (positionBefore(remainingQueue, 0) ?? 0),
+                    reviewReason: "Interrupted when another item was started in its slot.",
+                  });
                   const started = startQueuedItem(item, now);
-                  yield* store.saveItem(returnedReplace);
                   yield* store.saveItem(started);
-                  return { started, returnedReplace };
+                  return { started, ...swapped };
                 }),
               )
               .pipe(Effect.mapError(storeFailure("swapping active item")));
 
-            for (const threadId of threadsToInterrupt) {
-              yield* interruptThreadIfRunning(threadId);
-            }
+            yield* stopSwappedChats(threadIds);
             yield* addNote({
-              item: returnedReplace,
+              item: returned,
               kind: "system",
               text: `Returned to the front of the queue to start "${item.title}".`,
             });
@@ -18849,26 +18932,51 @@ export const make = Effect.gen(function* () {
               ? countAdditionalElapsedVibeRuns(schedule, latest.nextRunAt, now)
               : 0;
 
+            const priorityFront = (item: VibeItemRecord) =>
+              isVibeSchedulePriority(schedule)
+                ? store.listProjectItemsByStatus(item.projectId, ["queued"]).pipe(
+                    Effect.map((queue) =>
+                      aheadOfOrdinaryWork(
+                        queue.filter((entry) => entry.itemId !== item.itemId),
+                        Date.parse(now),
+                      ),
+                    ),
+                  )
+                : Effect.succeed(null);
+
             if (
               latest.status === "queued" &&
               latest.startedAt === null &&
               latest.workerThreadId === null
             ) {
-              if (!isRecurring || extraMissed === 0) {
+              const front = yield* priorityFront(latest);
+              // Runs on every pass, so a ticket already ahead of the ordinary work stays put.
+              const movedTo =
+                front !== null && latest.position >= front.before.position ? front.position : null;
+              if (extraMissed === 0 && movedTo === null) {
                 return null;
               }
               const updated: VibeItemRecord = {
                 ...latest,
-                nextRunAt: IsoDateTime.make(now),
+                ...(extraMissed > 0 ? { nextRunAt: IsoDateTime.make(now) } : {}),
+                ...(movedTo !== null ? { position: movedTo } : {}),
                 updatedAt: IsoDateTime.make(now),
               };
               yield* store.saveItem(updated);
               return {
                 item: updated,
-                noteText:
-                  extraMissed === 1
-                    ? "Coalesced an overlapping scheduled trigger while item was already queued."
-                    : `Coalesced ${extraMissed} overlapping scheduled triggers while item was already queued.`,
+                noteText: [
+                  ...(movedTo !== null
+                    ? ["Priority schedule triggered: moved to the front of the queue."]
+                    : []),
+                  ...(extraMissed === 1
+                    ? ["Coalesced an overlapping scheduled trigger while item was already queued."]
+                    : extraMissed > 1
+                      ? [
+                          `Coalesced ${extraMissed} overlapping scheduled triggers while item was already queued.`,
+                        ]
+                      : []),
+                ].join(" "),
                 cleanup: null as {
                   readonly item: VibeItemRecord;
                   readonly record: DeletedWorktree | null;
@@ -18905,10 +19013,11 @@ export const make = Effect.gen(function* () {
                   latest.reviewRound,
                 );
                 const { deployRecovery: _clearedDeployRecovery, ...baseItem } = latest;
+                const front = yield* priorityFront(latest);
                 const rearmed: VibeItemRecord = {
                   ...baseItem,
                   status: "queued",
-                  position: (bounds.max ?? 0) + 1,
+                  position: front?.position ?? (bounds.max ?? 0) + 1,
                   workerThreadId: null,
                   advisorThreadId: null,
                   workspaceKind: null,
@@ -18967,10 +19076,11 @@ export const make = Effect.gen(function* () {
                   }),
                 );
                 const nextRunNumber = (latest.scheduleRunCount ?? 0) + 1;
+                const trigger = `${isVibeSchedulePriority(schedule) ? "Priority schedule" : "Schedule"} triggered (run #${nextRunNumber})`;
                 const noteText =
                   extraMissed > 0
-                    ? `Schedule triggered (run #${nextRunNumber}); coalesced ${extraMissed} missed ${extraMissed === 1 ? "run" : "runs"} into a single queued run.`
-                    : `Schedule triggered (run #${nextRunNumber}); re-queued in place.`;
+                    ? `${trigger}; coalesced ${extraMissed} missed ${extraMissed === 1 ? "run" : "runs"} into a single queued run.`
+                    : `${trigger}; re-queued ${front === null ? "in place" : "at the front"}.`;
                 return {
                   item: rearmed,
                   noteText,
@@ -19275,6 +19385,8 @@ export const make = Effect.gen(function* () {
     revokeResourceLease,
     reconcileMergeWaits,
     reconcileSchedules,
+    returnSwappedItem,
+    stopSwappedChats,
     requestMergeWait,
     clearWorkerMergeWait,
     mergeWaitStatus,

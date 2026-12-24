@@ -639,7 +639,6 @@ export function isVibePriorityRunDue(
     item.status === "queued" &&
     item.startedAt === null &&
     item.workerThreadId === null &&
-    item.nextRunAt != null &&
     isVibeSchedulePriority(item.schedule) &&
     !isVibeItemHeldBySchedule(item, nowMs)
   );
