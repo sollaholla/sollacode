@@ -145,7 +145,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         // A failed resume revokes its credential. The fresh fallback is a new
         // process and must receive a new credential before it is spawned.
         yield* validateDeployAdmission(input.binding.threadId, persistedCwd);
-        yield* prepareMcpSession(input.binding.threadId, bindingInstanceId);
+        yield* prepareMcpSession(input.binding.threadId, bindingInstanceId, adapter.capabilities);
         yield* prepareSessionAgentContext(input.binding.threadId);
         yield* boundAgentRules(persistedCwd);
         return yield* validateDeployAdmission(input.binding.threadId, persistedCwd).pipe(
@@ -509,7 +509,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         effectiveCwd,
         input.scratchDir ?? readPersistedScratchDir(persistedBinding?.runtimePayload),
       );
-      yield* prepareMcpSession(threadId, resolvedInstanceId);
+      yield* prepareMcpSession(threadId, resolvedInstanceId, adapter.capabilities);
       yield* prepareSessionAgentContext(threadId);
       const { resumeCursor: _requestedResumeCursor, ...adapterInput } = input;
       yield* boundAgentRules(effectiveCwd);

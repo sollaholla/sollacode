@@ -31,7 +31,7 @@ import { ProjectionSnapshotQuery } from "../../../orchestration/Services/Project
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { submitWorkWaitSeconds } from "../../toolWaits.ts";
+import { capToolCallWait, submitWorkWaitSeconds } from "../../toolWaits.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
 import {
@@ -107,9 +107,11 @@ export const handleVibeReportProgress = Effect.fn("VibeToolkit.reportProgress")(
 });
 
 export const handleVibeSubmitWork = Effect.fn("VibeToolkit.submitWork")(function* (
-  input: VibeSubmitWorkInput,
+  requested: VibeSubmitWorkInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
+  const { toolCallLimitMs } = yield* McpInvocationContext.McpInvocationContext;
+  const input = capToolCallWait("vibe_submit_work", requested, toolCallLimitMs);
   const typecheck = yield* boards
     .submitWork({ ...input, waitSeconds: submitWorkWaitSeconds(input.waitSeconds), threadId })
     .pipe(Effect.mapError(toToolError(threadId)));
@@ -214,10 +216,11 @@ export const handleVibeReportDeployEta = Effect.fn("VibeToolkit.reportDeployEta"
 });
 
 export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(function* (
-  input: VibeVerificationInput,
+  requested: VibeVerificationInput,
 ) {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
   const threadId = invocation.threadId;
+  const input = capToolCallWait("vibe_verification", requested, invocation.toolCallLimitMs);
   if (!isVibeReviewThreadId(threadId))
     return yield* new VibeToolError({
       threadId,

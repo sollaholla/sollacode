@@ -4,6 +4,7 @@ import { isTerminalProviderRefusal } from "@t3tools/shared/agentMode";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -19,6 +20,7 @@ import { beforeEach } from "vite-plus/test";
 
 import {
   ApprovalRequestId,
+  EnvironmentId,
   OpenCodeSettings,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -28,6 +30,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { ServerConfig } from "../../config.ts";
+import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.ts";
 import type { OpenCodeAdapterShape } from "../Services/OpenCodeAdapter.ts";
@@ -94,9 +97,17 @@ const runtimeMock = {
     summarizeResult: true as boolean,
     summarizeError: null as Error | null,
     questionReplies: [] as Array<unknown>,
+    health: (async () => ({ data: { healthy: true, version: "1.17.4" } })) as () => Promise<{
+      data?: { healthy: true; version: string };
+    }>,
+    mcpAdds: [] as Array<unknown>,
+    onMcpAdd: async () => {},
   },
   reset() {
     this.state.questionReplies.length = 0;
+    this.state.health = async () => ({ data: { healthy: true, version: "1.17.4" } });
+    this.state.mcpAdds.length = 0;
+    this.state.onMcpAdd = async () => {};
     this.state.startCalls.length = 0;
     this.state.sessionCreateUrls.length = 0;
     this.state.sessionCreateInputs.length = 0;
@@ -249,6 +260,13 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
           }
         },
       },
+      global: { health: () => runtimeMock.state.health() },
+      mcp: {
+        add: async (input: unknown) => {
+          runtimeMock.state.mcpAdds.push(input);
+          await runtimeMock.state.onMcpAdd();
+        },
+      },
       question: {
         reply: async (input: { readonly answers: unknown }) => {
           runtimeMock.state.questionReplies.push(input.answers);
@@ -304,6 +322,9 @@ const openCodeAdapterTestSettings = Schema.decodeSync(OpenCodeSettings)({
   serverUrl: "http://127.0.0.1:9999",
   serverPassword: "secret-password",
 });
+
+/** No `serverUrl`: Solla runs the server, and so adds its own MCP endpoint to it. */
+const ownServerSettings = Schema.decodeSync(OpenCodeSettings)({ binaryPath: "fake-opencode" });
 
 const OpenCodeAdapterTestLayer = Layer.effect(
   OpenCodeAdapter,
@@ -806,6 +827,91 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
         `Basic ${btoa("opencode:secret-password")}`,
       ]);
     }),
+  );
+
+  /** Starts and stops a session that has Solla's host tools. */
+  const startWithHostTools = Effect.fn(function* (threadId: ThreadId) {
+    const adapter = yield* makeOpenCodeAdapter(ownServerSettings);
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        McpProviderSession.setMcpProviderSession({
+          environmentId: EnvironmentId.make("test-env"),
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("opencode"),
+          providerSessionId: "test-session",
+          endpoint: "http://127.0.0.1:12345/mcp",
+          authorizationHeader: "Bearer thread-scoped-test",
+        }),
+      ),
+      () => Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId)),
+    );
+    const session = yield* adapter.startSession({
+      provider: ProviderDriverKind.make("opencode"),
+      threadId,
+      runtimeMode: "full-access",
+    });
+    NodeAssert.equal(session.status, "ready");
+    yield* adapter.stopSession(threadId);
+  });
+
+  const answersVersion = (version: string) => async () => ({
+    data: { healthy: true as const, version },
+  });
+  for (const [label, health, raised] of [
+    ["1.14.19", answersVersion("1.14.19"), false],
+    ["1.15.10", answersVersion("1.15.10"), false],
+    ["1.15.11", answersVersion("1.15.11"), true],
+    ["1.17.4", answersVersion("1.17.4"), true],
+    ["2.0.0", answersVersion("2.0.0"), false],
+    ["a development build", answersVersion("local"), false],
+    ["no health answer", () => Promise.reject(new Error("not found")), false],
+  ] as const) {
+    it.effect(`${raised ? "raises" : "reports"} the tool-call limit of OpenCode ${label}`, () =>
+      Effect.gen(function* () {
+        runtimeMock.state.health = health;
+        yield* startWithHostTools(asThreadId(`thread-opencode-limit-${label}`));
+        NodeAssert.deepEqual(runtimeMock.state.mcpAdds, [
+          {
+            name: "t3-code",
+            config: {
+              type: "remote",
+              url: "http://127.0.0.1:12345/mcp",
+              headers: {
+                Authorization: "Bearer thread-scoped-test",
+                [raised ? "x-solla-tool-call-usual-ms" : "x-solla-tool-call-limit-ms"]: "60000",
+              },
+              oauth: false,
+              ...(raised ? { timeout: 285_000 } : {}),
+            },
+          },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.effect("starts the session when OpenCode never finishes connecting to Solla's tools", () =>
+    Effect.gen(function* () {
+      const connecting = yield* Deferred.make<void>();
+      const checking = yield* Deferred.make<void>();
+      runtimeMock.state.health = () => {
+        Deferred.doneUnsafe(checking, Effect.void);
+        return new Promise(() => {});
+      };
+      runtimeMock.state.onMcpAdd = () => {
+        Deferred.doneUnsafe(connecting, Effect.void);
+        return new Promise(() => {});
+      };
+      const starting = yield* startWithHostTools(asThreadId("thread-opencode-mcp-stall")).pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(checking);
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.await(connecting);
+      NodeAssert.equal(runtimeMock.state.sessionCreateUrls.length, 0);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(starting);
+      NodeAssert.equal(runtimeMock.state.sessionCreateUrls.length, 1);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("returns a durable resume cursor for a freshly created session", () =>

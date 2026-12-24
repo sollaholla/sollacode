@@ -1180,7 +1180,10 @@ describe("MuseAdapter", () => {
               "t3-code": {
                 transport: "streamableHttp",
                 url: "http://127.0.0.1:12345/mcp",
-                headers: { Authorization: "Bearer thread-scoped-test" },
+                headers: {
+                  Authorization: "Bearer thread-scoped-test",
+                  "x-solla-tool-call-limit-ms": "240000",
+                },
                 mode: "required",
               },
             },

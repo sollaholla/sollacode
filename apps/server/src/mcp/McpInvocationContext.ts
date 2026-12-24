@@ -26,6 +26,8 @@ export interface McpInvocationScope {
   readonly providerInstanceId: ProviderInstanceId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
+  /** The calling client ends every tool call at this point. See `toolWaits.ts`. */
+  readonly toolCallLimitMs?: number;
 }
 
 export class McpInvocationContext extends Context.Service<

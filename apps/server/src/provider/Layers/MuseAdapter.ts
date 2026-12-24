@@ -1,4 +1,5 @@
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import { MUSE_TOOL_CALL_LIMIT_MS, toolCallLimitHeaders } from "../../mcp/toolWaits.ts";
 import {
   EventId,
   type ApprovalRequestId,
@@ -127,7 +128,10 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
                 "t3-code": {
                   transport: "streamableHttp",
                   url: mcpSession.endpoint,
-                  headers: { Authorization: mcpSession.authorizationHeader },
+                  headers: {
+                    Authorization: mcpSession.authorizationHeader,
+                    ...toolCallLimitHeaders({ limitMs: MUSE_TOOL_CALL_LIMIT_MS }),
+                  },
                   mode: "required",
                 },
               },

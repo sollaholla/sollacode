@@ -14,6 +14,7 @@ import {
   removeMcpShellBridge,
   resolveWindowsConsoleNodePath,
 } from "./McpShellBridge.ts";
+import { readToolCallLimits, type ToolCallLimits } from "./toolWaits.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 describe("provider-independent MCP shell bridge", () => {
@@ -123,6 +124,56 @@ describe("provider-independent MCP shell bridge", () => {
         "Bearer second-thread",
         "Bearer second-thread",
       ]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tells Solla its limits on every request, and outlasts the longest wait", async () => {
+    const seen: Array<readonly [method: string, limits: ToolCallLimits]> = [];
+    const server = NodeHttp.createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const { method, id } = JSON.parse(Buffer.concat(chunks).toString()) as {
+        method: string;
+        id?: number;
+      };
+      seen.push([method, readToolCallLimits(request.headers as Record<string, string>)]);
+      response
+        .writeHead(id === undefined ? 202 : 200, { "Content-Type": "application/json" })
+        .end(id === undefined ? undefined : JSON.stringify({ jsonrpc: "2.0", id, result: {} }));
+    });
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-mcp-bridge-limits-"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP address");
+      const config = {
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make("limits"),
+        providerInstanceId: ProviderInstanceId.make("new-provider"),
+        providerSessionId: "limits",
+        endpoint: `http://127.0.0.1:${address.port}/mcp`,
+        authorizationHeader: "Bearer limits",
+      };
+      const file = mcpShellBridgePath(config, dir);
+      for (const shellCommandLimitMs of [undefined, 120_000]) {
+        seen.length = 0;
+        await createMcpShellBridge(config, dir, "linux", { shellCommandLimitMs });
+        await exec(process.execPath, [file, "call", "vibe_verification", "{}"]);
+        const limits = { limitMs: shellCommandLimitMs, usualMs: 180_000 };
+        expect(seen).toEqual([
+          ["initialize", limits],
+          ["notifications/initialized", limits],
+          ["tools/call", limits],
+        ]);
+      }
+      // A waiting tool call may take 285 seconds; every other request still ends at 180.
+      expect(await NodeFSP.readFile(file, "utf8")).toContain(
+        "AbortSignal.timeout(method === 'tools/call' ? 285000 : 180000)",
+      );
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

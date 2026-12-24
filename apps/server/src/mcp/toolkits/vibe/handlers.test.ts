@@ -10,9 +10,11 @@ import {
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -56,6 +58,7 @@ const run = <A, E>(
     readonly reviewError?: VibeInvalidRequestError;
     /** What Solla's typecheck at hand-in came to. */
     readonly typecheck?: string;
+    readonly toolCallLimitMs?: number;
   },
 ) =>
   effect.pipe(
@@ -68,6 +71,7 @@ const run = <A, E>(
           providerInstanceId: ProviderInstanceId.make("mock-provider"),
           capabilities: new Set(options.capabilities),
           issuedAt: 1_700_000_000_000,
+          ...(options.toolCallLimitMs ? { toolCallLimitMs: options.toolCallLimitMs } : {}),
         }),
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
@@ -121,6 +125,22 @@ it.effect("acts as the calling chat and wakes the loop on a hand-in", () =>
     });
     assert.strictEqual(calls.submitted[1]?.waitSeconds, 0);
     assert.include(checked.detail, "Handed in. Solla typechecked packages/a: no errors. An");
+  }),
+);
+
+it.effect("shortens a hand-in's wait to fit a client whose limit is fixed", () =>
+  Effect.gen(function* () {
+    const calls = newCalls();
+    for (const toolCallLimitMs of [60_000, 240_000])
+      yield* run(handleVibeSubmitWork({ summary: "Done.", waitSeconds: 240 }), {
+        capabilities: ["vibe"],
+        calls,
+        toolCallLimitMs,
+      });
+    assert.deepStrictEqual(
+      calls.submitted.map(({ waitSeconds }) => waitSeconds),
+      [40, 220],
+    );
   }),
 );
 
@@ -1872,6 +1892,54 @@ it.effect("vibe_verification passes the requested wait to get and to a listed co
       ["get", "r1", 60],
       ["get", "r1", undefined],
     ]);
+  }),
+);
+
+it.effect("vibe_verification answers with the running receipt before a fixed client limit", () =>
+  Effect.gen(function* () {
+    const asked: Array<number | undefined> = [];
+    const receipt = {
+      receiptId: "0".repeat(32),
+      status: "running" as const,
+      criteria: [],
+      provesCommit: true,
+      startedAt: "2026-12-14T00:00:00.000Z",
+    };
+    // As the runner does when the wait ends first: the run goes on and its receipt says so.
+    const waitThenRunning = (waitSeconds: number | undefined) =>
+      Effect.sync(() => asked.push(waitSeconds)).pipe(
+        Effect.andThen(Effect.sleep(`${waitSeconds ?? 0} seconds`)),
+        Effect.as({ receipt, reused: false }),
+      );
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: ThreadId.make("vibe-review:item-1"),
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(),
+        issuedAt: 1_700_000_000_000,
+        toolCallLimitMs: 60_000,
+      }),
+      Layer.mock(VibeVerification)({
+        run: (_threadId, _commandId, waitSeconds) => waitThenRunning(waitSeconds),
+        runAdHoc: (_threadId, input) => waitThenRunning(input.waitSeconds),
+      }),
+    );
+    for (const input of [
+      { action: "run", commandId: "unit", waitSeconds: 240 },
+      // An argv run waits 120 seconds when the call names no time.
+      { action: "run", argv: ["node", "--test"], criteria: ["C1"] },
+    ] as const) {
+      const running = yield* handleVibeVerification(input).pipe(
+        Effect.provide(layer),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("40 seconds");
+      const { result } = yield* Fiber.join(running);
+      assert.deepInclude(result, { receipt });
+    }
+    assert.deepStrictEqual(asked, [40, 40]);
   }),
 );
 

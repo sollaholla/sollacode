@@ -147,8 +147,24 @@ The target grade, the disciplines and the Reviewer's independence are unchanged.
 | Solla typechecks the touched packages at hand-in (done 2026-12-24) | Prevents up to 6 to 9 of 46 failed rounds. At about 15 minutes each, that is 1.5 to 2.3 of 197 hours. The ticket says 24 minutes, from before one overnight wait was taken out. |
 | A failed deploy no longer stops work already running               | Up to 15.3 of 197 hours, and 14.2 of the last 95. The owner decides first, because it changes a documented rule.                                                                |
 | A question asked after grading no longer holds the ticket          | Done 2026-12-24. 6.4 of the last 95 hours, all from one ticket.                                                                                                                 |
-| Long waits on providers other than Claude                          | Not known. Each provider has its own limit and none has been measured.                                                                                                          |
+| Long waits on providers other than Claude                          | Done 2026-12-24, except for external bridges, which set their own limit. See [Waits on other providers](#waits-on-other-providers).                                             |
 | A shorter reply when a chat reads the board                        | One read returned about 2.9 million characters. 13 of 72 ticket chats did one, and 5 of those went on to file an item. Small effect on time.                                    |
+
+## Waits on other providers
+
+Measured on 2026-12-24 from the recorded calls to `workspace_consult`, `vibe_verification` and `vibe_submit_work`. Each record was assigned to a provider by its own format, because a chat keeps its history when it changes provider. For Antigravity only calls written out in the shell command were counted. Calls made from inside a script it wrote were not.
+
+| Provider                                        | Calls that asked to wait | Results lost to a time limit                                                             |
+| ----------------------------------------------- | -----------------------: | ---------------------------------------------------------------------------------------- |
+| Codex                                           |                      279 | 0. The longest took 120 seconds                                                          |
+| Antigravity, through the shell client           |                       18 | 1. It asked for 240 seconds and was cut off at 180                                       |
+| Grok                                            |                        6 | 0                                                                                        |
+| One external `mcpBridge` provider, in September |                        7 | 7. 7 of its 15 other `workspace_consult` calls timed out too, so its own limit was short |
+| Cursor, OpenCode, Muse, Kimi, Deep Code         |            None recorded | Can't be measured                                                                        |
+
+On the providers Solla connects itself, the loss was small: 1 of 303 waiting calls, mostly because reviews ran on Claude. The external bridge lost every one. Solla can't change that program's limit, so its authors are now [told what to allow](../providers/mcp-bridge.md#long-tool-calls). The limits themselves were real: Cursor and OpenCode drop a call at 60 seconds, and a `workspace_consult` question waits that long by default. Each provider's limit, its source and what Solla does about it are in [Provider architecture](../architecture/providers.md#how-long-one-tool-call-may-take).
+
+**Not verified:** how these waits behave in a live session on each provider. The tests use mock tools, because a live run would have spent provider usage.
 
 ## Left over from the 2026-12-14 audit
 
