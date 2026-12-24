@@ -5,13 +5,20 @@
  * @module opencodeAdapter/sessionStartup
  */
 import type { ProviderSession } from "@t3tools/contracts";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
+import {
+  DEFAULT_CALL_TIMEOUT_MS,
+  MAX_TOOL_CALL_TIMEOUT_MS,
+  toolCallLimitHeaders,
+} from "../../../mcp/toolWaits.ts";
 import {
   buildOpenCodePermissionRules,
   OpenCodeRuntimeError,
@@ -28,6 +35,21 @@ import {
 } from "./messageHelpers.ts";
 import { nowIso, type OpenCodeAdapterRuntime, stopOpenCodeContext } from "./sessionRuntime.ts";
 import { type OpenCodeStreamEventHandlers } from "./streamEventHandlers.ts";
+
+/** Long enough to answer; a server that says nothing counts as an unknown version. */
+const OPENCODE_HEALTH_TIMEOUT = "5 seconds";
+/** OpenCode's own limit on connecting to an MCP server when its config names none. */
+const OPENCODE_MCP_ADD_TIMEOUT = "30 seconds";
+
+/**
+ * Whether this OpenCode applies `timeout` to the tool calls of a server added
+ * at runtime. Up to 1.15.10 it read the timeout only from its config file, and
+ * 2.x has not been checked. Either way the client then keeps the MCP default.
+ */
+const honoursAddedServerTimeout = (version: string | undefined): boolean =>
+  version !== undefined &&
+  parseSemver(version)?.major === 1 &&
+  compareSemverVersions(version, "1.15.11") >= 0;
 
 export function makeOpenCodeSessionStartup(
   runtime: OpenCodeAdapterRuntime,
@@ -82,7 +104,15 @@ export function makeOpenCodeSessionStartup(
             });
             const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
             if (mcpSession && !server.external) {
-              yield* runOpenCodeSdk("mcp.add", () =>
+              const version = yield* runOpenCodeSdk("global.health", () =>
+                client.global.health(),
+              ).pipe(
+                Effect.map((response) => response.data?.version),
+                Effect.timeout(OPENCODE_HEALTH_TIMEOUT),
+                Effect.orElseSucceed(() => undefined),
+              );
+              const raisesLimit = honoursAddedServerTimeout(version);
+              const added = yield* runOpenCodeSdk("mcp.add", () =>
                 client.mcp.add({
                   name: "t3-code",
                   config: {
@@ -90,11 +120,22 @@ export function makeOpenCodeSessionStartup(
                     url: mcpSession.endpoint,
                     headers: {
                       Authorization: mcpSession.authorizationHeader,
+                      ...toolCallLimitHeaders(
+                        raisesLimit
+                          ? { usualMs: DEFAULT_CALL_TIMEOUT_MS }
+                          : { limitMs: DEFAULT_CALL_TIMEOUT_MS },
+                      ),
                     },
                     oauth: false,
+                    ...(raisesLimit ? { timeout: MAX_TOOL_CALL_TIMEOUT_MS } : {}),
                   },
                 }),
-              );
+              ).pipe(Effect.timeoutOption(OPENCODE_MCP_ADD_TIMEOUT));
+              // `timeout` is OpenCode's limit on connecting too, and must not hold up the session.
+              if (Option.isNone(added))
+                yield* Effect.logWarning("opencode.mcp.add-timed-out", {
+                  threadId: input.threadId,
+                });
             }
             // Resume: re-adopt the session named by the durable cursor —
             // OpenCode scopes history by session id. The probe recovers only

@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { capToolCallWait } from "../../toolWaits.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 import {
   type ConsultAskLog,
@@ -44,7 +45,7 @@ export const handleWorkspaceConsult = Effect.fn("WorkspaceConsult.handle")(funct
       environmentId: invocation.environmentId,
       managesAgents: invocation.capabilities.has("agent-builder"),
     },
-    input,
+    capToolCallWait("workspace_consult", input, invocation.toolCallLimitMs),
     askLog,
     waits,
     directReplies,

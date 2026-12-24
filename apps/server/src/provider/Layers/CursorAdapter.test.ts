@@ -20,6 +20,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import {
   ApprovalRequestId,
   CursorSettings,
+  EnvironmentId,
   ProviderDriverKind,
   type ProviderRuntimeEvent,
   ThreadId,
@@ -29,6 +30,7 @@ import {
 
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
+import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import type { CursorAdapterShape } from "../Services/CursorAdapter.ts";
 import { cursorPromptFinalizerOwnsActiveTurn, makeCursorAdapter } from "./CursorAdapter.ts";
@@ -274,6 +276,57 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
 
       yield* adapter.stopSession(threadId);
     }),
+  );
+
+  it.effect("tells Solla's endpoint about Cursor's fixed tool-call limit", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const threadId = ThreadId.make("cursor-tool-call-limit");
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cursor-tool-call-limit-")),
+      );
+      const requestLogPath = NodePath.join(tempDir, "requests.jsonl");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeProbeWrapper(requestLogPath, NodePath.join(tempDir, "argv.log")),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test-env"),
+            threadId,
+            providerInstanceId: ProviderInstanceId.make("cursor"),
+            providerSessionId: "test-session",
+            endpoint: "http://127.0.0.1:12345/mcp",
+            authorizationHeader: "Bearer thread-scoped-test",
+          }),
+        ),
+        () => Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId)),
+      );
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("cursor"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
+      const opened = requests.find((entry) => entry.method === "session/new");
+      assert.deepNestedInclude(opened, {
+        "params.mcpServers": [
+          {
+            type: "http",
+            name: "t3-code",
+            url: "http://127.0.0.1:12345/mcp",
+            headers: [
+              { name: "Authorization", value: "Bearer thread-scoped-test" },
+              { name: "x-solla-tool-call-limit-ms", value: "60000" },
+            ],
+          },
+        ],
+      });
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("steers a running turn instead of opening a new one on mid-turn sendTurn", () =>

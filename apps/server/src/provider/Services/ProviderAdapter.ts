@@ -104,6 +104,13 @@ export interface ProviderAdapterCapabilities {
   readonly nativeHostTools?: boolean;
 
   /**
+   * How long this provider's shell tool lets one command run before ending it.
+   * Waits made through the shell client are shortened to fit. Unset when the
+   * tool leaves a long command running and reports its output later.
+   */
+  readonly shellCommandLimitMs?: number;
+
+  /**
    * Where the adapter puts the thread's standing agent or side-chat context
    * (`sessionAgentContext.ts`): `session-start` when its session instructions
    * are fixed at start (Claude's system prompt), `every-turn` when it sends

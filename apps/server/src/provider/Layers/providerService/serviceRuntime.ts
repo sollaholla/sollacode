@@ -87,7 +87,10 @@ import {
 import { ProjectCheckStore } from "../../projectCheckHook.ts";
 import * as SessionAgentContext from "../../sessionAgentContext.ts";
 import { SollaSkillsStore } from "../../sollaSkills.ts";
-import type { ProviderAdapterShape } from "../../Services/ProviderAdapter.ts";
+import type {
+  ProviderAdapterCapabilities,
+  ProviderAdapterShape,
+} from "../../Services/ProviderAdapter.ts";
 import * as ProviderAdapterRegistry from "../../Services/ProviderAdapterRegistry.ts";
 import * as ProviderSessionDirectory from "../../Services/ProviderSessionDirectory.ts";
 import * as ProviderEventLoggers from "../ProviderEventLoggers.ts";
@@ -336,7 +339,11 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       );
     }).pipe(Effect.orElseSucceed(() => false));
 
-  const prepareMcpSession = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
+  const prepareMcpSession = (
+    threadId: ThreadId,
+    providerInstanceId: ProviderInstanceId,
+    capabilities: ProviderAdapterCapabilities,
+  ) =>
     Effect.gen(function* () {
       const previous = McpProviderSession.readMcpProviderSession(threadId);
       if (previous) {
@@ -430,7 +437,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         const shellBridgeInstructions = Option.isSome(hostConfig)
           ? yield* Effect.tryPromise({
               try: () =>
-                createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform),
+                createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform, {
+                  shellCommandLimitMs: capabilities.shellCommandLimitMs,
+                }),
               catch: (cause) =>
                 new ProviderAdapterRequestError({
                   provider: "mcp",

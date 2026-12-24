@@ -11,11 +11,14 @@ import {
   TurnId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/unstable/ai";
 import { HttpBody, HttpClient, HttpRouter, HttpServerResponse } from "effect/unstable/http";
 
@@ -34,6 +37,7 @@ import {
 } from "./McpServerInstructions.ts";
 import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import { toolCallLimitHeaders, type ToolCallLimits } from "./toolWaits.ts";
 import { SharedContextState } from "../provider/sharedContextState.ts";
 import {
   clearSharedHost,
@@ -605,6 +609,165 @@ it.effect("credits a shared chat's tool call to the request that made it", () =>
         { kind: "tool.started", requestId: null },
         { kind: "tool.receipt", requestId: null },
       ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** A client of the authenticated endpoint, whose one mock tool never answers by itself. */
+const connectToHangingTool = Effect.fn(function* (toolName: string) {
+  const started = yield* Deferred.make<McpInvocationContext.McpInvocationScope>();
+  const interrupted = yield* Deferred.make<void>();
+  const answer = yield* Deferred.make<string>();
+  const tool = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      yield* server.addTool({
+        tool: new McpSchema.Tool({
+          name: toolName,
+          inputSchema: { type: "object", properties: {} },
+        }),
+        annotations: Context.empty(),
+        handle: () =>
+          Effect.withFiber((fiber) =>
+            Deferred.succeed(
+              started,
+              Context.getUnsafe(fiber.context, McpInvocationContext.McpInvocationContext),
+            ),
+          ).pipe(
+            Effect.andThen(Deferred.await(answer)),
+            Effect.map(
+              (text) => new McpSchema.CallToolResult({ content: [{ type: "text", text }] }),
+            ),
+            Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+          ),
+      });
+    }),
+  );
+  yield* HttpRouter.serve(
+    tool.pipe(
+      Layer.provideMerge(McpHttpServer.McpTransportLive),
+      Layer.provide(
+        Layer.succeed(
+          McpSessionRegistry.McpSessionRegistry,
+          McpSessionRegistry.McpSessionRegistry.of({
+            resolve: () => Effect.succeed(invocation),
+          } as never),
+        ),
+      ),
+    ),
+    { disableListenLog: true, disableLogger: true },
+  ).pipe(Layer.build);
+  const httpClient = yield* HttpClient.HttpClient;
+  const post = (body: string, headers: Record<string, string>) =>
+    httpClient.post("/mcp", {
+      headers: {
+        accept: "application/json, text/event-stream",
+        authorization: "Bearer test",
+        ...headers,
+      },
+      body: HttpBody.text(body, "application/json"),
+    });
+  const opened = yield* post(
+    `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-test","version":"1.0.0"}}}`,
+    {},
+  );
+  const call = (id: string, args: string, limits: ToolCallLimits) =>
+    post(
+      `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"${toolName}","arguments":${args}}}`,
+      { "mcp-session-id": opened.headers["mcp-session-id"]!, ...toolCallLimitHeaders(limits) },
+    ).pipe(
+      Effect.flatMap((response) => response.text),
+      Effect.flatMap(decodeJsonText),
+      Effect.forkChild,
+    );
+  return { started, interrupted, answer, call };
+});
+
+for (const [id, parsedId] of [
+  ["7", 7],
+  ['"call-7"', "call-7"],
+] as const) {
+  it.effect(`ends a hung tool at the connection's usual time, answering id ${id}`, () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { started, interrupted, call } = yield* connectToHangingTool("preview_open");
+        const reply = yield* call(id, "{}", { usualMs: 60_000 });
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("59 seconds");
+        expect(reply.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
+        expect(yield* Fiber.join(reply)).toEqual({
+          jsonrpc: "2.0",
+          id: parsedId,
+          error: { code: -32001, message: "Request timed out" },
+        });
+        // The tool's work stops with the call, as it does when a client disconnects.
+        yield* Deferred.await(interrupted);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+}
+
+it.effect("tells a shared chat that an overdue call has finished", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const host = ThreadId.make(`${sharedHostPrefix}mcp-overdue-test`);
+      const observed: SharedLocalObservation[] = [];
+      registerSharedHostChat(host, threadId);
+      subscribeSharedHostObservations(host, (_chat, observation) => observed.push(observation));
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearSharedHost(host)));
+      const { started, call } = yield* connectToHangingTool("preview_open");
+      const reply = yield* call("11", "{}", { usualMs: 60_000 });
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("60 seconds");
+      yield* Fiber.join(reply);
+      expect(observed).toMatchObject([
+        { kind: "tool.started", toolName: "preview_open", callId: "11" },
+        { kind: "tool.completed", toolName: "preview_open", callId: "11", isError: true },
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("lets a call that asked to wait outlive the connection's usual time", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { started, answer, call } = yield* connectToHangingTool("vibe_verification");
+      const reply = yield* call("8", '{"action":"run","commandId":"unit","waitSeconds":240}', {
+        usualMs: 60_000,
+      });
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("240 seconds");
+      yield* Deferred.succeed(answer, "passed");
+      expect(yield* Fiber.join(reply)).toMatchObject({
+        id: 8,
+        result: { content: [{ type: "text", text: "passed" }] },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("leaves the deadline to the client when the connection names none", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { started, answer, call } = yield* connectToHangingTool("preview_open");
+      const reply = yield* call("9", "{}", {});
+      expect((yield* Deferred.await(started)).toolCallLimitMs).toBeUndefined();
+      yield* TestClock.adjust("1 hour");
+      yield* Deferred.succeed(answer, "late");
+      expect(yield* Fiber.join(reply)).toMatchObject({ id: 9, result: {} });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("tells the tool about a client limit that Solla can't raise", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { started, answer, call } = yield* connectToHangingTool("vibe_verification");
+      const reply = yield* call("10", '{"action":"list"}', { limitMs: 60_000 });
+      expect(yield* Deferred.await(started)).toEqual({ ...invocation, toolCallLimitMs: 60_000 });
+      yield* Deferred.succeed(answer, "listed");
+      yield* Fiber.join(reply);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

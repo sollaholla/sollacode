@@ -61,6 +61,15 @@ Required MCP tools are:
 
 Every session operation has an explicit `sessionId`. `turn_start` returns promptly with a `turnId` and opaque resume cursor. Solla long-polls ordered events for at most 25 seconds, validates envelopes/sequences/session identity, deduplicates `eventId`, and resynchronizes with `thread_read` when the bridge reports a cursor gap. Unsupported rollback, fork, stop, or text generation is gated from the corresponding Solla workflow rather than reported as successful. When in-session model switching is unsupported, Solla rotates to a fresh provider session on the same thread and carries a compact conversation handoff forward.
 
+### Long tool calls
+
+Some of Solla's host tools hold a call open while a check or another chat finishes, for up to 240 seconds. The bridge's own MCP client decides how long it waits for an answer, and Solla can't see that limit. If the provider connects to the `mcpServer` it is given at session start, do one of these:
+
+- Allow at least 285 seconds for one tool call.
+- Send the header `x-solla-tool-call-limit-ms` with your limit in milliseconds on every request. Solla then shortens its waits to answer 20 seconds before that.
+
+Otherwise a client on the usual 60-second default loses the result of any longer wait.
+
 ### Messages sent during a running turn
 
 A bridge may advertise `turnSteering:true`. When the user presses Enter during

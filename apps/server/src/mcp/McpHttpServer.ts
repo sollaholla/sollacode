@@ -30,6 +30,7 @@ import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { getActiveSharedToolResultStore } from "./SharedToolResultStore.ts";
+import { readToolCallLimits, toolCallDeadlineMs } from "./toolWaits.ts";
 import {
   getSharedBackendMaxSubagents,
   isChatInSharedMode,
@@ -215,6 +216,38 @@ function extractMcpToolCalls(
   }
   return calls;
 }
+
+/**
+ * Ends a lone tool call at its deadline with the error an MCP client's own
+ * timeout gives. Only for a connection whose client limit Solla raised for
+ * waiting calls, so that a hung tool still fails at the usual time. Answering
+ * closes the request, which interrupts the handler as a disconnect does.
+ */
+const endOverdueToolCall =
+  (
+    usualMs: number | undefined,
+    toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined,
+  ) =>
+  <E, R>(
+    httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ): Effect.Effect<HttpServerResponse.HttpServerResponse, E, R> => {
+    const [entry] = toolCallsById?.size === 1 ? toolCallsById : [];
+    if (usualMs === undefined || entry === undefined) return httpEffect;
+    const [id, { toolName, args }] = entry;
+    return httpEffect.pipe(
+      Effect.timeoutOrElse({
+        duration: toolCallDeadlineMs(toolName, args, usualMs),
+        orElse: () =>
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32001, message: "Request timed out" },
+            }),
+          ),
+      }),
+    );
+  };
 
 function resolveSharedToolResultOwnerThread(
   invocation: McpInvocationContext.McpInvocationScope,
@@ -622,8 +655,8 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
           authorization?.startsWith("Bearer ") === true
             ? authorization.slice("Bearer ".length).trim()
             : "";
-        const invocation = yield* registry.resolve(token);
-        if (!invocation) {
+        const resolved = yield* registry.resolve(token);
+        if (!resolved) {
           // Without this the only symptom of a dead credential is the agent
           // quietly losing the whole `t3-code` toolkit for the rest of its
           // session, with nothing on the server to explain why.
@@ -632,6 +665,11 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
           });
           return unauthorized;
         }
+        // One credential serves connections with different limits (a provider's own client and
+        // the shell bridge), so each says its own on the request.
+        const { limitMs, usualMs } = readToolCallLimits(request.headers);
+        const invocation =
+          limitMs === undefined ? resolved : { ...resolved, toolCallLimitMs: limitMs };
 
         let requestedToolCalls: ReadonlyMap<string, string> = new Map();
         // Read before the call runs: by the time it answers, the chat may be on its next request.
@@ -683,6 +721,8 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
         return yield* httpEffect.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
+          // Before the map below, so a shared chat still sees the call finish.
+          endOverdueToolCall(usualMs, toolCallsById),
           Effect.map((response) =>
             normalizeMcpHttpResponse(
               response,

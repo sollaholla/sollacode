@@ -95,9 +95,11 @@ import {
 import { vibeDirectoryIdentity } from "../../vibe/vibeRepository.ts";
 import { isProviderRequestValidationFailure } from "../../orchestration/Layers/ProviderCommandReactor.logic.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { ServerConfig } from "../../config.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import { mcpShellBridgePath } from "../../mcp/McpShellBridge.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "../../mcp/McpServerInstructions.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
@@ -166,6 +168,7 @@ function makeFakeCodexAdapter(
     readonly messageDeliveryReceipts?: boolean;
     readonly nativeHostTools?: boolean;
     readonly reusesExistingSession?: boolean;
+    readonly shellCommandLimitMs?: number;
   },
 ) {
   const sessions = new Map<ThreadId, ProviderSession>();
@@ -311,6 +314,9 @@ function makeFakeCodexAdapter(
       ...(options?.reusesExistingSession ? { reusesExistingSession: true } : {}),
       ...(options?.messageDeliveryReceipts === true ? { messageDeliveryReceipts: true } : {}),
       ...(options?.nativeHostTools === true ? { nativeHostTools: true } : {}),
+      ...(options?.shellCommandLimitMs !== undefined
+        ? { shellCommandLimitMs: options.shellCommandLimitMs }
+        : {}),
     },
     startSession,
     sendTurn,
@@ -381,7 +387,7 @@ function makeProviderServiceLayer() {
     messageDeliveryReceipts: true,
     nativeHostTools: true,
   });
-  const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
+  const cursor = makeFakeCodexAdapter(CURSOR_DRIVER, { shellCommandLimitMs: 90_000 });
   const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER, { reusesExistingSession: true });
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
@@ -4809,6 +4815,69 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(startPayload.resumeCursor, undefined);
       assert.equal(routing.codex.sendTurn.mock.calls.length, 1);
     }),
+  );
+
+  it.effect(
+    "prepares the shell client with its provider's shell limit, on start and recovery",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const { stateDir } = yield* ServerConfig;
+        const shellLimitOf = (threadId: ThreadId) => {
+          const session = McpProviderSession.readMcpProviderSession(threadId);
+          assert.isDefined(session);
+          const source = NodeFS.readFileSync(mcpShellBridgePath(session!, stateDir), "utf8");
+          return /"x-solla-tool-call-limit-ms":"(\d+)"/u.exec(source)?.[1];
+        };
+        const start = (name: string) => {
+          const threadId = asThreadId(`thread-shell-limit-${name}`);
+          return provider
+            .startSession(threadId, {
+              provider: ProviderDriverKind.make(name),
+              providerInstanceId: ProviderInstanceId.make(name),
+              threadId,
+              cwd: "/tmp/project-shell-limit",
+              runtimeMode: "full-access",
+            })
+            .pipe(Effect.as(threadId));
+        };
+        const unlimited = yield* start("codex");
+        assert.isUndefined(shellLimitOf(unlimited));
+        const limited = yield* start("cursor");
+        assert.equal(shellLimitOf(limited), "90000");
+
+        yield* routing.cursor.stopAll();
+        McpProviderSession.clearMcpProviderSession(limited);
+        yield* provider.sendTurn({ threadId: limited, input: "continue", attachments: [] });
+        assert.equal(shellLimitOf(limited), "90000");
+        for (const threadId of [unlimited, limited]) yield* provider.stopSession({ threadId });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-shell-limit-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+            McpSessionRegistry.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  HttpServer.HttpServer,
+                  HttpServer.HttpServer.of({
+                    address: { _tag: "TcpAddress", hostname: "127.0.0.1", port: 43123 },
+                    serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+                  }),
+                ),
+              ),
+              Layer.provide(
+                Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                  getEnvironmentId: Effect.succeed(EnvironmentId.make("shell-limit-test")),
+                  getDescriptor: Effect.die("unused"),
+                }),
+              ),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
   );
 
   it.effect("starts a fresh session when persisted resume fails during sendTurn recovery", () =>

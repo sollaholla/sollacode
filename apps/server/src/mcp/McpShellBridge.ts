@@ -6,6 +6,11 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { isVibeReviewThreadId } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "./McpProviderSession.ts";
+import {
+  MAX_TOOL_CALL_TIMEOUT_MS,
+  SHELL_BRIDGE_REQUEST_TIMEOUT_MS,
+  toolCallLimitHeaders,
+} from "./toolWaits.ts";
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -13,6 +18,8 @@ export interface McpShellBridgeOptions {
   readonly execPath?: string;
   readonly isElectron?: boolean;
   readonly windowsConsoleNodePath?: string | null;
+  /** How long the provider's shell tool lets one command run, when it ends it for good. */
+  readonly shellCommandLimitMs?: number | undefined;
 }
 
 let cachedWindowsConsoleNodePath: string | null | undefined;
@@ -93,11 +100,17 @@ export async function createMcpShellBridge(
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
   const file = mcpShellBridgePath(config, stateDir);
   const source = `const endpoint = ${JSON.stringify(config.endpoint)};
-const authorization = ${JSON.stringify(config.authorizationHeader)};
+const headers = ${JSON.stringify({
+    Authorization: config.authorizationHeader,
+    ...toolCallLimitHeaders({
+      limitMs: options?.shellCommandLimitMs,
+      usualMs: SHELL_BRIDGE_REQUEST_TIMEOUT_MS,
+    }),
+  })};
 let sessionId;
 let counter = 0;
 async function request(method, params, notification = false) {
- const response = await fetch(endpoint, { method: 'POST', headers: { Authorization: authorization, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(sessionId ? {'Mcp-Session-Id':sessionId} : {}) }, body: JSON.stringify({jsonrpc:'2.0', ...(notification ? {} : {id:++counter}), method, params}), signal: AbortSignal.timeout(180000) });
+ const response = await fetch(endpoint, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(sessionId ? {'Mcp-Session-Id':sessionId} : {}) }, body: JSON.stringify({jsonrpc:'2.0', ...(notification ? {} : {id:++counter}), method, params}), signal: AbortSignal.timeout(method === 'tools/call' ? ${MAX_TOOL_CALL_TIMEOUT_MS} : ${SHELL_BRIDGE_REQUEST_TIMEOUT_MS}) });
  if (!response.ok) throw new Error('Host MCP request failed (HTTP '+response.status+'). Ask Solla to refresh this session if the credential expired.');
  sessionId = response.headers.get('mcp-session-id') || sessionId;
  if (notification || response.status === 202) return;

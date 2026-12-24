@@ -16,6 +16,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { OPENCODE_SHELL_COMMAND_LIMIT_MS } from "../../mcp/toolWaits.ts";
 import { collaborationModeInstructions } from "../collaborationMode.ts";
 import {
   ProviderAdapterRequestError,
@@ -492,6 +493,7 @@ export function makeOpenCodeAdapter(
         // was ever written and every OpenCode message sat at "Queued for
         // OpenCode" for the life of the thread (reported 2026-09-17).
         messageDeliveryReceipts: true,
+        shellCommandLimitMs: OPENCODE_SHELL_COMMAND_LIMIT_MS,
       },
       startSession,
       sendTurn,

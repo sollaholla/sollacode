@@ -34,6 +34,7 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import { CURSOR_TOOL_CALL_LIMIT_MS, toolCallLimitHeaders } from "../../mcp/toolWaits.ts";
 import { appendBoundedAcpTurnItem, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import { makeAcpPlanUpdatedEvent } from "../acp/AcpCoreRuntimeEvents.ts";
 import { makeAcpNativeLoggerFactory } from "../acp/AcpNativeLogging.ts";
@@ -329,6 +330,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     name: "Authorization",
                     value: mcpSession.authorizationHeader,
                   },
+                  ...Object.entries(
+                    toolCallLimitHeaders({ limitMs: CURSOR_TOOL_CALL_LIMIT_MS }),
+                  ).map(([name, value]) => ({ name, value })),
                 ],
               },
             ],

@@ -17,6 +17,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { getCodexServiceTierOptionValue } from "../../../codexModelOptions.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
+import { MAX_TOOL_CALL_TIMEOUT_MS } from "../../../mcp/toolWaits.ts";
 import { makeCodexTurnUsageTracker } from "../../codexTurnUsage.ts";
 import {
   ProviderAdapterProcessError,
@@ -118,6 +119,9 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
                   `mcp_servers.t3-code.url=${mcpSession.endpoint}`,
                   "-c",
                   'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+                  // Older Codex allows a call 60 or 120 seconds unless told otherwise.
+                  "-c",
+                  `mcp_servers.t3-code.tool_timeout_sec=${MAX_TOOL_CALL_TIMEOUT_MS / 1_000}`,
                 ],
               }
             : {}),

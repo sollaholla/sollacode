@@ -432,6 +432,8 @@ const consult = (
     /** Chats blocked in a waiting ask right now; defaults to nobody waiting. */
     readonly waits?: ConsultWaitRegistry;
     readonly directReplies?: ConsultDirectReplyRegistry;
+    /** Where the calling chat's MCP client ends every tool call. */
+    readonly toolCallLimitMs?: number;
   } = {},
 ) =>
   handleWorkspaceConsult(
@@ -440,13 +442,13 @@ const consult = (
     options.waits ?? new Map(),
     options.directReplies ?? new Map(),
   ).pipe(
-    Effect.provideService(
-      McpInvocationContext.McpInvocationContext,
-      invocation(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+      ...invocation(
         options.caller ?? agentThreadId,
         options.capabilities ?? new Set(["collaboration"]),
       ),
-    ),
+      ...(options.toolCallLimitMs ? { toolCallLimitMs: options.toolCallLimitMs } : {}),
+    }),
     Effect.provide(layer),
   );
 
@@ -1149,6 +1151,26 @@ it.effect("hands back the thread to poll once the wait runs out", () =>
   }),
 );
 
+it.effect("hands back the thread before a client whose limit is fixed gives up", () =>
+  Effect.gen(function* () {
+    const firstCheck = yield* Deferred.make<void>();
+    const { layer } = makeHarness({
+      shellById: threadShell({ latestTurn: turn("turn-2", "running") }),
+      onReplyCheck: Deferred.succeed(firstCheck, undefined).pipe(Effect.asVoid),
+    });
+    // No waitMs: the tool's own default is as long as this client's limit.
+    const { waitMs: _, ...input } = ask(medicalThreadId);
+    const asking = yield* Effect.forkChild(consultAsk(input, layer, { toolCallLimitMs: 60_000 }));
+    yield* Deferred.await(firstCheck);
+    yield* TestClock.adjust("39 seconds");
+    assert.isUndefined(asking.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    const result = yield* Fiber.join(asking);
+    assert.strictEqual(result.answered, false);
+    assert.strictEqual(result.threadId, medicalThreadId);
+  }),
+);
+
 it.effect("a waiting ask marks its sender as blocked, and only while it waits", () =>
   Effect.gen(function* () {
     const waits: ConsultWaitRegistry = new Map();
@@ -1360,6 +1382,23 @@ it.effect("a thread on no computer is still not found", () =>
       consultAnywhere({ action: "read_thread", threadId: remoteThreadId }, layer),
     );
     assert.strictEqual(error._tag, "WorkspaceConsultNotFoundError");
+  }),
+);
+
+it.effect("shortens a wait on another computer to fit a client whose limit is fixed", () =>
+  Effect.gen(function* () {
+    const { layer, remoteRequests } = makeHarness({
+      computers: [windows],
+      remote: () =>
+        answerWith({ action: "ask", status: "Asked.", threadId: remoteThreadId, answered: false }),
+    });
+    const input = { ...ask(remoteThreadId, 120_000), environmentId: windowsEnvironmentId };
+    yield* consult(input, layer, { toolCallLimitMs: 60_000 });
+    yield* consult(input, layer);
+    assert.deepStrictEqual(
+      remoteRequests.map((request) => sentBody(request).input.waitMs),
+      [40_000, 120_000],
+    );
   }),
 );
 
