@@ -332,7 +332,7 @@ export const ComposerCollapsedMobileView = memo(function ComposerCollapsedMobile
           <button
             type="button"
             className={cn(
-              "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-[14px] focus:outline-none",
+              "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
               (
                 props.activePendingProgress
                   ? props.activePendingProgress.customAnswer
@@ -446,7 +446,7 @@ function ComposerImageThumbnail(props: {
         title={props.image.name}
       >
         <ImageIcon className="size-4 shrink-0 opacity-70" aria-hidden="true" />
-        <span className="w-full truncate text-[10px] leading-tight">{props.image.name}</span>
+        <span className="w-full truncate text-micro leading-tight">{props.image.name}</span>
       </div>
     );
   }
@@ -808,7 +808,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
+                className="px-2"
                 onClick={props.onOpenModelPicker}
               >
                 <span className="sm:hidden">Choose</span>
@@ -820,7 +820,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
+                className="px-2"
                 onClick={props.onManageProviderAccounts}
               >
                 <span className="sm:hidden">Configure</span>

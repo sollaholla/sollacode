@@ -817,7 +817,7 @@ export function RemoteControlViewerDialog(props: {
                     // computed font-size is under 16px, so raising the keyboard
                     // magnified the UI and left the user pinching back out every
                     // single time.
-                    className="absolute bottom-0 left-0 size-px text-[16px] opacity-0"
+                    className="absolute bottom-0 left-0 size-px text-base opacity-0"
                     aria-label="Remote keyboard input"
                     tabIndex={-1}
                     autoCapitalize="none"

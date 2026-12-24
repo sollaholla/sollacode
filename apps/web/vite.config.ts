@@ -110,6 +110,7 @@ const vibeGeometryTestProject = {
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/onboarding/Onboarding.browser.tsx",
       "src/components/settings/settingsGeometry.browser.tsx",
+      "src/components/settings/ResourceTelemetryLabels.browser.tsx",
       "src/components/settings/panels/BackgroundTurnLimitRows.browser.tsx",
       "src/components/settings/SharedUsageSectionGeometry.browser.tsx",
       "src/components/chat/ChatOverviewImages.browser.tsx",

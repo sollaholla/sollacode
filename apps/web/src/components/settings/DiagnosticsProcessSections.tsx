@@ -8,6 +8,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 
 import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -65,7 +66,7 @@ function ProcessNameCell({
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
         >
           {process.command}
         </TooltipPopup>
@@ -181,15 +182,20 @@ export function ProcessDiagnosticsTable({
           <col className="w-[12%]" />
           <col className="w-[14%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead
+          className={cn(
+            TABLE_HEAD_CLASS,
+            "sticky top-0 z-10 border-b border-border/60 bg-card text-muted-foreground",
+          )}
+        >
           <tr>
-            <th className="px-4 py-2 font-semibold sm:pl-5">Name</th>
-            <th className="px-3 py-2 text-right font-semibold">CPU</th>
-            <th className="px-3 py-2 text-right font-semibold">Memory</th>
-            <th className="px-3 py-2 font-semibold">Command</th>
-            <th className="px-3 py-2 text-right font-semibold">PID</th>
-            <th className="px-3 py-2 font-semibold">Type</th>
-            <th className="sticky right-0 z-20 border-l border-border/50 bg-card p-2 text-right font-semibold sm:pr-4">
+            <th className="px-4 py-2 font-medium sm:pl-5">Name</th>
+            <th className="px-3 py-2 text-right font-medium">CPU</th>
+            <th className="px-3 py-2 text-right font-medium">Memory</th>
+            <th className="px-3 py-2 font-medium">Command</th>
+            <th className="px-3 py-2 text-right font-medium">PID</th>
+            <th className="px-3 py-2 font-medium">Type</th>
+            <th className="sticky right-0 z-20 border-l border-border/50 bg-card p-2 text-right font-medium sm:pr-4">
               Kill
             </th>
           </tr>
@@ -224,7 +230,7 @@ export function ProcessDiagnosticsTable({
                   />
                   <TooltipPopup
                     side="top"
-                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
                   >
                     {process.command}
                   </TooltipPopup>
@@ -279,7 +285,7 @@ function ResourceHistoryProcessNameCell({
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
         >
           {process.command}
         </TooltipPopup>
@@ -352,7 +358,7 @@ export function ResourceHistoryWindowSelector({
           type="button"
           aria-pressed={selectedWindowMs === option.windowMs}
           className={cn(
-            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-caption font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
             selectedWindowMs === option.windowMs && "bg-muted text-foreground",
           )}
           onClick={() => onSelect(option.windowMs)}
@@ -393,16 +399,21 @@ export function ProcessResourceHistoryTable({
           <col className="w-[16%]" />
           <col className="w-[10%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead
+          className={cn(
+            TABLE_HEAD_CLASS,
+            "sticky top-0 z-10 border-b border-border/60 bg-card text-muted-foreground",
+          )}
+        >
           <tr>
-            <th className="px-4 py-2 font-semibold sm:pl-5">Process</th>
-            <th className="px-3 py-2 text-right font-semibold">CPU Time</th>
-            <th className="px-3 py-2 text-right font-semibold">Current</th>
-            <th className="px-3 py-2 text-right font-semibold">Average</th>
-            <th className="px-3 py-2 text-right font-semibold">Peak</th>
-            <th className="px-3 py-2 text-right font-semibold">Max Mem</th>
-            <th className="px-3 py-2 font-semibold">Command</th>
-            <th className="px-3 py-2 text-right font-semibold sm:pr-5">PID</th>
+            <th className="px-4 py-2 font-medium sm:pl-5">Process</th>
+            <th className="px-3 py-2 text-right font-medium">CPU Time</th>
+            <th className="px-3 py-2 text-right font-medium">Current</th>
+            <th className="px-3 py-2 text-right font-medium">Average</th>
+            <th className="px-3 py-2 text-right font-medium">Peak</th>
+            <th className="px-3 py-2 text-right font-medium">Max Mem</th>
+            <th className="px-3 py-2 font-medium">Command</th>
+            <th className="px-3 py-2 text-right font-medium sm:pr-5">PID</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
@@ -447,7 +458,7 @@ export function ProcessResourceHistoryTable({
                   />
                   <TooltipPopup
                     side="top"
-                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
                   >
                     {process.command}
                   </TooltipPopup>

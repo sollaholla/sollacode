@@ -15,6 +15,7 @@ import {
 import type { OrchestrationProjectStatistics } from "@t3tools/contracts";
 import { useMemo, useState } from "react";
 import { cn } from "../../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../../lib/typeScale";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { Badge } from "../../ui/badge";
 import { ProjectAnalyticsBreakdown } from "../UsageAnalyticsSection";
@@ -204,7 +205,7 @@ function DailyTokenChart({
           </div>
         ))}
       </div>
-      <div className="flex justify-between text-[11px] text-muted-foreground">
+      <div className="flex justify-between text-caption text-muted-foreground">
         <span>{series[0] ? dayLabel(series[0].day) : ""}</span>
         <span>Today</span>
       </div>
@@ -281,7 +282,12 @@ export function ChatsSection({
   return (
     <SettingsSection title="Chats">
       <div className="overflow-hidden rounded-xl border border-[var(--line)] bg-card">
-        <div className="hidden grid-cols-[minmax(0,1fr)_5rem_5rem_5rem] gap-4 border-b border-[var(--line)] px-4 py-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase sm:grid">
+        <div
+          className={cn(
+            TABLE_HEAD_CLASS,
+            "hidden grid-cols-[minmax(0,1fr)_5rem_5rem_5rem] gap-4 border-b border-[var(--line)] px-4 py-2 text-muted-foreground sm:grid",
+          )}
+        >
           <span>Largest first</span>
           <span className="text-right">Turns</span>
           <span className="text-right">Storage</span>

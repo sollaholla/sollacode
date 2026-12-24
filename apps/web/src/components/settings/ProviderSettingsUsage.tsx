@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS, TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { formatTokens, formatUsd } from "../../orchestrator/usageTracking";
 import {
   digestProviderUsage,
@@ -186,12 +187,12 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
   return (
     <li className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[13px] font-medium text-foreground">
+        <span className="text-body font-medium text-foreground">
           {titleCaseUsageLabel(window.label)}
         </span>
         <span
           className={cn(
-            "font-mono text-[12px] tabular-nums",
+            "font-mono text-xs tabular-nums",
             used === null ? "text-muted-foreground" : TONE_TEXT[tone],
           )}
         >
@@ -199,7 +200,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
         </span>
       </div>
       {window.description ? (
-        <p className="text-[11px] text-muted-foreground">{window.description}</p>
+        <p className="text-caption text-muted-foreground">{window.description}</p>
       ) : null}
       {used !== null ? (
         <div
@@ -225,7 +226,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
         </div>
       ) : null}
       {countdown || resetLabel ? (
-        <div className="flex justify-between text-[11px] text-muted-foreground">
+        <div className="flex justify-between text-caption text-muted-foreground">
           <span>{countdown ? countdown.charAt(0).toUpperCase() + countdown.slice(1) : ""}</span>
           <span>{resetLabel ? `Resets ${resetLabel}` : ""}</span>
         </div>
@@ -239,14 +240,12 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
 function StatCard({ label, totals }: { label: string; totals: UsageTotals }) {
   return (
     <div className="rounded-[10px] border border-[var(--line)] bg-surface-row px-3 py-2.5">
-      <div className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </div>
-      <div className="mt-1 font-mono text-[17px] leading-none tabular-nums text-foreground">
+      <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
+      <div className="mt-1 font-mono text-base leading-none tabular-nums text-foreground">
         {formatTokens(totalTokens(totals))}
-        <span className="ml-1 text-[11px] text-muted-foreground">tokens</span>
+        <span className="ml-1 text-caption text-muted-foreground">tokens</span>
       </div>
-      <div className="mt-1.5 text-[11px] tabular-nums text-muted-foreground">
+      <div className="mt-1.5 text-caption tabular-nums text-muted-foreground">
         {totals.turns} {totals.turns === 1 ? "turn" : "turns"} · {formatUsd(totals.costUsd)}
       </div>
     </div>
@@ -282,31 +281,33 @@ function DailyTable({ days }: { days: ReadonlyArray<UsageDayBucket> }) {
   const rows = days.filter((day) => day.turns > 0);
   if (rows.length === 0) return null;
   return (
-    <table className="w-full border-collapse text-[12px]">
+    <table className="w-full border-collapse text-xs">
       <thead>
-        <tr className="border-b border-[var(--line)] text-[10.5px] tracking-wide text-muted-foreground uppercase">
-          <th className="py-1.5 pr-3 text-left font-medium">Day</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Turns</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Input</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Cached</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Output</th>
+        <tr className={cn(TABLE_HEAD_CLASS, "border-b border-[var(--line)] text-muted-foreground")}>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-left font-medium">Day</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Turns</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Input</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Cached</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Output</th>
           <th className="py-1.5 text-right font-medium">Cost</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((day) => (
           <tr key={day.day} className="border-b border-[var(--line)] last:border-0">
-            <td className="py-1.5 pr-3 whitespace-nowrap text-foreground">{formatDay(day.day)}</td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 whitespace-nowrap text-foreground">
+              {formatDay(day.day)}
+            </td>
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {day.turns}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.inputTokens)}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.cachedInputTokens)}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.outputTokens + day.reasoningTokens)}
             </td>
             <td className="py-1.5 text-right font-mono tabular-nums text-foreground">
@@ -375,14 +376,14 @@ export function ProviderSettingsUsage(props: {
       <div>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h4 className="text-[13px] font-semibold text-foreground">
+            <h4 className="text-body font-medium text-foreground">
               {driverKind === "opencode"
                 ? "Session cost"
                 : driverKind === "deepcode"
                   ? "Account credit"
                   : "Account limits"}
             </h4>
-            <p className="text-[11.5px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               {reportedAt
                 ? `${summary?.state === "stale" ? "Last reported" : "Reported"} ${reportedAt}`
                 : driverKind === "opencode"
@@ -396,7 +397,7 @@ export function ProviderSettingsUsage(props: {
             {statusLabel ? (
               <span
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                  "rounded-full px-2 py-0.5 text-caption font-medium",
                   summary?.state === "stale"
                     ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                     : "bg-surface-hover text-muted-foreground",
@@ -412,7 +413,7 @@ export function ProviderSettingsUsage(props: {
                 disabled={refreshing}
                 aria-label={`Refresh ${displayName} usage`}
                 aria-busy={refreshing}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line)] px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line)] px-2 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
               >
                 <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} aria-hidden />
                 Refresh
@@ -422,12 +423,12 @@ export function ProviderSettingsUsage(props: {
         </div>
 
         {summary?.message ? (
-          <p className="mt-2 text-[12px] text-muted-foreground">
+          <p className="mt-2 text-xs text-muted-foreground">
             <RedactedInlineText text={summary.message} />
           </p>
         ) : null}
         {!provider || !summary ? (
-          <p className="mt-3 text-[12px] text-muted-foreground">
+          <p className="mt-3 text-xs text-muted-foreground">
             Waiting for provider status before account usage can be requested.
           </p>
         ) : summary.windows.length > 0 ? (
@@ -437,7 +438,7 @@ export function ProviderSettingsUsage(props: {
             ))}
           </ul>
         ) : (
-          <p className="mt-3 text-[12px] text-muted-foreground">
+          <p className="mt-3 text-xs text-muted-foreground">
             {driverKind === "opencode"
               ? "Open a thread's usage bar to see its OpenCode session cost."
               : "Usage has not been reported for this provider account yet."}
@@ -453,7 +454,7 @@ export function ProviderSettingsUsage(props: {
           {refreshing ? `Refreshing ${displayName} usage` : ""}
         </span>
         {provider && !canRefresh ? (
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-caption text-muted-foreground">
             {driverKind === "opencode"
               ? "Session estimates update automatically as OpenCode reports usage."
               : provider.auth.status === "unauthenticated"
@@ -501,8 +502,8 @@ export function ProviderSettingsUsage(props: {
       <div className="border-t border-[var(--line)] pt-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h4 className="text-[13px] font-semibold text-foreground">Activity on this device</h4>
-            <p className="text-[11.5px] text-muted-foreground">
+            <h4 className="text-body font-medium text-foreground">Activity on this device</h4>
+            <p className="text-caption text-muted-foreground">
               Tokens and reported cost from every {displayName} turn observed here.
             </p>
           </div>
@@ -523,14 +524,14 @@ export function ProviderSettingsUsage(props: {
             <UsageCalendar byDay={digest.byDay} nowMs={nowMs} label={displayName} />
             <DailyChart days={digest.recentDays} />
             <DailyTable days={digest.recentDays} />
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-caption leading-relaxed text-muted-foreground">
               Counts come from each turn's own usage report, so they are exact for the threads
               opened on this device. Cost shows only what the provider itself reported; a dash means
               it reported none. Subscription plans bill by quota, not by these figures.
             </p>
           </div>
         ) : (
-          <p className="mt-3 rounded-[10px] border border-dashed border-[var(--line)] px-3 py-2.5 text-[12px] text-muted-foreground">
+          <p className="mt-3 rounded-[10px] border border-dashed border-[var(--line)] px-3 py-2.5 text-xs text-muted-foreground">
             No {displayName} turns observed on this device yet. Usage appears after the first
             response in any thread you open here.
           </p>
@@ -540,7 +541,7 @@ export function ProviderSettingsUsage(props: {
             href={externalLink.href}
             target="_blank"
             rel="noreferrer"
-            className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+            className="mt-3 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {externalLink.label}
             <ExternalLinkIcon className="size-3" aria-hidden />

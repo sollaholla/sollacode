@@ -202,7 +202,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
     return (
       <div className="min-w-0 px-1 py-0.5" data-timeline-thought data-folded>
         <div
-          className="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-[13px] leading-5 text-muted-foreground"
+          className="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-body leading-5 text-muted-foreground"
           aria-label={`Thought: ${excerpt}`}
         >
           <BrainIcon className="size-3.5 shrink-0 opacity-70" aria-hidden />
@@ -272,7 +272,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
     <div className="min-w-0 px-1 py-0.5" data-timeline-thought data-folded>
       <button
         type="button"
-        className="group flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="group flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-body leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={false}
         aria-controls={bodyId}
         // The brain says what the row is; the name is for screen readers.
@@ -310,7 +310,7 @@ function ProviderTransitionTimelineRow({
       <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
       <span className="min-w-0 text-center">
         <span className="block font-medium text-foreground/80 text-xs">{row.label}</span>
-        {row.detail ? <span className="mt-0.5 block text-[11px]">{row.detail}</span> : null}
+        {row.detail ? <span className="mt-0.5 block text-caption">{row.detail}</span> : null}
       </span>
       <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
     </div>
@@ -388,7 +388,7 @@ function ConversationBoundaryTimelineRow({
       <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
       <span className="min-w-0 text-center">
         <span className="block font-medium text-foreground/80 text-xs">New conversation</span>
-        {when ? <span className="mt-0.5 block text-[11px]">{when}</span> : null}
+        {when ? <span className="mt-0.5 block text-caption">{when}</span> : null}
       </span>
       <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
     </div>
@@ -629,7 +629,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
   return (
     <div className="py-0.5 pl-1">
       <div
-        className="@container/work-row flex min-w-0 items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums"
+        className="@container/work-row flex min-w-0 items-center gap-2 pt-1 text-xs text-muted-foreground tabular-nums"
         data-working-timeline-row
       >
         <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
@@ -710,7 +710,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             disabled={isPromotingCapacityQueue}
             aria-label="Move this message to the front of the queue"
             data-promote-capacity-queue-button
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-accent/60 px-2 py-0.5 text-[11px] font-medium text-foreground/90 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-accent/60 px-2 py-0.5 text-caption font-medium text-foreground/90 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <ArrowUpToLineIcon className="size-3" aria-hidden />
             <span>{isPromotingCapacityQueue ? "Moving…" : "Move to front"}</span>
@@ -721,7 +721,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             <PopoverTrigger
               openOnHover
               aria-description={SHARED_MODE_HELP}
-              className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-[11px] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="ml-auto inline-flex shrink-0 cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-caption hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <InfoIcon className="size-3.5" aria-hidden />
               <span className="@max-[255px]/work-row:sr-only">Shared Mode</span>
@@ -874,7 +874,7 @@ function WorkGroupToggleTimelineRow({
       {/* Plain inline text, like a link: the row is a quiet way back into the log. */}
       <button
         type="button"
-        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-[12px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-xs leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={row.expanded}
         onClick={() => ctx.onToggleWorkGroup(row.groupId)}
       >

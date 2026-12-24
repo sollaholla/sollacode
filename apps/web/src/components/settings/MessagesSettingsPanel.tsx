@@ -247,7 +247,7 @@ function MacMessages(props: {
       <header className="flex flex-col gap-3 px-3 sm:flex-row sm:items-end sm:justify-between sm:px-4">
         <div className="min-w-0">
           <h2 className="text-2xl font-semibold tracking-[-0.03em] text-foreground">Messages</h2>
-          <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 max-w-xl text-body leading-relaxed text-muted-foreground">
             Text your agents from your phone, and let them answer the people you choose, from{" "}
             {props.remote ? (
               <>

@@ -364,6 +364,20 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-status-ping: status-ping 2s infinite;
   --animate-sidebar-working-text: sidebar-working-text 3.4s infinite;
+
+  /* Type scale. Pick by role, and never write a one-off `text-[Npx]`:
+       text-micro    10px  chips up to 20px high, counts, small mono metadata
+       text-caption  11px  section labels, 24px pills, dense secondary text
+       text-xs       12px  compact buttons (`xs` and `sm`), descriptions, status rows
+       text-body     13px  row and card titles, page intros
+       text-sm       14px  page and section titles, sidebar rows
+       text-base +   16px  dialog titles, large headings, phone inputs
+     The three added here set no line height on purpose. Text keeps the one
+     around it, and these still win over `text-xs` where classes are not merged.
+     A new name also goes in `lib/typeScale.ts`. */
+  --text-micro: 0.625rem;
+  --text-caption: 0.6875rem;
+  --text-body: 0.8125rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

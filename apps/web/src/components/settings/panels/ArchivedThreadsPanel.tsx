@@ -366,7 +366,7 @@ export function ArchivedThreadsPanel() {
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       <span className="truncate">{displayTitle}</span>
                       {thread.isSideChat === true ? (
-                        <span className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        <span className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-micro font-medium text-muted-foreground">
                           Side chat
                         </span>
                       ) : null}

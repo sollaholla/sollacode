@@ -41,10 +41,10 @@ export function AutoCompactionThresholdControl(props: {
   return (
     <div className="mt-1 flex flex-col gap-2 border-border/50 border-t pt-2">
       <div className="flex items-start justify-between gap-3">
-        <label htmlFor={inputId} className="text-[11px] font-medium text-muted-foreground">
+        <label htmlFor={inputId} className="text-caption font-medium text-muted-foreground">
           Auto-compact at
         </label>
-        <span className="text-right text-[11px] tabular-nums text-muted-foreground">
+        <span className="text-right text-caption tabular-nums text-muted-foreground">
           {props.thresholdPercentage}% · {formatContextWindowTokens(tokenThreshold)} tokens
         </span>
       </div>
@@ -66,7 +66,7 @@ export function AutoCompactionThresholdControl(props: {
         className="h-4 w-full cursor-pointer accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
       />
       <div
-        className="flex items-start justify-between px-0.5 text-[9px] tabular-nums text-muted-foreground"
+        className="flex items-start justify-between px-0.5 text-micro tabular-nums text-muted-foreground"
         aria-hidden="true"
       >
         {AUTO_COMPACTION_TICKS.map((tick) => (
@@ -76,7 +76,7 @@ export function AutoCompactionThresholdControl(props: {
           </span>
         ))}
       </div>
-      <div className="text-pretty text-[10px] leading-4 text-muted-foreground">
+      <div className="text-pretty text-micro leading-4 text-muted-foreground">
         {props.disabled && props.disabledReason
           ? props.disabledReason
           : `${props.providerDisplayName ?? "This agent"} compacts before the hard context limit.`}
@@ -188,7 +188,7 @@ export function ContextWindowMeter(props: {
           <div className="flex items-center justify-between gap-3">
             <div className="font-medium text-muted-foreground text-xs">Context Window</div>
             {usage.maxTokens !== null && usedPercentage ? (
-              <div className="text-[11px] tabular-nums text-muted-foreground">
+              <div className="text-caption tabular-nums text-muted-foreground">
                 <span>{usedPercentage}</span>
                 <span className="mx-1">·</span>
                 <span>
@@ -197,7 +197,7 @@ export function ContextWindowMeter(props: {
                 </span>
               </div>
             ) : (
-              <div className="text-[11px] tabular-nums text-muted-foreground">
+              <div className="text-caption tabular-nums text-muted-foreground">
                 {formatContextWindowTokens(usage.usedTokens)}
               </div>
             )}
@@ -218,7 +218,7 @@ export function ContextWindowMeter(props: {
             </div>
           ) : null}
           {showTotalProcessed ? (
-            <div className="flex items-center justify-between gap-3 text-[11px] leading-4">
+            <div className="flex items-center justify-between gap-3 text-caption leading-4">
               <span className="text-muted-foreground">Total processed</span>
               <span className="font-medium tabular-nums text-muted-foreground">
                 {formatContextWindowTokens(totalProcessedTokens)}
@@ -239,7 +239,7 @@ export function ContextWindowMeter(props: {
                 : {})}
             />
           ) : usage.compactsAutomatically ? (
-            <div className="mt-1 text-pretty text-[11px] font-medium text-muted-foreground/70">
+            <div className="mt-1 text-pretty text-caption font-medium text-muted-foreground/70">
               {providerDisplayName ?? "It"} automatically compacts its context when needed.
             </div>
           ) : null}

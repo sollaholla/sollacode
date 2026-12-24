@@ -50,7 +50,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
     <div data-testid="contact-change-approval-card" className={cn("min-w-0 space-y-3", className)}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-800 uppercase dark:text-[var(--gold-500)]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-micro font-semibold tracking-wide text-amber-800 uppercase dark:text-[var(--gold-500)]">
             {isUpdate ? (
               <UserPenIcon className="size-3" aria-hidden />
             ) : (
@@ -62,7 +62,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
             <span className="truncate text-xs text-muted-foreground">{sourceLabel}</span>
           ) : null}
           {isResponding ? (
-            <span className="text-[11px] font-medium text-primary" aria-live="polite">
+            <span className="text-caption font-medium text-primary" aria-live="polite">
               Saving…
             </span>
           ) : null}
@@ -190,7 +190,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
             ))}
           </dl>
           {!revealed ? (
-            <p className="mt-1 border-t border-border/40 pt-1.5 text-[11px] text-muted-foreground">
+            <p className="mt-1 border-t border-border/40 pt-1.5 text-caption text-muted-foreground">
               Personal info is blurred by default. Click any blurred field to reveal.
             </p>
           ) : null}

@@ -201,7 +201,7 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
           ) : null
         }
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Simulated iPhones, iPads, and Android phones that run on the computer running Solla Code.
           Open one from the Simulator surface in any chat's right panel to see it live and use it
           with your mouse and keyboard, from this computer or a connected phone.
@@ -259,7 +259,7 @@ function DeviceRow(props: {
     <li className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3">
       <Glyph className="size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{device.name}</p>
+        <p className="truncate text-body font-medium">{device.name}</p>
         <p className="truncate text-xs text-muted-foreground">
           {detail ? `${detail} · ` : ""}
           <span className={device.state === "on" ? "text-success-foreground" : undefined}>

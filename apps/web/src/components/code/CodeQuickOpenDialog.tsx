@@ -179,7 +179,7 @@ function CodeQuickOpenFilesModal({
               Cancel
             </button>
           ) : (
-            <span className="text-[10px] text-muted-foreground">Esc</span>
+            <span className="text-micro text-muted-foreground">Esc</span>
           )}
         </div>
 
@@ -230,7 +230,7 @@ function CodeQuickOpenFilesModal({
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium text-foreground">{fileName}</div>
                       {dirName ? (
-                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        <div className="truncate font-mono text-caption text-muted-foreground">
                           {dirName}
                         </div>
                       ) : null}
@@ -239,7 +239,7 @@ function CodeQuickOpenFilesModal({
                     <>
                       <span className="truncate font-medium">{fileName}</span>
                       {dirName ? (
-                        <span className="ml-auto truncate font-mono text-[10.5px] text-muted-foreground">
+                        <span className="ml-auto truncate font-mono text-micro text-muted-foreground">
                           {dirName}
                         </span>
                       ) : null}
@@ -421,12 +421,12 @@ function CodeQuickOpenLocalModal({
               Cancel
             </button>
           ) : (
-            <span className="text-[10px] text-muted-foreground">Esc</span>
+            <span className="text-micro text-muted-foreground">Esc</span>
           )}
         </div>
 
         {mode === "line" ? (
-          <div className="px-3 py-2 text-[11px] text-muted-foreground">
+          <div className="px-3 py-2 text-caption text-muted-foreground">
             Enter a line number between 1 and {Math.max(1, totalLines)}
             {compactMobile ? " and tap Go." : " and press Enter."}
           </div>
@@ -464,11 +464,11 @@ function CodeQuickOpenLocalModal({
                     onClose();
                   }}
                 >
-                  <span className="w-12 shrink-0 rounded bg-muted px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground">
+                  <span className="w-12 shrink-0 rounded bg-muted px-1 py-0.5 text-center font-mono text-micro text-muted-foreground">
                     {sym.kind}
                   </span>
                   <span className="truncate font-mono">{sym.name}</span>
-                  <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">
+                  <span className="ml-auto font-mono text-micro text-muted-foreground">
                     L{sym.line}
                   </span>
                 </button>

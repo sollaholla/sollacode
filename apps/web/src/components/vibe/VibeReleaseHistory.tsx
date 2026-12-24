@@ -345,7 +345,7 @@ export function ReleaseHistoryRow({
           {entry.releaseVersion ? (
             <span
               className={cn(
-                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
+                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-micro font-semibold",
                 entry.status === "cancelled"
                   ? "border-border bg-muted text-muted-foreground"
                   : entry.status === "changes-requested"
@@ -359,7 +359,7 @@ export function ReleaseHistoryRow({
           ) : missingVersionLabel ? (
             <span
               data-slot="release-version-missing"
-              className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground"
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-micro font-semibold text-muted-foreground"
             >
               <TagIcon className="size-2.5" aria-hidden="true" />
               {missingVersionLabel}
@@ -367,7 +367,7 @@ export function ReleaseHistoryRow({
           ) : null}
           <span
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-micro font-semibold",
               entry.status === "shipped"
                 ? entry.deployStatus === "succeeded"
                   ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
@@ -410,7 +410,7 @@ export function ReleaseHistoryRow({
               {deployBadge ? (
                 <span
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-micro font-semibold",
                     deployBadge.className,
                   )}
                 >
@@ -433,14 +433,14 @@ export function ReleaseHistoryRow({
               effectiveDeployConfigured &&
               entry.status === "shipped" &&
               entry.deployStatus === "failed" ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-micro font-semibold text-muted-foreground">
                   <ClockIcon className="size-2.5" aria-hidden="true" />
                   Newer deploy in progress
                 </span>
               ) : null}
             </span>
           ) : null}
-          <span className="hidden rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline-flex">
+          <span className="hidden rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground sm:inline-flex">
             {isWorkspaceDeploy
               ? "Workspace deploy"
               : entry.autoApproved
@@ -448,7 +448,7 @@ export function ReleaseHistoryRow({
                 : "Manual release"}
           </span>
           {entry.baseBranch ? (
-            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+            <span className="inline-flex max-w-full items-center gap-1 font-mono text-caption text-muted-foreground">
               <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
               <span className="min-w-0 truncate">
                 <RedactedInlineText text={entry.baseBranch} />
@@ -456,14 +456,14 @@ export function ReleaseHistoryRow({
             </span>
           ) : null}
           {entry.workspaceRoot ? (
-            <span className="hidden max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground sm:inline-flex">
+            <span className="hidden max-w-full items-center gap-1 font-mono text-caption text-muted-foreground sm:inline-flex">
               <span className="min-w-0 truncate">
                 <RedactedInlineText text={entry.workspaceRoot} />
               </span>
             </span>
           ) : null}
         </div>
-        <span className="shrink-0 text-[11px] text-muted-foreground">{formattedTime}</span>
+        <span className="shrink-0 text-caption text-muted-foreground">{formattedTime}</span>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -500,7 +500,7 @@ export function ReleaseHistoryRow({
       </div>
 
       {entry.landedCommits.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-micro text-muted-foreground">
           <span>Commits:</span>
           {entry.landedCommits.map((commit, index) => (
             <span
@@ -538,19 +538,19 @@ export function ReleaseHistoryRow({
       {carriedProvenance ? (
         <div
           data-slot="release-carried-provenance"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-caption leading-snug text-amber-900 dark:text-amber-200"
         >
           <span className="font-medium wrap-anywhere">
             <RedactedInlineText text={carriedProvenance.compactSummary} />
           </span>
-          <span className="text-[10px] text-amber-900/80 dark:text-amber-200/80">
+          <span className="text-micro text-amber-900/80 dark:text-amber-200/80">
             Earliest uncertified:{" "}
             <span className="font-mono font-medium">
               <RedactedInlineText text={carriedProvenance.earliestUncertifiedLabel} />
             </span>
           </span>
           {carriedProvenance.earliestFailedLabel ? (
-            <span className="text-[10px] text-rose-700 dark:text-rose-300">
+            <span className="text-micro text-rose-700 dark:text-rose-300">
               Earliest failed:{" "}
               <span className="font-mono font-medium">
                 <RedactedInlineText text={carriedProvenance.earliestFailedLabel} />
@@ -564,12 +564,12 @@ export function ReleaseHistoryRow({
       supersededByDeploy &&
       !uncertifiedCarrierLabel &&
       entry.carriedBy !== entry.deploySupersededBy ? (
-        <div className="text-[11px] text-muted-foreground wrap-anywhere">
+        <div className="text-caption text-muted-foreground wrap-anywhere">
           Carried by <RedactedInlineText text={entry.carriedBy} />
         </div>
       ) : null}
       {entry.deployStatus === "queued" && entry.deployNotBefore ? (
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-caption text-muted-foreground">
           {blockedByNewerDeploy ? (
             "Waiting on a newer queued release"
           ) : (
@@ -728,7 +728,7 @@ function DeployDetails({
   return (
     <>
       {abandoned ? (
-        <p className="text-[11px] leading-snug text-muted-foreground wrap-anywhere">
+        <p className="text-caption leading-snug text-muted-foreground wrap-anywhere">
           Abandoned {abandoned}
           {entry.deployAbandonNote
             ? `: ${redactSensitiveTextInline(entry.deployAbandonNote)}`
@@ -736,12 +736,12 @@ function DeployDetails({
         </p>
       ) : null}
       {entry.deployedCommit ? (
-        <div className="text-[11px] text-muted-foreground wrap-anywhere">
+        <div className="text-caption text-muted-foreground wrap-anywhere">
           Pinned commit <code>{entry.deployedCommit}</code>
         </div>
       ) : null}
       {started || showCompleted ? (
-        <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-micro text-muted-foreground">
           {started ? <span>Deploy started {started}</span> : null}
           {started && showCompleted ? <span aria-hidden="true">·</span> : null}
           {showCompleted ? (
@@ -757,7 +757,7 @@ function DeployDetails({
       {entry.deployError ? (
         <div
           className={cn(
-            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
+            "rounded-lg border px-2.5 py-2 text-caption leading-snug wrap-anywhere",
             showAlert
               ? "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200"
               : "border-border/70 bg-muted/35 text-muted-foreground",
@@ -776,7 +776,7 @@ function DeployDetails({
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
           className={cn(
-            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere text-foreground/90",
+            "rounded-lg border px-2.5 py-2 text-caption leading-snug wrap-anywhere text-foreground/90",
             entry.deployStatus === "succeeded"
               ? "border-emerald-500/25 bg-emerald-500/8"
               : "border-border/70 bg-muted/35",
@@ -917,7 +917,7 @@ function DeployDrainDetails({
   return (
     <div
       className={cn(
-        "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
+        "rounded-lg border px-2.5 py-2 text-caption leading-snug wrap-anywhere",
         warn
           ? "border-amber-500/30 bg-amber-500/8 text-amber-900 dark:text-amber-100"
           : "border-border/70 bg-muted/35 text-muted-foreground",
@@ -1177,7 +1177,7 @@ export function VibeReleaseHistoryPages({
                 : "No releases shipped yet."}
           </div>
           {page && !failuresOnly ? (
-            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mx-auto mt-1 max-w-md text-caption leading-relaxed text-muted-foreground">
               Shipped releases and workspace deployments appear here with their deploy status and
               logs.
             </p>

@@ -41,6 +41,8 @@ import {
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 
 function ExpandableHeaderSearch({
   query,
@@ -103,7 +105,7 @@ function ExpandableHeaderSearch({
         }}
         placeholder="Search keybindings"
         aria-label="Search keybindings"
-        className="min-h-11 w-48 rounded-md border border-zinc-500 bg-background pl-7 pr-2 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 sm:min-h-6 sm:h-6 sm:w-44 sm:text-[11px] pointer-coarse:min-h-11 pointer-coarse:h-11 pointer-coarse:text-base"
+        className="min-h-11 w-48 rounded-md border border-zinc-500 bg-background pl-7 pr-2 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 sm:min-h-6 sm:h-6 sm:w-44 sm:text-caption pointer-coarse:min-h-11 pointer-coarse:h-11 pointer-coarse:text-base"
       />
     </div>
   );
@@ -249,7 +251,7 @@ export function KeybindingsSettingsPanel() {
   );
 
   const bindingsCount = (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="text-caption text-muted-foreground">
       {rows.length + (isAddingBinding ? 1 : 0)}{" "}
       {rows.length + (isAddingBinding ? 1 : 0) === 1 ? "binding" : "bindings"}
     </span>
@@ -309,7 +311,7 @@ export function KeybindingsSettingsPanel() {
         }
       >
         {!isElectron ? (
-          <div className="flex items-start gap-2 border-b border-warning/20 bg-warning/5 px-3 py-2.5 text-[12px] leading-relaxed text-muted-foreground sm:px-4">
+          <div className="flex items-start gap-2 border-b border-warning/20 bg-warning/5 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground sm:px-4">
             <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <p>
               Some shortcuts may be claimed by the browser before Solla Code sees them. Use the
@@ -324,7 +326,12 @@ export function KeybindingsSettingsPanel() {
           hideScrollbars
           className="w-full max-w-full rounded-none"
         >
-          <div className="hidden min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground md:grid">
+          <div
+            className={cn(
+              TABLE_HEAD_CLASS,
+              "hidden min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-muted-foreground md:grid",
+            )}
+          >
             <div>Command</div>
             <div>Keybinding</div>
             <div>When</div>

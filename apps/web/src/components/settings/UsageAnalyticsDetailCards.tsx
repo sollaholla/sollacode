@@ -57,7 +57,7 @@ export function CacheUsageCard({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-[13px] font-medium text-foreground">Cache usage</h3>
+            <h3 className="text-body font-medium text-foreground">Cache usage</h3>
             {activeProvider !== null ? (
               <SelectedProviderChip
                 provider={activeProvider}
@@ -121,13 +121,13 @@ export function CacheUsageCard({
 
         {showProviderList ? (
           <div className="space-y-1.5 border-t border-[var(--line)] pt-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 text-caption font-medium text-muted-foreground">
               <span>By provider</span>
               {activeProvider !== null ? (
                 <button
                   type="button"
                   onClick={() => handleSelectProvider(null)}
-                  className="rounded-sm text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded-sm text-caption font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Show all
                 </button>
@@ -257,7 +257,7 @@ export function AdeInjectionCard({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-[13px] font-medium text-foreground">ADE prompt injections</h3>
+            <h3 className="text-body font-medium text-foreground">ADE prompt injections</h3>
             {activeProvider !== null ? (
               <SelectedProviderChip
                 provider={activeProvider}
@@ -311,7 +311,7 @@ export function AdeInjectionCard({
                   }}
                 />
               </div>
-              <p className="text-[11px] leading-snug text-muted-foreground sm:truncate">
+              <p className="text-caption leading-snug text-muted-foreground sm:truncate">
                 {row.detail}
               </p>
             </li>
@@ -320,13 +320,13 @@ export function AdeInjectionCard({
 
         {showProviderList ? (
           <div className="space-y-1.5 border-t border-[var(--line)] pt-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 text-caption font-medium text-muted-foreground">
               <span>By provider</span>
               {activeProvider !== null ? (
                 <button
                   type="button"
                   onClick={() => handleSelectProvider(null)}
-                  className="rounded-sm text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded-sm text-caption font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Show all
                 </button>

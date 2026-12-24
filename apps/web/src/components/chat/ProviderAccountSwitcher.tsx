@@ -16,6 +16,7 @@ import {
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useProviderUsageStore } from "../../providerUsageStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -195,12 +196,12 @@ function ClaudeAccountRow(props: {
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="max-w-full truncate text-sm font-medium">{name}</span>
             {plan ? (
-              <span className="rounded-full border border-border/70 px-1.5 text-[10px]">
+              <span className="rounded-full border border-border/70 px-1.5 text-micro">
                 <RedactedInlineText text={plan} />
               </span>
             ) : null}
           </div>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-caption text-muted-foreground">
             {status}
             {props.selected ? " · Selected" : ""}
           </span>
@@ -213,12 +214,12 @@ function ClaudeAccountRow(props: {
                 hideTooltip="Click to hide account"
                 confirmationMode="inline"
                 confirmationMessage="Show the email? Make sure nobody else can see your screen."
-                className="max-w-full truncate font-sans text-[11px] leading-normal"
+                className="max-w-full truncate font-sans text-caption leading-normal"
               />
             </div>
           ) : null}
           {props.duplicateOf ? (
-            <span className="text-[11px] text-amber-700 dark:text-amber-400">
+            <span className="text-caption text-amber-700 dark:text-amber-400">
               Same as {props.duplicateOf}
             </span>
           ) : null}
@@ -471,13 +472,11 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   return (
     <div ref={panelRef} className="flex w-full min-w-0 flex-col gap-3" data-claude-accounts-panel>
       <div className="flex min-w-0 items-center justify-between gap-2 px-0.5">
-        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          Claude accounts
-        </p>
+        <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Claude accounts</p>
         {props.onManageAccounts ? (
           <button
             type="button"
-            className="relative flex min-h-6 max-md:min-h-8 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
+            className="relative flex min-h-6 max-md:min-h-8 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             onClick={() => {
               props.close();
               props.onManageAccounts?.();
@@ -566,7 +565,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             type="button"
             size="sm"
             variant="outline"
-            className="w-full justify-center text-xs sm:text-xs"
+            className="w-full justify-center"
             disabled={isAdding || signingInId !== null}
             onClick={() => void addAccount()}
           >
@@ -584,7 +583,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         !providerNeedsAccountRepair(reauthTarget) ? (
           <button
             type="button"
-            className="relative max-w-full self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-center text-[11px] leading-snug text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
+            className="relative max-w-full self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-center text-caption leading-snug text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             disabled={signingInId !== null}
             onClick={() => {
               props.close();

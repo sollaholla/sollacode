@@ -29,7 +29,7 @@ function PromptBar(props: {
         <div className="min-w-0 flex-1">
           <div className="break-words text-xs font-medium text-foreground">{props.title}</div>
           {props.detail ? (
-            <p className="truncate text-[11px] text-muted-foreground">{props.detail}</p>
+            <p className="truncate text-caption text-muted-foreground">{props.detail}</p>
           ) : null}
         </div>
       </div>
@@ -208,7 +208,7 @@ export function PreviewAccountPrompts(props: {
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-6 shrink-0 px-2 text-xs text-primary"
+                            className="h-6 shrink-0 px-2 text-primary"
                             aria-label={showLabel ? `Fill ${label}` : "Fill saved login"}
                             onClick={() => answer(choice.promptId, "accept")}
                           >

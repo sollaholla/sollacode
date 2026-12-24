@@ -258,6 +258,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             indicatorBackground="var(--input)"
             badgeClassName={cn(
               "right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3",
+              // Below the type scale on purpose: two initials have to fit a 12px circle.
               "px-0.5 text-[7px]",
             )}
           />

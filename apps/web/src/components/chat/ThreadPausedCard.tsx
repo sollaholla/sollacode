@@ -70,7 +70,7 @@ function ChoiceField(props: {
           props.className,
         )}
       >
-        <span className="flex w-full items-center gap-1.5 text-[11px] leading-none text-muted-foreground">
+        <span className="flex w-full items-center gap-1.5 text-caption leading-none text-muted-foreground">
           {props.caption}
           {props.changed ? (
             <span className="text-gold-700 dark:text-gold-400">· changed</span>

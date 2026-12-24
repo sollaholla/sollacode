@@ -292,7 +292,7 @@ export function AgentIntroDialog(props: {
                         mood={selected ? "happy" : hovered === avatarColor ? "waiting" : "idle"}
                         className="size-14"
                       />
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-caption text-muted-foreground">
                         {agentIntroDefaultName(avatarColor)}
                       </span>
                     </button>

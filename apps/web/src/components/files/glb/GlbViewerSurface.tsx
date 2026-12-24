@@ -492,7 +492,7 @@ export default function GlbViewerSurface({
                 : `Downloading ${fileName}…`}
           </p>
           {progress && progress.loadedBytes > 0 ? (
-            <p className="text-[11px] text-muted-foreground tabular-nums">
+            <p className="text-caption text-muted-foreground tabular-nums">
               {formatGlbByteSize(progress.loadedBytes)}
               {progress.totalBytes ? ` / ${formatGlbByteSize(progress.totalBytes)}` : ""}
               {pct !== null ? ` (${pct}%)` : ""}
@@ -631,12 +631,12 @@ export default function GlbViewerSurface({
       {/* Top-left subtle GPU backend & geometry telemetry */}
       <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
         {activeBackend ? (
-          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-gold-700 backdrop-blur-xs dark:text-gold-400">
+          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-micro font-medium text-gold-700 backdrop-blur-xs dark:text-gold-400">
             {backendDisplayLabel(activeBackend)}
           </span>
         ) : null}
         {statsSummary ? (
-          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground tabular-nums backdrop-blur-xs">
+          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-caption text-muted-foreground tabular-nums backdrop-blur-xs">
             {statsSummary}
           </span>
         ) : null}

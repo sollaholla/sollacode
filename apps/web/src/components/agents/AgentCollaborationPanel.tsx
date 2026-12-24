@@ -68,7 +68,7 @@ const DelegationList = memo(function DelegationList(props: {
     <section className="flex min-h-0 w-full min-w-0 flex-1 flex-col bg-muted/8 @3xl/collaboration:border-r">
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
         <span className="text-sm font-medium text-foreground">Handoffs</span>
-        <span className="rounded-md border bg-background/60 px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+        <span className="rounded-md border bg-background/60 px-1.5 py-0.5 text-caption tabular-nums text-muted-foreground">
           {props.delegations.length}
         </span>
       </div>
@@ -112,7 +112,7 @@ const DelegationList = memo(function DelegationList(props: {
                     <span className="line-clamp-2 break-words text-sm font-medium leading-snug">
                       {delegation.title}
                     </span>
-                    <span className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="mt-1.5 flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
                       <BotIcon className="size-3 shrink-0" aria-hidden />
                       <span className="min-w-0 flex-1 truncate">
                         {delegationDirection(summary, props.vmAgentId)}
@@ -128,7 +128,7 @@ const DelegationList = memo(function DelegationList(props: {
             })}
           </div>
           {props.hasMoreDelegations ? (
-            <p className="shrink-0 border-t px-3 py-2 text-[11px] text-muted-foreground">
+            <p className="shrink-0 border-t px-3 py-2 text-caption text-muted-foreground">
               Showing the most recent handoffs. Older history is outside this bounded live view.
             </p>
           ) : null}

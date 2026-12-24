@@ -88,7 +88,7 @@ export function CredentialsSettingsPanel() {
           <h2 className="mt-4 text-base font-semibold tracking-[-0.015em] text-foreground">
             Accounts protected
           </h2>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+          <p className="mt-1.5 text-body leading-relaxed text-muted-foreground">
             {ACCOUNTS_CONFIRM_DESCRIPTION}
           </p>
           <div className="mt-5 flex items-center gap-2">
@@ -326,7 +326,7 @@ export function CredentialsSettingsView({
               <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{credential.label}</p>
+              <p className="truncate text-body font-medium">{credential.label}</p>
               <p className="truncate text-xs text-muted-foreground">
                 {credentialKindOf(credential) === "code"
                   ? "PIN or code · "
@@ -378,7 +378,7 @@ export function CredentialsSettingsView({
           ) : null
         }
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Logins, PINs, and codes agents can use on the exact site they're saved for. Agents never
           see the secret, only the label and username. Saved Google passwords only you can fill.
         </p>

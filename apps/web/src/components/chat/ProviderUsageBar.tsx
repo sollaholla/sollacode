@@ -172,7 +172,7 @@ export function ProviderUsageBar(props: {
       // was sliced in half. `max-w-full` bounds it to the row and `flex-wrap`
       // spills onto a second line instead of clipping, which also keeps a
       // fifth or sixth provider readable rather than invisible.
-      className="pointer-events-auto mx-auto flex w-fit max-w-full shrink-0 flex-wrap items-center justify-center gap-x-1 gap-y-0.5 rounded-2xl border border-border/65 bg-background/95 px-1.5 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur sm:gap-x-1.5 sm:rounded-full sm:px-2"
+      className="pointer-events-auto mx-auto flex w-fit max-w-full shrink-0 flex-wrap items-center justify-center gap-x-1 gap-y-0.5 rounded-2xl border border-border/65 bg-background/95 px-1.5 py-1 text-caption text-muted-foreground shadow-sm backdrop-blur sm:gap-x-1.5 sm:rounded-full sm:px-2"
     >
       {compactEntries.map(({ summary, compactMetric }) => (
         <ProviderUsageBadge

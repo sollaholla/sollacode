@@ -21,7 +21,7 @@ export function SharedProviderMenu(props: {
       ? "Current turn unconfirmed"
       : sharedTurnNotice(shared.turnState);
   return (
-    <div className="min-w-0 text-[13px]">
+    <div className="min-w-0 text-body">
       <div className="flex items-center gap-2 px-2 pt-1 pb-2.5">
         <ProviderInstanceIcon
           driverKind={shared.driver}

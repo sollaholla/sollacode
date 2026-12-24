@@ -100,7 +100,7 @@ export function SidebarV2DropdownSection(props: {
           >
             <span>{props.expanded ? props.label : `${props.label} (${props.count})`}</span>
             {props.expanded ? (
-              <span className="text-[11px] font-normal tabular-nums">{props.count}</span>
+              <span className="text-caption font-normal tabular-nums">{props.count}</span>
             ) : null}
           </span>
           <span className="h-px flex-1 bg-sidebar-border/60" />

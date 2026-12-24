@@ -160,7 +160,7 @@ function WhenVariableSelect({
           <SelectItem
             key={option}
             value={option}
-            className="min-h-7 w-full py-1 font-mono text-[12px]"
+            className="min-h-7 w-full py-1 font-mono text-xs sm:text-xs"
           >
             <span className="truncate">{option}</span>
           </SelectItem>
@@ -198,7 +198,7 @@ function WhenExpressionNodeEditor({
           aria-label={`Negate ${condition.identifier}`}
           variant="outline"
           size="xs"
-          className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
+          className="h-11 min-w-10 px-2 sm:h-7 pointer-coarse:h-11"
         >
           Not
         </Toggle>
@@ -239,7 +239,7 @@ function WhenExpressionNodeEditor({
             aria-label="Negate group"
             variant="outline"
             size="xs"
-            className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
+            className="h-11 min-w-10 px-2 sm:h-7 pointer-coarse:h-11"
           >
             Not
           </Toggle>
@@ -353,10 +353,10 @@ function WhenExpressionNodeEditor({
             popupClassName="w-fit"
             className="w-fit min-w-24"
           >
-            <SelectItem value="and" className="min-h-7 py-1 font-mono text-[12px]">
+            <SelectItem value="and" className="min-h-7 py-1 font-mono text-xs sm:text-xs">
               and
             </SelectItem>
-            <SelectItem value="or" className="min-h-7 py-1 font-mono text-[12px]">
+            <SelectItem value="or" className="min-h-7 py-1 font-mono text-xs sm:text-xs">
               or
             </SelectItem>
           </SelectContent>
@@ -513,7 +513,7 @@ export function WhenExpressionBuilder({
             aria-invalid={Boolean(parseError)}
             aria-label="When expression"
             className={cn(
-              "min-h-11 rounded-md font-mono text-base leading-11 sm:min-h-0 sm:h-7 sm:text-[12px] sm:leading-7 pointer-coarse:min-h-11 pointer-coarse:text-base",
+              "min-h-11 rounded-md font-mono text-base leading-11 sm:min-h-0 sm:h-7 sm:text-xs sm:leading-7 pointer-coarse:min-h-11 pointer-coarse:text-base",
               unknownIdentifiers.length > 0 && "pr-9",
               parseError && "border-destructive/70 focus-visible:border-destructive",
             )}
@@ -525,7 +525,7 @@ export function WhenExpressionBuilder({
           ) : null}
         </div>
         {parseError ? (
-          <div className="flex items-center gap-1.5 text-[11px] text-destructive">
+          <div className="flex items-center gap-1.5 text-caption text-destructive">
             <CircleXIcon className="size-3.5" />
             {parseError}
           </div>

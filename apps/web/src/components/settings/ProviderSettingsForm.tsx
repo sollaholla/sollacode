@@ -215,7 +215,7 @@ function ProviderSettingsFieldRow({
   const descriptionClassName =
     variant === "card"
       ? "mt-1 block text-xs text-muted-foreground"
-      : "text-[11px] text-muted-foreground";
+      : "text-caption text-muted-foreground";
   const label = <span className="text-xs font-medium text-foreground">{field.label}</span>;
   const description = field.description ? (
     <span className={descriptionClassName}>{field.description}</span>
@@ -276,7 +276,7 @@ function ProviderSettingsFieldRow({
           {isRedactedPassword ? (
             <button
               type="button"
-              className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              className="text-caption font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
               onClick={() => onChange(clearRedactedProviderConfigField(value, field.key))}
             >
               Clear saved

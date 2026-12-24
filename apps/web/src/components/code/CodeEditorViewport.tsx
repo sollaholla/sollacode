@@ -371,7 +371,7 @@ export function CodeEditorViewport({
         create() {
           const dom = document.createElement("div");
           dom.className =
-            "max-w-md whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-[11.5px] leading-relaxed";
+            "max-w-md whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-caption leading-relaxed";
           dom.textContent = markdown.trim();
           return { dom };
         },

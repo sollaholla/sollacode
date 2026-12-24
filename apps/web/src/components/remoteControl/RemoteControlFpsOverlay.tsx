@@ -321,7 +321,7 @@ export function RemoteControlFpsOverlay({
             />
           </>
         ) : (
-          <div className="pointer-events-none absolute bottom-6 left-6 rounded-full bg-black/55 px-3 py-1 text-[11px] text-white/80">
+          <div className="pointer-events-none absolute bottom-6 left-6 rounded-full bg-black/55 px-3 py-1 text-caption text-white/80">
             Drag to move
           </div>
         )}
@@ -365,7 +365,7 @@ export function RemoteControlFpsOverlay({
             />
           </>
         ) : (
-          <div className="pointer-events-none absolute top-6 right-6 rounded-full bg-black/55 px-3 py-1 text-[11px] text-white/80">
+          <div className="pointer-events-none absolute top-6 right-6 rounded-full bg-black/55 px-3 py-1 text-caption text-white/80">
             Drag to look
           </div>
         )}
@@ -381,7 +381,7 @@ export function RemoteControlFpsOverlay({
                 key={action.code}
                 type="button"
                 aria-label={action.label}
-                className="h-11 min-w-11 cursor-pointer rounded-full border border-white/25 bg-black/55 px-3 text-[11px] font-medium text-white active:bg-white/25"
+                className="h-11 min-w-11 cursor-pointer rounded-full border border-white/25 bg-black/55 px-3 text-caption font-medium text-white active:bg-white/25"
                 {...holdKey(action.code, action.key)}
               >
                 {action.label}
@@ -392,7 +392,7 @@ export function RemoteControlFpsOverlay({
             <button
               type="button"
               aria-label="Aim (right mouse button)"
-              className="size-14 cursor-pointer rounded-full border border-white/25 bg-black/55 text-[11px] font-medium text-white active:bg-white/25"
+              className="size-14 cursor-pointer rounded-full border border-white/25 bg-black/55 text-caption font-medium text-white active:bg-white/25"
               {...holdButton("right")}
             >
               Aim

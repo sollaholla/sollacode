@@ -246,7 +246,7 @@ function VibeTicketRoleRow({
           <span
             data-slot="vibe-ticket-role-source"
             className={cn(
-              "truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
+              "truncate rounded-full px-1.5 py-0.5 text-micro font-medium leading-none",
               state.isOverridden
                 ? "bg-primary/12 text-primary"
                 : "bg-muted/80 text-muted-foreground",
@@ -264,7 +264,7 @@ function VibeTicketRoleRow({
               disabled={disabled}
               aria-label={`Revert ${roleLabel} changes`}
               title={`Revert ${roleLabel} changes`}
-              className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-[10px] leading-none sm:text-[10px] sm:leading-none text-muted-foreground hover:text-foreground [&_svg]:mx-0"
+              className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-micro leading-none sm:text-micro sm:leading-none text-muted-foreground hover:text-foreground [&_svg]:mx-0"
               onClick={() => onRevertRole(state.role)}
             >
               <Undo2Icon className="size-2.5" aria-hidden="true" />
@@ -276,7 +276,7 @@ function VibeTicketRoleRow({
               disabled={disabled}
               aria-label={`Apply ${roleLabel} changes`}
               title={`Apply ${roleLabel} changes`}
-              className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-[10px] leading-none sm:text-[10px] sm:leading-none [&_svg]:mx-0"
+              className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-micro leading-none sm:text-micro sm:leading-none [&_svg]:mx-0"
               onClick={() => onApplyRole(state.role)}
             >
               <CheckIcon className="size-2.5" aria-hidden="true" />
@@ -291,7 +291,7 @@ function VibeTicketRoleRow({
             disabled={disabled}
             aria-label={`Reset ${roleLabel} to board default`}
             title={`Reset ${roleLabel} to board default`}
-            className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-[10px] leading-none sm:text-[10px] sm:leading-none text-muted-foreground hover:text-foreground [&_svg]:mx-0"
+            className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-micro leading-none sm:text-micro sm:leading-none text-muted-foreground hover:text-foreground [&_svg]:mx-0"
             onClick={() => onResetRole(state.role)}
           >
             <RotateCcwIcon className="size-2.5" aria-hidden="true" />
@@ -683,17 +683,17 @@ export function VibeItemRoleModelChip({
               {sharedMode ? "Role providers" : "Role models"}
             </span>
             {draftResolved.hasOverrides ? (
-              <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">
+              <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-micro font-medium leading-none text-primary">
                 {draftResolved.overrideCount}{" "}
                 {draftResolved.overrideCount === 1 ? "override" : "overrides"}
               </span>
             ) : (
-              <span className="rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+              <span className="rounded-full bg-muted/80 px-1.5 py-0.5 text-micro font-medium leading-none text-muted-foreground">
                 Board defaults
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+          <p className="mt-0.5 text-caption leading-snug text-muted-foreground">
             {sharedMode
               ? "Choose a provider for each role. Shared Backend settings control its account, model and effort."
               : "Override provider, account, model, or effort for this ticket. Select Apply to commit."}
@@ -721,7 +721,7 @@ export function VibeItemRoleModelChip({
       {timingNote ? (
         <p
           data-slot="vibe-ticket-role-models-timing"
-          className="rounded-md border border-border/65 bg-muted/35 px-2 py-1 text-[11px] leading-snug text-muted-foreground"
+          className="rounded-md border border-border/65 bg-muted/35 px-2 py-1 text-caption leading-snug text-muted-foreground"
         >
           {timingNote}
         </p>
@@ -730,7 +730,7 @@ export function VibeItemRoleModelChip({
       {error ? (
         <div
           role="alert"
-          className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive"
+          className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-caption text-destructive"
         >
           <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
           <span className="min-w-0 wrap-anywhere">{error}</span>

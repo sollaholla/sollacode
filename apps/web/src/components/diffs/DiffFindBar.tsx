@@ -81,7 +81,7 @@ export function DiffFindBar({
         variant="outline"
         size="xs"
         className={cn(
-          "h-6 min-w-6 shrink-0 rounded-md px-1.5 font-mono text-[11px] font-medium max-md:size-11 pointer-coarse:size-11",
+          "h-6 min-w-6 shrink-0 rounded-md px-1.5 font-mono font-medium max-md:size-11 pointer-coarse:size-11",
           caseSensitive
             ? "border-primary/50 bg-[var(--gold-tint)] text-foreground data-pressed:bg-[var(--gold-tint)]"
             : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -91,7 +91,7 @@ export function DiffFindBar({
       </Toggle>
       {countLabel ? (
         <span
-          className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+          className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground"
           aria-live="polite"
         >
           {countLabel}
@@ -99,7 +99,7 @@ export function DiffFindBar({
       ) : null}
       {activeMatch ? (
         <span
-          className="hidden max-w-44 truncate text-[11px] text-muted-foreground sm:inline"
+          className="hidden max-w-44 truncate text-caption text-muted-foreground sm:inline"
           title={`${activeMatch.filePath}:${activeMatch.lineNumber}`}
         >
           {activeMatch.filePath}:{activeMatch.lineNumber}

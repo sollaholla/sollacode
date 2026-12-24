@@ -203,7 +203,7 @@ export function PreviewDiagnosticsDrawer({
               tabIndex={activeTab === "console" ? 0 : -1}
               aria-selected={activeTab === "console"}
               className={cn(
-                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-caption font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "console"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -220,11 +220,11 @@ export function PreviewDiagnosticsDrawer({
             >
               <TerminalIcon className="size-3" aria-hidden />
               <span>Console</span>
-              <span className="tabular-nums text-[10px] text-muted-foreground">
+              <span className="tabular-nums text-micro text-muted-foreground">
                 {consoleEntries.length}
               </span>
               {counts.consoleErrorCount > 0 ? (
-                <span className="inline-flex items-center gap-0.5 rounded bg-destructive/15 px-1 text-[10px] font-semibold tabular-nums text-destructive">
+                <span className="inline-flex items-center gap-0.5 rounded bg-destructive/15 px-1 text-micro font-semibold tabular-nums text-destructive">
                   {counts.consoleErrorCount}
                 </span>
               ) : null}
@@ -235,7 +235,7 @@ export function PreviewDiagnosticsDrawer({
               tabIndex={activeTab === "network" ? 0 : -1}
               aria-selected={activeTab === "network"}
               className={cn(
-                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-caption font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "network"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -252,11 +252,11 @@ export function PreviewDiagnosticsDrawer({
             >
               <GlobeIcon className="size-3" aria-hidden />
               <span>Network</span>
-              <span className="tabular-nums text-[10px] text-muted-foreground">
+              <span className="tabular-nums text-micro text-muted-foreground">
                 {networkEntries.length}
               </span>
               {counts.failedNetworkCount > 0 ? (
-                <span className="inline-flex items-center gap-0.5 rounded bg-destructive/15 px-1 text-[10px] font-semibold tabular-nums text-destructive">
+                <span className="inline-flex items-center gap-0.5 rounded bg-destructive/15 px-1 text-micro font-semibold tabular-nums text-destructive">
                   {counts.failedNetworkCount}
                 </span>
               ) : null}
@@ -265,7 +265,7 @@ export function PreviewDiagnosticsDrawer({
 
           <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
             {activeTab === "console" ? (
-              <div className="flex shrink-0 items-center rounded-md border border-border/60 bg-background/70 p-0.5 text-[10px]">
+              <div className="flex shrink-0 items-center rounded-md border border-border/60 bg-background/70 p-0.5 text-micro">
                 {(["all", "errors", "warnings"] as const).map((option) => (
                   <button
                     key={option}
@@ -284,7 +284,7 @@ export function PreviewDiagnosticsDrawer({
                 ))}
               </div>
             ) : (
-              <div className="flex shrink-0 items-center rounded-md border border-border/60 bg-background/70 p-0.5 text-[10px]">
+              <div className="flex shrink-0 items-center rounded-md border border-border/60 bg-background/70 p-0.5 text-micro">
                 {(["all", "failed"] as const).map((option) => (
                   <button
                     key={option}
@@ -316,7 +316,7 @@ export function PreviewDiagnosticsDrawer({
                 placeholder="Filter…"
                 aria-label={`Filter ${activeTab} entries`}
                 spellCheck={false}
-                className="h-11 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-base text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-6 sm:text-[11px]"
+                className="h-11 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-base text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-6 sm:text-caption"
               />
             </label>
 
@@ -328,7 +328,7 @@ export function PreviewDiagnosticsDrawer({
                       type="button"
                       size="xs"
                       variant="outline"
-                      className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                      className="h-6 shrink-0 gap-1 px-2"
                       onClick={handleSendAllErrors}
                     />
                   }
@@ -379,7 +379,7 @@ export function PreviewDiagnosticsDrawer({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto font-mono text-[11px]">
+        <div className="min-h-0 flex-1 overflow-auto font-mono text-caption">
           {activeTab === "console" ? (
             filteredConsole.length === 0 ? (
               <div className="flex h-full items-center justify-center px-4 text-center font-sans text-xs text-muted-foreground">
@@ -410,18 +410,18 @@ export function PreviewDiagnosticsDrawer({
                             aria-hidden
                           />
                         ) : (
-                          <span className="inline-block size-3 text-center text-[10px] text-muted-foreground">
+                          <span className="inline-block size-3 text-center text-micro text-muted-foreground">
                             ›
                           </span>
                         )}
                       </span>
-                      <span className="shrink-0 tabular-nums text-[10px] text-muted-foreground">
+                      <span className="shrink-0 tabular-nums text-micro text-muted-foreground">
                         {formatDiagnosticTime(entry.timestamp)}
                       </span>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap break-words select-text leading-4">
                         {entry.text}
                         {entry.source && entry.source !== "console" ? (
-                          <span className="ml-1.5 text-[10px] text-muted-foreground">
+                          <span className="ml-1.5 text-micro text-muted-foreground">
                             {entry.source}
                           </span>
                         ) : null}
@@ -468,7 +468,7 @@ export function PreviewDiagnosticsDrawer({
                 >
                   <span
                     className={cn(
-                      "w-10 shrink-0 rounded px-1 py-0.5 text-center text-[10px] font-semibold tabular-nums",
+                      "w-10 shrink-0 rounded px-1 py-0.5 text-center text-micro font-semibold tabular-nums",
                       entry.failed
                         ? "bg-destructive/15 text-destructive"
                         : "bg-muted text-muted-foreground",
@@ -476,7 +476,7 @@ export function PreviewDiagnosticsDrawer({
                   >
                     {entry.status !== null ? entry.status : "ERR"}
                   </span>
-                  <span className="w-11 shrink-0 text-[10px] font-semibold uppercase text-muted-foreground">
+                  <span className="w-11 shrink-0 text-micro font-semibold uppercase text-muted-foreground">
                     {entry.method}
                   </span>
                   <span
@@ -488,12 +488,12 @@ export function PreviewDiagnosticsDrawer({
                   >
                     {formatShortUrl(entry.url)}
                     {entry.errorText ? (
-                      <span className="ml-1.5 text-[10px] text-destructive-foreground">
+                      <span className="ml-1.5 text-micro text-destructive-foreground">
                         ({entry.errorText})
                       </span>
                     ) : null}
                   </span>
-                  <span className="shrink-0 tabular-nums text-[10px] text-muted-foreground">
+                  <span className="shrink-0 tabular-nums text-micro text-muted-foreground">
                     {formatDiagnosticTime(entry.timestamp)}
                   </span>
                   <Tooltip>

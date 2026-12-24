@@ -162,7 +162,7 @@ export function ThreadArtifactMenu(props: ThreadArtifactShelfProps) {
         <EnvironmentArtifactIcon threadRef={props.threadRef} summary={summary} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-medium">{artifact.title}</span>
-          <span className="block truncate text-[10px] text-muted-foreground">
+          <span className="block truncate text-micro text-muted-foreground">
             {pending
               ? "Work in progress"
               : revising

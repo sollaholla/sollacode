@@ -114,8 +114,8 @@ export function QueuedMessagesDetails(props: {
   return (
     <section aria-label="Queued messages" className="space-y-2.5">
       <header className="px-1">
-        <p className="text-[13px] font-medium leading-snug text-foreground">{props.summary}</p>
-        <p className="text-[11px] leading-snug text-muted-foreground">{props.status}</p>
+        <p className="text-body font-medium leading-snug text-foreground">{props.summary}</p>
+        <p className="text-caption leading-snug text-muted-foreground">{props.status}</p>
       </header>
       <div className="max-h-[min(50dvh,22rem)] space-y-1.5 overflow-y-auto overscroll-contain">
         {props.children}

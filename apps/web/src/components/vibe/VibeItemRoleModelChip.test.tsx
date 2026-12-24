@@ -788,8 +788,8 @@ describe("VibeItemRoleModelChip", () => {
     expect(chip).not.toBeNull();
     // Ensure compact card chip shares the unified 11px/24px scale and never leaks sm:text-sm or 44px chrome
     expect(chip?.className).toContain("h-6");
-    expect(chip?.className).toContain("text-[11px]");
-    expect(chip?.className).toContain("sm:text-[11px]");
+    expect(chip?.className).toContain("text-caption");
+    expect(chip?.className).toContain("sm:text-caption");
     expect(chip?.className).toContain("leading-none");
     expect(chip?.className).not.toMatch(/\bsm:text-sm\b/);
     expect(chip?.className).not.toContain("min-h-11");
@@ -828,14 +828,14 @@ describe("VibeItemRoleModelChip", () => {
     );
     expect(rowRevert?.className).toContain("h-5.5");
     expect(rowRevert?.className).toContain("sm:h-5.5");
-    expect(rowRevert?.className).toContain("text-[10px]");
-    expect(rowRevert?.className).toContain("sm:text-[10px]");
+    expect(rowRevert?.className).toContain("text-micro");
+    expect(rowRevert?.className).toContain("sm:text-micro");
     expect(rowRevert?.className).toContain("leading-none");
     expect(rowRevert?.className).not.toMatch(/\bsm:text-sm\b/);
     expect(rowApply?.className).toContain("h-5.5");
     expect(rowApply?.className).toContain("sm:h-5.5");
-    expect(rowApply?.className).toContain("text-[10px]");
-    expect(rowApply?.className).toContain("sm:text-[10px]");
+    expect(rowApply?.className).toContain("text-micro");
+    expect(rowApply?.className).toContain("sm:text-micro");
     expect(rowApply?.className).toContain("leading-none");
     expect(rowApply?.className).not.toMatch(/\bsm:text-sm\b/);
 
@@ -847,16 +847,16 @@ describe("VibeItemRoleModelChip", () => {
     );
     expect(mobileApply?.className).toContain("h-6");
     expect(mobileApply?.className).toContain("sm:h-6");
-    expect(mobileApply?.className).toContain("text-[11px]");
-    expect(mobileApply?.className).toContain("sm:text-[11px]");
+    expect(mobileApply?.className).toContain("text-caption");
+    expect(mobileApply?.className).toContain("sm:text-caption");
     expect(mobileApply?.className).toContain("leading-none");
     expect(mobileApply?.className).not.toMatch(/\bsm:text-sm\b/);
     expect(mobileApply?.className).not.toContain("h-11");
     expect(mobileApply?.className).not.toContain("min-h-11");
     expect(mobileRevert?.className).toContain("h-6");
     expect(mobileRevert?.className).toContain("sm:h-6");
-    expect(mobileRevert?.className).toContain("text-[11px]");
-    expect(mobileRevert?.className).toContain("sm:text-[11px]");
+    expect(mobileRevert?.className).toContain("text-caption");
+    expect(mobileRevert?.className).toContain("sm:text-caption");
     expect(mobileRevert?.className).toContain("leading-none");
     expect(mobileRevert?.className).not.toMatch(/\bsm:text-sm\b/);
     expect(mobileRevert?.className).not.toContain("h-11");

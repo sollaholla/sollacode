@@ -234,7 +234,7 @@ function PermissionCard({
               {status.label}
             </Badge>
           </div>
-          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 max-w-2xl text-body leading-relaxed text-muted-foreground">
             {copy.description}
           </p>
           {permission.requiresRestart && !granted ? (

@@ -20,6 +20,8 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 import { isProviderAccountSwitchActive } from "./providerAccountSwitchState";
 import { safeHttpsExternalUrl } from "./providerModelAccess";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 
 export function providerAccountSwitchOpensHere(
   state: ProviderAccountSwitchState | null | undefined,
@@ -155,7 +157,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
         </div>
         <div className="min-w-0 flex-1">
           {props.embedded ? (
-            <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
               {providerName}
               {props.environmentLabel
                 ? ` · ${notificationDisplayText(props.environmentLabel)}`
@@ -245,7 +247,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             type="button"
             variant="link"
             size="sm"
-            className="mt-2 h-auto w-full justify-center px-0 text-xs text-muted-foreground"
+            className="mt-2 h-auto w-full justify-center px-0 text-muted-foreground"
             onClick={props.onOpenAuthLink}
           >
             Open on the host instead
@@ -265,7 +267,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             type="button"
             variant="link"
             size="sm"
-            className="mt-2 h-auto justify-start px-0 text-xs"
+            className="mt-2 h-auto justify-start px-0"
             onClick={props.onOpenAuthLink}
           >
             Don’t see the browser? Open sign-in link

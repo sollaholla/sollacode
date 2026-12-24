@@ -159,7 +159,7 @@ export function FileFindReplaceBar({
         </Tooltip>
         {countLabel ? (
           <span
-            className="shrink-0 px-1 text-[11px] tabular-nums text-muted-foreground"
+            className="shrink-0 px-1 text-caption tabular-nums text-muted-foreground"
             data-file-find-count
           >
             {countLabel}

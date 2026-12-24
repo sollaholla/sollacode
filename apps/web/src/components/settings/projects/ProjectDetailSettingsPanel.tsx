@@ -217,7 +217,7 @@ export function ProjectDetailSettingsPanel() {
 
       <SettingsSection title={builtIn ? "Built-in project" : "Remove project"}>
         <div className="flex flex-col gap-3 rounded-xl border border-[var(--line)] bg-card px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="max-w-xl text-[13px] leading-[1.45] text-muted-foreground">
+          <p className="max-w-xl text-body leading-[1.45] text-muted-foreground">
             {builtIn
               ? "Solla Code keeps the orchestrator's and agents' chats here, so this project can't be renamed or removed. Delete or archive its chats instead."
               : "Removes the project from Solla Code and deletes all of its chats, with their history, attachments, and artifacts. Nothing in its folder is deleted."}

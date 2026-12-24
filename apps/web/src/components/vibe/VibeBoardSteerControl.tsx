@@ -530,7 +530,7 @@ export function VibeBoardSteerDialog({
                 className="flex flex-col gap-2 rounded-xl border border-sky-500/30 bg-sky-500/[0.07] p-3 dark:border-sky-400/30 dark:bg-sky-400/[0.08]"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex h-5 items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+                  <span className="inline-flex h-5 items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 text-caption font-medium text-sky-800 dark:text-sky-200">
                     <span className="size-1.5 rounded-full bg-sky-500" aria-hidden="true" />
                     <span>Steering</span>
                   </span>
@@ -592,7 +592,7 @@ export function VibeBoardSteerDialog({
               {steering ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/30 px-3 py-2">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11px] font-medium text-muted-foreground">
+                    <div className="text-caption font-medium text-muted-foreground">
                       Previous steering chat
                     </div>
                     {steering.promptSummary ? (
@@ -690,13 +690,13 @@ export function VibeBoardSteerDialog({
                       {attachmentState.attachments.length > 0 ? (
                         <span
                           data-slot="vibe-steer-attachment-count"
-                          className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-foreground/85 tabular-nums"
+                          className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2 py-0.5 text-caption font-medium text-foreground/85 tabular-nums"
                         >
                           {attachmentState.attachments.length}/{VIBE_MAX_ITEM_ATTACHMENTS}
                         </span>
                       ) : null}
                     </div>
-                    <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:pointer-fine:inline">
+                    <span className="hidden shrink-0 text-caption text-muted-foreground sm:pointer-fine:inline">
                       {pasteShortcutLabel} or drop images
                     </span>
                   </div>
@@ -709,7 +709,7 @@ export function VibeBoardSteerDialog({
                     {error}
                   </p>
                 ) : (
-                  <p id={hintId} className="text-[11px] text-muted-foreground">
+                  <p id={hintId} className="text-caption text-muted-foreground">
                     Press Enter to start steering · Shift+Enter for a newline
                   </p>
                 )}
@@ -726,7 +726,7 @@ export function VibeBoardSteerDialog({
                       setError(null);
                       if (!isCoarsePointerDevice()) textareaRef.current?.focus();
                     }}
-                    className="inline-flex h-6 items-center rounded-full border border-border/75 bg-muted/35 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                    className="inline-flex h-6 items-center rounded-full border border-border/75 bg-muted/35 px-2.5 text-caption text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                   >
                     {suggestion}
                   </button>

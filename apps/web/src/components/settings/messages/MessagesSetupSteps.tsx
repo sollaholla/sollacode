@@ -47,7 +47,7 @@ export function SetupSteps(props: {
     <section aria-labelledby="messages-setup" className="flex flex-col gap-3">
       <h2
         id="messages-setup"
-        className="px-1 text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+        className="px-1 text-sm font-semibold tracking-[-0.02em] text-foreground"
       >
         Set up
       </h2>
@@ -171,7 +171,7 @@ function Step(props: {
       <span
         aria-hidden
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
+          "flex size-7 shrink-0 items-center justify-center rounded-full text-body font-semibold",
           props.done
             ? "bg-[var(--gold-tint-strong)] text-amber-800 dark:text-[var(--gold-500)]"
             : "border border-[var(--gold-line)] text-foreground",
@@ -180,11 +180,11 @@ function Step(props: {
         {props.done ? <CheckIcon className="size-3.5" /> : props.index}
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-foreground">
+        <p className="text-body font-medium text-foreground">
           {props.title}
           <span className="sr-only">{props.done ? " (done)" : ""}</span>
         </p>
-        <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{props.detail}</p>
+        <p className="mt-0.5 text-body leading-relaxed text-muted-foreground">{props.detail}</p>
       </div>
       {props.action ? <div className="flex shrink-0 sm:justify-end">{props.action}</div> : null}
     </li>

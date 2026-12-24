@@ -84,7 +84,7 @@ export function KeepWorktreeSwitch({
     <div className="flex w-full items-center justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2">
       <div className="min-w-0">
         <div className="text-xs font-medium text-foreground">Keep worktree</div>
-        <div id={hint} className="text-[11px] leading-relaxed text-muted-foreground">
+        <div id={hint} className="text-caption leading-relaxed text-muted-foreground">
           {children}
         </div>
       </div>
@@ -140,7 +140,7 @@ export function StorageSummary({
           { label: "Disk free", bytes: freeBytes },
         ].map(({ label, bytes }) => (
           <div key={label} className="min-w-0 px-2 first:pl-0 last:pr-0 sm:px-5">
-            <dt className="text-[11px] text-muted-foreground sm:text-xs">{label}</dt>
+            <dt className="text-caption text-muted-foreground">{label}</dt>
             <dd
               className={cn(
                 "mt-0.5 text-sm font-semibold tabular-nums tracking-tight sm:text-lg",
@@ -163,7 +163,7 @@ export function StorageSummary({
               />
             ))}
           </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
             {segments.map((state) => (
               <span key={state} className="inline-flex items-center gap-1.5">
                 <span className={cn("size-2 rounded-full", tones[state])} />
@@ -177,7 +177,7 @@ export function StorageSummary({
         </div>
       ) : null}
       {partial ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Some sizes are unavailable. Totals include only measured worktrees.
         </p>
       ) : null}
@@ -236,11 +236,11 @@ export function WorktreeRow({
         <span className="min-w-0 flex-1 space-y-1">
           <span
             id={labelId}
-            className="block truncate text-[13px] font-medium leading-5 sm:text-sm group-open/row:whitespace-normal group-open/row:[overflow-wrap:anywhere] first-letter:uppercase"
+            className="block truncate text-body font-medium leading-5 group-open/row:whitespace-normal group-open/row:[overflow-wrap:anywhere] first-letter:uppercase"
           >
             <RedactedInlineText text={label} />
           </span>
-          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-4 text-muted-foreground">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption leading-4 text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <span className={cn("size-2 rounded-full", tones[state])} />
               {statusLabel(row)}
@@ -260,7 +260,7 @@ export function WorktreeRow({
           </span>
         </span>
         {bytes != null ? (
-          <span className="shrink-0 text-xs font-semibold tabular-nums sm:text-[13px]">
+          <span className="shrink-0 text-xs font-semibold tabular-nums sm:text-body">
             {formatBytes(bytes)}
           </span>
         ) : null}
@@ -297,7 +297,7 @@ export function WorktreeRow({
             <RedactedInlineText text={detail.detail} />
           </p>
         ) : null}
-        <div className="space-y-1 rounded-md bg-muted/50 p-2 font-mono text-[11px]">
+        <div className="space-y-1 rounded-md bg-muted/50 p-2 font-mono text-caption">
           <div>
             <RedactedInlineText text={worktreePath} />
           </div>
@@ -308,7 +308,7 @@ export function WorktreeRow({
           ) : null}
         </div>
         {sample.length ? (
-          <div className="font-mono text-[11px]">
+          <div className="font-mono text-caption">
             {sample.map((file) => (
               <div key={file}>
                 <RedactedInlineText text={file} />

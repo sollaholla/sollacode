@@ -427,7 +427,7 @@ export function VibeItemSteerPanel({
         onPointerDown={stopSurfacePropagation}
         onMouseDown={stopSurfacePropagation}
         className={cn(
-          "flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-300",
+          "flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-caption font-medium text-emerald-800 dark:text-emerald-300",
           className,
         )}
       >
@@ -531,7 +531,7 @@ export function VibeItemSteerPanel({
         )}
       />
       {steer.error ? (
-        <p id={steer.errorId} role="alert" className="text-[11px] leading-snug text-destructive">
+        <p id={steer.errorId} role="alert" className="text-caption leading-snug text-destructive">
           {steer.error}
         </p>
       ) : null}
@@ -542,7 +542,7 @@ export function VibeItemSteerPanel({
             : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
         )}
       >
-        <span id={steer.hintId} className="text-[10px] leading-tight text-muted-foreground">
+        <span id={steer.hintId} className="text-micro leading-tight text-muted-foreground">
           {steer.willQueue
             ? "Saved for when work starts · Paste images · Enter to save"
             : item.status === "reviewing"
@@ -591,7 +591,7 @@ export function VibeItemSteerPanel({
             {!isCard && steer.attachments.length > 0 ? (
               <span
                 data-slot="vibe-steer-attachment-count"
-                className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85 tabular-nums"
+                className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-foreground/85 tabular-nums"
               >
                 {steer.attachments.length}/{steer.maxAttachments}
               </span>

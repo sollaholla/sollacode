@@ -322,7 +322,7 @@ export function QuickConnectDevice({
                   minute: "2-digit",
                 })}
               </div>
-              <p className="mt-2 text-center text-[11px] text-muted-foreground">
+              <p className="mt-2 text-center text-caption text-muted-foreground">
                 Both devices must be able to reach the same network. Tailscale is optional.
               </p>
               <Button className="mt-3 w-full" variant="ghost" size="sm" onClick={retry}>

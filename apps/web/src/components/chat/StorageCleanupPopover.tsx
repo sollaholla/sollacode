@@ -249,7 +249,7 @@ export function StorageCleanupPopover({
           <ToolbarControl
             className={cn(
               compact
-                ? "group/storage-trigger border-[var(--line)] hover:border-foreground/40 max-md:h-6.5 max-md:min-h-6.5 max-md:min-w-0 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] max-sm:h-6.5 max-sm:min-h-6.5 max-sm:min-w-0 max-sm:px-1.5 sm:max-md:h-6.5 sm:max-md:min-h-6.5 sm:max-md:min-w-0 sm:max-md:px-1.5 sm:max-md:text-[11px] pointer-coarse:max-md:min-h-6.5 pointer-coarse:max-md:min-w-0"
+                ? "group/storage-trigger border-[var(--line)] hover:border-foreground/40 max-md:h-6.5 max-md:min-h-6.5 max-md:min-w-0 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-caption max-sm:h-6.5 max-sm:min-h-6.5 max-sm:min-w-0 max-sm:px-1.5 sm:max-md:h-6.5 sm:max-md:min-h-6.5 sm:max-md:min-w-0 sm:max-md:px-1.5 sm:max-md:text-caption pointer-coarse:max-md:min-h-6.5 pointer-coarse:max-md:min-w-0"
                 : "group/storage-trigger border-[var(--line)] max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
               className,
             )}

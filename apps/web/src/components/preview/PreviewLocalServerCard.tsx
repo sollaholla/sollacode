@@ -45,7 +45,7 @@ export function PreviewLocalServerCard({
           <span className="truncate text-xs text-muted-foreground">{context}</span>
           <StartedBy environmentId={environmentId} server={server} />
           {server.command ? (
-            <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground/70">
+            <span className="truncate font-mono text-caption leading-4 text-muted-foreground/70">
               {server.command}
             </span>
           ) : null}

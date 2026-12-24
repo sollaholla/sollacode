@@ -161,7 +161,7 @@ export function VibeConnectionState(props: {
 }
 
 const CHIP_CLASS_NAME =
-  "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
+  "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-caption font-medium pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
 
 /**
  * Compact header chip for a board that is still on screen but may be out of

@@ -180,7 +180,7 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <div className="flex min-w-0 items-center gap-1.5 text-body">
               <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
               {sectionLabel ? (
                 <>

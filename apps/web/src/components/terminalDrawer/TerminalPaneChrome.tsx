@@ -203,7 +203,7 @@ export function TerminalPaneHeader({
   return (
     <div
       className={cn(
-        "flex h-6 shrink-0 items-center gap-1.5 border-b px-2 text-[11px] select-none transition-colors",
+        "flex h-6 shrink-0 items-center gap-1.5 border-b px-2 text-caption select-none transition-colors",
         active
           ? "border-gold-500/40 bg-gold-500/12 text-gold-200"
           : "border-[var(--line)] bg-surface-row text-foreground/75",

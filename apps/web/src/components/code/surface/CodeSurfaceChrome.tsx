@@ -46,6 +46,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { resolvePathLinkTarget } from "~/terminal-links";
 
 import type { CodeBlameLineInfo, CodeCursorInfo } from "../CodeEditorViewport";
@@ -79,7 +80,7 @@ export function SaveStatusBadge({
       <button
         type="button"
         onClick={onSaveNow}
-        className="relative inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-800 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
+        className="relative inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-caption font-medium text-amber-800 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
         title="Save now (⌘S)"
       >
         <span className="size-1.5 rounded-full bg-amber-500" />
@@ -89,7 +90,7 @@ export function SaveStatusBadge({
   }
   if (status.kind === "saving") {
     return (
-      <span className="inline-flex h-5 items-center gap-1 px-1.5 text-[11px] text-muted-foreground">
+      <span className="inline-flex h-5 items-center gap-1 px-1.5 text-caption text-muted-foreground">
         <LoaderCircle className="size-3 animate-spin" />
         Saving…
       </span>
@@ -97,7 +98,7 @@ export function SaveStatusBadge({
   }
   if (status.kind === "saved") {
     return (
-      <span className="inline-flex h-5 items-center gap-1 px-1.5 text-[11px] text-muted-foreground">
+      <span className="inline-flex h-5 items-center gap-1 px-1.5 text-caption text-muted-foreground">
         <Check className="size-3 text-emerald-700 dark:text-emerald-400" />
         Saved
       </span>
@@ -105,14 +106,14 @@ export function SaveStatusBadge({
   }
   if (status.kind === "conflict") {
     return (
-      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-caption font-medium text-amber-800 dark:text-amber-300">
         <AlertTriangle className="size-3" />
         Conflict
       </span>
     );
   }
   return (
-    <span className="inline-flex min-h-6 items-center gap-1 rounded bg-destructive/15 px-1.5 text-[11px] text-destructive">
+    <span className="inline-flex min-h-6 items-center gap-1 rounded bg-destructive/15 px-1.5 text-caption text-destructive">
       <AlertTriangle className="size-3" />
       <span>Save failed</span>
       <button
@@ -376,7 +377,7 @@ export function CodeSurfaceTabBar({
           {openTabs.length > 1 && activeTabPath ? (
             <Menu>
               <MenuTrigger
-                className="inline-flex h-6 items-center rounded px-1.5 text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="inline-flex h-6 items-center rounded px-1.5 text-micro text-muted-foreground hover:bg-accent hover:text-foreground"
                 aria-label="Tab actions"
               >
                 •••
@@ -410,7 +411,7 @@ export function CodeSurfaceTabBar({
 
       {/* Active file breadcrumb & action bar */}
       {activeTabPath ? (
-        <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-2.5 text-[11px]">
+        <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-2.5 text-caption">
           <div className="flex min-w-0 items-center gap-1 overflow-hidden text-muted-foreground">
             {activeTabPath.split("/").map((segment, segmentPos, parts) => {
               const prefixPath = parts.slice(0, segmentPos + 1).join("/");
@@ -434,7 +435,7 @@ export function CodeSurfaceTabBar({
                 <button
                   type="button"
                   onClick={onOpenSymbols}
-                  className="inline-flex min-h-6 items-center truncate rounded px-1 font-mono text-[10.5px] text-foreground/80 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-6 items-center truncate rounded px-1 font-mono text-micro text-foreground/80 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   title="Go to symbol (⇧⌘O)"
                 >
                   {enclosingSymbol.name}
@@ -552,7 +553,7 @@ export function CodeSurfaceDesktopEmptyState({
         <h3 className="text-sm font-medium text-foreground">Code IDE</h3>
         <p className="text-xs leading-relaxed text-muted-foreground">
           Open any file from the explorer or press{" "}
-          <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10.5px]">
+          <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-micro">
             ⌘P
           </kbd>{" "}
           to jump straight in. Highlight code anytime to reference it directly in chat.
@@ -561,7 +562,7 @@ export function CodeSurfaceDesktopEmptyState({
       {isExternalRoot ? (
         <div className="flex max-w-md items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs">
           <FolderOpen className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
-          <span className="truncate font-mono text-[11px] text-foreground">{effectiveCwd}</span>
+          <span className="truncate font-mono text-caption text-foreground">{effectiveCwd}</span>
           <Button
             type="button"
             size="xs"
@@ -589,7 +590,7 @@ export function CodeSurfaceDesktopEmptyState({
       </div>
       {(vcsStatus?.workingTree.files.length ?? 0) > 0 ? (
         <div className="w-full max-w-sm rounded-lg border border-border bg-card/50 p-2.5 text-left">
-          <div className="mb-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
+          <div className={cn(SECTION_LABEL_CLASS, "mb-1.5 text-muted-foreground")}>
             Modified in Workspace
           </div>
           <div className="flex flex-col gap-0.5">
@@ -658,7 +659,7 @@ export function CodeSurfaceBottomPanel({
         onPointerDown={onStartResize}
         className="absolute inset-x-0 -top-1.5 z-20 h-1.5 cursor-row-resize hover:bg-primary/20"
       />
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2 text-[11px]">
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2 text-caption">
         <div
           className="flex items-center gap-1"
           role="tablist"
@@ -688,7 +689,7 @@ export function CodeSurfaceBottomPanel({
             <AlertCircle className="size-3" />
             <span>Problems</span>
             {errorCount + warningCount > 0 ? (
-              <span className="rounded-full bg-muted px-1.5 font-mono text-[10px]">
+              <span className="rounded-full bg-muted px-1.5 font-mono text-micro">
                 {errorCount + warningCount}
               </span>
             ) : null}
@@ -757,7 +758,7 @@ export function CodeSurfaceBottomPanel({
                       )}
                     />
                     <span className="min-w-0 flex-1">{diag.message}</span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                    <span className="shrink-0 font-mono text-micro text-muted-foreground">
                       {basename(diag.filePath)}:{diag.line}:{diag.column}
                     </span>
                   </button>
@@ -765,7 +766,7 @@ export function CodeSurfaceBottomPanel({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="min-h-6 shrink-0 gap-1 px-1.5 text-[10.5px] text-muted-foreground hover:text-foreground"
+                    className="min-h-6 shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground"
                     onClick={() => onAskChatToFixDiagnostic(diag)}
                   >
                     <Sparkles className="size-3 text-gold-600 dark:text-gold-400" />
@@ -835,7 +836,7 @@ export function CodeSurfaceDesktopStatusBar({
 }: CodeSurfaceDesktopStatusBarProps) {
   return (
     <div
-      className="flex h-[26px] shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
+      className="flex h-[26px] shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-caption text-muted-foreground select-none"
       data-code-status-bar
     >
       <div className="flex h-full min-w-0 items-center gap-2.5">
@@ -898,7 +899,7 @@ export function CodeSurfaceDesktopStatusBar({
           </button>
         ) : null}
         {activeBlameLine ? (
-          <span className="hidden truncate text-[10.5px] opacity-80 xl:inline">
+          <span className="hidden truncate text-micro opacity-80 xl:inline">
             {activeBlameLine.isUncommitted
               ? "Uncommitted"
               : `${activeBlameLine.authorName} · ${activeBlameLine.relativeTime}`}
@@ -949,7 +950,7 @@ export function CodeSurfaceDesktopStatusBar({
             </Menu>
             <Menu>
               <MenuTrigger
-                className="inline-flex h-full items-center gap-1 rounded px-1 font-mono text-[10.5px] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex h-full items-center gap-1 rounded px-1 font-mono text-micro hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title="Detected host language servers"
               >
                 <span
@@ -964,7 +965,7 @@ export function CodeSurfaceDesktopStatusBar({
                 <div className="mb-1.5 font-semibold text-foreground">
                   Host Language Intelligence
                 </div>
-                <div className="mb-2 text-[11px] text-muted-foreground">
+                <div className="mb-2 text-caption text-muted-foreground">
                   Uses language servers already installed on the workspace host — zero extra app
                   bloat.
                 </div>
@@ -978,7 +979,7 @@ export function CodeSurfaceDesktopStatusBar({
                         <span className="font-medium text-foreground">{eng.serverName}</span>
                         <span
                           className={cn(
-                            "font-mono text-[10px]",
+                            "font-mono text-micro",
                             eng.running
                               ? "text-emerald-700 dark:text-emerald-400"
                               : eng.available
@@ -990,7 +991,7 @@ export function CodeSurfaceDesktopStatusBar({
                         </span>
                       </div>
                       {!eng.available && eng.installHint ? (
-                        <span className="mt-0.5 text-[10px] text-muted-foreground">
+                        <span className="mt-0.5 text-micro text-muted-foreground">
                           {eng.installHint}
                         </span>
                       ) : null}
@@ -1001,7 +1002,7 @@ export function CodeSurfaceDesktopStatusBar({
             </Menu>
           </>
         ) : (
-          <span className="max-w-64 truncate font-mono text-[10.5px]">{effectiveCwd}</span>
+          <span className="max-w-64 truncate font-mono text-micro">{effectiveCwd}</span>
         )}
       </div>
     </div>

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { TERMINAL_GROUP_DRAG_MIME, TERMINAL_PANE_DRAG_MIME } from "../../lib/terminalFileDrop";
 import { listDropPlacementForPoint } from "../../terminalPaneLayout";
 import {
@@ -251,7 +252,7 @@ export function TerminalGroupSidebar({
                     autoFocus
                     value={groupRenameDraft.name}
                     aria-label="Group name"
-                    className="w-full rounded-md border border-[var(--gold-line)] bg-background px-1.5 py-0.5 text-base uppercase tracking-[0.08em] text-foreground outline-none sm:text-[10px]"
+                    className="w-full rounded-md border border-[var(--gold-line)] bg-background px-1.5 py-0.5 text-base uppercase tracking-[0.08em] text-foreground outline-none sm:text-caption"
                     onChange={(event) =>
                       setGroupRenameDraft({
                         groupId: terminalGroup.id,
@@ -269,7 +270,8 @@ export function TerminalGroupSidebar({
                   <button
                     type="button"
                     className={cn(
-                      "relative flex w-full items-center rounded-md px-1.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors",
+                      SECTION_LABEL_CLASS,
+                      "relative flex w-full items-center rounded-md px-1.5 py-1 transition-colors",
                       isGroupActive
                         ? "text-gold-600 dark:text-gold-400"
                         : "text-muted-foreground/80 hover:bg-surface-hover hover:text-foreground",
@@ -427,7 +429,7 @@ export function TerminalGroupSidebar({
                     >
                       {rowDrop ? <SidebarDropLine placement={rowDrop.placement} /> : null}
                       {showGroupHeaders && (
-                        <span className="text-[10px] text-muted-foreground/80">└</span>
+                        <span className="text-micro text-muted-foreground/80">└</span>
                       )}
                       <button
                         type="button"

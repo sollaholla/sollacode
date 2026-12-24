@@ -200,7 +200,7 @@ export function AgentsSection(props: {
     <section aria-labelledby="messages-agents" className="flex flex-col gap-3">
       <h2
         id="messages-agents"
-        className="px-1 text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+        className="px-1 text-sm font-semibold tracking-[-0.02em] text-foreground"
       >
         Agents
       </h2>
@@ -224,7 +224,7 @@ export function AgentsSection(props: {
       {/* With no agent yet, the setup's "Choose an agent" step offers them. */}
       {others.length > 0 && enabled.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4">
-          <span className="text-[13px] text-muted-foreground">Add another agent:</span>
+          <span className="text-body text-muted-foreground">Add another agent:</span>
           {others.map((agent) => (
             <Button
               key={agent.vmAgentId}
@@ -331,7 +331,7 @@ function AgentCard(props: {
           className="size-9"
         />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[15px] font-semibold text-foreground">{agent.name}</h3>
+          <h3 className="truncate text-body font-medium text-foreground">{agent.name}</h3>
           <p className="truncate text-xs text-muted-foreground">
             {agent.status === "running"
               ? "Hears texts as they arrive"

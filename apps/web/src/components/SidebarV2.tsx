@@ -42,6 +42,7 @@ import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../thread
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { orderItemsByPreferredIds, sortLogicalProjectsForSidebar } from "./Sidebar.logic";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarV2ProjectSettingsDialog } from "./sidebar/v2/SidebarV2ProjectSettingsDialog";
@@ -449,7 +450,10 @@ export default function SidebarV2() {
               aria-expanded={threadsSectionExpanded}
               aria-controls={THREADS_SECTION_BODY_ID}
               data-testid="sidebar-v2-threads-section-toggle"
-              className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
             >
               <span className="min-w-0 truncate">
                 {threadsSectionExpanded ? "Threads" : `Threads (${totalThreadCount})`}
@@ -491,7 +495,7 @@ export default function SidebarV2() {
                       value="simple"
                       closeOnClick
                       data-testid="sidebar-v2-view-mode-simple"
-                      className="text-xs font-medium [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:justify-between [&>span:last-child]:gap-2"
+                      className="text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:justify-between [&>span:last-child]:gap-2"
                     >
                       <span>Simple</span>
                       {sidebarV2ViewMode === "simple" ? (
@@ -502,7 +506,7 @@ export default function SidebarV2() {
                       value="grouped"
                       closeOnClick
                       data-testid="sidebar-v2-view-mode-grouped"
-                      className="text-xs font-medium [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:justify-between [&>span:last-child]:gap-2"
+                      className="text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:justify-between [&>span:last-child]:gap-2"
                     >
                       <span>Grouped</span>
                       {sidebarV2ViewMode === "grouped" ? (

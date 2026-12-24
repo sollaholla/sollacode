@@ -423,13 +423,13 @@ function ActiveHostApprovalDialog(props: {
                       />
                       Remember password for {keychainMinutes} min
                     </label>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-caption text-muted-foreground">
                       When enabled, the password stays in memory on {environmentLabel} until the
                       selected time ends.
                     </p>
                   </>
                 ) : (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-caption text-muted-foreground">
                     Sent directly to {environmentLabel} for this prompt only. Never saved or logged.
                   </p>
                 )}
@@ -437,7 +437,7 @@ function ActiveHostApprovalDialog(props: {
             ) : null}
 
             {!deferred && dismissKeepsNativePrompt(prompt) ? (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 Dismiss keeps this in Notifications, under Pending approvals, until the dialog on{" "}
                 {environmentLabel} closes.
               </p>

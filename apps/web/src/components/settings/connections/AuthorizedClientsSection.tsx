@@ -280,7 +280,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
         <span className="min-w-0 flex-1">
           <span className="block truncate">{option.label}</span>
           {renderDetail ? (
-            <span className="block truncate text-[11px] text-muted-foreground">
+            <span className="block truncate text-caption text-muted-foreground">
               {option.detail}
             </span>
           ) : null}
@@ -292,7 +292,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
       <span className="min-w-0 flex-1">
         <span className="block truncate">Copy code</span>
         {renderDetail ? (
-          <span className="block truncate text-[11px] text-muted-foreground">Token only</span>
+          <span className="block truncate text-caption text-muted-foreground">Token only</span>
         ) : null}
       </span>
     </MenuItem>
@@ -353,7 +353,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               tooltipText={`Link created at ${formatAccessTimestamp(pairingLink.createdAt)}`}
               dotClassName="bg-amber-400"
             />
-            <h3 className="text-sm font-medium text-foreground">{primaryLabel}</h3>
+            <h3 className="text-body font-medium text-foreground">{primaryLabel}</h3>
             <Popover open={isQrOpen} onOpenChange={handleQrOpenChange}>
               {shareablePairingUrl ? (
                 <>
@@ -387,7 +387,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
             <AccessScopeSummary scopes={pairingLink.scopes} label="Pairing link scopes" />
           </p>
           {shareablePairingUrl === null ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               Copy the token and pair from another client using this backend&apos;s reachable host.
             </p>
           ) : null}
@@ -554,10 +554,10 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
               ariaLabel="Toggle client identity visibility"
               revealTooltip="Click to reveal client identity"
               hideTooltip="Click to hide client identity"
-              className="max-w-full truncate font-sans text-sm font-medium leading-normal text-foreground"
+              className="max-w-full truncate font-sans text-body font-medium leading-normal text-foreground"
             />
             {clientSession.current ? (
-              <span className="text-[10px] text-muted-foreground rounded-md border border-border/50 bg-muted/50 px-1 py-0.5">
+              <span className="text-micro text-muted-foreground rounded-md border border-border/50 bg-muted/50 px-1 py-0.5">
                 This device
               </span>
             ) : null}

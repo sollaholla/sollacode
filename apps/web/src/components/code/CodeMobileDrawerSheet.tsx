@@ -13,6 +13,7 @@ import {
 } from "~/components/ui/modalInert";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 
 import { OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import type { CodeDiagnosticItem } from "./CodeSurface";
@@ -166,7 +167,7 @@ export function CodeMobileDrawerSheet({
                 >
                   <span>{tab.label}</span>
                   {badge !== null ? (
-                    <span className="rounded-full bg-muted px-1.5 font-mono text-[10px]">
+                    <span className="rounded-full bg-muted px-1.5 font-mono text-micro">
                       {badge > 99 ? "99+" : badge}
                     </span>
                   ) : null}
@@ -223,9 +224,7 @@ export function CodeMobileDrawerSheet({
                   <div className="truncate font-medium text-foreground">
                     {isExternalRoot ? `External: ${projectName}` : projectName}
                   </div>
-                  <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                    {cwd}
-                  </div>
+                  <div className="truncate font-mono text-micro text-muted-foreground">{cwd}</div>
                 </div>
               </button>
               <div className="flex shrink-0 items-center gap-1">
@@ -247,7 +246,7 @@ export function CodeMobileDrawerSheet({
             </div>
             {openTabs.length > 0 ? (
               <div className="shrink-0 border-b border-border bg-card/30 px-2.5 py-2">
-                <div className="mb-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
+                <div className={cn(SECTION_LABEL_CLASS, "mb-1.5 text-muted-foreground")}>
                   Open Files ({openTabs.length})
                 </div>
                 <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -298,7 +297,12 @@ export function CodeMobileDrawerSheet({
 
             {changedFiles.length > 0 ? (
               <div className="max-h-36 shrink-0 overflow-y-auto border-b border-border px-2 py-1.5">
-                <div className="mb-1 flex items-center gap-1.5 px-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
+                <div
+                  className={cn(
+                    SECTION_LABEL_CLASS,
+                    "mb-1 flex items-center gap-1.5 px-1 text-muted-foreground",
+                  )}
+                >
                   <GitBranch className="size-3" />
                   <span>Modified ({changedFiles.length})</span>
                 </div>
@@ -323,7 +327,7 @@ export function CodeMobileDrawerSheet({
                     <span className="min-w-0 flex-1 truncate text-foreground">
                       {basename(file.path)}
                     </span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-amber-800 dark:text-amber-400">
+                    <span className="shrink-0 font-mono text-micro text-amber-800 dark:text-amber-400">
                       {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                     </span>
                   </button>
@@ -404,7 +408,7 @@ export function CodeMobileDrawerSheet({
                         />
                         <span className="min-w-0 flex-1 leading-snug">{diag.message}</span>
                       </div>
-                      <span className="pl-5 font-mono text-[11px] text-muted-foreground">
+                      <span className="pl-5 font-mono text-caption text-muted-foreground">
                         {basename(diag.filePath)}:{diag.line}:{diag.column}
                       </span>
                     </button>

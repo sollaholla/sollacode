@@ -608,7 +608,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         disabled
         aria-label="Zoom level 100%"
         title="100%"
-        className="h-7 min-w-11 rounded-full px-1.5 font-mono text-[11px] tabular-nums text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-80"
+        className="h-7 min-w-11 rounded-full px-1.5 font-mono tabular-nums text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-80"
         onClick={() => zoomControlsRef.current?.resetZoom()}
       >
         100%

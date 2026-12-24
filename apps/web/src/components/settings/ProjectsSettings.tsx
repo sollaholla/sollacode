@@ -86,7 +86,7 @@ export function ProjectsSettingsPanel() {
         icon={<FoldersIcon className="size-5" />}
         headerAction={<RefreshButton isLoading={isLoading} onRefresh={() => refresh()} />}
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Rename or remove projects, and see what each one keeps on disk and how many tokens its
           chats have used. Removing a project deletes its chats; its folder stays unless you choose
           to move it to the Trash.
@@ -146,7 +146,7 @@ export function ProjectsSettingsPanel() {
         ) : null}
 
         <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2.5 text-base text-foreground focus-within:border-[var(--gold-line)] sm:min-h-0 sm:h-8 sm:px-2 sm:text-[13px] pointer-coarse:min-h-11 pointer-coarse:text-base">
+          <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2.5 text-base text-foreground focus-within:border-[var(--gold-line)] sm:min-h-0 sm:h-8 sm:px-2 sm:text-body pointer-coarse:min-h-11 pointer-coarse:text-base">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <input
               type="search"

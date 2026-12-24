@@ -100,7 +100,7 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         {visibleFiles.length === 0 ? (
-          <p className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+          <p className="px-2 py-3 text-center text-caption text-muted-foreground">
             No matching files.
           </p>
         ) : (
@@ -128,7 +128,7 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
                     <span
                       aria-label={badge.label}
                       className={cn(
-                        "inline-flex size-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold",
+                        "inline-flex size-4 shrink-0 items-center justify-center rounded text-micro font-semibold",
                         badge.className,
                       )}
                     >
@@ -139,12 +139,12 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
                         {basename}
                       </span>
                       {dir ? (
-                        <span className="block truncate text-[10px] leading-tight text-muted-foreground">
+                        <span className="block truncate text-micro leading-tight text-muted-foreground">
                           {dir}
                         </span>
                       ) : null}
                     </span>
-                    <span className="shrink-0 font-mono text-[10px] tabular-nums">
+                    <span className="shrink-0 font-mono text-micro tabular-nums">
                       {stat.additions > 0 ? (
                         <span className="text-success-foreground">+{stat.additions}</span>
                       ) : null}

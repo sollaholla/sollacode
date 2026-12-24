@@ -34,7 +34,7 @@ export function ThreadPreview(props: {
       className="relative overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--card)]"
     >
       <div className="flex items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3">
-        <span className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+        <span className="flex items-center gap-2 text-body font-medium text-foreground">
           <span
             aria-hidden
             className={cn(
@@ -109,7 +109,7 @@ function renderActivityPreview(preview: string): ReactNode {
       ariaLabel="Reveal sensitive address in preview"
       revealTooltip="Reveal sensitive address"
       hideTooltip="Hide sensitive address"
-      className="text-[13px] text-current"
+      className="text-body text-current"
     />
   );
 }
@@ -171,10 +171,10 @@ function Bubble(props: {
         props.side === "out" ? "items-end self-end" : "items-start self-start",
       )}
     >
-      <span className="px-1 text-[11px] text-muted-foreground">{props.meta}</span>
+      <span className="px-1 text-caption text-muted-foreground">{props.meta}</span>
       <span
         className={cn(
-          "rounded-[18px] px-3.5 py-2 text-[14px] leading-snug break-words",
+          "rounded-[18px] px-3.5 py-2 text-sm leading-snug break-words",
           props.side === "out"
             ? props.muted
               ? "rounded-br-md border border-dashed border-[var(--gold-line)] bg-[var(--gold-tint)] text-foreground"

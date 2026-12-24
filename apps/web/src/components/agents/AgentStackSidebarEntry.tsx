@@ -27,6 +27,7 @@ import { useScrollResilientRowPress } from "../../hooks/useScrollResilientRowPre
 import { useClientSettings } from "../../hooks/useSettings";
 import { useTouchLongPress } from "../../hooks/useTouchLongPress";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { readLocalApi } from "../../localApi";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironment, useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
@@ -146,7 +147,10 @@ export function AgentStackSidebarEntry() {
             // aria-controls at an id that is not in the document is worse than omitting it.
             aria-controls={expanded ? AGENT_SECTION_BODY_ID : undefined}
             data-testid="agents-section-toggle"
-            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            )}
           >
             <span className="min-w-0 truncate">Agents</span>
             <ChevronDownIcon
@@ -454,7 +458,7 @@ function AgentSidebarRow(props: {
             as its default muted direct-child SVG. */}
         {props.openBlockers > 0 ? (
           <span
-            className="inline-flex min-w-5 shrink-0 items-center justify-center gap-1 rounded-full bg-warning px-1.5 text-[10px] font-semibold tabular-nums text-amber-950"
+            className="inline-flex min-w-5 shrink-0 items-center justify-center gap-1 rounded-full bg-warning px-1.5 text-micro font-semibold tabular-nums text-amber-950"
             aria-label={`${props.openBlockers} waiting on you`}
             title={`${props.openBlockers} waiting on you`}
           >
@@ -464,7 +468,7 @@ function AgentSidebarRow(props: {
         ) : null}
         {props.unreadNotifications > 0 ? (
           <span
-            className="inline-flex min-w-5 shrink-0 items-center justify-center gap-1 rounded-full bg-primary px-1.5 text-[10px] font-semibold tabular-nums text-primary-foreground"
+            className="inline-flex min-w-5 shrink-0 items-center justify-center gap-1 rounded-full bg-primary px-1.5 text-micro font-semibold tabular-nums text-primary-foreground"
             aria-label={`${props.unreadNotifications} unread ${props.unreadNotifications === 1 ? "agent alert" : "agent alerts"}`}
             title="Open the newest unread alert"
           >
@@ -474,7 +478,7 @@ function AgentSidebarRow(props: {
         ) : null}
         {props.activeWork > 0 ? (
           <span
-            className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/12 px-1.5 text-[10px] font-medium tabular-nums text-primary"
+            className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/12 px-1.5 text-micro font-medium tabular-nums text-primary"
             aria-label={`${props.activeWork} active ${props.activeWork === 1 ? "delegation" : "delegations"}`}
             title={`${props.activeWork} active ${props.activeWork === 1 ? "delegation" : "delegations"}`}
           >
@@ -710,7 +714,7 @@ function AgentEnvironmentSection(props: {
             aria-controls={bodyId}
             data-testid="agent-environment-toggle"
             title={folded ? `Show ${props.environmentLabel}'s agents` : props.environmentLabel}
-            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 text-left text-[11px] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 text-left text-caption text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{props.environmentLabel}</span>
             <ChevronDownIcon

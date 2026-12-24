@@ -33,6 +33,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import {
   SidebarContent,
   SidebarFooter,
@@ -414,7 +415,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           data-testid="settings-search-pinned-header"
           className="pointer-events-none absolute inset-x-0 top-0 z-20 px-2.5 pt-2.5 pb-1"
         >
-          <label className="pointer-events-auto flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/90 px-2.5 text-[13px] text-foreground backdrop-blur-sm transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
+          <label className="pointer-events-auto flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/90 px-2.5 text-body text-foreground backdrop-blur-sm transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <input
               ref={searchInputRef}
@@ -439,7 +440,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             ) : (
               <kbd
                 aria-hidden
-                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-block"
+                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-micro leading-none text-muted-foreground sm:inline-block"
               >
                 /
               </kbd>
@@ -460,7 +461,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 aria-label="Settings search results"
               >
                 {results.length === 0 ? (
-                  <p className="px-2 py-3 text-[12px] text-muted-foreground">
+                  <p className="px-2 py-3 text-xs text-muted-foreground">
                     No settings match “{query.trim()}”.
                   </p>
                 ) : (
@@ -476,10 +477,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           className="h-auto flex-col items-start gap-0.5 py-1.5"
                           onClick={() => handleResultClick(result)}
                         >
-                          <span className="truncate text-[13px] text-foreground">
-                            {result.title}
-                          </span>
-                          <span className="truncate text-[11px] text-muted-foreground">
+                          <span className="truncate text-body text-foreground">{result.title}</span>
+                          <span className="truncate text-caption text-muted-foreground">
                             {result.tabLabel} · {result.section}
                           </span>
                         </SidebarMenuButton>
@@ -494,7 +493,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 key={group.label}
                 className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
               >
-                <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
+                <SidebarGroupLabel
+                  className={cn(SECTION_LABEL_CLASS, "h-6 px-2 text-sidebar-muted-foreground")}
+                >
                   {group.label}
                 </SidebarGroupLabel>
                 <SidebarMenu className="gap-0.5">
@@ -507,7 +508,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           isActive={active}
                           aria-current={active ? "page" : undefined}
                           className={cn(
-                            "settings-nav-item h-8 scroll-mt-[4.5rem] scroll-mb-10 text-[13px]",
+                            "settings-nav-item h-8 scroll-mt-[4.5rem] scroll-mb-10",
                             active && "font-medium",
                           )}
                           render={
@@ -539,7 +540,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         <div className="flex items-center gap-1">
           <SidebarMenu className="min-w-0 flex-1">
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={handleBackClick} className="h-8 text-[13px]">
+              <SidebarMenuButton onClick={handleBackClick} className="h-8">
                 <ArrowLeftIcon />
                 <span>Back</span>
               </SidebarMenuButton>

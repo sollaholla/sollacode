@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import { useCallback, useMemo, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -39,7 +40,7 @@ export function ResourceHistoryChart({
 
   return (
     <div className="border-t border-border/60 px-4 py-4 sm:px-5">
-      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-muted-foreground">
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-1.5 w-3 rounded-full bg-foreground/70" /> CPU average
         </span>
@@ -137,7 +138,7 @@ function ProcessTreeName({
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(520px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px]"
+          className="max-w-[min(520px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption"
         >
           {process.command || process.name}
         </TooltipPopup>
@@ -164,7 +165,7 @@ export function ProcessActions({
   onSignal: (process: ResourceTelemetryProcess, signal: ServerProcessSignal) => void;
 }) {
   if (!canSignalProcess(process)) {
-    return <span className="text-[10px] text-muted-foreground">—</span>;
+    return <span className="text-micro text-muted-foreground">—</span>;
   }
   const isSignaling = signalingKeys.has(processIdentityKey(process));
   const processTargetLabel = `${process.name} (PID ${process.identity.pid})`;
@@ -234,24 +235,29 @@ export function ProcessTable({
           <col className="w-[9%]" />
           <col className="w-[8%]" />
           <col className="w-[8%]" />
-          <col className="w-[10%]" />
-          <col className="w-[8%]" />
+          <col className="w-[9%]" />
+          <col className="w-[9%]" />
           <col className="w-[6%]" />
           <col className="w-[9%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead
+          className={cn(
+            TABLE_HEAD_CLASS,
+            "sticky top-0 z-10 border-b border-border/60 bg-card text-muted-foreground",
+          )}
+        >
           <tr>
-            <th className="px-4 py-2 font-semibold sm:pl-5">Process</th>
-            <th className="px-3 py-2 font-semibold">Category</th>
-            <th className="px-3 py-2 text-right font-semibold">CPU</th>
-            <th className="px-3 py-2 text-right font-semibold">CPU Time</th>
-            <th className="px-3 py-2 text-right font-semibold">Memory</th>
-            <th className="px-3 py-2 text-right font-semibold">Read/s</th>
-            <th className="px-3 py-2 text-right font-semibold">Write/s</th>
-            <th className="px-3 py-2 text-right font-semibold">Read Total</th>
-            <th className="px-3 py-2 text-right font-semibold">Write Total</th>
-            <th className="px-3 py-2 text-right font-semibold">PID</th>
-            <th className="sticky right-0 z-20 border-l border-border/50 bg-card px-2 py-2 text-right font-semibold sm:pr-4">
+            <th className="px-4 py-2 font-medium sm:pl-5">Process</th>
+            <th className="px-3 py-2 font-medium">Category</th>
+            <th className="px-3 py-2 text-right font-medium">CPU</th>
+            <th className="px-3 py-2 text-right font-medium">CPU Time</th>
+            <th className="px-3 py-2 text-right font-medium">Memory</th>
+            <th className="px-3 py-2 text-right font-medium">Read/s</th>
+            <th className="px-3 py-2 text-right font-medium">Write/s</th>
+            <th className="px-3 py-2 text-right font-medium">Read Total</th>
+            <th className="px-3 py-2 text-right font-medium">Write Total</th>
+            <th className="px-3 py-2 text-right font-medium">PID</th>
+            <th className="sticky right-0 z-20 border-l border-border/50 bg-card px-2 py-2 text-right font-medium sm:pr-4">
               Kill
             </th>
           </tr>
@@ -273,7 +279,7 @@ export function ProcessTable({
                   onToggle={toggle}
                 />
               </td>
-              <td className="truncate px-3 py-2 text-[11px] text-muted-foreground">
+              <td className="truncate px-3 py-2 text-caption text-muted-foreground">
                 {categoryLabel(process.category)}
               </td>
               <td className="px-3 py-2 text-right font-mono tabular-nums">
@@ -331,27 +337,32 @@ export function HistoryProcessTable({
     >
       <table className="w-full min-w-[860px] table-fixed text-left text-xs">
         <colgroup>
-          <col className="w-[21%]" />
+          <col className="w-[20%]" />
           <col className="w-[11%]" />
           <col className="w-[11%]" />
-          <col className="w-[10%]" />
+          <col className="w-[11%]" />
           <col className="w-[11%]" />
           <col className="w-[9%]" />
           <col className="w-[9%]" />
           <col className="w-[10%]" />
           <col className="w-[8%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead
+          className={cn(
+            TABLE_HEAD_CLASS,
+            "sticky top-0 z-10 border-b border-border/60 bg-card text-muted-foreground",
+          )}
+        >
           <tr>
-            <th className="px-4 py-2 font-semibold sm:pl-5">Process</th>
-            <th className="px-3 py-2 font-semibold">Category</th>
-            <th className="px-3 py-2 text-right font-semibold">CPU Time</th>
-            <th className="px-3 py-2 text-right font-semibold">Peak CPU</th>
-            <th className="px-3 py-2 text-right font-semibold">Peak Mem</th>
-            <th className="px-3 py-2 text-right font-semibold">Read</th>
-            <th className="px-3 py-2 text-right font-semibold">Write</th>
-            <th className="px-3 py-2 text-right font-semibold">Samples</th>
-            <th className="px-3 py-2 text-right font-semibold sm:pr-5">PID</th>
+            <th className="px-4 py-2 font-medium sm:pl-5">Process</th>
+            <th className="px-3 py-2 font-medium">Category</th>
+            <th className="px-3 py-2 text-right font-medium">CPU Time</th>
+            <th className="px-3 py-2 text-right font-medium">Peak CPU</th>
+            <th className="px-3 py-2 text-right font-medium">Peak Mem</th>
+            <th className="px-3 py-2 text-right font-medium">Read</th>
+            <th className="px-3 py-2 text-right font-medium">Write</th>
+            <th className="px-3 py-2 text-right font-medium">Samples</th>
+            <th className="px-3 py-2 text-right font-medium sm:pr-5">PID</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
@@ -375,13 +386,13 @@ export function HistoryProcessTable({
                   />
                   <TooltipPopup
                     side="top"
-                    className="max-w-[min(520px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px]"
+                    className="max-w-[min(520px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption"
                   >
                     {process.command || process.name}
                   </TooltipPopup>
                 </Tooltip>
               </td>
-              <td className="truncate px-3 py-2 text-[11px] text-muted-foreground">
+              <td className="truncate px-3 py-2 text-caption text-muted-foreground">
                 {categoryLabel(process.category)}
               </td>
               <td className="px-3 py-2 text-right font-mono tabular-nums">
@@ -429,14 +440,14 @@ export function AttributionTable({
           <col className="w-[10%]" />
           <col className="w-[12%]" />
         </colgroup>
-        <thead className="border-b border-border/60 text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead className={cn(TABLE_HEAD_CLASS, "border-b border-border/60 text-muted-foreground")}>
           <tr>
-            <th className="px-4 py-2 font-semibold sm:pl-5">Component</th>
-            <th className="px-3 py-2 font-semibold">Operation</th>
-            <th className="px-3 py-2 text-right font-semibold">Logical Read</th>
-            <th className="px-3 py-2 text-right font-semibold">Logical Write</th>
-            <th className="px-3 py-2 text-right font-semibold">Count</th>
-            <th className="px-3 py-2 text-right font-semibold sm:pr-5">Time</th>
+            <th className="px-4 py-2 font-medium sm:pl-5">Component</th>
+            <th className="px-3 py-2 font-medium">Operation</th>
+            <th className="px-3 py-2 text-right font-medium">Logical Read</th>
+            <th className="px-3 py-2 text-right font-medium">Logical Write</th>
+            <th className="px-3 py-2 text-right font-medium">Count</th>
+            <th className="px-3 py-2 text-right font-medium sm:pr-5">Time</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">

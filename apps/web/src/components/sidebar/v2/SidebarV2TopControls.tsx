@@ -86,7 +86,7 @@ export function SidebarV2TopControls(props: SidebarV2TopControlsProps) {
             <SearchIcon />
             <div className="flex-1 truncate text-left">Search</div>
             {commandPaletteShortcutLabel ? (
-              <Kbd className="mr-px hidden h-4 min-w-0 rounded-sm border border-sidebar-border bg-surface-hover px-1.5 text-[10px] text-sidebar-muted-foreground md:inline-flex pointer-coarse:hidden">
+              <Kbd className="mr-px hidden h-4 min-w-0 rounded-sm border border-sidebar-border bg-surface-hover px-1.5 text-micro text-sidebar-muted-foreground md:inline-flex pointer-coarse:hidden">
                 {commandPaletteShortcutLabel}
               </Kbd>
             ) : null}

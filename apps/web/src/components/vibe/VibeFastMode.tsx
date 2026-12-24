@@ -12,6 +12,7 @@ import { ZapIcon } from "lucide-react";
 import { createContext, useContext, useId, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
@@ -31,7 +32,7 @@ export const useVibeBoardFastMode = () => useContext(VibeBoardFastModeContext);
 const SEGMENT_GROUP_CLASS =
   "inline-flex w-fit max-w-full flex-wrap items-center rounded-lg border border-border/80 bg-muted/40 p-0.5";
 const SEGMENT_CLASS =
-  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50";
+  "rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50";
 const SEGMENT_ACTIVE_CLASS = "bg-background text-foreground shadow-xs";
 const SEGMENT_FAST_ACTIVE_CLASS = "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200";
 const SEGMENT_IDLE_CLASS = "text-muted-foreground hover:text-foreground";
@@ -61,7 +62,7 @@ export function VibeFastModeBadge({
       data-slot="vibe-fast-mode-badge"
       title={`${description}. ${VIBE_FAST_MODE_SUMMARY}`}
       className={cn(
-        "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300",
+        "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300",
         className,
       )}
     >
@@ -194,7 +195,7 @@ export function VibeBoardFastModeSetting({
           </Radio.Root>
         </RadioGroup>
       </div>
-      <p id={descriptionId} className="text-[11px] leading-snug text-muted-foreground">
+      <p id={descriptionId} className="text-caption leading-snug text-muted-foreground">
         {fastMode
           ? `${VIBE_FAST_MODE_SUMMARY} Applies to new rounds of items that follow the board default.`
           : "Standard runs tests and visual checks before review passes. Items can still choose Fast on their own."}
@@ -248,10 +249,7 @@ export function VibeItemFastModeSection({
     <section data-slot="vibe-item-fast-mode-section" className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <ZapIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-        <h3
-          id={labelId}
-          className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
-        >
+        <h3 id={labelId} className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
           Build &amp; review mode
         </h3>
       </div>
@@ -262,7 +260,7 @@ export function VibeItemFastModeSection({
         disabled={disabled}
         labelId={labelId}
       />
-      <p className="text-[11px] leading-snug text-muted-foreground">
+      <p className="text-caption leading-snug text-muted-foreground">
         {fast
           ? `${VIBE_FAST_MODE_SUMMARY} A review already running keeps the mode it started with.`
           : "Standard: tests and visual checks back the review before it passes."}

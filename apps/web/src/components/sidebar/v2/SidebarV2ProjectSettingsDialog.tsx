@@ -23,6 +23,7 @@ import { useParams, useRouter } from "@tanstack/react-router";
 
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useComposerDraftStore } from "../../../composerDraftStore";
 import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { useUpdateClientSettings } from "../../../hooks/useSettings";
@@ -371,7 +372,7 @@ function RemoveProjectMembersDialog({
                       {sizeText ? (
                         <span
                           className={cn(
-                            "rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums",
+                            "rounded-md px-1.5 py-0.5 text-caption font-medium tabular-nums",
                             memberMoving
                               ? "bg-destructive/15 text-destructive"
                               : "bg-muted text-muted-foreground",
@@ -429,7 +430,7 @@ function RemoveProjectMembersDialog({
                     Also move files on disk to {trashLabel}
                   </span>
                   {canRemoveAnyFolder && totalRemovableDiskBytes !== null ? (
-                    <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground tabular-nums">
+                    <span className="rounded-md bg-muted px-1.5 py-0.5 text-caption font-medium text-muted-foreground tabular-nums">
                       {formatByteSize(totalRemovableDiskBytes)}
                     </span>
                   ) : null}
@@ -447,7 +448,7 @@ function RemoveProjectMembersDialog({
           ) : null}
 
           <div className="rounded-xl border border-[var(--line)] bg-muted/25 px-3.5 py-3">
-            <div className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <div className={cn(SECTION_LABEL_CLASS, "mb-2 text-muted-foreground")}>
               Removal summary
             </div>
             <dl className="space-y-1.5 text-xs">

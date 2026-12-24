@@ -178,7 +178,7 @@ export function WebAppUpdatePrompt() {
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-xs font-semibold text-foreground">Update available</p>
-          <p className="truncate text-[11px] text-muted-foreground">
+          <p className="truncate text-caption text-muted-foreground">
             Solla Code v{availableVersion} is ready.
           </p>
         </div>

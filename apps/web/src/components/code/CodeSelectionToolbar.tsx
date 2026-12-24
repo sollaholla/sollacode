@@ -119,14 +119,14 @@ export function CodeSelectionToolbar({
         }}
       >
         <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-caption font-medium text-muted-foreground">
             {selectionRangeLabel}
           </span>
           <Button
             type="button"
             size="sm"
             variant="secondary"
-            className="h-8 gap-1 px-2 text-xs font-medium touch-manipulation"
+            className="h-8 gap-1 px-2 font-medium touch-manipulation"
             onClick={() => {
               interactingWithSelectionBarRef.current = false;
               onReferenceInChat({
@@ -144,7 +144,7 @@ export function CodeSelectionToolbar({
             type="button"
             size="sm"
             variant={noteMode ? "default" : "ghost"}
-            className="h-8 gap-1 px-2 text-xs touch-manipulation"
+            className="h-8 gap-1 px-2 touch-manipulation"
             onClick={onToggleNoteMode}
           >
             <MessageCircle className="size-3.5" />
@@ -259,14 +259,14 @@ export function CodeSelectionToolbar({
       }}
     >
       <div className="flex items-center gap-0.5">
-        <span className="px-1.5 font-mono text-[10px] text-muted-foreground">
+        <span className="px-1.5 font-mono text-micro text-muted-foreground">
           {selectionRangeLabel}
         </span>
         <Button
           type="button"
           size="xs"
           variant="ghost"
-          className="h-6 gap-1 px-2 text-[11px] font-medium"
+          className="h-6 gap-1 px-2 font-medium"
           onClick={() => {
             onReferenceInChat({
               startLine: floatingSelection.startLine,
@@ -283,7 +283,7 @@ export function CodeSelectionToolbar({
           type="button"
           size="xs"
           variant="ghost"
-          className="h-6 gap-1 px-1.5 text-[11px]"
+          className="h-6 gap-1 px-1.5"
           title="Add a note about this code for the chat"
           onClick={onToggleNoteMode}
         >

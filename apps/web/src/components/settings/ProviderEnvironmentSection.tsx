@@ -115,7 +115,7 @@ export function ProviderEnvironmentSection(props: {
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 gap-1.5 px-2 text-xs"
+          className="h-7 gap-1.5 px-2"
           onClick={() =>
             setRows([
               ...rows,
@@ -139,7 +139,7 @@ export function ProviderEnvironmentSection(props: {
       ) : (
         <div className="overflow-hidden rounded-md border border-border/70">
           <Table>
-            <TableHeader className="bg-muted/25 text-[11px] text-muted-foreground">
+            <TableHeader className="bg-muted/25 text-caption text-muted-foreground">
               <TableRow className="hover:bg-transparent">
                 <TableHead>Variable</TableHead>
                 <TableHead>Value</TableHead>
@@ -167,7 +167,7 @@ export function ProviderEnvironmentSection(props: {
                     {isInvalidEnvironmentVariableName(variable.name) ? (
                       <span
                         role="alert"
-                        className="mt-1 block text-[11px] leading-snug text-destructive"
+                        className="mt-1 block text-caption leading-snug text-destructive"
                       >
                         Not saved: use letters, digits, and underscores, and do not start with a
                         digit.

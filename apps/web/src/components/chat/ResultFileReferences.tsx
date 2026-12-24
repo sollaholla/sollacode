@@ -38,6 +38,8 @@ import { InlinePdfObject } from "../files/InlinePdfObject";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 
 const LazyGlbViewerSurface = lazy(() => import("../files/glb/GlbViewerSurface"));
 
@@ -166,7 +168,7 @@ export function ResultFileReferences(props: {
       data-chat-search-ignore="true"
       aria-label="Referenced files"
     >
-      <p className="mb-1.5 sm:mb-2 text-[11px] font-medium text-muted-foreground">
+      <p className="mb-1.5 sm:mb-2 text-caption font-medium text-muted-foreground">
         Referenced files · {references.length}
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -204,7 +206,7 @@ export function ResultFileReferences(props: {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium leading-tight">{reference.name}</span>
-                  <span className="block text-[10px] text-muted-foreground">PDF document</span>
+                  <span className="block text-micro text-muted-foreground">PDF document</span>
                 </span>
               </button>
             );
@@ -274,7 +276,7 @@ export function ResultFileReferences(props: {
                 <PreviewKindIcon reference={activeSelected} className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                   {previewKindLabel(activeSelected)}
                 </p>
                 <DialogTitle
@@ -443,7 +445,7 @@ function ReferenceImageTile({
         />
       ) : null}
       {isGif && src ? (
-        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-[8px] font-bold leading-tight text-white">
+        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-micro font-bold leading-tight text-white">
           GIF
         </span>
       ) : null}
@@ -504,7 +506,7 @@ function MediaPreviewStatus({
       {path ? (
         <p
           title={path}
-          className="max-w-md truncate rounded-lg border border-border/60 bg-background/60 px-3 py-1.5 font-mono text-[11px] text-muted-foreground"
+          className="max-w-md truncate rounded-lg border border-border/60 bg-background/60 px-3 py-1.5 font-mono text-caption text-muted-foreground"
         >
           {path}
         </p>

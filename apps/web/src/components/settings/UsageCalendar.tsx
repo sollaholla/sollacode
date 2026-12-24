@@ -65,7 +65,7 @@ export function UsageCalendar({
   const width = calendar.columns.length * COLUMN - GAP;
   return (
     <div className="space-y-1.5" data-testid="usage-calendar">
-      <div className="flex items-baseline justify-between gap-3 text-[11px] text-muted-foreground">
+      <div className="flex items-baseline justify-between gap-3 text-caption text-muted-foreground">
         <span>
           <span className="font-medium text-foreground">{calendar.activeDays}</span> active{" "}
           {calendar.activeDays === 1 ? "day" : "days"} in the last{" "}
@@ -86,7 +86,7 @@ export function UsageCalendar({
       </div>
       <div className="overflow-x-auto pb-1" dir="ltr">
         <div
-          className="flex gap-1.5 text-[10px] text-muted-foreground"
+          className="flex gap-1.5 text-micro text-muted-foreground"
           role="img"
           aria-label={`${label} tokens per day, last ${weeks} weeks: ${calendar.activeDays} active days`}
           style={{ minWidth: width + 30 }}

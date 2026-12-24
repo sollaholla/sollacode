@@ -254,11 +254,11 @@ export function CodeMobileHeader({
         )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
+            <span className="truncate text-body font-semibold leading-tight text-foreground">
               {activeName}
             </span>
             {isExternalRoot ? (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-800 dark:text-amber-300">
+              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-micro font-semibold text-amber-800 dark:text-amber-300">
                 External
               </span>
             ) : null}
@@ -266,14 +266,14 @@ export function CodeMobileHeader({
               <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : null}
             {openTabsCount > 1 ? (
-              <span className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-micro text-muted-foreground">
                 {openTabsCount}
               </span>
             ) : null}
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           </div>
           {activeDir ? (
-            <div className="truncate font-mono text-[10.5px] leading-tight text-muted-foreground">
+            <div className="truncate font-mono text-micro leading-tight text-muted-foreground">
               {activeDir}
             </div>
           ) : null}
@@ -287,7 +287,7 @@ export function CodeMobileHeader({
             size="sm"
             variant="secondary"
             onClick={onSaveNow}
-            className="h-8 gap-1 px-2.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+            className="h-8 gap-1 px-2.5 font-medium text-amber-800 dark:text-amber-300"
           >
             <Save className="size-3.5" />
             Save
@@ -312,7 +312,7 @@ export function CodeMobileHeader({
             size="sm"
             variant="destructive"
             onClick={onRetrySave}
-            className="h-8 px-2 text-xs"
+            className="h-8 px-2"
           >
             Retry
           </Button>
@@ -421,7 +421,7 @@ export function CodeMobileHeader({
               <AlertCircle className="size-4" />
               <span className="flex-1">Problems</span>
               {totalProblems > 0 ? (
-                <span className="rounded-full bg-muted px-1.5 font-mono text-[10.5px]">
+                <span className="rounded-full bg-muted px-1.5 font-mono text-micro">
                   {totalProblems}
                 </span>
               ) : null}
@@ -594,7 +594,7 @@ export function CodeMobileStatusBar({
 }) {
   return (
     <div
-      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
+      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-caption text-muted-foreground select-none"
       data-code-mobile-status-bar
     >
       <div className="flex h-full min-w-0 items-center gap-1.5">
@@ -648,7 +648,7 @@ export function CodeMobileStatusBar({
           >
             L{cursorInfo.line}:{cursorInfo.column}
           </button>
-          <span className="max-w-24 truncate font-mono text-[10.5px]">{activeLanguageLabel}</span>
+          <span className="max-w-24 truncate font-mono text-micro">{activeLanguageLabel}</span>
         </div>
       ) : null}
     </div>

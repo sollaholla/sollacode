@@ -48,7 +48,7 @@ export function ToolOutputViewer(props: {
           ) : null}
           {props.output ? (
             props.renderAsMarkdown ? (
-              <div className="min-w-0 text-[13px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="min-w-0 text-body leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={props.output}
                   cwd={props.markdownCwd}
@@ -57,7 +57,7 @@ export function ToolOutputViewer(props: {
                 />
               </div>
             ) : (
-              <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-foreground/90 select-text">
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/90 select-text">
                 {props.output}
               </pre>
             )

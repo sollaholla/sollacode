@@ -76,7 +76,7 @@ export function VibeBoardStatusBadge({
       <span
         data-testid="vibe-board-status-unreachable"
         className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300",
+          "inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-caption font-medium text-amber-700 dark:text-amber-300",
           className,
         )}
       >
@@ -93,7 +93,7 @@ export function VibeBoardStatusBadge({
         aria-label="Loading board status"
         aria-busy="true"
         className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground",
+          "inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-caption font-medium text-muted-foreground",
           className,
         )}
       >
@@ -105,7 +105,7 @@ export function VibeBoardStatusBadge({
 
   const description = formatVibeBoardDisplayStatusTitle(status);
   const badgeClassName = cn(
-    "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
+    "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium",
     {
       deploying: onClick
         ? "bg-sky-500/12 text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
@@ -308,7 +308,7 @@ export function VibeBoardStatusLight({
               <span>{status.label}</span>
             </div>
             {usesWorktrees !== undefined ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-micro font-medium text-muted-foreground">
                 {usesWorktrees ? (
                   <>
                     <GitBranchIcon className="size-2.5 shrink-0" aria-hidden="true" />
@@ -326,7 +326,7 @@ export function VibeBoardStatusLight({
 
           <p className="text-xs leading-snug text-muted-foreground">{description}</p>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-caption">
             {maxConcurrentAgents !== undefined ? (
               <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/35 px-1.5 py-0.5 font-medium tabular-nums text-foreground">
                 {status.activeAgents}/{maxConcurrentAgents}{" "}

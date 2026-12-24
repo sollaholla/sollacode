@@ -12,6 +12,8 @@ import {
   type UsageDay,
 } from "../../orchestrator/usageTracking";
 import { Button } from "../ui/button";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS, TABLE_HEAD_CLASS } from "../../lib/typeScale";
 
 /**
  * Spend and usage for the voice orchestrator.
@@ -68,14 +70,16 @@ function BucketRow({ bucket, label }: { bucket: UsageBucket; label: string }) {
   const minutes = estimateVoiceMinutes(bucket.usage);
   return (
     <tr className="border-border/40 border-b last:border-0">
-      <td className="text-foreground py-1.5 pr-3 font-mono text-xs whitespace-nowrap">{label}</td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-foreground py-1.5 pr-1.5 sm:pr-3 font-mono text-xs whitespace-nowrap">
+        {label}
+      </td>
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {minutes < 0.1 ? "<0.1" : minutes.toFixed(1)}
       </td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {formatTokens(bucket.usage.inputAudioTokens + bucket.usage.cachedAudioTokens)}
       </td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {formatTokens(bucket.usage.outputAudioTokens)}
       </td>
       <td className="text-foreground py-1.5 text-right text-xs tabular-nums">
@@ -100,11 +104,11 @@ function UsageTable({
       <div className="text-muted-foreground mb-1 text-xs font-medium">{caption}</div>
       <table className="w-full border-collapse">
         <thead>
-          <tr className="text-muted-foreground border-border/60 border-b text-[10px] uppercase">
-            <th className="py-1 pr-3 text-left font-medium">Period</th>
-            <th className="py-1 pr-3 text-right font-medium">Min</th>
-            <th className="py-1 pr-3 text-right font-medium">Heard</th>
-            <th className="py-1 pr-3 text-right font-medium">Spoken</th>
+          <tr className={cn(TABLE_HEAD_CLASS, "text-muted-foreground border-border/60 border-b")}>
+            <th className="py-1 pr-1.5 sm:pr-3 text-left font-medium">Period</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Min</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Heard</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Spoken</th>
             <th className="py-1 text-right font-medium">Est. cost</th>
           </tr>
         </thead>
@@ -148,15 +152,15 @@ export function OrchestratorUsageView({
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: "Today", bucket: today },
-          { label: "This month", bucket: thisMonth },
+          { label: "Month", bucket: thisMonth },
           { label: "All time", bucket: total },
         ].map((entry) => (
           <div key={entry.label} className="border-border/60 rounded-md border p-3">
-            <div className="text-muted-foreground text-[10px] uppercase">{entry.label}</div>
+            <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{entry.label}</div>
             <div className="text-foreground mt-1 text-lg tabular-nums">
               {formatUsd(entry.bucket?.costUsd ?? 0)}
             </div>
-            <div className="text-muted-foreground text-[11px] tabular-nums">
+            <div className="text-muted-foreground text-caption tabular-nums">
               {entry.bucket === undefined
                 ? "0.0 min"
                 : `${estimateVoiceMinutes(entry.bucket.usage).toFixed(1)} min`}
@@ -202,7 +206,7 @@ export function OrchestratorUsageView({
         <UsageTable caption="Monthly" buckets={monthly} formatKey={(key) => key} />
       )}
 
-      <p className="text-muted-foreground mt-3 text-[11px] leading-relaxed">
+      <p className="text-muted-foreground mt-3 text-caption leading-relaxed">
         Token counts are exact — they come from the Realtime API's own per-response usage. Costs are
         estimates from published rates as of August 2026 and may not match your OpenAI invoice; a
         model with no known rate shows tokens but no cost. "Heard" is audio you sent, "Spoken" is

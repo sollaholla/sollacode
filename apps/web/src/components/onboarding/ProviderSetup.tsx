@@ -107,7 +107,7 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center rounded-full border border-border/75 bg-muted/55 px-2.5 py-0.5 text-[11px] font-medium tracking-wide text-muted-foreground">
+          <span className="inline-flex items-center rounded-full border border-border/75 bg-muted/55 px-2.5 py-0.5 text-caption font-medium tracking-wide text-muted-foreground">
             Step {step === "choose" ? 1 : 2} of 2
           </span>
           <span className="text-xs text-muted-foreground">
@@ -125,7 +125,7 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
           <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
             Which AI tools do you use?
           </h1>
-          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
             Turn on the AI tools you want in Solla Code. Anything already installed is preselected
             for you, and you can change this anytime in Settings.
           </p>
@@ -225,7 +225,7 @@ function ProviderChoiceRow({
                 {detectedAccount ? "Connected" : "Installed"}
               </Badge>
             ) : checking ? (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
                 <Spinner className="size-2.5" />
                 Checking…
               </span>
@@ -355,7 +355,7 @@ function ProviderSignInStep({
       <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
         Sign in to your tools
       </h1>
-      <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+      <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
         Each AI tool uses its own account on {notificationDisplayText(environmentLabel)}. No
         separate Solla Code account is needed.
       </p>
@@ -523,7 +523,7 @@ function ProviderSignInRow({
       detail = (
         <>
           Sign in by running{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-caption text-foreground">
             {need.command}
           </code>{" "}
           in a terminal on {safeHostLabel}.

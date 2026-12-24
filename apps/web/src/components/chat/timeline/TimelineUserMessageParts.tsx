@@ -381,7 +381,7 @@ export function UserMessagePreviewAnnotationCard(props: {
         ) : null}
         <div
           className={cn(
-            "flex items-center gap-2 text-[10px] text-muted-foreground",
+            "flex items-center gap-2 text-micro text-muted-foreground",
             props.annotation.comment && "mt-1",
           )}
         >
@@ -403,7 +403,7 @@ export function UserMessagePreviewAnnotationCard(props: {
                 type="button"
                 data-open-element-source={source.relativePath}
                 title={`Open ${source.relativePath}${source.line ? `:${source.line}` : ""}`}
-                className="max-w-52 cursor-pointer truncate rounded border border-border/80 bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-foreground/80 underline-offset-2 transition-colors hover:bg-muted hover:text-foreground hover:underline"
+                className="max-w-52 cursor-pointer truncate rounded border border-border/80 bg-muted/50 px-1.5 py-0.5 font-mono text-micro text-foreground/80 underline-offset-2 transition-colors hover:bg-muted hover:text-foreground hover:underline"
                 onClick={() => {
                   useRightPanelStore
                     .getState()
@@ -414,7 +414,7 @@ export function UserMessagePreviewAnnotationCard(props: {
               </button>
             ))}
             {clickableSources.length > 3 ? (
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-micro text-muted-foreground">
                 +{clickableSources.length - 3}
               </span>
             ) : null}
@@ -723,7 +723,7 @@ export function UserMessageReviewCommentCard({ comment }: { comment: ReviewComme
         <div className="text-xs font-medium text-foreground">
           {formatWorkspaceRelativePath(comment.filePath, ctx.workspaceRoot)}
         </div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-caption text-muted-foreground">
           {comment.sectionTitle} · {comment.rangeLabel}
         </div>
       </div>

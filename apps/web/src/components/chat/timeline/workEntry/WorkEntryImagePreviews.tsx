@@ -95,7 +95,7 @@ function TokenOptimizerPage(props: {
           <LoaderCircleIcon className="size-4 animate-spin" aria-label="Loading optimized page" />
         )}
       </span>
-      <span className="block truncate border-t border-border px-2 py-1 text-[10px] text-muted-foreground">
+      <span className="block truncate border-t border-border px-2 py-1 text-micro text-muted-foreground">
         {props.attachment.name}
       </span>
     </button>
@@ -145,7 +145,7 @@ export function ToolSnapshotAttachmentPreview(props: {
   if (asset._tag === "Failure" && !onFailed) return null;
   return (
     <div
-      className="mt-1 ms-7 flex h-48 max-w-xl items-center justify-center rounded-lg border border-border bg-background/55 px-4 py-3 text-center text-[11px] text-muted-foreground sm:h-64"
+      className="mt-1 ms-7 flex h-48 max-w-xl items-center justify-center rounded-lg border border-border bg-background/55 px-4 py-3 text-center text-caption text-muted-foreground sm:h-64"
       onClick={stopRowToggle}
       onPointerDown={stopRowToggle}
     >
@@ -242,7 +242,7 @@ export function ToolReadImagePreview(props: {
   // Say it plainly instead so an unparseable route key is visible.
   if (!threadRef) {
     return (
-      <div className="mt-1 ms-7 max-w-xl rounded-lg border border-border bg-background/55 px-4 py-3 text-[11px] text-muted-foreground">
+      <div className="mt-1 ms-7 max-w-xl rounded-lg border border-border bg-background/55 px-4 py-3 text-caption text-muted-foreground">
         Image preview unavailable in this view.
       </div>
     );
@@ -512,13 +512,13 @@ function ToolReadImagePreviewWithThread(props: {
         </div>
       )}
       {showingStoredCopy ? (
-        <p className="border-t border-border px-2.5 py-1 text-[10px] text-muted-foreground">
+        <p className="border-t border-border px-2.5 py-1 text-micro text-muted-foreground">
           Stored copy — this path holds no readable image now.
         </p>
       ) : null}
       <a
         href={props.path}
-        className="block truncate border-t border-border px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent/20 hover:text-foreground hover:underline"
+        className="block truncate border-t border-border px-2.5 py-1.5 font-mono text-micro text-muted-foreground transition-colors hover:bg-accent/20 hover:text-foreground hover:underline"
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

@@ -56,9 +56,9 @@ export function PreviewDownloadNoticeList(props: {
       {visible.length > 1 ? (
         <div className="flex w-full max-w-md justify-end">
           <Button
-            size="sm"
+            size="xs"
             variant="outline"
-            className="pointer-events-auto h-6 bg-background/95 px-2 text-[11px] shadow-sm"
+            className="pointer-events-auto h-6 bg-background/95 px-2 shadow-sm"
             onClick={() => dismiss(visible.map(previewDownloadNoticeKey))}
           >
             Clear all
@@ -76,7 +76,7 @@ export function PreviewDownloadNoticeList(props: {
             </p>
             {/* The folder, not the full path: the file name is already above,
                 and the thing the user cannot otherwise discover is where it went. */}
-            <p className="truncate text-[11px] text-muted-foreground">
+            <p className="truncate text-caption text-muted-foreground">
               {download.path.slice(0, download.path.length - download.fileName.length - 1)}
             </p>
           </div>
@@ -84,7 +84,7 @@ export function PreviewDownloadNoticeList(props: {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 shrink-0 gap-1 px-2 text-xs"
+              className="h-7 shrink-0 gap-1 px-2"
               onClick={() => {
                 void window.desktopBridge?.preview
                   ?.revealPreviewDownload(download.path)

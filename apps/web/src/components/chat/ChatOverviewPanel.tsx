@@ -57,6 +57,7 @@ import { resolvePreviewTabAgentIndicator } from "~/components/preview/previewTab
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useThreadDiscoveredPorts } from "~/portDiscoveryState";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { ProviderTask } from "~/providerTasks";
@@ -170,7 +171,7 @@ export const ChatOverviewCollapsedToggle = memo(function ChatOverviewCollapsedTo
       title="Show chat overview"
       onClick={props.onExpand}
       className={cn(
-        "absolute right-4 z-20 inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/85 px-2 py-1 text-[11px] font-medium text-muted-foreground shadow-xs backdrop-blur-sm transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "absolute right-4 z-20 inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/85 px-2 py-1 text-caption font-medium text-muted-foreground shadow-xs backdrop-blur-sm transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         props.offsetForTopBanner ? "top-12" : "top-3",
       )}
     >
@@ -244,7 +245,7 @@ const SideChatOverviewItem = memo(function SideChatOverviewItem(props: {
         {trailingText ? (
           <span
             className={cn(
-              "shrink-0 text-[10px] font-medium tabular-nums",
+              "shrink-0 text-micro font-medium tabular-nums",
               status.label ? status.labelClassName : "text-muted-foreground/75",
             )}
           >
@@ -254,7 +255,7 @@ const SideChatOverviewItem = memo(function SideChatOverviewItem(props: {
       </div>
       <p
         className={cn(
-          "line-clamp-2 pl-3.5 text-[11px] leading-snug break-words",
+          "line-clamp-2 pl-3.5 text-caption leading-snug break-words",
           preview.kind === "empty" || preview.kind === "loading"
             ? "text-muted-foreground italic"
             : preview.kind === "user"
@@ -318,8 +319,8 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
       <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <MessagesSquareIcon className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
-          <span className="text-[11px] font-medium text-muted-foreground">Side chats</span>
-          <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+          <span className="text-caption font-medium text-muted-foreground">Side chats</span>
+          <span className="rounded bg-muted/70 px-1 py-0.2 text-micro font-medium tabular-nums text-muted-foreground">
             {sorted.length}
           </span>
         </div>
@@ -356,7 +357,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          className="mt-1 w-full rounded-md px-2 py-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+          className="mt-1 w-full rounded-md px-2 py-1 text-left text-caption font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
         >
           Show {hiddenCount} more
         </button>
@@ -364,7 +365,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
         <button
           type="button"
           onClick={() => setShowAll(false)}
-          className="mt-1 w-full rounded-md px-2 py-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+          className="mt-1 w-full rounded-md px-2 py-1 text-left text-caption font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
         >
           Show fewer
         </button>
@@ -378,7 +379,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
             type="button"
             aria-expanded={showArchived}
             onClick={() => setShowArchived((value) => !value)}
-            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-caption font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {showArchived ? (
               <ChevronDownIcon className="size-3 shrink-0" aria-hidden />
@@ -387,7 +388,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
             )}
             <ArchiveIcon className="size-3 shrink-0 opacity-75" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Archived side chats</span>
-            <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+            <span className="rounded bg-muted/70 px-1 py-0.2 text-micro font-medium tabular-nums text-muted-foreground">
               {archivedSideChats.length}
             </span>
           </button>
@@ -402,7 +403,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
                   <div
                     key={archived.id}
                     data-chat-overview-archived-side-chat={archived.id}
-                    className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors hover:bg-accent/50"
+                    className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-caption transition-colors hover:bg-accent/50"
                   >
                     <button
                       type="button"
@@ -412,7 +413,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
                     >
                       <span className="min-w-0 flex-1 truncate">{title}</span>
                       {archivedTime ? (
-                        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+                        <span className="shrink-0 text-micro tabular-nums text-muted-foreground/70">
                           {archivedTime}
                         </span>
                       ) : null}
@@ -474,8 +475,8 @@ const ChatOverviewArtifactsContent = memo(function ChatOverviewArtifactsContent(
     <section aria-label="Artifacts" className="border-t border-border/50 px-2.5 py-2.5">
       <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">Artifacts</span>
-          <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+          <span className="text-caption font-medium text-muted-foreground">Artifacts</span>
+          <span className="rounded bg-muted/70 px-1 py-0.2 text-micro font-medium tabular-nums text-muted-foreground">
             {activeArtifacts.length}
           </span>
         </div>
@@ -484,7 +485,7 @@ const ChatOverviewArtifactsContent = memo(function ChatOverviewArtifactsContent(
             type="button"
             onClick={props.onRequestArtifact}
             aria-label="Request new artifact"
-            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <PlusIcon className="size-3" aria-hidden />
             <span>New</span>
@@ -504,7 +505,7 @@ const ChatOverviewArtifactsContent = memo(function ChatOverviewArtifactsContent(
             >
               <EnvironmentArtifactIcon threadRef={props.threadRef} summary={summary} />
               <span className="min-w-0 flex-1 truncate">{summary.artifact.title}</span>
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
+              <span className="shrink-0 font-mono text-micro text-muted-foreground/75">
                 {pending ? "WIP" : revising ? "Revising" : `r${summary.artifact.currentRevision}`}
               </span>
             </button>
@@ -788,8 +789,8 @@ const ChatOverviewImagesSection = memo(function ChatOverviewImagesSection(props:
       <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <ImageIcon className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
-          <span className="text-[11px] font-medium text-muted-foreground">Images</span>
-          <span className="rounded bg-muted/70 px-1 py-0.2 text-[10px] font-medium tabular-nums text-muted-foreground">
+          <span className="text-caption font-medium text-muted-foreground">Images</span>
+          <span className="rounded bg-muted/70 px-1 py-0.2 text-micro font-medium tabular-nums text-muted-foreground">
             {props.images.length}
           </span>
         </div>
@@ -892,7 +893,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
 
   return (
     <section aria-label="Workspace" className="border-t border-border/50 px-2.5 py-2.5">
-      <div className="mb-1.5 px-0.5 text-[11px] font-medium text-muted-foreground">Workspace</div>
+      <div className="mb-1.5 px-0.5 text-caption font-medium text-muted-foreground">Workspace</div>
       <div className="flex flex-col gap-0.5">
         {props.runningBackgroundTasks.slice(0, 3).map((task) => (
           <div
@@ -902,7 +903,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
           >
             <span className="size-2 shrink-0 rounded-full bg-amber-400" aria-hidden />
             <span className="min-w-0 flex-1 truncate">{task.title}</span>
-            <span className="shrink-0 text-[10px] text-muted-foreground/75">
+            <span className="shrink-0 text-micro text-muted-foreground/75">
               {task.lastToolName ?? "Running"}
             </span>
           </div>
@@ -925,7 +926,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
               {terminal.label || getTerminalLabel(terminal.terminalId)}
             </span>
             {terminal.running ? (
-              <span className="shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+              <span className="shrink-0 text-micro font-medium text-amber-700 dark:text-amber-300">
                 Active
               </span>
             ) : null}
@@ -946,7 +947,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
             <span className="min-w-0 flex-1 truncate">
               {port.label ?? port.command ?? "Local server"}
             </span>
-            <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+            <span className="shrink-0 font-mono text-micro tabular-nums text-muted-foreground">
               :{port.port}
             </span>
           </button>
@@ -1028,16 +1029,16 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
   const showTasksSection = taskSteps.length > 0 || props.hasProposedPlan;
   const planSummary = (
     <>
-      <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-1.5 text-caption font-medium text-muted-foreground">
         <ClipboardListIcon className="size-3.5 shrink-0" aria-hidden />
         <span>{props.planSidebarLabel}</span>
       </span>
       {taskSteps.length > 0 ? (
-        <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+        <span className="shrink-0 font-mono text-micro font-medium tabular-nums text-muted-foreground">
           {completedTaskCount}/{taskSteps.length}
         </span>
       ) : (
-        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-micro font-medium text-emerald-600 dark:text-emerald-400">
           Ready
         </span>
       )}
@@ -1095,9 +1096,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-2">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
-          Overview
-        </span>
+        <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground/80")}>Overview</span>
         <button
           type="button"
           aria-label="Hide chat overview"
@@ -1121,13 +1120,13 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                 {gitStatus.refName ?? "Detached HEAD"}
               </span>
               {props.isWorktree ? (
-                <span className="shrink-0 rounded bg-muted/80 px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="shrink-0 rounded bg-muted/80 px-1 py-0.5 text-micro font-medium text-muted-foreground">
                   Worktree
                 </span>
               ) : null}
               {gitStatus.aheadCount > 0 ? (
                 <span
-                  className="shrink-0 font-mono text-[10px] tabular-nums text-emerald-600 dark:text-emerald-400"
+                  className="shrink-0 font-mono text-micro tabular-nums text-emerald-600 dark:text-emerald-400"
                   title={`${gitStatus.aheadCount} ahead`}
                 >
                   ↑{gitStatus.aheadCount}
@@ -1135,7 +1134,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
               ) : null}
               {gitStatus.behindCount > 0 ? (
                 <span
-                  className="shrink-0 font-mono text-[10px] tabular-nums text-amber-700 dark:text-amber-400"
+                  className="shrink-0 font-mono text-micro tabular-nums text-amber-700 dark:text-amber-400"
                   title={`${gitStatus.behindCount} behind`}
                 >
                   ↓{gitStatus.behindCount}
@@ -1148,7 +1147,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                 type="button"
                 onClick={(event) => openPrLink(event, prStatus.url)}
                 title={prStatus.tooltip}
-                className="mt-1.5 flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="mt-1.5 flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-caption transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <GitPullRequestIcon
                   className={cn("size-3 shrink-0", prStatus.colorClass)}
@@ -1177,10 +1176,10 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                         <span className="font-medium tabular-nums text-foreground">
                           {changedFiles.length} {changedFiles.length === 1 ? "file" : "files"}
                         </span>
-                        <span className="font-mono text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <span className="font-mono text-caption font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
                           +{formatCompactDiffCount(gitStatus.workingTree.insertions)}
                         </span>
-                        <span className="font-mono text-[11px] font-medium tabular-nums text-red-600 dark:text-red-400">
+                        <span className="font-mono text-caption font-medium tabular-nums text-red-600 dark:text-red-400">
                           -{formatCompactDiffCount(gitStatus.workingTree.deletions)}
                         </span>
                       </>
@@ -1192,7 +1191,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                     <button
                       type="button"
                       onClick={props.onOpenDiff}
-                      className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <FileDiffIcon className="size-3" aria-hidden />
                       <span>Diff</span>
@@ -1228,7 +1227,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                         type="button"
                         title={file.path}
                         onClick={() => props.onOpenFile(file.path)}
-                        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-caption transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <PierreEntryIcon
                           pathValue={file.path}
@@ -1239,7 +1238,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                         <span className="min-w-0 flex-1 truncate text-foreground/90">
                           {changedFileName(file.path)}
                         </span>
-                        <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+                        <span className="flex shrink-0 items-center gap-1 font-mono text-micro tabular-nums">
                           {file.insertions > 0 ? (
                             <span className="text-emerald-600 dark:text-emerald-400">
                               +{formatCompactDiffCount(file.insertions)}
@@ -1257,7 +1256,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                       <button
                         type="button"
                         onClick={props.onOpenDiff}
-                        className="mt-0.5 inline-flex min-h-6 items-center rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="mt-0.5 inline-flex min-h-6 items-center rounded-md px-1 py-0.5 text-left text-caption font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         +{remainingChangedFiles} more{" "}
                         {remainingChangedFiles === 1 ? "file" : "files"}
@@ -1267,13 +1266,13 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                 ) : null}
               </div>
             ) : (
-              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/75">
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-caption text-muted-foreground/75">
                 <span>Working tree clean</span>
                 {props.diffAvailable ? (
                   <button
                     type="button"
                     onClick={props.onOpenDiff}
-                    className="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     Diff
                   </button>
@@ -1336,7 +1335,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                 {visibleTaskSteps.map((entry) => (
                   <div
                     key={`${entry.status}:${entry.step}`}
-                    className="flex min-w-0 items-start gap-1.5 text-[11px] leading-snug text-muted-foreground"
+                    className="flex min-w-0 items-start gap-1.5 text-caption leading-snug text-muted-foreground"
                   >
                     {entry.status === "inProgress" ? (
                       <CircleDotIcon
@@ -1424,7 +1423,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
         {hasFooterMeta || hasQuickActions ? (
           <footer className="border-t border-border/50 px-3 py-2">
             {hasFooterMeta ? (
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] text-muted-foreground/80">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-muted-foreground/80">
                 {props.remoteEnvironmentLabel ? (
                   <span className="inline-flex min-w-0 items-center gap-1 truncate">
                     <CloudIcon className="size-3 shrink-0" aria-hidden />
@@ -1451,7 +1450,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   <button
                     type="button"
                     onClick={props.onAddSideChat}
-                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-caption font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <MessagesSquareIcon className="size-3" aria-hidden />
                     <span>Side chat</span>
@@ -1461,7 +1460,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   <button
                     type="button"
                     onClick={props.onOpenFiles}
-                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-caption font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <FolderOpenIcon className="size-3" aria-hidden />
                     <span>Files</span>
@@ -1471,7 +1470,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   <button
                     type="button"
                     onClick={props.onOpenNewTerminal}
-                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-caption font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <TerminalSquareIcon className="size-3" aria-hidden />
                     <span>Terminal</span>
@@ -1481,7 +1480,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   <button
                     type="button"
                     onClick={props.onRequestArtifact}
-                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-caption font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <PackagePlusIcon className="size-3" aria-hidden />
                     <span>Artifact</span>

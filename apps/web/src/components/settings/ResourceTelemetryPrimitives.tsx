@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import type { ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { formatRelativeTime } from "../../timestampFormat";
 import { useRelativeTimeTick } from "./settingsLayout";
 
@@ -147,7 +148,7 @@ export function SourceStatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
+        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-micro font-semibold uppercase tracking-[0.08em]",
         tone === "neutral" && "border-border/70 bg-muted/45 text-muted-foreground",
         tone === "default" &&
           "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -174,7 +175,7 @@ export function LastSampleLabel({ sampledAt }: { sampledAt: DateTime.Utc | null 
   useRelativeTimeTick();
   if (!sampledAt) {
     return (
-      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+      <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground">
         Waiting for sample
       </span>
     );
@@ -182,13 +183,13 @@ export function LastSampleLabel({ sampledAt }: { sampledAt: DateTime.Utc | null 
   const relative = formatRelativeTime(DateTime.formatIso(sampledAt));
   if (!relative) {
     return (
-      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+      <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground">
         Waiting for sample
       </span>
     );
   }
   return (
-    <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+    <span className="shrink-0 whitespace-nowrap text-caption text-muted-foreground">
       Updated <span className="font-mono tabular-nums">{relative.value}</span>
       {relative.suffix ? ` ${relative.suffix}` : ""}
     </span>
@@ -210,8 +211,13 @@ export function IconStat({
 }) {
   return (
     <div className="group min-w-0 px-3 py-3.5 sm:px-5 sm:py-4">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase leading-tight tracking-[0.08em] text-muted-foreground sm:gap-2 sm:tracking-[0.11em]">
-        <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
+      <div
+        className={cn(
+          SECTION_LABEL_CLASS,
+          "flex items-center gap-2 leading-tight text-muted-foreground",
+        )}
+      >
+        <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground max-sm:hidden">
           {icon}
         </span>
         <span className="min-w-0 break-words">{label}</span>
@@ -226,7 +232,7 @@ export function IconStat({
         {value}
       </div>
       {detail ? (
-        <div className="mt-1.5 break-words text-[10px] leading-snug text-muted-foreground">
+        <div className="mt-1.5 break-words text-micro leading-snug text-muted-foreground">
           {detail}
         </div>
       ) : null}
@@ -237,9 +243,7 @@ export function IconStat({
 function MetricPair({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-        {label}
-      </div>
+      <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
       <div className="truncate font-mono text-xs font-medium tabular-nums text-foreground/90">
         {value}
       </div>
@@ -257,13 +261,11 @@ export function AggregateCard({
   aggregate: ResourceTelemetryAggregate;
 }) {
   return (
-    <div className="relative overflow-hidden border-t border-border/60 px-4 py-4 first:border-t-0 md:border-t-0 md:border-l md:first:border-l-0 sm:px-5">
+    <div className="relative overflow-hidden border-t border-border/60 px-4 py-4 first:border-t-0 lg:border-t-0 lg:border-l lg:first:border-l-0 sm:px-5">
       <span className={cn("absolute inset-x-5 top-0 h-0.5 rounded-full opacity-75", accentClass)} />
       <div className="flex items-center justify-between gap-3">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.11em] text-muted-foreground">
-          {label}
-        </div>
-        <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+        <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
+        <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-caption tabular-nums text-muted-foreground">
           {aggregate.processCount} {aggregate.processCount === 1 ? "process" : "processes"}
         </div>
       </div>
@@ -290,8 +292,8 @@ export function HealthSource({
   return (
     <div className="flex items-start justify-between gap-4 border-t border-border/50 py-3 first:border-t-0">
       <div className="min-w-0">
-        <div className="text-[13px] font-medium text-foreground">{label}</div>
-        <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+        <div className="text-body font-medium text-foreground">{label}</div>
+        <div className="mt-1 text-caption leading-relaxed text-muted-foreground">
           {expectedInBrowser
             ? "Available when this page runs inside the desktop app."
             : Option.match(health.lastError, {
@@ -327,10 +329,10 @@ export function DetailRow({
 }) {
   return (
     <div className="flex items-center justify-between gap-4 border-t border-border/50 py-2.5 first:border-t-0">
-      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="text-caption text-muted-foreground">{label}</span>
       <span
         className={cn(
-          "min-w-0 truncate text-right font-mono text-[11px] tabular-nums text-foreground/85",
+          "min-w-0 truncate text-right font-mono text-caption tabular-nums text-foreground/85",
           valueClassName,
         )}
       >
@@ -355,7 +357,7 @@ export function HistoryWindowSelector({
           type="button"
           aria-pressed={selectedWindowMs === option.windowMs}
           className={cn(
-            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-caption font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
             selectedWindowMs === option.windowMs && "bg-muted text-foreground",
           )}
           onClick={() => onSelect(option.windowMs)}

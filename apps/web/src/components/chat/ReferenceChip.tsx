@@ -179,7 +179,7 @@ export function ReferenceChipTooltipBody(props: {
         <span
           className={cn(
             "text-muted-foreground wrap-anywhere",
-            props.resolved.kind === "project" && props.resolved.known && "font-mono text-[11px]",
+            props.resolved.kind === "project" && props.resolved.known && "font-mono text-caption",
           )}
         >
           {props.resolved.detail}

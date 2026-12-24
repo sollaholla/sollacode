@@ -73,7 +73,7 @@ export function VibeCollapsibleText({
           aria-expanded={expanded}
           onClick={() => setExpanded((current) => !current)}
           className={cn(
-            "relative inline-flex w-fit items-center gap-1 rounded text-[11px] font-medium underline-offset-2 opacity-85 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:-inset-y-2",
+            "relative inline-flex w-fit items-center gap-1 rounded text-caption font-medium underline-offset-2 opacity-85 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:-inset-y-2",
             buttonClassName,
           )}
         >

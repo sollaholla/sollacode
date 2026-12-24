@@ -10,6 +10,7 @@ import { isPushToTalkReservedKeybinding } from "@t3tools/shared/keybindings";
 
 import { formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Kbd, KbdGroup } from "../ui/kbd";
@@ -188,10 +189,10 @@ export function KeybindingTableRow({
     <div className="flex flex-col gap-2 px-3 py-2.5 text-sm even:bg-muted/15 hover:bg-accent/40 md:grid md:grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] md:items-center md:gap-0 md:px-4 md:py-1.5">
       <div className="min-w-0 md:pr-4">
         <div className="flex min-w-0 flex-col">
-          <span className="truncate text-[13px] font-medium text-foreground">
+          <span className="truncate text-body font-medium text-foreground">
             {commandLabel(row.command)}
           </span>
-          <span className="truncate font-mono text-[11px] text-muted-foreground">
+          <span className="truncate font-mono text-caption text-muted-foreground">
             {row.command}
           </span>
         </div>
@@ -205,7 +206,7 @@ export function KeybindingTableRow({
             className="group relative inline-flex min-h-11 items-center gap-1.5 rounded-md border border-transparent px-1.5 outline-none transition-colors hover:border-border/70 hover:bg-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7"
           >
             <KeybindingPill value={row.key} />
-            <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+            <span className="text-micro uppercase tracking-[0.08em] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               Edit
             </span>
           </button>
@@ -217,7 +218,7 @@ export function KeybindingTableRow({
             value={isRecording ? "" : keyDraft}
             placeholder={isRecording ? "Press shortcut" : "Unassigned"}
             className={cn(
-              "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-[12px] pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
+              "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-xs pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
               isRecording && "border-primary/70 bg-primary/5",
             )}
             onFocus={() => setDraft({ isRecording: true })}
@@ -238,13 +239,13 @@ export function KeybindingTableRow({
         ) : null}
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className={cn(TABLE_HEAD_CLASS, "shrink-0 text-muted-foreground md:hidden")}>
           When
         </span>
         <Popover>
           <PopoverTrigger
             className={cn(
-              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
+              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-xs text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabel(row.command)}`}
@@ -379,7 +380,11 @@ export function NewKeybindingTableRow({
             className="max-h-72 w-fit min-w-56"
           >
             {commandOptions.map((command) => (
-              <SelectItem key={command} value={command} className="min-h-7 w-full py-1 text-[12px]">
+              <SelectItem
+                key={command}
+                value={command}
+                className="min-h-7 w-full py-1 text-xs sm:text-xs"
+              >
                 <span className="truncate">{commandLabel(command)}</span>
               </SelectItem>
             ))}
@@ -393,7 +398,7 @@ export function NewKeybindingTableRow({
           value={isRecording ? "" : keyDraft}
           placeholder={isRecording ? "Press shortcut" : "Unassigned"}
           className={cn(
-            "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-[12px] pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
+            "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-xs pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
             isRecording && "border-primary/70 bg-primary/5",
           )}
           onFocus={() => setDraft({ isRecording: true })}
@@ -411,13 +416,13 @@ export function NewKeybindingTableRow({
         </Button>
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className={cn(TABLE_HEAD_CLASS, "shrink-0 text-muted-foreground md:hidden")}>
           When
         </span>
         <Popover>
           <PopoverTrigger
             className={cn(
-              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
+              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-xs text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabelText}`}

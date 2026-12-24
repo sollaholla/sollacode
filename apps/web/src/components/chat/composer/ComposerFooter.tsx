@@ -562,7 +562,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             )}
           >
             <CircleAlertIcon className="size-3.5 shrink-0 sm:size-4" />
-            <span className="truncate text-xs max-sm:text-[11px]">
+            <span className="truncate text-xs max-sm:text-caption">
               {props.composerFooterLayoutMode === "full" ? (
                 props.activeThreadProviderDisplayName ? (
                   `${props.activeThreadProviderDisplayName} unavailable`

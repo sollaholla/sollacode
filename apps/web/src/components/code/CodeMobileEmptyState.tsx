@@ -4,6 +4,7 @@ import { FolderOpen, FolderTree, RotateCcw, Search } from "lucide-react";
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 
 function basename(pathValue: string): string {
   const slash = pathValue.lastIndexOf("/");
@@ -67,7 +68,7 @@ export function CodeMobileEmptyState({
             <div className="truncate font-medium text-foreground">
               {isExternalRoot ? `External: ${projectName}` : projectName}
             </div>
-            <div className="truncate font-mono text-[10.5px] text-muted-foreground">{cwd}</div>
+            <div className="truncate font-mono text-micro text-muted-foreground">{cwd}</div>
           </div>
         </button>
         <div className="flex shrink-0 items-center gap-1">
@@ -105,7 +106,7 @@ export function CodeMobileEmptyState({
         >
           <FolderTree className="size-5 text-gold-600 dark:text-gold-400" />
           <span className="text-sm font-medium text-foreground">Browse Files</span>
-          <span className="text-[11px] text-muted-foreground">Workspace tree & tabs</span>
+          <span className="text-caption text-muted-foreground">Workspace tree & tabs</span>
         </button>
         <button
           type="button"
@@ -114,13 +115,18 @@ export function CodeMobileEmptyState({
         >
           <Search className="size-5 text-gold-600 dark:text-gold-400" />
           <span className="text-sm font-medium text-foreground">Search Code</span>
-          <span className="text-[11px] text-muted-foreground">Text & regex in repo</span>
+          <span className="text-caption text-muted-foreground">Text & regex in repo</span>
         </button>
       </div>
 
       {modifiedFiles.length > 0 ? (
         <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-card/40">
-          <div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+          <div
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "flex items-center justify-between border-b border-border/70 px-3 py-2 text-muted-foreground",
+            )}
+          >
             <span>Modified in Workspace</span>
             <span className="font-mono">{modifiedFiles.length}</span>
           </div>
@@ -144,12 +150,12 @@ export function CodeMobileEmptyState({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-foreground">{name}</div>
                     {dir ? (
-                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                      <div className="truncate font-mono text-caption text-muted-foreground">
                         {dir}
                       </div>
                     ) : null}
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-amber-800 dark:text-amber-400">
+                  <span className="shrink-0 font-mono text-caption text-amber-800 dark:text-amber-400">
                     {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                   </span>
                 </button>

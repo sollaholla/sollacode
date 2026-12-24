@@ -28,7 +28,7 @@ export function TouchActionRadialMenu({ state }: { state: TouchMenuState | null 
         </div>
       ) : (
         <>
-          <div className="absolute -translate-x-1/2 translate-y-[116px] whitespace-nowrap rounded-full bg-background/95 px-3 py-1 text-[11px] text-foreground shadow">
+          <div className="absolute -translate-x-1/2 translate-y-[116px] whitespace-nowrap rounded-full bg-background/95 px-3 py-1 text-caption text-foreground shadow">
             Hold over an action
           </div>
           {(state.layer === "hold" ? TOUCH_HOLD_ITEMS : TOUCH_MENU_ITEMS).map((item) => {
@@ -48,7 +48,7 @@ export function TouchActionRadialMenu({ state }: { state: TouchMenuState | null 
                 style={{ left: item.x, top: item.y }}
               >
                 <Icon className="size-5" />
-                <span className="text-[10px] font-medium">{item.label}</span>
+                <span className="text-micro font-medium">{item.label}</span>
                 {active && (
                   <svg
                     className="absolute inset-0 size-full -rotate-90 text-primary"

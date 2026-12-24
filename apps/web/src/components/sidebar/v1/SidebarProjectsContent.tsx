@@ -428,7 +428,7 @@ export const SidebarProjectsContent = memo(function SidebarProjectsContent(
                 <SearchIcon />
                 <span className="flex-1 truncate">Search</span>
                 {commandPaletteShortcutLabel ? (
-                  <Kbd className="h-4 min-w-0 rounded-sm px-1.5 text-[10px]">
+                  <Kbd className="h-4 min-w-0 rounded-sm px-1.5 text-micro">
                     {commandPaletteShortcutLabel}
                   </Kbd>
                 ) : null}

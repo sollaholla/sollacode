@@ -42,6 +42,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -135,7 +136,7 @@ function PriorityBadge({ priority }: { readonly priority?: VibeItemPriority | nu
     <span
       data-lease-priority={priority}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium capitalize",
+        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-micro font-medium capitalize",
         styles[priority],
       )}
     >
@@ -160,7 +161,7 @@ function LeaseOriginBadge({ origin }: { readonly origin: VibeResourceLeaseEntry[
     <span
       data-lease-origin={origin}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+        "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-micro font-medium",
         isOnDemand
           ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200"
           : "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200",
@@ -260,7 +261,7 @@ export function VibeHostResourcesStrip({
         <CpuIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span>Device pool</span>
         {deviceLabel ? (
-          <span className="hidden max-w-40 truncate rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 sm:inline-block">
+          <span className="hidden max-w-40 truncate rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-foreground/80 sm:inline-block">
             {deviceLabel}
           </span>
         ) : null}
@@ -336,7 +337,7 @@ export function VibeHostResourcesStrip({
                   }
                 }}
                 className={cn(
-                  "relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-2",
+                  "relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 py-1 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-2",
                   isOpen
                     ? "border-primary/60 bg-background text-foreground shadow-xs"
                     : "border-border/70 bg-background/90 text-foreground hover:border-border hover:bg-background",
@@ -348,7 +349,7 @@ export function VibeHostResourcesStrip({
                 </span>
                 <span
                   className={cn(
-                    "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+                    "rounded-full px-1.5 py-0.5 font-mono text-micro font-medium tabular-nums",
                     overBudget
                       ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
                       : busy
@@ -361,7 +362,7 @@ export function VibeHostResourcesStrip({
                 {overBudget ? (
                   <span
                     data-testid={`vibe-host-resource-over-budget-${resource.name}`}
-                    className="rounded-full border border-rose-500/40 bg-rose-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-rose-800 dark:text-rose-200"
+                    className="rounded-full border border-rose-500/40 bg-rose-500/12 px-1.5 py-0.5 font-mono text-micro font-semibold tabular-nums text-rose-800 dark:text-rose-200"
                   >
                     Over {excessText}
                   </span>
@@ -369,12 +370,12 @@ export function VibeHostResourcesStrip({
                 {waitCount > 0 ? (
                   <span
                     data-testid={`vibe-host-resource-wait-count-${resource.name}`}
-                    className="rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-amber-800 dark:text-amber-200"
+                    className="rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-micro font-medium tabular-nums text-amber-800 dark:text-amber-200"
                   >
                     {waitCount} waiting
                   </span>
                 ) : used === 0 ? (
-                  <span className="hidden text-[11px] text-muted-foreground sm:inline">Idle</span>
+                  <span className="hidden text-caption text-muted-foreground sm:inline">Idle</span>
                 ) : null}
               </PopoverTrigger>
               <PopoverPopup
@@ -399,7 +400,7 @@ export function VibeHostResourcesStrip({
                       <span>{resource.name}</span>
                       <span
                         className={cn(
-                          "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+                          "rounded-full px-1.5 py-0.5 font-mono text-micro font-medium tabular-nums",
                           overBudget
                             ? "bg-rose-500/15 text-rose-800 dark:text-rose-200"
                             : busy
@@ -410,7 +411,7 @@ export function VibeHostResourcesStrip({
                         {usageText}
                       </span>
                     </div>
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                    <span className="text-caption text-muted-foreground tabular-nums">
                       {overBudget
                         ? `Over by ${excessText}`
                         : waitCount > 0
@@ -425,7 +426,7 @@ export function VibeHostResourcesStrip({
                     <div
                       role="status"
                       data-testid={`vibe-host-resource-popover-over-budget-${resource.name}`}
-                      className="rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-900 dark:text-rose-100"
+                      className="rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-1.5 text-caption text-rose-900 dark:text-rose-100"
                     >
                       Over budget by <span className="font-mono font-semibold">{excessText}</span>.
                       Running work continues; new conflicting starts wait until capacity returns.
@@ -438,12 +439,12 @@ export function VibeHostResourcesStrip({
                     className="flex flex-col gap-1.5"
                   >
                     <div className="flex items-center justify-between">
-                      <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      <h4 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                         In use ({resource.holders.length})
                       </h4>
                     </div>
                     {resource.holders.length === 0 ? (
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-caption text-muted-foreground">
                         No tasks currently using {resource.name}.
                       </p>
                     ) : (
@@ -462,7 +463,7 @@ export function VibeHostResourcesStrip({
                             <li
                               key={holder.leaseId}
                               data-testid={`vibe-host-resource-holder-${holder.leaseId}`}
-                              className="flex items-start justify-between gap-2 rounded-md border border-sky-500/25 bg-sky-500/8 px-2 py-1.5 text-[11px] text-foreground"
+                              className="flex items-start justify-between gap-2 rounded-md border border-sky-500/25 bg-sky-500/8 px-2 py-1.5 text-caption text-foreground"
                             >
                               <div className="flex min-w-0 flex-1 flex-col gap-1">
                                 {sameBoard && onSelectItem ? (
@@ -483,19 +484,19 @@ export function VibeHostResourcesStrip({
                                   </span>
                                 )}
                                 <div className="flex flex-wrap items-center gap-1">
-                                  <span className="rounded-full border border-sky-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-sky-900 dark:text-sky-100">
+                                  <span className="rounded-full border border-sky-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-micro font-semibold tabular-nums text-sky-900 dark:text-sky-100">
                                     {formatVibeResourceAmount(
                                       holder.amount ?? 1,
                                       holder.unit ?? (isPercentage ? "percent" : "count"),
                                     )}
                                   </span>
-                                  <span className="text-[10px] font-medium text-sky-800 dark:text-sky-200">
+                                  <span className="text-micro font-medium text-sky-800 dark:text-sky-200">
                                     {holder.state === "granted" ? "Granted" : "In use"}
                                   </span>
                                   <PriorityBadge priority={holder.priority} />
                                   <LeaseOriginBadge origin={holder.origin} />
                                   {projectTag ? (
-                                    <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-micro text-muted-foreground">
                                       {projectTag}
                                     </span>
                                   ) : null}
@@ -508,7 +509,7 @@ export function VibeHostResourcesStrip({
                                   aria-label={`Revoke ${resource.name} reservation for ${holder.itemTitle}`}
                                   title="Revoke reservation"
                                   onClick={() => void handleRevoke(holder.leaseId, resource.name)}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-sky-800 hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
                                 >
                                   <XIcon aria-hidden="true" className="size-2.5" />
                                   Revoke
@@ -526,11 +527,11 @@ export function VibeHostResourcesStrip({
                     data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
                     className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
                   >
-                    <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <h4 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                       Waiting ({resource.queue.length})
                     </h4>
                     {resource.queue.length === 0 ? (
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-caption text-muted-foreground">
                         No tasks waiting in queue.
                       </p>
                     ) : (
@@ -550,10 +551,10 @@ export function VibeHostResourcesStrip({
                             <li
                               key={waiter.leaseId}
                               data-testid={`vibe-host-resource-waiter-${waiter.leaseId}`}
-                              className="flex items-start justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/8 px-2 py-1.5 text-[11px] text-foreground"
+                              className="flex items-start justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/8 px-2 py-1.5 text-caption text-foreground"
                             >
                               <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                                <span className="mt-0.5 shrink-0 font-mono text-[10px] font-semibold tabular-nums text-amber-800 dark:text-amber-200">
+                                <span className="mt-0.5 shrink-0 font-mono text-micro font-semibold tabular-nums text-amber-800 dark:text-amber-200">
                                   #{position}
                                 </span>
                                 <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -575,7 +576,7 @@ export function VibeHostResourcesStrip({
                                     </span>
                                   )}
                                   <div className="flex flex-wrap items-center gap-1">
-                                    <span className="rounded-full border border-amber-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:text-amber-100">
+                                    <span className="rounded-full border border-amber-500/35 bg-background/80 px-1.5 py-0.5 font-mono text-micro font-semibold tabular-nums text-amber-900 dark:text-amber-100">
                                       {formatVibeResourceAmount(
                                         waiter.amount ?? 1,
                                         waiter.unit ?? (isPercentage ? "percent" : "count"),
@@ -584,7 +585,7 @@ export function VibeHostResourcesStrip({
                                     <PriorityBadge priority={waiter.priority} />
                                     <LeaseOriginBadge origin={waiter.origin} />
                                     {projectTag ? (
-                                      <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      <span className="rounded-full border border-border/70 bg-background/80 px-1.5 py-0.5 text-micro text-muted-foreground">
                                         {projectTag}
                                       </span>
                                     ) : null}
@@ -598,7 +599,7 @@ export function VibeHostResourcesStrip({
                                   aria-label={`Cancel ${resource.name} wait for ${waiter.itemTitle}`}
                                   title="Cancel wait"
                                   onClick={() => void handleRevoke(waiter.leaseId, resource.name)}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-amber-800 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
                                 >
                                   <XIcon aria-hidden="true" className="size-2.5" />
                                   Cancel
@@ -747,7 +748,7 @@ export function VibeRequiredResourcesSelector({
           {deployment ? "Deployment resources" : "Heavy device resources"}{" "}
           <span className="font-normal text-muted-foreground">(optional)</span>
         </span>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-caption text-muted-foreground">
           {selected.length === 0
             ? deployment
               ? "No reservation"
@@ -758,7 +759,7 @@ export function VibeRequiredResourcesSelector({
       {deviceHardware !== undefined ? (
         <p
           data-testid={`${idPrefix}-hardware`}
-          className="text-[10px] leading-snug text-muted-foreground"
+          className="text-micro leading-snug text-muted-foreground"
         >
           {formatDeviceHardwareLine(deviceHardware)}
         </p>
@@ -801,7 +802,7 @@ export function VibeRequiredResourcesSelector({
                   )}
                   <span>{resource.name}</span>
                   {!isSelected ? (
-                    <span className="font-mono text-[10px] tabular-nums opacity-75">
+                    <span className="font-mono text-micro tabular-nums opacity-75">
                       {mode === "percentage" ? `≤${max}%` : `${max}`}
                     </span>
                   ) : null}
@@ -835,17 +836,17 @@ export function VibeRequiredResourcesSelector({
                       }}
                       onBlur={() => commitAmountDraft(resource, selectedEntry)}
                       disabled={disabled}
-                      className="w-11 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
-                      inputClassName="h-5.5 px-1 text-center font-mono text-[11px] tabular-nums leading-4"
+                      className="w-11 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
+                      inputClassName="h-5.5 px-1 text-center font-mono text-caption tabular-nums leading-4"
                     />
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-micro text-muted-foreground">
                       {mode === "percentage" ? "%" : selectedEntry.amount === 1 ? "slot" : "slots"}
                     </span>
                     {selectedEntry.legacyFallback ? (
                       <span
                         data-testid={`${idPrefix}-legacy-${key}`}
                         title="Converted from a legacy reservation without an explicit numeric estimate"
-                        className="rounded-full border border-amber-500/40 bg-amber-500/12 px-1 py-0.25 text-[9px] font-medium text-amber-800 dark:text-amber-200"
+                        className="rounded-full border border-amber-500/40 bg-amber-500/12 px-1 py-0.25 text-micro font-medium text-amber-800 dark:text-amber-200"
                       >
                         Legacy
                       </span>
@@ -871,7 +872,7 @@ export function VibeRequiredResourcesSelector({
         </div>
       ) : null}
       {deployment ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Future deployments wait for all selected resources and release them when finished.
         </p>
       ) : null}
@@ -886,11 +887,11 @@ export function VibeRequiredResourcesSelector({
           className="mt-1 flex flex-col gap-1.5 border-t border-border/50 pt-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
               {hasOnDemandOnly ? "Active on-demand leases" : "Active device leases"}
             </span>
             {hasOnDemandOnly ? (
-              <span className="text-[10px] text-amber-800 dark:text-amber-300">
+              <span className="text-micro text-amber-800 dark:text-amber-300">
                 Requested during this run (saved reservations off)
               </span>
             ) : null}
@@ -912,7 +913,7 @@ export function VibeRequiredResourcesSelector({
                   data-testid={`${idPrefix}-live-lease-${vibeHostResourceKey(lease.resource)}`}
                   data-lease-origin={lease.origin ?? "unknown"}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]",
+                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-caption",
                     isWaiting
                       ? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-100"
                       : isOnDemand
@@ -923,11 +924,11 @@ export function VibeRequiredResourcesSelector({
                   <PresetResourceIcon presetId={presetId} />
                   <span className="font-medium">{lease.resource}</span>
                   {lease.amount !== undefined && lease.unit !== undefined ? (
-                    <span className="font-mono text-[10px] font-semibold tabular-nums">
+                    <span className="font-mono text-micro font-semibold tabular-nums">
                       {formatVibeResourceAmount(lease.amount, lease.unit)}
                     </span>
                   ) : null}
-                  <span className="text-[10px] text-muted-foreground">{statusLabel}</span>
+                  <span className="text-micro text-muted-foreground">{statusLabel}</span>
                   <LeaseOriginBadge origin={lease.origin} />
                   {onRevokeLease ? (
                     <button
@@ -939,7 +940,7 @@ export function VibeRequiredResourcesSelector({
                           : `Revoke ${lease.resource} reservation for ${lease.itemTitle}`
                       }
                       onClick={() => onRevokeLease(lease.leaseId, lease.resource)}
-                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                     >
                       <XIcon aria-hidden="true" className="size-2.5" />
                       {isWaiting ? "Cancel" : "Revoke"}
@@ -1147,11 +1148,11 @@ export function VibeHostResourcesSettingsSection({
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-semibold text-foreground">Device resources</span>
-            <span className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <span className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-micro font-medium text-muted-foreground">
               {hostResources.length === 0 ? "Off" : `${hostResources.length} active`}
             </span>
             {deviceLabel ? (
-              <span className="rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground/80">
+              <span className="rounded-full border border-border/70 bg-background/80 px-2 py-0.5 text-micro font-medium text-foreground/80">
                 {deviceLabel}
               </span>
             ) : null}
@@ -1204,7 +1205,7 @@ export function VibeHostResourcesSettingsSection({
                       <span>{preset.name}</span>
                     </div>
                     <p
-                      className="truncate text-[10px] text-muted-foreground"
+                      className="truncate text-micro text-muted-foreground"
                       title={preset.description}
                     >
                       {preset.description}
@@ -1216,7 +1217,7 @@ export function VibeHostResourcesSettingsSection({
                     <div
                       role="group"
                       aria-label={`Reservation mode for ${active.name}`}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-micro"
                     >
                       <button
                         type="button"
@@ -1252,12 +1253,12 @@ export function VibeHostResourcesSettingsSection({
                     {vibeHostResourceEffectiveMode(active) === "percentage" ? (
                       <span
                         data-testid={`vibe-resource-cap-${preset.presetId}`}
-                        className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground"
+                        className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-micro tabular-nums text-muted-foreground"
                       >
                         90% cap
                       </span>
                     ) : (
-                      <label className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+                      <label className="flex shrink-0 items-center gap-1 text-micro text-muted-foreground">
                         <span>Slots</span>
                         <Input
                           type="text"
@@ -1273,7 +1274,7 @@ export function VibeHostResourcesSettingsSection({
                           onKeyDown={(event) => handleCapacityKeyDown(event, active)}
                           onBlur={() => void commitCapacityDraft(active)}
                           disabled={saving}
-                          className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                          className="w-12 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
                           inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
                         />
                       </label>
@@ -1305,7 +1306,7 @@ export function VibeHostResourcesSettingsSection({
                 <div
                   role="group"
                   aria-label={`Reservation mode for ${resource.name}`}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-[10px]"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/90 p-0.5 text-micro"
                 >
                   <button
                     type="button"
@@ -1337,11 +1338,11 @@ export function VibeHostResourcesSettingsSection({
                   </button>
                 </div>
                 {vibeHostResourceEffectiveMode(resource) === "percentage" ? (
-                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-micro tabular-nums text-muted-foreground">
                     90% cap
                   </span>
                 ) : (
-                  <label className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                  <label className="inline-flex items-center gap-1 text-micro text-muted-foreground">
                     <span>Slots</span>
                     <Input
                       type="text"
@@ -1357,7 +1358,7 @@ export function VibeHostResourcesSettingsSection({
                       onKeyDown={(event) => handleCapacityKeyDown(event, resource)}
                       onBlur={() => void commitCapacityDraft(resource)}
                       disabled={saving}
-                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
                       inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
                     />
                   </label>
@@ -1414,7 +1415,7 @@ export function VibeHostResourcesSettingsSection({
                   aria-pressed={customMode === "count"}
                   onClick={() => setCustomMode("count")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    "rounded px-2 py-0.5 text-caption font-medium transition-colors",
                     customMode === "count"
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -1428,7 +1429,7 @@ export function VibeHostResourcesSettingsSection({
                   aria-pressed={customMode === "percentage"}
                   onClick={() => setCustomMode("percentage")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    "rounded px-2 py-0.5 text-caption font-medium transition-colors",
                     customMode === "percentage"
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -1474,7 +1475,7 @@ export function VibeHostResourcesSettingsSection({
               size="sm"
               variant="outline"
               disabled={saving || nameInput.trim().length === 0}
-              className="h-8 sm:h-7.5 shrink-0 px-3 text-xs"
+              className="h-8 sm:h-7.5 shrink-0 px-3"
             >
               <PlusIcon aria-hidden="true" className="size-3.5" />
               Add resource

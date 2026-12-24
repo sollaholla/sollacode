@@ -52,7 +52,7 @@ export function RemoteBrowserControlStrip(props: RemoteBrowserControlStripProps)
           // does. Mobile browsers only raise the keyboard for a focus()
           // issued synchronously inside the tap, so it cannot mount on
           // demand. 16px keeps iOS from zooming the page when it focuses.
-          className="absolute bottom-0 left-0 size-px text-[16px] opacity-0"
+          className="absolute bottom-0 left-0 size-px text-base opacity-0"
           aria-label="Keyboard input for the desktop tab"
           tabIndex={-1}
           autoCapitalize="none"

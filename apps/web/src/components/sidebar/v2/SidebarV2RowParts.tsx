@@ -22,6 +22,7 @@ import type { WorkingSideChatActivity } from "../../../sideChat";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import type { SidebarThreadSummary } from "../../../types";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import {
   formatWorkingDurationLabel,
   msUntilWorkingDurationLabelChanges,
@@ -74,7 +75,7 @@ export function JumpHintBadge(props: { label: string }) {
   return (
     <span
       aria-hidden
-      className="pointer-events-none absolute right-1.5 top-1/2 z-10 inline-flex h-5 -translate-y-1/2 items-center rounded-full border border-border bg-background/95 px-1.5 font-mono text-[10px] font-medium tracking-tight text-foreground "
+      className="pointer-events-none absolute right-1.5 top-1/2 z-10 inline-flex h-5 -translate-y-1/2 items-center rounded-full border border-border bg-background/95 px-1.5 font-mono text-micro font-medium tracking-tight text-foreground "
     >
       {props.label}
     </span>
@@ -255,7 +256,12 @@ export function SidebarV2ThreadTooltip({
             data-testid="sidebar-v2-tooltip-sidechats"
             className="flex min-w-0 flex-col gap-1.5 border-t border-border/50 pt-2"
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] font-semibold tracking-wider text-gold-700 uppercase dark:text-gold-400">
+            <div
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "flex items-center justify-between gap-2 text-gold-700 dark:text-gold-400",
+              )}
+            >
               <span className="inline-flex items-center gap-1">
                 {sideChatActivity?.waitingForSlot ? (
                   <HourglassIcon aria-hidden className="size-3 shrink-0" />
@@ -309,7 +315,7 @@ export function SidebarV2ThreadTooltip({
                       </span>
                     </div>
                     {!isSharedMode && sideChat.latestToolSummary ? (
-                      <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                      <span className="min-w-0 truncate text-caption text-muted-foreground">
                         {sideChat.latestToolSummary}
                       </span>
                     ) : null}
@@ -403,7 +409,7 @@ export function SnoozePopoverButton(props: {
             className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground/90 hover:bg-accent hover:text-foreground"
           >
             <span className="flex-1">{preset.label}</span>
-            <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+            <span className="font-mono text-micro text-muted-foreground tabular-nums">
               {preset.whenLabel}
             </span>
           </button>

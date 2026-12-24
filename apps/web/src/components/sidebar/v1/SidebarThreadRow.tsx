@@ -561,7 +561,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
                 <div>{thread.title}</div>
                 {formatPreviousThreadTitlesTooltip(thread.previousTitles) ? (
-                  <div className="mt-0.5 text-[11px] opacity-80">
+                  <div className="mt-0.5 text-caption opacity-80">
                     {formatPreviousThreadTitlesTooltip(thread.previousTitles)}
                   </div>
                 ) : null}
@@ -628,7 +628,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 data-thread-selection-safe
                 data-testid={`thread-archive-confirm-${thread.id}`}
                 aria-label={`Confirm archive ${thread.title}`}
-                className="pointer-events-auto absolute top-1/2 right-1 z-20 inline-flex h-6 min-w-6 max-md:min-h-7 max-md:min-w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md bg-destructive/12 px-2 text-[10px] font-medium text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-destructive/18 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-destructive/60"
+                className="pointer-events-auto absolute top-1/2 right-1 z-20 inline-flex h-6 min-w-6 max-md:min-h-7 max-md:min-w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md bg-destructive/12 px-2 text-micro font-medium text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-destructive/18 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-destructive/60"
                 onPointerDown={stopPropagationOnPointerDown}
                 onClick={handleConfirmArchiveClick}
               >
@@ -695,7 +695,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       render={
                         <span
                           aria-label={jumpLabel}
-                          className="inline-flex h-5 items-center rounded-full border border-border/80 bg-background/90 px-1.5 font-mono text-[10px] font-medium tracking-tight text-foreground shadow-sm"
+                          className="inline-flex h-5 items-center rounded-full border border-border/80 bg-background/90 px-1.5 font-mono text-micro font-medium tracking-tight text-foreground shadow-sm"
                         />
                       }
                     >
@@ -705,7 +705,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   </Tooltip>
                 ) : (
                   <span
-                    className={`text-[10px] tabular-nums ${
+                    className={`text-micro tabular-nums ${
                       isHighlighted
                         ? "text-foreground/72 dark:text-foreground/82"
                         : "text-muted-foreground"

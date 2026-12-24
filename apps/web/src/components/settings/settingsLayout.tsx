@@ -34,7 +34,7 @@ export function SettingsSection({
   return (
     <section {...sectionProps} className={cn("space-y-2.5", className)}>
       <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-1">
-        <h2 className="flex shrink-0 items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-foreground [&>svg]:size-4 [&>svg]:text-gold-600 dark:[&>svg]:text-gold-400">
+        <h2 className="flex shrink-0 items-center gap-2 text-sm font-semibold tracking-[-0.02em] text-foreground [&>svg]:size-4 [&>svg]:text-gold-600 dark:[&>svg]:text-gold-400">
           {icon}
           {title}
         </h2>
@@ -78,7 +78,7 @@ export function SettingsRow({
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)] sm:items-center sm:gap-6">
         <div className="min-w-[min(12rem,100%)] flex-1 space-y-0.5">
           <div className="flex min-h-6 items-center gap-1.5">
-            <h3 className="text-[13.5px] font-medium leading-snug tracking-[-0.005em] text-foreground">
+            <h3 className="text-body font-medium leading-snug tracking-[-0.005em] text-foreground">
               {title}
             </h3>
             {resetAction ? (
@@ -87,9 +87,7 @@ export function SettingsRow({
               </span>
             ) : null}
           </div>
-          <p className="max-w-xl text-[12.5px] leading-[1.45] text-muted-foreground">
-            {description}
-          </p>
+          <p className="max-w-xl text-xs leading-[1.45] text-muted-foreground">{description}</p>
           {status ? <div className="pt-1 text-xs text-muted-foreground">{status}</div> : null}
         </div>
         {control ? (

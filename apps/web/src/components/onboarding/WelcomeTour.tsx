@@ -153,7 +153,7 @@ export function WelcomeTour({
             <RotateCcwIcon aria-hidden className="size-4" />
           </button>
         </div>
-        <p className="mt-2 min-h-12 text-[15px] leading-6 text-muted-foreground">{body}</p>
+        <p className="mt-2 min-h-12 text-sm leading-6 text-muted-foreground">{body}</p>
       </div>
     );
   };
@@ -168,7 +168,7 @@ export function WelcomeTour({
       <div className="flex items-center gap-3">
         <span
           aria-hidden
-          className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-muted-foreground"
+          className="shrink-0 font-mono text-caption font-medium tabular-nums text-muted-foreground"
         >
           {step + 1}/{WELCOME_TOUR_STEPS.length}
         </span>

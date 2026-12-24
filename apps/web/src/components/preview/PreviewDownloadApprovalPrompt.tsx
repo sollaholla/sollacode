@@ -34,7 +34,7 @@ export function PreviewDownloadApprovalActions(props: {
       <Button
         size={size}
         variant="ghost"
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2" : undefined}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "deny")}
       >
         Deny
@@ -42,14 +42,14 @@ export function PreviewDownloadApprovalActions(props: {
       <Button
         size={size}
         variant="outline"
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2" : undefined}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "allow-once")}
       >
         Allow once
       </Button>
       <Button
         size={size}
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2" : undefined}
         disabled={props.approval.domain.length === 0}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "allow-domain")}
       >
@@ -94,7 +94,7 @@ export function PreviewDownloadApprovalPrompt(props: {
                     thing an "Allow for this domain" answer is about. */}
                 {previewDownloadApprovalSource(approval)} wants to download a file
               </p>
-              <p className="truncate text-[11px] text-muted-foreground">{approval.fileName}</p>
+              <p className="truncate text-caption text-muted-foreground">{approval.fileName}</p>
             </div>
           </div>
           <div className="flex flex-wrap justify-end gap-1.5">

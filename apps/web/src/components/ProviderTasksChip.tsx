@@ -128,8 +128,8 @@ export function ProviderTaskDetails(props: {
     <section aria-label="Background tasks" className="space-y-2.5">
       <header className="flex items-start gap-2 px-1">
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium leading-snug text-foreground">Background tasks</p>
-          <p className="text-[11px] leading-snug text-muted-foreground">
+          <p className="text-body font-medium leading-snug text-foreground">Background tasks</p>
+          <p className="text-caption leading-snug text-muted-foreground">
             {activeCount > 0 ? `${activeCount} active` : "Nothing running"}
           </p>
         </div>
@@ -156,7 +156,7 @@ export function ProviderTaskDetails(props: {
               <TaskStatusIcon task={task} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium">{task.title}</p>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-caption text-muted-foreground">
                   {providerTaskTypeLabel(task)} · {providerTaskStatusLabel(task)}
                   {task.taskType !== "local_bash" && task.taskType !== "local_monitor" ? (
                     <>
@@ -170,7 +170,7 @@ export function ProviderTaskDetails(props: {
                   ) : null}
                 </p>
                 {task.summary && task.summary !== task.title ? (
-                  <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">
+                  <p className="mt-1 line-clamp-2 text-caption text-muted-foreground">
                     {task.summary}
                   </p>
                 ) : null}

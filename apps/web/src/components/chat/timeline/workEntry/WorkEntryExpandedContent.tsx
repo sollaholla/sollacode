@@ -18,6 +18,8 @@ import {
   ToolSnapshotImagePreview,
 } from "./WorkEntryImagePreviews";
 import { stopRowToggle } from "./workEntryHelpers";
+import { cn } from "../../../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../../../lib/typeScale";
 
 const EXPANDED_CONTENT_COLLAPSE_IGNORE_SELECTOR =
   "button, a, input, [role='scrollbar'], [data-slot='scroll-area-scrollbar'], [data-slot='scroll-area-thumb'], [data-markdown-table-scrollbar], .chat-markdown-table-container";
@@ -121,7 +123,7 @@ export function WorkEntryExpandedContent({
           }}
           onPointerDown={stopRowToggle}
         >
-          <div className="max-h-72 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12.5px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+          <div className="max-h-72 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
             <ChatMarkdown
               text={sollaMessage.body}
               cwd={ctx.markdownCwd}
@@ -131,10 +133,8 @@ export function WorkEntryExpandedContent({
           </div>
           {sollaMessage.reply ? (
             <div className="mt-2.5 border-t border-[var(--line)] pt-2">
-              <p className="mb-1 text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
-                Reply
-              </p>
-              <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <p className={cn(SECTION_LABEL_CLASS, "mb-1 text-muted-foreground")}>Reply</p>
+              <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={sollaMessage.reply}
                   cwd={ctx.markdownCwd}
@@ -183,11 +183,11 @@ export function WorkEntryExpandedContent({
           onPointerDown={stopRowToggle}
         >
           {loadingFullContent && loadedContent === null ? (
-            <div className="mb-1 text-[11px] text-muted-foreground">Loading full output…</div>
+            <div className="mb-1 text-caption text-muted-foreground">Loading full output…</div>
           ) : null}
           {expandedBody ? (
             renderOutputAsMarkdown ? (
-              <div className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={expandedBody}
                   cwd={ctx.markdownCwd}
@@ -196,7 +196,7 @@ export function WorkEntryExpandedContent({
                 />
               </div>
             ) : (
-              <pre className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground select-text">
+              <pre className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-muted-foreground select-text">
                 {expandedBody}
               </pre>
             )

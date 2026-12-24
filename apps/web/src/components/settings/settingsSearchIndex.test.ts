@@ -43,7 +43,7 @@ describe("settingsSearchIndex", () => {
       import: "default",
     }) as Record<string, string>;
     for (const [file, source] of Object.entries(sources)) {
-      if (file.includes(".test.")) continue;
+      if (/\.(?:test|browser)\.tsx$/u.test(file)) continue;
       for (const match of source.matchAll(/<SettingsRow[^>]*?\btitle="([^"]+)"/gs)) {
         const title = match[1]!;
         if (!indexed.has(title) && !notSettings.has(title)) missing.push(`${file}: ${title}`);

@@ -128,11 +128,11 @@ function ProviderLastChecked({ lastCheckedAt }: { lastCheckedAt: string | null }
   }
 
   if (lastCheckedRelative.status === "invalid") {
-    return <span className="text-[11px] text-muted-foreground">Checked unavailable</span>;
+    return <span className="text-caption text-muted-foreground">Checked unavailable</span>;
   }
 
   return (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="text-caption text-muted-foreground">
       {lastCheckedRelative.suffix ? (
         <>
           Checked <span className="font-mono tabular-nums">{lastCheckedRelative.value}</span>{" "}
@@ -629,7 +629,7 @@ export function ProviderSettingsPanel() {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 gap-1.5 px-2.5 text-xs pointer-coarse:after:min-h-11"
+              className="h-7 gap-1.5 px-2.5 pointer-coarse:after:min-h-11"
               onClick={() => setIsAddInstanceDialogOpen(true)}
               aria-label="Add provider instance"
             >
@@ -639,7 +639,7 @@ export function ProviderSettingsPanel() {
           </div>
         }
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Connect an AI account to start coding. Install a provider if needed, then sign in with
           your existing account. Solla Code does not require a separate account.
         </p>

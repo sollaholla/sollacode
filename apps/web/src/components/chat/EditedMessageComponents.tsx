@@ -55,7 +55,7 @@ export function OriginalMessageEditedLink(props: {
         render={
           <button
             type="button"
-            className="cursor-pointer text-[11px] text-muted-foreground/85 transition-colors hover:text-foreground hover:underline underline-offset-2"
+            className="cursor-pointer text-caption text-muted-foreground/85 transition-colors hover:text-foreground hover:underline underline-offset-2"
             data-message-edited-link={props.latestEditId}
             aria-label={`${label}. Jump to edited message.`}
             onClick={() => props.onScrollToMessage(props.latestEditId)}
@@ -81,7 +81,7 @@ export function EditedMessageOriginalLink(props: {
         render={
           <button
             type="button"
-            className="cursor-pointer text-[11px] text-muted-foreground/85 transition-colors hover:text-foreground hover:underline underline-offset-2"
+            className="cursor-pointer text-caption text-muted-foreground/85 transition-colors hover:text-foreground hover:underline underline-offset-2"
             data-edited-message-original-link={props.originalId}
             aria-label="Jump to original message"
             onClick={() => props.onScrollToMessage(props.originalId)}
@@ -172,7 +172,7 @@ export function InlineUserMessageEditor(props: {
         className="w-full resize-none rounded-lg border border-border/60 bg-background/80 px-2.5 py-2 text-base leading-relaxed text-foreground outline-none focus:border-ring/70 sm:text-sm"
       />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground">⌘↵ to send</span>
+        <span className="text-caption text-muted-foreground">⌘↵ to send</span>
         <div className="flex items-center gap-1.5">
           <Button
             type="button"

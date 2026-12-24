@@ -262,7 +262,7 @@ export function ThreadStatusLabel({
           <span
             role="img"
             aria-label={tooltip}
-            className={`inline-flex items-center gap-1 text-[10px] ${status.colorClass}`}
+            className={`inline-flex items-center gap-1 text-micro ${status.colorClass}`}
           />
         }
       >

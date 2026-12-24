@@ -389,6 +389,7 @@ export function ProviderInstanceCard({
       indicatorBackground="var(--card)"
       className="size-5"
       iconClassName="size-4 text-foreground/80"
+      // Below the type scale on purpose: two initials have to fit a 12px circle.
       badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-[7px]"
     />
   ) : FallbackIconComponent ? (
@@ -409,18 +410,18 @@ export function ProviderInstanceCard({
   const titleHeadNode = (
     <>
       {titleIconNode}
-      <h3 className="truncate text-sm font-medium tracking-[-0.005em] text-foreground">
+      <h3 className="truncate text-body font-medium tracking-[-0.005em] text-foreground">
         {displayName}
       </h3>
       {String(instanceId) !== String(instance.driver) ? (
-        <code className="truncate rounded bg-muted/60 px-1 py-0.5 text-[10px] text-muted-foreground">
+        <code className="truncate rounded bg-muted/60 px-1 py-0.5 text-micro text-muted-foreground">
           {instanceId}
         </code>
       ) : null}
       {statusKey === "ready" ? (
         <span className="sr-only">{statusLabel}</span>
       ) : (
-        <span className="shrink-0 text-[11px] text-muted-foreground">{statusLabel}</span>
+        <span className="shrink-0 text-caption text-muted-foreground">{statusLabel}</span>
       )}
       {driverOption?.badgeLabel ? (
         <Badge variant="warning" size="sm" className="shrink-0">
@@ -462,7 +463,7 @@ export function ProviderInstanceCard({
     ) : null;
 
   const authRowNode = (
-    <p className="min-w-0 wrap-anywhere text-[13px] leading-[1.45] text-muted-foreground">
+    <p className="min-w-0 wrap-anywhere text-body leading-[1.45] text-muted-foreground">
       {hasAuthenticatedEmail ? (
         <>
           <span>Authenticated as </span>
@@ -566,7 +567,7 @@ export function ProviderInstanceCard({
             </div>
             {authRowNode}
             {updateOutcome?.tone === "error" ? (
-              <p role="alert" className="text-[13px] leading-[1.45] text-destructive">
+              <p role="alert" className="text-body leading-[1.45] text-destructive">
                 <RedactedInlineText text={updateOutcome.text} />
               </p>
             ) : null}
@@ -577,7 +578,7 @@ export function ProviderInstanceCard({
                 size="sm"
                 variant="ghost"
                 className={cn(
-                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
+                  "h-7 gap-1.5 px-2 text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
                   usageOpen && "bg-surface-hover text-foreground",
                 )}
                 onClick={() =>
@@ -600,7 +601,7 @@ export function ProviderInstanceCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
+              className="h-7 gap-1 px-2 text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
               onClick={() => {
                 if (!isExpanded) setUsageOpen(false);
                 onExpandedChange(!isExpanded);

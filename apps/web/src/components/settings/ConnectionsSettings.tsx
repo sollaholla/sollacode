@@ -514,7 +514,7 @@ export function ConnectionsSettings() {
               ariaLabel="Toggle Tailscale HTTPS endpoint visibility"
               revealTooltip="Click to reveal Tailscale HTTPS endpoint"
               hideTooltip="Click to hide Tailscale HTTPS endpoint"
-              className="mr-1.5 font-mono text-[12.5px] leading-[1.45]"
+              className="mr-1.5 font-mono text-xs leading-[1.45]"
             />
             {tailscaleServePresentation.description}
           </>

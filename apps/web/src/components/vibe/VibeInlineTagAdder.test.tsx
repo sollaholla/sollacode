@@ -63,7 +63,7 @@ describe("VibeInlineTagAdder", () => {
       expect(trigger?.hasAttribute("aria-expanded")).toBe(false);
       expect(trigger?.classList.contains("rounded-full")).toBe(true);
       expect(trigger?.classList.contains("border-dashed")).toBe(true);
-      expect(trigger?.classList.contains("text-[10px]/4")).toBe(true);
+      expect(trigger?.classList.contains("text-micro/4")).toBe(true);
       expect(trigger?.classList.contains("text-base")).toBe(false);
       expect(trigger?.className).not.toMatch(/\b(min-h-11|h-11|min-w-11|size-11)\b/);
       expect(container.querySelector("input")).toBeNull();
@@ -74,7 +74,7 @@ describe("VibeInlineTagAdder", () => {
         inputAriaLabel: "Add tag",
       });
       const smTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]');
-      expect(smTrigger?.classList.contains("text-[11px]/4")).toBe(true);
+      expect(smTrigger?.classList.contains("text-caption/4")).toBe(true);
       expect(smTrigger?.classList.contains("text-base")).toBe(false);
     } finally {
       await unmount();

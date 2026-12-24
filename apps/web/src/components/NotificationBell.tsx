@@ -280,12 +280,7 @@ export function NotificationBell({ className }: { readonly className?: string })
   const count = notificationCount + pendingApprovals.length;
   const clear =
     (showAll ? expanded.length : notifications.length) > 0 && !canLoadOlder ? (
-      <Button
-        variant="ghost"
-        size="sm"
-        className="text-xs text-muted-foreground"
-        onClick={dismissAll}
-      >
+      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={dismissAll}>
         Dismiss all
       </Button>
     ) : null;
@@ -303,7 +298,7 @@ export function NotificationBell({ className }: { readonly className?: string })
           {count > 0 ? (
             <span
               aria-hidden
-              className="min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums"
+              className="min-w-4 rounded-full bg-primary px-1 text-center text-micro leading-4 font-semibold text-primary-foreground tabular-nums"
             >
               {count > 999 ? "999+" : count}
             </span>
