@@ -12985,6 +12985,10 @@ describe("VibeBoardPage", () => {
           within(need, badge.getBoundingClientRect());
           within(find("vibe-item-unblock-stuck-waiter"), bounds);
           within(find("vibe-item-clear-merge-wait-stuck-waiter"), bounds);
+          // Shortened text keeps its descenders.
+          for (const text of card.querySelectorAll(".truncate")) {
+            expect(text.scrollHeight).toBeLessThanOrEqual(text.clientHeight);
+          }
 
           if (width < 768) await act(async () => lane("Queue").click());
           const timer = find("vibe-auto-dequeue-timer");
@@ -13050,7 +13054,7 @@ describe("VibeBoardPage", () => {
     it("is offered only on Manual, and only by servers that can keep it", async () => {
       await withTimer(null, async (trigger) => expect(trigger()).toBeNull(), true);
       await withTimer(undefined, async (trigger) => expect(trigger()).toBeNull());
-      await withTimer(null, async (trigger) => expect(trigger()?.textContent).toBe("Set end time"));
+      await withTimer(null, async (trigger) => expect(trigger()?.textContent).toBe("Until…"));
     });
 
     it("saves a preset, and stays open with the reason when that fails", async () => {

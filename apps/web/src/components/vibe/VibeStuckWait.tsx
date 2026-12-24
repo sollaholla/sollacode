@@ -64,7 +64,7 @@ export function VibeStuckBadge({
       )}
     >
       <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
-      <span className="truncate">{lead}</span>
+      <span className="-my-px truncate py-px">{lead}</span>
       <span className="shrink-0"> · {need}</span>
     </span>
   );
@@ -102,7 +102,7 @@ export function VibeUnblockButton({
       }}
     >
       <VibeUnblockIcon stuck={stuck} className="size-2.5 shrink-0" />
-      <span className="truncate">{label}</span>
+      <span className="truncate leading-4">{label}</span>
     </Button>
   );
 }

@@ -38,6 +38,10 @@ export function VibeAutoDequeueTimer({
   readonly className?: string | undefined;
 }) {
   const label = useAutoDequeueResumeLabel(resumesAt);
+  const text = resumesAt ? `Until ${label}` : "Until…";
+  const hint = resumesAt
+    ? `Auto-dequeue turns back on ${label}. Click to change or clear.`
+    : "Choose when Auto-dequeue turns back on by itself";
   const inputId = useId();
   const guard = usePendingActionGuard();
   const [open, setOpen] = useState(false);
@@ -71,15 +75,13 @@ export function VibeAutoDequeueTimer({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         data-testid="vibe-auto-dequeue-timer"
-        title={
-          resumesAt
-            ? `Auto-dequeue turns back on ${label}. Click to change or clear.`
-            : "Choose when Auto-dequeue turns back on by itself"
-        }
+        aria-label={`${text} ${hint}`}
+        title={hint}
         className={cn(className, resumesAt && "text-foreground")}
       >
-        <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
-        {resumesAt ? `Until ${label}` : "Set end time"}
+        {/* Unset, the bare word keeps the lane's add button on the same row. */}
+        {resumesAt ? <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" /> : null}
+        {text}
       </PopoverTrigger>
       <PopoverPopup align="start" className="w-64" viewportClassName="flex flex-col gap-2.5 py-3">
         <div className="flex flex-col gap-1.5">
