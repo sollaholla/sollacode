@@ -6071,6 +6071,96 @@ describe("VibeScheduler release versions at landing", () => {
     ),
   );
 
+  it.effect("counts versions that landed without a release, on the same branch only", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        /** An item saved under `version` without a release, merged into `baseBranch` if set. */
+        const saveItem = Effect.fn("test.saveVersionedItem")(function* (
+          version: string,
+          baseBranch: string | null,
+        ) {
+          const { itemId } = yield* boards.createItem({
+            projectId,
+            title: version,
+            description: "",
+          });
+          yield* store.saveItem({
+            ...(yield* getItem(itemId)),
+            repositoryRoot: world.workspaceRoot,
+            baseBranch: baseBranch as VibeItemRecord["baseBranch"],
+            mergedCommit: (baseBranch === null
+              ? null
+              : "a".repeat(40)) as VibeItemRecord["mergedCommit"],
+            releaseVersion: version as VibeItemRecord["releaseVersion"],
+          });
+          return { itemId };
+        });
+        yield* land(yield* stageRelease(world, "prior", "v0.1.1100"), "1".repeat(40), "build");
+        yield* saveItem("v0.1.1101", "main");
+        yield* saveItem("v0.1.2000", "dev");
+        yield* saveItem("v0.1.3000", null);
+        const build = yield* stageRelease(world, "build");
+        yield* land(build, "2".repeat(40), "build");
+        assert.strictEqual((yield* releaseOf(build.releaseId)).releaseVersion, "v0.1.1102");
+
+        // An item's own landed row is not another landing: its free version stays.
+        const free = yield* saveItem("v0.1.1103", "main");
+        assert.strictEqual(
+          (yield* land(free, "a".repeat(40), "build")).releaseVersion,
+          "v0.1.1103",
+        );
+        // A used one moves on, and the item says so.
+        const used = yield* saveItem("v0.1.1102", "main");
+        assert.strictEqual(
+          (yield* land(used, "a".repeat(40), "build")).releaseVersion,
+          "v0.1.1104",
+        );
+        assert.strictEqual((yield* getItem(used.itemId)).releaseVersion, "v0.1.1104");
+      }),
+    ),
+  );
+
+  it.effect("a batch an item has left no longer fixes its version", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const { itemId, releaseId } = yield* stageRelease(world, "left", "v0.1.1200");
+        const mate = yield* boards.createItem({ projectId, title: "mate", description: "" });
+        const batch = yield* releaseOf(releaseId);
+        yield* store.saveRelease({ ...batch, itemIds: [itemId, mate.itemId] });
+        const context = Option.getOrThrow(
+          yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
+        );
+        const versions = Effect.flatMap(getItem(itemId), (item) =>
+          boards.releaseVersionContext({
+            projectId,
+            item,
+            workspaceRoot: world.workspaceRoot,
+            targetBranch: "main",
+            context,
+          }),
+        );
+        assert.strictEqual((yield* versions).requestedVersion, "v0.1.1200");
+
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* boards.recordReleaseMember(
+          yield* getItem(itemId),
+          { itemId, status: "cancelled" },
+          now,
+        );
+        assert.strictEqual((yield* releaseOf(releaseId)).status, "shipping");
+        assert.deepStrictEqual(yield* versions, {
+          requestedVersion: null,
+          latestShippedVersion: "v0.1.1200",
+          suggestedNextVersion: "v0.1.1201",
+        });
+      }),
+    ),
+  );
+
   it.effect("two releases landing at the same time get distinct versions", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
@@ -9571,17 +9661,21 @@ describe("VibeScheduler shared Release Agent chat", () => {
     gitOutput(world.workspaceRoot, "commit", "--message", `Add ${file}`);
   };
 
-  /** Starts an item whose merge is being checked in the shared Release Agent chat. */
+  /**
+   * Starts an item whose merge is being checked in the shared Release Agent chat.
+   * With `ownerVersion` the owner ships it from Release under that version.
+   */
   const startCheckedItem = Effect.fn("test.startCheckedItem")(function* (
     world: World,
     page = "help",
+    ownerVersion?: NonNullable<VibeItemRecord["releaseVersion"]>,
   ) {
     const boards = yield* VibeBoards;
     const scheduler = yield* VibeScheduler;
     yield* boards.updateBoard({
       projectId,
       autoReleaseReview: true,
-      releaseApproval: "auto",
+      releaseApproval: ownerVersion === undefined ? "auto" : "manual",
     });
     const item = yield* startItem(world, `Add a ${page} page`);
     assert.ok(item.worktreePath);
@@ -9589,6 +9683,13 @@ describe("VibeScheduler shared Release Agent chat", () => {
     const review = yield* handInAndOpenReview(world, item.itemId);
     moveMain(world, `${page}-push.txt`);
     yield* gradeAndSettle(world, review, passingGrades);
+    if (ownerVersion !== undefined) {
+      yield* boards.shipRelease({
+        projectId,
+        itemIds: [item.itemId],
+        releaseVersion: ownerVersion,
+      });
+    }
     yield* scheduler.drain;
     const checked = yield* getItem(item.itemId);
     assert.strictEqual(checked.status, "merging");
@@ -9619,15 +9720,19 @@ describe("VibeScheduler shared Release Agent chat", () => {
   });
 
   /** Builds and passes an item while main moves again, so its merge needs a check. */
-  const passItem = Effect.fn("test.passItem")(function* (world: World, itemId: VibeItemId) {
+  const passItem = Effect.fn("test.passItem")(function* (
+    world: World,
+    itemId: VibeItemId,
+    { file = "fix.txt", push = "second-push.txt" } = {},
+  ) {
     const scheduler = yield* VibeScheduler;
     yield* scheduler.drain;
     yield* scheduler.drain;
     const { worktreePath } = yield* getItem(itemId);
     assert.ok(worktreePath);
-    NodeFS.writeFileSync(NodePath.join(worktreePath, "fix.txt"), "fix\n");
+    NodeFS.writeFileSync(NodePath.join(worktreePath, file), "fix\n");
     const review = yield* inspectionRepairReview(world, itemId);
-    moveMain(world, "second-push.txt");
+    moveMain(world, push);
     yield* gradeAndSettle(world, review, passingGrades);
     yield* drainSettled;
     assert.strictEqual((yield* getItem(itemId)).status, "merging");
@@ -9923,6 +10028,190 @@ describe("VibeScheduler shared Release Agent chat", () => {
       }),
     ),
   );
+
+  describe("versions of a merge that a repair overtakes", () => {
+    const versionOf = (itemId: VibeItemId) =>
+      Effect.map(getItem(itemId), (item) => item.releaseVersion);
+    /** The releases that recorded `itemId`, whichever way they ended. */
+    const releasesOf = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const store = yield* VibeStore;
+        return (yield* store.listRecentAndActiveReleases(projectId, 20)).filter((release) =>
+          release.itemIds.includes(itemId),
+        );
+      });
+    const approveChecked = Effect.fn("test.approveChecked")(function* (
+      world: World,
+      itemId: VibeItemId,
+      version: string,
+    ) {
+      yield* approve("Ready.");
+      const approved = yield* getItem(itemId);
+      assert.strictEqual(approved.releaseVersion, version);
+      assert.ok(approved.releasePromptMessageId);
+      yield* setCheckTurn(world, approved.releasePromptMessageId, "completed");
+    });
+    /** Starts a merge that holds the board and has no release of its own, up to its check. */
+    const startPriorityMerge = Effect.fn("test.startPriorityMerge")(function* (world: World) {
+      const boards = yield* VibeBoards;
+      const store = yield* VibeStore;
+      yield* boards.updateBoard({ projectId, autoReleaseReview: true, releaseApproval: "auto" });
+      const { itemId } = yield* startItem(world, "Fix sign-in");
+      yield* store.saveItem({ ...(yield* getItem(itemId)), mergePriority: true });
+      yield* passItem(world, itemId, { file: "sign-in.txt", push: "first-push.txt" });
+      assert.strictEqual((yield* getItem(itemId)).releaseThreadId, sharedChat);
+      assert.lengthOf(yield* releasesOf(itemId), 0);
+      return itemId;
+    });
+
+    it.effect("moves a held release past the version its repair used", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const held = yield* startCheckedItem(world);
+          const deploy = yield* launchTestDeploy("v1.0.0");
+          const repair = yield* failDeploy(deploy);
+          yield* approveChecked(world, held.itemId, "v1.0.1");
+          yield* passItem(world, repair);
+          yield* landChecked(world, repair, "The repair is ready.");
+          assert.strictEqual(yield* versionOf(repair), "v1.0.1");
+          assert.lengthOf(yield* releasesOf(repair), 0, "the repair has no release of its own");
+
+          const { text } = lastTurnStart(world).message;
+          assert.include(text, 'the latest shipped Vibe release on `main` was "v1.0.1"');
+          assert.notInclude(text, "the user requested release version");
+          yield* landChecked(world, held.itemId, "Still ready after the repair.");
+          assert.strictEqual(yield* versionOf(held.itemId), "v1.0.2");
+          assert.deepStrictEqual(
+            (yield* releasesOf(held.itemId)).map((release) => release.releaseVersion),
+            ["v1.0.2"],
+          );
+        }),
+      ),
+    );
+
+    it.effect("moves a held merge without a release when it is checked again", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const deploy = yield* launchTestDeploy("v1.0.0");
+          const itemId = yield* startPriorityMerge(world);
+          const { worktreePath } = yield* getItem(itemId);
+          assert.ok(worktreePath);
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "extra.txt"), "accepted\n");
+          yield* approveChecked(world, itemId, "v1.0.1");
+          yield* drainSettled;
+          const paused = yield* getItem(itemId);
+          const pauseId = paused.attention?.reviewerEditPause?.id;
+          assert.ok(pauseId);
+          // Stands in for an approved merge that has neither a hold nor a release of its own,
+          // so a repair can go first. The board refuses a veto while an edit is undecided.
+          yield* store.saveItem({ ...paused, mergePriority: false });
+
+          const repair = yield* failDeploy(deploy);
+          yield* passItem(world, repair);
+          yield* landChecked(world, repair, "The repair is ready.");
+          assert.strictEqual(yield* versionOf(repair), "v1.0.1");
+
+          const ref = { itemId, pauseId };
+          const { checkoutToken } = yield* boards.inspectReviewerEdit(ref);
+          yield* boards.decideReviewerEdit({ ...ref, decision: "resume", checkoutToken });
+          yield* drainSettled;
+          yield* drainSettled;
+          assert.notInclude(
+            lastTurnStart(world).message.text,
+            "the user requested release version",
+            "Vibe chose the earlier version, not the owner",
+          );
+          yield* landChecked(world, itemId, "Ready with the accepted edit.");
+          assert.strictEqual(yield* versionOf(itemId), "v1.0.2");
+        }),
+      ),
+    );
+
+    it.effect("moves an approved merge without a release that lands without a new check", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const deploy = yield* launchTestDeploy("v1.0.0");
+          const itemId = yield* startPriorityMerge(world);
+          // The owner's uncommitted copy of the same file stops the approved merge.
+          const local = NodePath.join(world.workspaceRoot, "sign-in.txt");
+          NodeFS.writeFileSync(local, "local edit\n");
+          yield* approveChecked(world, itemId, "v1.0.1");
+          yield* drainSettled;
+          const blocked = yield* getItem(itemId);
+          assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+          assert.strictEqual(blocked.releaseDecision, "approved");
+          NodeFS.rmSync(local);
+
+          const repair = yield* failDeploy(deploy);
+          yield* passItem(world, repair);
+          yield* landChecked(world, repair, "The repair is ready.");
+          assert.strictEqual(yield* versionOf(repair), "v1.0.1");
+
+          const checks = releasePrompts(world).length;
+          yield* boards.retryItem(itemId, "front");
+          yield* drainSettled;
+          yield* drainSettled;
+          const landed = yield* getItem(itemId);
+          assert.ok(landed.mergedCommit, landed.attention?.message);
+          assert.lengthOf(releasePrompts(world), checks, "it lands on its earlier approval");
+          assert.strictEqual(landed.releaseVersion, "v1.0.2");
+        }),
+      ),
+    );
+
+    it.effect("keeps the version the owner asked for", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const deploy = yield* launchTestDeploy("v1.0.0");
+          const held = yield* startCheckedItem(world, "help", "v1.0.1");
+          const repair = yield* failDeploy(deploy);
+          yield* approveChecked(world, held.itemId, "v1.0.1");
+          yield* passItem(world, repair);
+          yield* landChecked(world, repair, "The repair is ready.");
+          assert.strictEqual(yield* versionOf(repair), "v1.0.2");
+
+          assert.include(
+            lastTurnStart(world).message.text,
+            'the user requested release version "v1.0.1"',
+          );
+          yield* landChecked(world, held.itemId, "Still ready after the repair.");
+          assert.strictEqual(yield* versionOf(held.itemId), "v1.0.1");
+          assert.deepStrictEqual(
+            (yield* releasesOf(held.itemId)).map((release) => release.releaseVersion),
+            ["v1.0.1"],
+          );
+        }),
+      ),
+    );
+
+    it.effect("gives no version to a held merge that has nothing left to land", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const held = yield* startCheckedItem(world);
+          const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+          yield* approveChecked(world, held.itemId, "v1.0.1");
+          yield* passItem(world, repair);
+          yield* landChecked(world, repair, "The repair is ready.");
+          // Main already has the same page from someone else's commit.
+          NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "help.txt"), "help\n");
+          gitOutput(world.workspaceRoot, "add", "help.txt");
+          gitOutput(world.workspaceRoot, "commit", "--message", "Add the same help page");
+          yield* landChecked(world, held.itemId, "Nothing left to merge.");
+
+          const done = yield* getItem(held.itemId);
+          assert.strictEqual(done.status, "done", done.attention?.message);
+          assert.isNull(done.releaseVersion);
+          assert.deepStrictEqual(
+            (yield* releasesOf(held.itemId)).map((release) => release.status),
+            ["cancelled"],
+          );
+        }),
+      ),
+    );
+  });
 
   describe("after a stopped check, on a board without a hold", () => {
     /** Checks an item in the shared chat, then stops that check so the item needs the owner. */
@@ -30345,41 +30634,81 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
       ),
     );
 
+    /** Pauses the board while `item` is landing, so its merge lands after the pause. */
+    const landDuringPause = Effect.fn("test.landDuringPause")(function* (
+      world: World,
+      item: { readonly itemId: VibeItemId; readonly worktreePath: string },
+    ) {
+      const scheduler = yield* VibeScheduler;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let checkedStatus = false;
+      let held = false;
+      // Hold the step at the landing's own ancestry check, as in the cancel test above.
+      world.onGitExecute = ({ cwd, args }) => {
+        if (args[0] === "status" && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath))
+          checkedStatus = true;
+        return !held && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
+          ? Effect.gen(function* () {
+              held = true;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            })
+          : Effect.void;
+      };
+      const pass = yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+      yield* pause;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pass);
+      world.onGitExecute = undefined;
+    });
+
+    it.effect("keeps the owner's version on a merge that landed during the pause", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const deploy = yield* launchTestDeploy("v1.0.5");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "succeeded",
+            summary: "Done",
+          });
+          const { itemId, worktreePath } = yield* readyItem(world, "Add a sidebar");
+          assert.ok(worktreePath);
+          const { releaseId } = yield* boards.shipRelease({
+            projectId,
+            itemIds: [itemId],
+            releaseVersion: "v1.0.2",
+          });
+          yield* landDuringPause(world, { itemId, worktreePath });
+
+          assert.strictEqual((yield* releaseOf(releaseId)).status, "cancelled");
+          const done = yield* getItem(itemId);
+          assert.strictEqual(done.status, "done");
+          assert.strictEqual(done.releaseVersion, "v1.0.2");
+          const landed = (yield* store.listRecentAndActiveReleases(projectId, 20)).filter(
+            (entry) => entry.status === "shipped" && entry.itemIds.includes(itemId),
+          );
+          assert.deepStrictEqual(
+            landed.map((entry) => entry.releaseVersion),
+            ["v1.0.2"],
+          );
+        }),
+      ),
+    );
+
     it.effect("records a merge that landed during the pause, without deploying it", () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
           const boards = yield* VibeBoards;
-          const scheduler = yield* VibeScheduler;
           const store = yield* VibeStore;
           const repo = world.workspaceRoot;
           yield* boards.updateBoard({ projectId, deployMode: "auto" });
           const item = yield* mergingItem(world, "Add a sidebar");
-          const entered = yield* Deferred.make<void>();
-          const release = yield* Deferred.make<void>();
-          let checkedStatus = false;
-          let held = false;
-          // Hold the step at the landing's own ancestry check, as in the cancel test above.
-          world.onGitExecute = ({ cwd, args }) => {
-            if (
-              args[0] === "status" &&
-              NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath)
-            )
-              checkedStatus = true;
-            return !held && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
-              ? Effect.gen(function* () {
-                  held = true;
-                  yield* Deferred.succeed(entered, undefined);
-                  yield* Deferred.await(release);
-                })
-              : Effect.void;
-          };
-          const pass = yield* Effect.forkChild(scheduler.drain);
-          yield* Deferred.await(entered);
-          yield* pause;
-          assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
-          yield* Deferred.succeed(release, undefined);
-          yield* Fiber.join(pass);
-          world.onGitExecute = undefined;
+          yield* landDuringPause(world, item);
 
           const done = yield* getItem(item.itemId);
           assert.strictEqual(done.status, "done");

@@ -405,6 +405,7 @@ import {
   type VibeLatestDeployedRelease,
   type VibeMergeWaitRow,
   type VibeReleaseRecord,
+  type VibeReleaseVersionRow,
   type VibeReviewRecord,
   type VibeStoreShape,
   type VibeStoredBoard,
@@ -962,8 +963,9 @@ export interface VibeBoardsShape {
    * release without a version the next one in its scope, unless `changes` says
    * the landing touched no build files: then the release records that skip and
    * is not deployed. A deploy repair is always versioned.
-   * Unknown changes are versioned. Runs under the caller's lock and transaction,
-   * so two landings never read the same latest version.
+   * Unknown changes are versioned. A member that lands without an open release keeps
+   * its version, or takes the next one if another landing has used it since. Runs under
+   * the caller's lock and transaction, so two landings never read the same latest version.
    */
   readonly recordReleaseMember: (
     item: VibeItemRecord,
@@ -990,8 +992,8 @@ export interface VibeBoardsShape {
   /**
    * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
    * deploy holds cleared and its release member outcome (`cancelled` for an
-   * empty merge). `changes` classifies what the landing changed (default
-   * `unknown`). A deploy recovery also queues `redeploy`; if a release in it cannot be
+   * empty merge, which has no version). `changes` classifies what the landing
+   * changed (default `unknown`). A deploy recovery also queues `redeploy`; if a release in it cannot be
    * deployed, `done` comes back in Needs you instead, still merged and holding that
    * release. Runs inside the caller's transaction, so a restart sees all of it or none.
    */
@@ -1007,8 +1009,13 @@ export interface VibeBoardsShape {
       /**
        * Set when pausing the board already took the item off its merge: the
        * landing is recorded in a release that never deploys by itself.
+       * `acceptedReleaseId` is the owner's approval the item was merging under; if
+       * the pause cancelled that release, the landing keeps the version it asked for.
        */
-      readonly afterPause?: { readonly repositoryRoot: string };
+      readonly afterPause?: {
+        readonly repositoryRoot: string;
+        readonly acceptedReleaseId: VibeReleaseId | null;
+      };
     },
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
@@ -2319,6 +2326,19 @@ const BOARD_PAUSE_EXTRA_STATUSES: ReadonlySet<VibeItemStatus> = new Set([
  */
 const holdsMergeApproval = (item: VibeItemRecord) =>
   item.mergePriority || item.mergeResolution != null || item.deployRecovery != null;
+
+/** Whether `itemId` is a member of an open release and has not landed in it or left it. */
+const isOpenReleaseMember = (release: VibeReleaseRecord, itemId: VibeItemId): boolean =>
+  release.itemIds.includes(itemId) &&
+  !release.memberOutcomes?.some((member) => member.itemId === itemId);
+
+/**
+ * The version an item's open releases fix for it: one the owner asked for, or the one an
+ * earlier member of the batch landed under. `null` when Vibe chooses it. The item's own
+ * `releaseVersion` is only the last candidate and does not say who chose it.
+ */
+const fixedReleaseVersion = (openReleases: ReadonlyArray<VibeReleaseRecord>) =>
+  openReleases.find((release) => release.releaseVersion !== null)?.releaseVersion ?? null;
 
 /** Whether a release still waits on a member other than the ones in `settling`. */
 const releaseWaitsOnOthers = (
@@ -9375,7 +9395,7 @@ export const make = Effect.gen(function* () {
         }
       }
       for (const row of versionRows) {
-        if (input.excludeReleaseIds.has(row.releaseId)) continue;
+        if (row.releaseId !== null && input.excludeReleaseIds.has(row.releaseId)) continue;
         if (vibeReleaseDeployScopeKey(row, scope) === targetKey) {
           priorVersions.push(row.releaseVersion);
         }
@@ -9384,6 +9404,16 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** The open releases `item` has yet to land in, newest first. */
+  const listOpenReleasesOf = (item: Pick<VibeItemRecord, "projectId" | "itemId">) =>
+    store
+      .listShippingReleases(item.projectId)
+      .pipe(
+        Effect.map((releases) =>
+          releases.filter((release) => isOpenReleaseMember(release, item.itemId)),
+        ),
+      );
+
   const releaseLegacyScope: VibeBoardsShape["releaseLegacyScope"] = (board, context) =>
     resolveLegacyReleaseVersionScope(board, context);
 
@@ -9391,27 +9421,21 @@ export const make = Effect.gen(function* () {
     "VibeBoards.releaseVersionContext",
   )(function* (input) {
     const fallback = {
-      requestedVersion: input.item.releaseVersion,
+      requestedVersion: null,
       latestShippedVersion: null,
       suggestedNextVersion: null,
     };
     const board = yield* ensureBoard(input.projectId).pipe(Effect.result);
     if (board._tag === "Failure") return fallback;
-    const shippingReleases = yield* store
-      .listShippingReleases(input.projectId)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []));
-    const ownReleases = shippingReleases.filter((entry) =>
-      entry.itemIds.includes(input.item.itemId),
+    const ownReleases = yield* listOpenReleasesOf(input.item).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []),
     );
     const ownReleaseIds = new Set(ownReleases.map((entry) => entry.releaseId));
     const ownBatchItemIds = new Set<VibeItemId>([
       input.item.itemId,
       ...ownReleases.flatMap((entry) => entry.itemIds),
     ]);
-    const requestedVersion =
-      ownReleases.length > 0
-        ? (ownReleases.find((entry) => entry.releaseVersion !== null)?.releaseVersion ?? null)
-        : input.item.releaseVersion;
+    const requestedVersion = fixedReleaseVersion(ownReleases);
     const collected = yield* collectPriorReleaseVersions({
       projectId: input.projectId,
       workspaceRoot: input.workspaceRoot,
@@ -9462,7 +9486,8 @@ export const make = Effect.gen(function* () {
   /**
    * Gives a merge that landed as its board was paused a release to be recorded in. The
    * pause either cancelled its release or parked it. A parked release this landing
-   * completes is disarmed, so it does not deploy on the paused board.
+   * completes is disarmed, so it does not deploy on the paused board. In place of a
+   * cancelled one the landing gets a new release, with the version the owner asked for.
    */
   const prepareReleaseForLateLanding = Effect.fn("VibeBoards.prepareReleaseForLateLanding")(
     function* (
@@ -9470,22 +9495,24 @@ export const make = Effect.gen(function* () {
       landing: {
         readonly targetBranch: string;
         readonly repositoryRoot: string;
+        readonly acceptedReleaseId: VibeReleaseId | null;
         readonly now: string;
       },
     ) {
-      const open = (yield* store.listShippingReleases(item.projectId)).filter(
-        (release) =>
-          release.itemIds.includes(item.itemId) &&
-          !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
-      );
+      const open = yield* listOpenReleasesOf(item);
       if (open.length === 0) {
+        const accepted =
+          landing.acceptedReleaseId === null
+            ? null
+            : Option.getOrNull(yield* store.getRelease(landing.acceptedReleaseId));
         yield* store.insertRelease(
           makeInitialReleaseRecord({
             releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
             projectId: item.projectId,
             baseBranch: landing.targetBranch as VibeReleaseRecord["baseBranch"],
             workspaceRoot: landing.repositoryRoot,
-            releaseVersion: null,
+            // A shipped release already used its version for the members that landed in it.
+            releaseVersion: accepted?.status === "cancelled" ? accepted.releaseVersion : null,
             status: "shipping",
             autoApproved: true,
             itemIds: [item.itemId],
@@ -9517,10 +9544,13 @@ export const make = Effect.gen(function* () {
         yield* prepareReleaseForLateLanding(item, {
           targetBranch: landing.targetBranch,
           repositoryRoot: landing.afterPause.repositoryRoot,
+          acceptedReleaseId: landing.afterPause.acceptedReleaseId,
           now,
         });
       }
-      const done = landedVibeItem(item, landing.targetBranch, landing.commit, now);
+      const landed = landedVibeItem(item, landing.targetBranch, landing.commit, now);
+      // Nothing shipped in an empty merge, so its version stays free for the next landing.
+      const done = landing.noChanges === true ? { ...landed, releaseVersion: null } : landed;
       yield* store.saveItem(done);
       yield* store.deleteDeployHoldsForItem(done.itemId);
       const recorded = yield* recordReleaseMember(
@@ -9601,17 +9631,42 @@ export const make = Effect.gen(function* () {
     changes = "unknown",
   ) =>
     Effect.gen(function* () {
-      const releases = (yield* store.listShippingReleases(item.projectId)).filter(
-        (release) =>
-          release.itemIds.includes(item.itemId) &&
-          !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
-      );
-      if (releases.length === 0) {
-        return {
-          autoDeployQueued: false,
-          releaseVersion: item.releaseVersion,
-          releaseVersionSkip: null,
+      /** The item's version, moved past the ones `rows` hold for the same repository and branch. */
+      const nextVersionInScope = (
+        target: Pick<VibeReleaseVersionRow, "baseBranch"> & {
+          readonly workspaceRoot?: string | null | undefined;
+        },
+        rows: ReadonlyArray<VibeReleaseVersionRow>,
+      ) => {
+        const scope = legacyScope ?? {
+          fallbackWorkspaceRoot: target.workspaceRoot ?? null,
+          fallbackBranch: target.baseBranch,
         };
+        const targetKey = vibeReleaseDeployScopeKey(target, scope);
+        return resolveMonotonicVibeReleaseVersion({
+          candidate: item.releaseVersion,
+          // The item is already saved as landed, so its own row is not another landing.
+          priorVersions: rows
+            .filter(
+              (row) =>
+                row.itemId !== item.itemId && vibeReleaseDeployScopeKey(row, scope) === targetKey,
+            )
+            .map((row) => row.releaseVersion),
+        }).version as VibeItemRecord["releaseVersion"];
+      };
+      const releases = yield* listOpenReleasesOf(item);
+      if (releases.length === 0) {
+        let releaseVersion = item.releaseVersion;
+        if (outcome.status === "landed" && releaseVersion !== null) {
+          releaseVersion = nextVersionInScope(
+            { workspaceRoot: item.repositoryRoot ?? null, baseBranch: item.baseBranch },
+            yield* store.listReleaseVersions(item.projectId),
+          );
+          if (releaseVersion !== item.releaseVersion) {
+            yield* store.saveItem({ ...item, releaseVersion });
+          }
+        }
+        return { autoDeployQueued: false, releaseVersion, releaseVersionSkip: null };
       }
       const items = new Map(
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
@@ -9686,30 +9741,18 @@ export const make = Effect.gen(function* () {
           nextVersionSkip = "no-build-changes";
           resolvedVersionSkip = nextVersionSkip;
         } else if (member.status === "landed") {
-          const scope = legacyScope ?? {
-            fallbackWorkspaceRoot: release.workspaceRoot,
-            fallbackBranch: release.baseBranch,
-          };
-          const targetKey = vibeReleaseDeployScopeKey(release, scope);
-          const priorVersions = existingVersionRows
-            .filter(
-              (row) =>
-                row.releaseId !== release.releaseId &&
-                vibeReleaseDeployScopeKey(row, scope) === targetKey,
-            )
-            .map((row) => row.releaseVersion);
-          const resolved = resolveMonotonicVibeReleaseVersion({
-            candidate: item.releaseVersion,
-            priorVersions,
-          });
           // With no candidate and nothing earlier in scope, start the sequence.
-          nextReleaseVersion = (resolved.version ??
-            VIBE_FIRST_RELEASE_VERSION) as VibeReleaseRecord["releaseVersion"];
+          nextReleaseVersion =
+            nextVersionInScope(
+              release,
+              existingVersionRows.filter((row) => row.releaseId !== release.releaseId),
+            ) ?? (VIBE_FIRST_RELEASE_VERSION as VibeReleaseRecord["releaseVersion"]);
           nextVersionSkip = null;
           resolvedItemVersion = nextReleaseVersion;
           if (nextReleaseVersion !== null) {
             existingVersionRows.unshift({
               releaseId: release.releaseId,
+              itemId: null,
               workspaceRoot: release.workspaceRoot ?? null,
               baseBranch: release.baseBranch,
               releaseVersion: nextReleaseVersion,
@@ -16895,21 +16938,15 @@ export const make = Effect.gen(function* () {
             : null;
 
         if (input.verdict === "approve") {
-          const shippingReleases = yield* store
-            .listShippingReleases(item.projectId)
-            .pipe(Effect.mapError(storeFailure("loading shipping releases")));
-          const ownReleases = shippingReleases.filter((entry) =>
-            entry.itemIds.includes(item.itemId),
+          const ownReleases = yield* listOpenReleasesOf(item).pipe(
+            Effect.mapError(storeFailure("loading shipping releases")),
           );
           const ownReleaseIds = new Set(ownReleases.map((entry) => entry.releaseId));
           const ownBatchItemIds = new Set<VibeItemId>([
             item.itemId,
             ...ownReleases.flatMap((entry) => entry.itemIds),
           ]);
-          const explicitRequestedVersion =
-            ownReleases.length > 0
-              ? (ownReleases.find((entry) => entry.releaseVersion !== null)?.releaseVersion ?? null)
-              : item.releaseVersion;
+          const explicitRequestedVersion = fixedReleaseVersion(ownReleases);
 
           let cleanVersion: VibeItemRecord["releaseVersion"];
           let versionNoteSuffix = "";
@@ -16933,7 +16970,8 @@ export const make = Effect.gen(function* () {
               includeApprovedMergingItems: true,
             }).pipe(Effect.mapError(storeFailure("checking prior release versions")));
             const resolved = resolveMonotonicVibeReleaseVersion({
-              candidate: submittedVersion,
+              // A check that names no version starts from the one an earlier check gave.
+              candidate: submittedVersion ?? item.releaseVersion,
               priorVersions,
             });
             cleanVersion = resolved.version as VibeItemRecord["releaseVersion"];

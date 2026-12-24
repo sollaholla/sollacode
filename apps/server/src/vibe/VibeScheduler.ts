@@ -7813,7 +7813,14 @@ export const make = Effect.gen(function* () {
                     noChanges,
                     changes,
                     redeploy,
-                    ...(landedAfterPause ? { afterPause: { repositoryRoot } } : {}),
+                    ...(landedAfterPause
+                      ? {
+                          afterPause: {
+                            repositoryRoot,
+                            acceptedReleaseId: item.acceptedReleaseId ?? null,
+                          },
+                        }
+                      : {}),
                   },
                   yield* nowIso,
                   legacyScope,
