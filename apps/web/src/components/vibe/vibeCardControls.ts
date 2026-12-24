@@ -4,8 +4,8 @@ import { cn } from "../../lib/utils";
  * Shared compact typography and sizing tokens for Vibe board card pills,
  * metadata badges, model chips, workflow chat links, and action controls.
  *
- * Explicit `sm:` overrides neutralize `Button`'s base `sm:text-sm` and
- * `size="xs"` height breakpoint drift so sibling `<Button>`, `<Link>`,
+ * Explicit `sm:` overrides replace `Button`'s own `size="xs"` text size and
+ * height at that breakpoint so sibling `<Button>`, `<Link>`,
  * `<MenuTrigger>`, and passive metadata spans align cleanly on every viewport.
  */
 
@@ -38,6 +38,6 @@ export const VIBE_CARD_STATUS_BADGE_CLASS =
 export const VIBE_CARD_TAG_PILL_CLASS =
   "inline-flex h-4.5 max-w-full items-center rounded-full border px-1.5 text-[10px] leading-none";
 
-/** Shared sizing and typography for controls in the Vibe item detail action strip. */
+/** Shared sizing and typography for controls in the Vibe item detail action strip and the board's top strips. */
 export const VIBE_DETAIL_ACTION_CONTROL_CLASS =
   "h-7 sm:h-6 gap-1.5 rounded-md px-2.5 text-xs leading-none font-medium sm:text-xs sm:leading-none [&_svg]:mx-0";

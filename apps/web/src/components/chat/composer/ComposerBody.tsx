@@ -887,7 +887,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 variant="ghost"
                 data-chat-composer-cut="true"
                 className={cn(
-                  "h-7 shrink-0 gap-1 rounded-md bg-background/95 px-2 text-xs text-foreground/80 ring-1 ring-border transition-colors duration-150 hover:text-foreground",
+                  "h-7 shrink-0 gap-1 rounded-md bg-background/95 px-2 text-foreground/80 ring-1 ring-border transition-colors duration-150 hover:text-foreground",
                 )}
                 disabled={props.isCuttingComposerContents}
                 aria-label="Cut draft text and attachments"

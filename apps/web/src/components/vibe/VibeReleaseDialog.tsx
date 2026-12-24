@@ -2175,7 +2175,7 @@ export function VibeReleaseDialog({
                 variant="outline"
                 size="xs"
                 disabled={busy}
-                className="h-7 shrink-0 rounded-lg px-2 text-[11px] font-medium sm:h-8 sm:px-2.5 sm:text-xs"
+                className="h-7 shrink-0 rounded-lg px-2 text-[11px] font-medium sm:h-8 sm:px-2.5"
                 onClick={() => refreshPreview()}
               >
                 <RefreshCwIcon className="size-3 shrink-0" aria-hidden="true" />

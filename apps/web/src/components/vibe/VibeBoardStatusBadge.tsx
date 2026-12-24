@@ -363,7 +363,7 @@ export function VibeBoardStatusLight({
                 size="xs"
                 variant="secondary"
                 className={cn(
-                  "h-7 w-full gap-1.5 text-xs",
+                  "h-7 w-full gap-1.5",
                   failedDeployCount > 0
                     ? "border border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
                     : "border border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",

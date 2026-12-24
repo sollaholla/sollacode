@@ -252,7 +252,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
-          className="w-full justify-center sm:text-xs"
+          className="w-full justify-center"
           onClick={props.onShowSignIn}
           aria-label={`Finish signing in to ${name}`}
         >
@@ -264,7 +264,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
-          className="w-full justify-center sm:text-xs"
+          className="w-full justify-center"
           onClick={props.onSignIn}
           aria-label={
             providerNeedsAccountRepair(provider)
@@ -278,7 +278,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
-          className="w-full justify-center sm:text-xs"
+          className="w-full justify-center"
           onClick={props.onOpenSettings}
           aria-label={`Open account settings for ${name}`}
         >
@@ -288,7 +288,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
-          className="w-full justify-center sm:text-xs"
+          className="w-full justify-center"
           onClick={props.onUse}
           aria-label={`Use account ${name}`}
         >
@@ -320,7 +320,6 @@ function ClaudeAccountRow(props: {
               ref={cancelRemoveButtonRef}
               size="xs"
               variant="outline"
-              className="sm:text-xs"
               disabled={props.removing}
               onClick={() => {
                 restoreRemoveFocusRef.current = true;
@@ -332,7 +331,6 @@ function ClaudeAccountRow(props: {
             <Button
               size="xs"
               variant="destructive"
-              className="sm:text-xs"
               disabled={props.removing}
               onClick={() => {
                 restoreRemoveFocusRef.current = true;

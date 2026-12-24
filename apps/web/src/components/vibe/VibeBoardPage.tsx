@@ -370,6 +370,7 @@ import {
   formatVibeSpaceWait,
 } from "./VibeWorktreeSettings";
 import { VibeBackgroundLimitNotice } from "./VibeBackgroundLimitNotice";
+import { VibeBoardStrip, VibeBoardStripActions, vibeBoardStripActionClass } from "./VibeBoardStrip";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import {
   useVibeConnectionRetry,
@@ -386,6 +387,7 @@ import { useVibeLiveDataStatus } from "./useVibeLiveDataStatus";
 import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
   VIBE_CARD_META_PILL_CLASS,
   VIBE_CARD_MONO_META_PILL_CLASS,
   VIBE_CARD_STATUS_BADGE_CLASS,
@@ -5793,7 +5795,14 @@ export function VibeBoardPage({
     [snapshot?.items, snapshot?.recentReleases],
   );
   const showQueueHoldBanner = Boolean(blocker || pendingInterrupts);
+  const queueHoldTone = isPriorityMergeBlocker ? "rose" : "amber";
   const showAttentionBanner = Boolean(leadAttention?.attention);
+  const attentionDetail =
+    attentionItems.length > 1
+      ? `${attentionItems.length} items need attention · ${leadAttention?.title}`
+      : leadAttention?.title;
+  const soleReadyTitle =
+    readyToReleaseItems.length === 1 ? readyToReleaseItems[0]?.title : undefined;
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
   const hasBoardAlerts =
     schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
@@ -6235,7 +6244,7 @@ export function VibeBoardPage({
                         <Button
                           type="button"
                           size="xs"
-                          className="h-7 gap-1.5 rounded-[10px] text-xs"
+                          className="h-7 gap-1.5 rounded-[10px]"
                           onClick={() => {
                             setMobileMenuOpen(false);
                             setCreateOpen(true);
@@ -6252,7 +6261,7 @@ export function VibeBoardPage({
                           aria-busy={togglingScheduler || undefined}
                           aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                           className={cn(
-                            "h-7 gap-1.5 rounded-[10px] text-xs",
+                            "h-7 gap-1.5 rounded-[10px]",
                             isSchedulerEnabled
                               ? TOOLBAR_CONTROL_OUTLINE_SURFACE
                               : "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
@@ -7328,7 +7337,7 @@ export function VibeBoardPage({
                       size="xs"
                       variant="outline"
                       aria-label="Manage curated tags"
-                      className="h-6.5 shrink-0 text-xs"
+                      className="h-6.5 shrink-0"
                       onClick={() => setManageTagsOpen(true)}
                     >
                       <TagIcon className="size-3" aria-hidden="true" />
@@ -7373,252 +7382,182 @@ export function VibeBoardPage({
 
               {/* Priority 1: Queue hold / merge blocker banner */}
               {showQueueHoldBanner ? (
-                <div
+                <VibeBoardStrip
                   data-testid="vibe-queue-hold-banner"
-                  className={cn(
-                    "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
-                    isPriorityMergeBlocker
-                      ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
-                      : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
-                  )}
+                  tone={queueHoldTone}
+                  icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Queue hold"
+                  title={
+                    blocker
+                      ? isPriorityMergeBlocker
+                        ? `Priority merge blocker · ${blocker.title}`
+                        : `Queue held for ${blocker.title}`
+                      : "Queue held while chats stop"
+                  }
+                  titleProps={{ className: "line-clamp-2" }}
+                  detail={
+                    <>
+                      <div>{queueHoldMessage}</div>
+                      {isPriorityMergeBlocker &&
+                      acceptHoldMessage === null &&
+                      blocker?.status === "needs-you" &&
+                      blocker.attention ? (
+                        <div data-testid="vibe-queue-hold-reason" className="line-clamp-2">
+                          <span className="font-medium">Stopped: </span>
+                          <RedactedInlineText text={blocker.attention.message} />
+                        </div>
+                      ) : null}
+                    </>
+                  }
+                  actions={
+                    interruptStopUnconfirmed || blocker ? (
+                      <VibeBoardStripActions data-testid="vibe-queue-hold-actions">
+                        {interruptStopUnconfirmed ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={clearingInterruptHold}
+                            className={vibeBoardStripActionClass(queueHoldTone)}
+                            onClick={() => void handleClearInterruptHold()}
+                          >
+                            Confirm stopped & release hold
+                          </Button>
+                        ) : null}
+                        {blocker ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className={vibeBoardStripActionClass(queueHoldTone)}
+                            onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                          >
+                            Open blocker
+                          </Button>
+                        ) : null}
+                        {blocker?.deployRecovery || blocker?.mergeResolution ? (
+                          <VibeHoldDecisionControls
+                            environmentId={environmentId}
+                            item={blocker}
+                            variant="banner"
+                            slotsFull={slotsFullFor(blocker)}
+                            swappableActiveItems={swappableActiveItems}
+                            buttonClassName={vibeBoardStripActionClass(queueHoldTone)}
+                          />
+                        ) : null}
+                      </VibeBoardStripActions>
+                    ) : null
+                  }
                 >
-                  <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
+                  {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
                     <div
-                      role="status"
-                      aria-label="Queue hold"
-                      className="flex min-w-0 items-start gap-2"
+                      role="group"
+                      aria-label="Interrupted chats"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pl-6"
                     >
-                      <AlertTriangleIcon
+                      <span
                         aria-hidden="true"
                         className={cn(
-                          "mt-0.5 size-4 shrink-0",
+                          "shrink-0 font-medium",
                           isPriorityMergeBlocker
-                            ? "text-rose-600 dark:text-rose-400"
-                            : "text-amber-600 dark:text-amber-400",
+                            ? "text-rose-900/75 dark:text-rose-200/80"
+                            : "text-amber-900/75 dark:text-amber-200/80",
                         )}
-                      />
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="line-clamp-2 font-semibold wrap-anywhere">
-                          {blocker
-                            ? isPriorityMergeBlocker
-                              ? `Priority merge blocker · ${blocker.title}`
-                              : `Queue held for ${blocker.title}`
-                            : "Queue held while chats stop"}
-                        </div>
-                        <div
-                          className={cn(
-                            isPriorityMergeBlocker
-                              ? "text-rose-900/80 dark:text-rose-200/85"
-                              : "text-amber-900/80 dark:text-amber-200/85",
-                          )}
-                        >
-                          {queueHoldMessage}
-                        </div>
-                        {isPriorityMergeBlocker &&
-                        acceptHoldMessage === null &&
-                        blocker?.status === "needs-you" &&
-                        blocker.attention ? (
-                          <div
-                            data-testid="vibe-queue-hold-reason"
-                            className="line-clamp-2 wrap-anywhere text-rose-900/80 dark:text-rose-200/85"
-                          >
-                            <span className="font-medium">Stopped: </span>
-                            <RedactedInlineText text={blocker.attention.message} />
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                    {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
-                      <div
-                        role="group"
-                        aria-label="Interrupted chats"
-                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
                       >
-                        <span
-                          aria-hidden="true"
+                        Interrupted chats:
+                      </span>
+                      {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
+                        <Link
+                          key={threadId}
+                          to="/$environmentId/$threadId"
+                          params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
                           className={cn(
-                            "shrink-0 text-[11px] font-medium",
+                            "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
                             isPriorityMergeBlocker
-                              ? "text-rose-900/75 dark:text-rose-200/80"
-                              : "text-amber-900/75 dark:text-amber-200/80",
+                              ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
+                              : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
                           )}
                         >
-                          Interrupted chats:
-                        </span>
-                        {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
-                          <Link
-                            key={threadId}
-                            to="/$environmentId/$threadId"
-                            params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                            className={cn(
-                              "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
-                              isPriorityMergeBlocker
-                                ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
-                                : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
-                            )}
-                          >
-                            <span className="min-w-0 truncate">{title}</span>
-                            {roleSuffix ? (
-                              <span className="shrink-0 opacity-80">{roleSuffix}</span>
-                            ) : null}
-                            <ExternalLinkIcon
-                              aria-hidden="true"
-                              className="size-3 shrink-0 opacity-75"
-                            />
-                          </Link>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                  {interruptStopUnconfirmed || blocker ? (
-                    <div
-                      data-testid="vibe-queue-hold-actions"
-                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                    >
-                      {interruptStopUnconfirmed ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={clearingInterruptHold}
-                          className={cn(
-                            "bg-background/80 text-xs",
-                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                          )}
-                          onClick={() => void handleClearInterruptHold()}
-                        >
-                          Confirm stopped & release hold
-                        </Button>
-                      ) : null}
-                      {blocker ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className={cn(
-                            "bg-background/80 text-xs",
-                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                          )}
-                          onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
-                        >
-                          Open blocker
-                        </Button>
-                      ) : null}
-                      {blocker?.deployRecovery || blocker?.mergeResolution ? (
-                        <VibeHoldDecisionControls
-                          environmentId={environmentId}
-                          item={blocker}
-                          variant="banner"
-                          slotsFull={slotsFullFor(blocker)}
-                          swappableActiveItems={swappableActiveItems}
-                          buttonClassName={cn(
-                            "bg-background/80 text-xs",
-                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                          )}
-                        />
-                      ) : null}
+                          <span className="min-w-0 truncate">{title}</span>
+                          {roleSuffix ? (
+                            <span className="shrink-0 opacity-80">{roleSuffix}</span>
+                          ) : null}
+                          <ExternalLinkIcon
+                            aria-hidden="true"
+                            className="size-3 shrink-0 opacity-75"
+                          />
+                        </Link>
+                      ))}
                     </div>
                   ) : null}
-                </div>
+                </VibeBoardStrip>
               ) : null}
 
               {/* Priority 2: Actionable board alert banner when items need attention */}
               {showAttentionBanner && leadAttention?.attention ? (
-                <div
+                <VibeBoardStrip
                   data-testid="vibe-board-attention-banner"
-                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100 md:px-5"
-                >
-                  <div
-                    role="status"
-                    aria-label="Board attention"
-                    className="flex min-w-0 max-w-full flex-[1_1_12rem] items-start gap-2"
-                  >
-                    <AlertTriangleIcon
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                    />
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="line-clamp-2 font-semibold leading-snug wrap-anywhere">
-                        <RedactedInlineText text={leadAttention.attention.message} />
-                      </div>
-                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-amber-900/80 dark:text-amber-200/85">
-                        {attentionItems.length > 1 ? (
-                          <span className="shrink-0">
-                            {attentionItems.length} items need attention
-                          </span>
-                        ) : null}
-                        <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
-                          {leadAttention.title}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="border-amber-500/40 bg-background/80 text-xs"
-                      onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
-                    >
-                      Inspect item
-                    </Button>
-                  </div>
-                </div>
+                  tone="amber"
+                  icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Board attention"
+                  title={<RedactedInlineText text={leadAttention.attention.message} />}
+                  titleProps={{ className: "line-clamp-2" }}
+                  detail={attentionDetail}
+                  detailFullText={attentionDetail}
+                  actions={
+                    <VibeBoardStripActions>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={vibeBoardStripActionClass("amber")}
+                        onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
+                      >
+                        Inspect item
+                      </Button>
+                    </VibeBoardStripActions>
+                  }
+                />
               ) : null}
 
               {/* Priority 3: Actionable release banner when passed worktree items await approval */}
               {showReleaseBanner ? (
-                <div
+                <VibeBoardStrip
                   data-testid="vibe-board-release-banner"
-                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5"
-                >
-                  <div
-                    role="status"
-                    aria-label="Ready to release"
-                    className="flex min-w-0 max-w-full flex-[1_1_24rem] items-start gap-2 md:items-center"
-                  >
-                    <RocketIcon
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-emerald-600 md:mt-0 dark:text-emerald-400"
-                    />
-                    <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
-                      <span className="shrink-0 font-semibold">
-                        {readyToReleaseItems.length === 1
-                          ? "Passed review and ready to ship."
-                          : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
-                      </span>
-                      {readyToReleaseItems.length === 1 ? (
-                        <span
-                          className="min-w-0 truncate text-emerald-900/80 dark:text-emerald-200/85"
-                          title={readyToReleaseItems[0]?.title}
-                        >
-                          {readyToReleaseItems[0]?.title}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="border-emerald-500/40 bg-background/80 text-xs"
-                      onClick={() => openReleaseDialog("current")}
-                    >
-                      Review changes
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      disabled={quickShipping}
-                      onClick={() => void handleQuickShipAll()}
-                    >
-                      <RocketIcon aria-hidden="true" className="size-3" />
-                      {quickShipping ? "Shipping…" : "Approve & Ship"}
-                    </Button>
-                  </div>
-                </div>
+                  tone="emerald"
+                  icon={<RocketIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Ready to release"
+                  title={
+                    readyToReleaseItems.length === 1
+                      ? "Passed review and ready to ship."
+                      : `${readyToReleaseItems.length} items passed review and are ready to ship.`
+                  }
+                  detail={soleReadyTitle}
+                  detailFullText={soleReadyTitle}
+                  actions={
+                    <VibeBoardStripActions>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={vibeBoardStripActionClass("emerald")}
+                        onClick={() => openReleaseDialog("current")}
+                      >
+                        Review changes
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={quickShipping}
+                        className={VIBE_DETAIL_ACTION_CONTROL_CLASS}
+                        onClick={() => void handleQuickShipAll()}
+                      >
+                        <RocketIcon aria-hidden="true" className="size-3" />
+                        {quickShipping ? "Shipping…" : "Approve & Ship"}
+                      </Button>
+                    </VibeBoardStripActions>
+                  }
+                />
               ) : null}
             </section>
           ) : null}

@@ -385,7 +385,7 @@ function VibeSnoozedCardFooter({
         type="button"
         size="xs"
         variant="outline"
-        className="relative z-10 text-xs sm:text-xs"
+        className="relative z-10"
         aria-label={`Unsnooze ${entry.project.name}`}
         disabled={unavailable !== null || pending}
         onClick={() => onUnsnooze(entry)}

@@ -364,7 +364,7 @@ export function PreviewControlChip(props: {
             <Button
               size="xs"
               variant="ghost"
-              className="pointer-events-auto ml-1 h-6 rounded-full px-2.5 text-xs sm:h-6 sm:text-xs"
+              className="pointer-events-auto ml-1 h-6 rounded-full px-2.5"
               // Inside a remote page's area, which sends taps and keys to the
               // desktop's tab: this button's own must stay here.
               onPointerDown={stopPropagation}

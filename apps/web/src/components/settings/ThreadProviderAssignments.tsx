@@ -707,7 +707,7 @@ export function ThreadProviderAssignments() {
                       variant="ghost"
                       size="xs"
                       className={cn(
-                        "md:-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs",
+                        "md:-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11",
                         !active && "text-muted-foreground",
                       )}
                       onClick={() => {
