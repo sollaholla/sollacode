@@ -1250,6 +1250,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.preInstallDrainMinutes != null
             ? { preInstallDrainMinutes: input.preInstallDrainMinutes }
             : {}),
+          ...(input.deployAlsoInstallsOn != null
+            ? { deployAlsoInstallsOn: input.deployAlsoInstallsOn }
+            : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
           ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
           ...(input.deployWorkspacePath !== undefined
@@ -1290,7 +1293,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, useBackupWorktrees=${board.board.useBackupWorktrees === false ? "off" : "on"}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, useBackupWorktrees=${board.board.useBackupWorktrees === false ? "off" : "on"}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, deployAlsoInstallsOn=[${(board.board.deployAlsoInstallsOn ?? []).map((computer) => computer.label).join(", ")}], allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }

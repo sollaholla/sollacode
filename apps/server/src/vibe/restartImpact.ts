@@ -46,7 +46,7 @@ const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 
 /** One line of display text: control characters and runs of whitespace become one space. */
-const oneLine = (text: string, max: number) =>
+export const oneLine = (text: string, max: number) =>
   clip(text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim(), max);
 
 /**
@@ -234,16 +234,49 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
  */
 export const holdsDrain = (entry: VibeRestartImpactEntry) => entry.leftover !== true;
 
+/**
+ * Characters the entries of one drain record may take, chat ids to notify
+ * included. The record's column holds 65,536; the rest is its other fields.
+ */
+const MAX_ENTRIES_LENGTH = 60_000;
+
+/**
+ * One bounded list from the lists of several computers: work that holds a wait
+ * first, then leftovers, each in the order given. Entries past the count or
+ * size a drain record can store are dropped, leftovers before real work.
+ */
+export const mergeRestartImpact = (
+  ...lists: ReadonlyArray<ReadonlyArray<VibeRestartImpactEntry>>
+): ReadonlyArray<VibeRestartImpactEntry> => {
+  const all = lists.flat();
+  const kept: VibeRestartImpactEntry[] = [];
+  let length = 0;
+  for (const entry of [
+    ...all.filter(holdsDrain),
+    ...all.filter((candidate) => !holdsDrain(candidate)),
+  ]) {
+    if (kept.length === VIBE_MAX_RESTART_IMPACT_ENTRIES) break;
+    length += JSON.stringify(entry).length + JSON.stringify(entry.threadId).length + 2;
+    if (length > MAX_ENTRIES_LENGTH) break;
+    kept.push(entry);
+  }
+  return kept;
+};
+
 /** Whole minutes from `startedAt` to `nowMs`, or null when the start is unknown. */
 export const runningMinutes = (startedAt: string | null, nowMs: number) => {
   const started = startedAt === null ? Number.NaN : Date.parse(startedAt);
   return Number.isFinite(started) ? Math.max(0, Math.floor((nowMs - started) / 60_000)) : null;
 };
 
-/** One readable line per entry, for prompts, notes and logs. */
-export const describeRestartImpactEntry = (entry: VibeRestartImpactEntry, nowMs: number) => {
+/** One readable line per entry, for prompts, notes and logs. `computer` names another computer. */
+export const describeRestartImpactEntry = (
+  entry: VibeRestartImpactEntry,
+  nowMs: number,
+  computer?: string,
+) => {
   const minutes = runningMinutes(entry.startedAt, nowMs);
-  return `${entry.role} chat of "${entry.itemTitle}": ${
+  return `${entry.role} chat of "${entry.itemTitle}"${computer ? ` on ${computer}` : ""}: ${
     entry.kind === "background-task"
       ? "background task"
       : entry.leftover

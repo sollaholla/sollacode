@@ -4454,6 +4454,24 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ORDER BY t.thread_id ASC
         LIMIT ${limit}
       `.pipe(Effect.mapError(mapStoreError("VibeStore.listArchivableIntakeThreads"))),
+      getLatestReleaseCheckItemId: (threadId) => {
+        // Every release prompt id reads `vibe:release[-<reason>]:<itemId>:<suffix>`.
+        const prefix = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release`;
+        return sql<{ readonly messageId: string }>`
+        SELECT message_id AS "messageId"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND role = 'user' AND instr(message_id, ${prefix}) = 1
+        ORDER BY created_at DESC, message_id DESC
+        LIMIT 1
+      `.pipe(
+          Effect.map(([latest]) =>
+            Option.fromNullishOr(latest?.messageId.split(":")[2]).pipe(
+              Option.map((itemId) => VibeItemId.make(itemId)),
+            ),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.getLatestReleaseCheckItemId")),
+        );
+      },
       countThreadUserTurns: (threadId) =>
         sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count
@@ -4972,14 +4990,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         collectRestartImpact(sql, nowMs, liveTaskThreadIds).pipe(
           Effect.mapError(mapStoreError("VibeStore.restartImpact")),
         ),
-      otherWaitingDeployDrain: (projectId, now) =>
+      otherWaitingDeployDrains: (projectId, now) =>
         sql<{ readonly drain: string }>`SELECT drain_json AS drain FROM vibe_deploy_drains
         WHERE project_id <> ${projectId} AND json_valid(drain_json)
           AND json_extract(drain_json, '$.state') = 'waiting'
           AND json_extract(drain_json, '$.until') > ${now}
-        ORDER BY json_extract(drain_json, '$.until') DESC LIMIT 1`.pipe(
-          Effect.map((rows) => Option.fromNullishOr(deployDrainOrNull(rows[0]?.drain ?? null))),
-          Effect.mapError(mapStoreError("VibeStore.otherWaitingDeployDrain")),
+        ORDER BY json_extract(drain_json, '$.until') DESC LIMIT 32`.pipe(
+          Effect.map((rows) => rows.flatMap((row) => deployDrainOrNull(row.drain) ?? [])),
+          Effect.mapError(mapStoreError("VibeStore.otherWaitingDeployDrains")),
         ),
       clearDeployDrain: (projectId) =>
         sql`DELETE FROM vibe_deploy_drains WHERE project_id = ${projectId}`.pipe(

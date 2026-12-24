@@ -52,12 +52,25 @@ import {
   type VibeDeployDrain,
   type VibeDisciplineGrade,
   type VibeError,
+  type EnvironmentId,
+  type VibeDeployComputer,
   type VibeRestartImpactEntry,
   VIBE_MAX_NOTES_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
-import { describeRestartImpactEntry, holdsDrain, writeRestartImpactFile } from "./restartImpact.ts";
+import {
+  describeRestartImpactEntry,
+  holdsDrain,
+  mergeRestartImpact,
+  writeRestartImpactFile,
+} from "./restartImpact.ts";
+import {
+  type ConnectedDeployAnswer,
+  type ConnectedDeployRequest,
+  connectedWaitId,
+  VibeConnectedComputers,
+} from "./connectedDeploys.ts";
 import { decideDeployReconciliation, type DeployWorkerEvidence } from "./deployReconciliation.ts";
 import {
   maxVibeDeployThreadTurns,
@@ -113,6 +126,7 @@ import {
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
+  vibeItemPriorityRank,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -226,6 +240,7 @@ import {
   clearCancelledVibeDeploy,
   releaseLabel,
   hasBuilderDelivery,
+  isLatestReleaseCheck,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   resolveVibeBuilderModel,
@@ -309,6 +324,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
+  quotedName,
   vibeRestartPendingPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
@@ -586,6 +602,14 @@ export interface VibeSchedulerShape {
   readonly runStorageMaintenance: Effect.Effect<void>;
   /** One stall watchdog check: pushes every board when a stall starts or clears. */
   readonly checkStall: Effect.Effect<void>;
+  /**
+   * Answers a connected computer whose deploy also installs here: lists the
+   * Vibe work running on this computer and tells the chats it would interrupt,
+   * each once per wait. The telling runs in the background.
+   */
+  readonly answerConnectedDeploy: (
+    request: ConnectedDeployRequest,
+  ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
 }
 
 export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
@@ -810,6 +834,7 @@ export const make = Effect.gen(function* () {
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
   const providers = yield* Effect.serviceOption(ProviderService);
+  const connectedComputers = yield* Effect.serviceOption(VibeConnectedComputers);
   const store = boards.store;
   const started = yield* Ref.make(false);
   const drainLock = yield* Semaphore.make(1);
@@ -9262,13 +9287,25 @@ export const make = Effect.gen(function* () {
             }
           }
           if (holdForMemory) {
-            // On a full board the cards wait for a slot first, so memory is not the reason yet.
+            // Only the cards the free slots would go to wait for memory. The rest, and every
+            // card on a full board, wait their turn.
             const capacity =
               context?.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
-            const full = runningProjects.filter((id) => id === projectId).length >= capacity;
+            const freeSlots = Math.min(
+              capacity - runningProjects.filter((id) => id === projectId).length,
+              VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - runningProjects.length,
+            );
+            const { blockerId } = yield* boards.activationGate(projectId);
+            // Same order as `VibeStore.nextQueuedItemId`: `startable` is already in queue order.
+            const next = startable
+              .filter((item) => blockerId === null || item.itemId === blockerId)
+              .toSorted(
+                (a, b) => vibeItemPriorityRank(a.priority) - vibeItemPriorityRank(b.priority),
+              )
+              .slice(0, Math.max(0, freeSlots));
             yield* boards.syncQueuedSpaceWaits(
               projectId,
-              new Map(full ? [] : startable.map((item) => [item.itemId, MEMORY_WAIT])),
+              new Map(next.map((item) => [item.itemId, MEMORY_WAIT])),
             );
             continue;
           }
@@ -10120,15 +10157,19 @@ export const make = Effect.gen(function* () {
             continue;
           }
         }
+        const { releaseThreadId } = item;
+        // The shared Release Agent chat may be working on another item's check. Two
+        // merging items on one chat would let that verdict land on the wrong one.
         if (
-          item.releaseThreadId !== null &&
-          (yield* isThreadActivelyWorking(item.releaseThreadId))
+          releaseThreadId !== null &&
+          (yield* isThreadActivelyWorking(releaseThreadId)) &&
+          (yield* isLatestReleaseCheck(store, item.itemId, releaseThreadId))
         ) {
           const saved = yield* patchItem(
             item,
             (latest, now) =>
               canAutoRecoverActiveNeedsYou(latest) &&
-              latest.releaseThreadId === item.releaseThreadId &&
+              latest.releaseThreadId === releaseThreadId &&
               latest.attention?.at === item.attention?.at
                 ? {
                     ...latest,
@@ -10140,24 +10181,12 @@ export const make = Effect.gen(function* () {
                     updatedAt: now,
                   }
                 : null,
-            // The shared Release Agent chat may be working on another item's check. Two
-            // merging items on one chat would let that verdict land on the wrong one.
-            (latest) =>
-              store.listProjectItemsByStatus(latest.projectId, ["merging"]).pipe(
-                Effect.map(
-                  (merging) =>
-                    !merging.some(
-                      (other) =>
-                        other.itemId !== latest.itemId &&
-                        other.releaseThreadId === latest.releaseThreadId,
-                    ),
-                ),
-                Effect.orElseSucceed(() => false),
-              ),
+            // Another item may have claimed the chat since the check above.
+            (latest) => isLatestReleaseCheck(store, latest.itemId, releaseThreadId),
           );
           if (saved !== null) {
             reconciledActiveIds.add(item.itemId);
-            settleSeen.delete(item.releaseThreadId);
+            settleSeen.delete(releaseThreadId);
             yield* note(saved, "Resumed automatically. The release agent is working again.");
           }
           continue;
@@ -10602,24 +10631,52 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const isLocalEntry = (entry: VibeRestartImpactEntry) => entry.environmentId === undefined;
+  const deployLabel = (release: VibeReleaseRecord) =>
+    displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
+
   const restartImpactNow = (nowMs: number) =>
     liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
+
+  /** Work a pass must not wait for, such as a question to another computer. */
+  const backgroundWork = new Set<Fiber.Fiber<void>>();
+  const inBackground = <E>(effect: Effect.Effect<void, E>) =>
+    Effect.forkDetach(effect.pipe(Effect.ignoreCause({ log: true }))).pipe(
+      Effect.map((fiber) => {
+        backgroundWork.add(fiber);
+        fiber.addObserver(() => backgroundWork.delete(fiber));
+      }),
+    );
+
+  /**
+   * Notices already sent for other computers' deploys, which ask again every
+   * few seconds. The command ids are the same after a restart, so the engine's
+   * receipts drop a repeat this set has forgotten.
+   */
+  const connectedNoticesSent = new Set<string>();
+  const CONNECTED_NOTICES_MAX = 1024;
 
   /**
    * Tells each chat with work in `entries` that a deploy is pending or
    * starting. A leftover process's chat is never told. Best effort, never retried.
+   * `connected` names the computer whose deploy also installs on this one.
    */
   const notifyRestartPending = Effect.fn("VibeScheduler.notifyRestartPending")(function* (
     threadIds: ReadonlyArray<ThreadId>,
     entries: ReadonlyArray<VibeRestartImpactEntry>,
     projectTitle: string,
     until: string | null,
+    connected?: Pick<ConnectedDeployRequest, "waitId" | "computer">,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     for (const threadId of threadIds) {
       const own = entries.filter((entry) => entry.threadId === threadId && holdsDrain(entry));
       const role = own[0]?.role;
       if (!role) continue;
+      const noticeId = connected
+        ? `${connected.waitId}:${until === null ? "starting" : "pending"}:${threadId}`
+        : `${threadId}:${randomSuffix()}`;
+      if (connectedNoticesSent.has(noticeId)) continue;
       const running = own.map((entry) => describeRestartImpactEntry(entry, nowMs));
       const shell = Option.getOrNull(yield* getShell(threadId));
       // A question or approval waits on the person; a message would answer it.
@@ -10638,44 +10695,182 @@ export const make = Effect.gen(function* () {
         session?.status === "running" && session.activeTurnId !== null
           ? session.activeTurnId
           : null;
+      if (connected) {
+        connectedNoticesSent.add(noticeId);
+        for (const oldest of connectedNoticesSent) {
+          if (connectedNoticesSent.size <= CONNECTED_NOTICES_MAX) break;
+          connectedNoticesSent.delete(oldest);
+        }
+      }
       yield* dispatchTurn({
-        commandId: `vibe-restart-notice:${threadId}:${randomSuffix()}`,
+        commandId: `vibe-restart-notice:${noticeId}`,
         threadId,
-        messageId: MessageId.make(
-          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}restart:${threadId}:${randomSuffix()}`,
-        ),
-        text: vibeRestartPendingPrompt({ projectTitle, until, running, role }),
+        messageId: MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}restart:${noticeId}`),
+        text: vibeRestartPendingPrompt({
+          projectTitle,
+          until,
+          running,
+          role,
+          ...(connected ? { computer: connected.computer } : {}),
+        }),
         ...(activeTurnId !== null ? { expectedActiveTurnId: activeTurnId } : {}),
       }).pipe(Effect.ignoreCause({ log: true }));
     }
   });
 
+  /** How often a chosen computer is asked again while a deploy waits. */
+  const CONNECTED_CHECK_MS = 15_000;
   /**
-   * Decides whether a ready deploy may start now. Returns the drain record to
-   * start it with, or null to hold it for a later pass. Never blocks: a held
-   * deploy is rechecked on the next pass, the bound comes from the persisted
-   * per-project drain start, and the live setting is read each time so the
-   * owner can shorten or end a wait. With the setting off it never holds.
+   * How long a wait gives a computer that has not answered yet. Connections
+   * are kept in memory, so right after a restart none is known until the
+   * desktop app shares them again.
    */
+  const CONNECTED_GRACE_MS = 2 * 60_000;
+
+  /** What a chosen computer has said during one wait. */
+  interface ConnectedCheck {
+    readonly waitId: string;
+    /** When it was first asked; its grace runs from here. */
+    readonly sinceMs: number;
+    asking: boolean;
+    askAgainAtMs: number;
+    answer: ConnectedDeployAnswer | null;
+    /** The last list it sent, kept when it stops answering. */
+    lastRunning: ReadonlyArray<VibeRestartImpactEntry> | null;
+  }
+  const connectedChecks = new Map<ProjectId, Map<EnvironmentId, ConnectedCheck>>();
+
+  /** Asks one computer in the background when its answer is due, and returns what is known now. */
+  const checkConnected = Effect.fn("VibeScheduler.checkConnected")(function* (
+    projectId: ProjectId,
+    environmentId: EnvironmentId,
+    request: Omit<ConnectedDeployRequest, "computer">,
+    nowMs: number,
+  ) {
+    const checks = connectedChecks.get(projectId) ?? new Map<EnvironmentId, ConnectedCheck>();
+    connectedChecks.set(projectId, checks);
+    let check = checks.get(environmentId);
+    if (check?.waitId !== request.waitId) {
+      check = {
+        waitId: request.waitId,
+        sinceMs: nowMs,
+        asking: false,
+        askAgainAtMs: 0,
+        answer: null,
+        lastRunning: null,
+      };
+      checks.set(environmentId, check);
+    }
+    if (check.asking || nowMs < check.askAgainAtMs) return check;
+    const asked = check;
+    asked.asking = true;
+    asked.askAgainAtMs = nowMs + CONNECTED_CHECK_MS;
+    const ask: Effect.Effect<ConnectedDeployAnswer> = Option.isSome(connectedComputers)
+      ? connectedComputers.value.check(environmentId, request)
+      : Effect.logWarning("vibe.deploy.connected-computers-missing").pipe(
+          Effect.as({ kind: "offline" as const }),
+        );
+    yield* inBackground(
+      ask.pipe(
+        Effect.map((answer) => {
+          asked.answer = answer;
+          if (answer.kind === "running") asked.lastRunning = answer.entries;
+        }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            asked.asking = false;
+          }),
+        ),
+        Effect.andThen(boards.wake),
+      ),
+    );
+    return check;
+  });
+
+  /**
+   * The work on the computers a deploy also installs on, as far as it is known.
+   * One that stops answering keeps the last work it listed. One that has not
+   * answered at all gets its grace, within the deadline, unless it never can.
+   */
+  const readConnected = Effect.fn("VibeScheduler.readConnected")(function* (
+    projectId: ProjectId,
+    computers: ReadonlyArray<VibeDeployComputer>,
+    request: Omit<ConnectedDeployRequest, "computer">,
+    previous: VibeDeployDrain | null,
+    nowMs: number,
+    untilMs: number,
+  ) {
+    const entries: VibeRestartImpactEntry[] = [];
+    const seen: Array<{
+      readonly computer: VibeDeployComputer;
+      readonly answer: ConnectedDeployAnswer["kind"] | null;
+    }> = [];
+    let graceMs: number | null = null;
+    for (const computer of computers) {
+      const check = yield* checkConnected(projectId, computer.environmentId, request, nowMs);
+      const saved =
+        previous?.entries.filter((entry) => entry.environmentId === computer.environmentId) ?? [];
+      const last = check.lastRunning ?? (saved.length > 0 ? saved : null);
+      if (last) entries.push(...last);
+      else if (check.answer?.kind !== "unsupported") {
+        const ends = Math.min(check.sinceMs + CONNECTED_GRACE_MS, untilMs);
+        if (nowMs < ends) graceMs = Math.max(graceMs ?? ends, ends);
+      }
+      seen.push({ computer, answer: check.answer?.kind ?? null });
+    }
+    return {
+      entries,
+      /** When the last grace of a computer still to answer ends, or null when none is running. */
+      graceMs,
+      /** While waiting, a first answer still on its way is not a failure. Once decided, it is. */
+      computers: (deciding: boolean): NonNullable<VibeDeployDrain["computers"]> =>
+        seen.map(({ computer, answer }) =>
+          answer === "running" || (answer === null && !deciding)
+            ? computer
+            : { ...computer, unavailable: true as const },
+        ),
+    };
+  });
+
   /**
    * A deploy that would start now still waits while another project on this
-   * host is draining, since overlapping deploys on the host could disrupt that
-   * work too. Only up to that drain's own bound, and only while something is
-   * running. The other project's gate tells the chats; this one only shows the
-   * wait.
+   * host is draining, when it could disrupt the work that drain waits on: any
+   * work on this host, or work on a computer both deploys install on. Only up
+   * to that drain's own bound, and only while something is running. The other
+   * project's gate tells the chats; this one only shows the wait.
    */
   const waitForOtherDrain = Effect.fn("VibeScheduler.waitForOtherDrain")(function* (
     release: VibeReleaseRecord,
     decision: VibeDeployDrain,
+    alsoInstallsOn: ReadonlyArray<VibeDeployComputer>,
     now: string,
   ) {
-    if (!decision.entries.some(holdsDrain)) return decision;
-    const other = Option.getOrNull(yield* store.otherWaitingDeployDrain(release.projectId, now));
+    const covered = new Set(alsoInstallsOn.map((computer) => computer.environmentId));
+    const isShared = (entry: VibeRestartImpactEntry) =>
+      entry.environmentId !== undefined && covered.has(entry.environmentId);
+    const localWork = decision.entries.some(
+      (entry) => entry.environmentId === undefined && holdsDrain(entry),
+    );
+    if (!localWork && covered.size === 0) return decision;
+    const other = (yield* store.otherWaitingDeployDrains(release.projectId, now)).find(
+      (drain) => localWork || drain.entries.some((entry) => isShared(entry) && holdsDrain(entry)),
+    );
     if (!other) return decision;
+    // This deploy's own list wins; the other's names shared work it did not read.
+    const entries = decision.entries.some(isShared)
+      ? decision.entries
+      : mergeRestartImpact(decision.entries, other.entries.filter(isShared));
+    const { computers: _otherComputers, ...bound } = other;
+    const computers =
+      decision.computers ??
+      alsoInstallsOn.filter((computer) =>
+        entries.some((entry) => entry.environmentId === computer.environmentId),
+      );
     const shown: VibeDeployDrain = {
-      ...other,
-      entries: decision.entries,
+      ...bound,
+      entries,
       notifiedThreadIds: decision.notifiedThreadIds,
+      ...(computers.length > 0 ? { computers } : {}),
     };
     yield* patchRelease(release, (current) =>
       current.deployStatus === "queued" && !NodeUtil.isDeepStrictEqual(current.deployDrain, shown)
@@ -10685,28 +10880,54 @@ export const make = Effect.gen(function* () {
     return null;
   });
 
+  /**
+   * Decides whether a ready deploy may start now. Returns the drain record to
+   * start it with, or null to hold it for a later pass. Never blocks: a held
+   * deploy is rechecked on the next pass, the bound comes from the persisted
+   * per-project drain start, and the live setting is read each time so the
+   * owner can shorten or end a wait. With the setting off it never holds and
+   * asks no other computer.
+   */
   const decidePreInstallDrain = Effect.fn("VibeScheduler.decidePreInstallDrain")(function* (
     release: VibeReleaseRecord,
     board: VibeStoredBoard,
     context: VibeProjectContext,
     workspaceRoot: string,
   ) {
-    const minutes = yield* boards.preInstallDrainMinutes(board, context, workspaceRoot);
+    const { minutes, alsoInstallsOn } = yield* boards.preInstallWait(board, context, workspaceRoot);
     const nowMs = yield* Clock.currentTimeMillis;
     const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-    const entries = yield* restartImpactNow(nowMs);
-    // Leftover processes are recorded for History but never hold or open a wait.
-    const holding = entries.filter(holdsDrain);
-    const open =
-      minutes > 0 && holding.length > 0
-        ? yield* store.openDeployDrain(release.projectId, now)
-        : Option.getOrNull(yield* store.getDeployDrain(release.projectId));
+    const local = yield* restartImpactNow(nowMs);
+    const asksOthers = minutes > 0 && alsoInstallsOn.length > 0;
+    let open = Option.getOrNull(yield* store.getDeployDrain(release.projectId));
+    // A wait that never held any work, whose deploy then could not start, must
+    // not leave its old deadline to work that begins later.
+    if (
+      open?.drain?.state === "cleared" &&
+      nowMs - Date.parse(open.startedAt) >= CONNECTED_GRACE_MS
+    ) {
+      yield* store.clearDeployDrain(release.projectId);
+      open = null;
+    }
+    // Saved before anything holds on it: the deadline and the id that keeps
+    // chats from being told twice both come from this start.
+    if (open === null && minutes > 0 && (asksOthers || local.some(holdsDrain))) {
+      open = yield* store.openDeployDrain(release.projectId, now);
+    }
     const startedAt = open?.startedAt ?? now;
     const notifiedThreadIds = open?.drain?.notifiedThreadIds ?? [];
     if (minutes === 0) {
       return yield* waitForOtherDrain(
         release,
-        { state: "off", minutes: 0, startedAt, until: null, entries, notifiedThreadIds },
+        {
+          state: "off",
+          minutes: 0,
+          startedAt,
+          until: null,
+          entries: mergeRestartImpact(local),
+          notifiedThreadIds,
+        },
+        alsoInstallsOn,
         now,
       );
     }
@@ -10714,20 +10935,50 @@ export const make = Effect.gen(function* () {
     const until = DateTime.formatIso(
       DateTime.makeUnsafe(Number.isFinite(untilMs) ? untilMs : nowMs),
     );
-    if (holding.length === 0 || !(nowMs < untilMs)) {
-      return yield* waitForOtherDrain(
-        release,
-        {
-          state: holding.length === 0 ? "cleared" : "bound",
-          minutes,
-          startedAt,
-          until,
-          entries,
-          notifiedThreadIds,
-        },
-        now,
-      );
+    const inTime = nowMs < untilMs;
+    const connected = asksOthers
+      ? yield* readConnected(
+          release.projectId,
+          alsoInstallsOn,
+          {
+            waitId: connectedWaitId(release.projectId, startedAt),
+            projectTitle: context.title,
+            release: deployLabel(release),
+            minutes,
+            until,
+          },
+          open?.drain ?? null,
+          nowMs,
+          untilMs,
+        )
+      : null;
+    // Leftover processes are recorded for History but never hold or open a wait.
+    const entries = mergeRestartImpact(local, connected?.entries ?? []);
+    const holding = entries.filter(holdsDrain);
+    const graceMs = connected?.graceMs ?? null;
+    if (!inTime || (holding.length === 0 && graceMs === null)) {
+      const decision: VibeDeployDrain = {
+        state: holding.length === 0 ? "cleared" : "bound",
+        minutes,
+        startedAt,
+        until,
+        entries,
+        notifiedThreadIds,
+        ...(connected ? { computers: connected.computers(true) } : {}),
+      };
+      if (
+        connected &&
+        decision.state === "cleared" &&
+        notifiedThreadIds.length === 0 &&
+        open?.drain?.state !== "cleared"
+      ) {
+        yield* store.updateDeployDrain(release.projectId, release.releaseId, decision);
+      }
+      return yield* waitForOtherDrain(release, decision, alsoInstallsOn, now);
     }
+    const computers = connected?.computers(false);
+    // The first answer is seconds away: hold without announcing a wait.
+    if (holding.length === 0 && !computers?.some((computer) => computer.unavailable)) return null;
     // Chats with work listed now; a chat already told is not told again.
     // The list holds at most 64 entries, so no listed chat is ever dropped.
     const running = [...new Set(holding.map((entry) => entry.threadId))];
@@ -10737,9 +10988,13 @@ export const make = Effect.gen(function* () {
       state: "waiting",
       minutes,
       startedAt,
-      until,
+      until:
+        holding.length > 0 || graceMs === null
+          ? until
+          : DateTime.formatIso(DateTime.makeUnsafe(graceMs)),
       entries,
       notifiedThreadIds: running.filter((threadId) => notified.has(threadId)).concat(pending),
+      ...(computers ? { computers } : {}),
     };
     // One release shows and records the project's wait: the newest held one.
     // An older one still held in another workspace waits silently, so two
@@ -10770,7 +11025,8 @@ export const make = Effect.gen(function* () {
         });
       }
     }
-    yield* notifyRestartPending(pending, holding, context.title, until);
+    // A connected computer tells its own chats when it is asked.
+    yield* notifyRestartPending(pending, holding.filter(isLocalEntry), context.title, until);
     return null;
   });
 
@@ -10809,36 +11065,93 @@ export const make = Effect.gen(function* () {
   /**
    * After a deploy started at the drain bound: notes on each affected item
    * name what was still running, and each chat is notified that the deploy is
-   * starting. Leftover processes get neither.
+   * starting. Leftover processes get neither. `connected` names the computer
+   * whose deploy also installs on this one; its note is written once.
    */
   const markDrainInterrupted = Effect.fn("VibeScheduler.markDrainInterrupted")(function* (
-    release: VibeReleaseRecord,
-    drain: VibeDeployDrain,
-    projectTitle: string,
+    deploy: { readonly label: string; readonly minutes: number; readonly projectTitle: string },
+    entries: ReadonlyArray<VibeRestartImpactEntry>,
+    connected?: Pick<ConnectedDeployRequest, "waitId" | "computer">,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
-    const label = displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
-    const holding = drain.entries.filter(holdsDrain);
+    const holding = entries.filter(holdsDrain);
+    const label = connected ? quotedName(deploy.label) : deploy.label;
+    const origin = connected
+      ? ` on ${quotedName(connected.computer)}, which also installs here,`
+      : "";
     for (const itemId of new Set(holding.map((entry) => entry.itemId))) {
       const item = Option.getOrNull(yield* store.getItem(itemId));
       if (!item) continue;
       const lines = holding
         .filter((entry) => entry.itemId === itemId)
         .map((entry) => describeRestartImpactEntry(entry, nowMs));
-      yield* note(
-        item,
-        clip(
-          `The deploy of ${label} started after the ${drain.minutes}-minute pre-install drain ran out. Still running when the deploy started: ${lines.join("; ")}. If the deploy interrupted them, check their results and rerun what is missing.`,
-          VIBE_NOTE_MAX_LENGTH,
-        ),
-      );
+      yield* boards
+        .addNote({
+          item,
+          kind: "system",
+          text: clip(
+            `The deploy of ${label}${origin} started after the ${deploy.minutes}-minute pre-install drain ran out. Still running when the deploy started: ${lines.join("; ")}. If the deploy interrupted them, check their results and rerun what is missing.`,
+            VIBE_NOTE_MAX_LENGTH,
+          ),
+          ...(connected
+            ? { noteId: VibeNoteId.make(`connected-deploy:${connected.waitId}:${itemId}`) }
+            : {}),
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
     }
     yield* notifyRestartPending(
       [...new Set(holding.map((entry) => entry.threadId))],
       holding,
-      projectTitle,
+      deploy.projectTitle,
       null,
+      connected,
     );
+  });
+
+  /** Tells the chats here, and the computers the deploy also installs on, that the wait ran out. */
+  const announceDrainBound = Effect.fn("VibeScheduler.announceDrainBound")(function* (
+    release: VibeReleaseRecord,
+    drain: VibeDeployDrain,
+    projectTitle: string,
+  ) {
+    const label = deployLabel(release);
+    const { minutes } = drain;
+    yield* markDrainInterrupted(
+      { label, minutes, projectTitle },
+      drain.entries.filter(isLocalEntry),
+    );
+    if (Option.isNone(connectedComputers)) return;
+    const { check } = connectedComputers.value;
+    const waitId = connectedWaitId(release.projectId, drain.startedAt);
+    for (const { environmentId } of drain.computers ?? []) {
+      yield* inBackground(
+        check(environmentId, { waitId, projectTitle, release: label, minutes, until: null }).pipe(
+          Effect.asVoid,
+        ),
+      );
+    }
+  });
+
+  const answerConnectedDeploy: VibeSchedulerShape["answerConnectedDeploy"] = Effect.fn(
+    "VibeScheduler.answerConnectedDeploy",
+  )(function* (request) {
+    const entries = yield* restartImpactNow(yield* Clock.currentTimeMillis);
+    const holding = entries.filter(holdsDrain);
+    if (holding.length > 0) {
+      const { projectTitle, minutes, until, release: label } = request;
+      yield* inBackground(
+        until === null
+          ? markDrainInterrupted({ label, minutes, projectTitle }, holding, request)
+          : notifyRestartPending(
+              [...new Set(holding.map((entry) => entry.threadId))],
+              holding,
+              projectTitle,
+              until,
+              request,
+            ),
+      );
+    }
+    return entries;
   });
 
   const describeDrainOutcome = (drain: VibeDeployDrain | null | undefined) => {
@@ -10954,8 +11267,12 @@ export const make = Effect.gen(function* () {
         describeRestartImpactEntry(
           entry,
           Date.parse(release.deployStartedAt ?? release.createdAt) || 0,
+          release.deployDrain?.computers?.find(
+            (computer) => computer.environmentId === entry.environmentId,
+          )?.label,
         ),
       ),
+      computers: release.deployDrain?.computers ?? [],
       drainOutcome: describeDrainOutcome(release.deployDrain),
     });
   };
@@ -11330,7 +11647,8 @@ export const make = Effect.gen(function* () {
         }
         runningDeployProjects.add(release.projectId);
         settleSeen.delete(deployThreadId);
-        if (drain.state === "bound") yield* markDrainInterrupted(saved, drain, context.title);
+        connectedChecks.delete(release.projectId);
+        if (drain.state === "bound") yield* announceDrainBound(saved, drain, context.title);
         const prompt = buildDeployPrompt(
           saved,
           saved.deployExecution ?? execution,
@@ -12375,12 +12693,16 @@ export const make = Effect.gen(function* () {
   const drain = boards.reconcilePendingInterrupts.pipe(
     Effect.andThen(drainBoardWork),
     Effect.andThen(boards.reconcilePendingInterrupts),
+    // Lets a caller see what the pass left running; the live loop never waits for it.
+    Effect.andThen(Effect.suspend(() => Fiber.awaitAll([...backgroundWork]))),
+    Effect.asVoid,
   );
   return {
     start,
     drain,
     runStorageMaintenance,
     checkStall: announceStall,
+    answerConnectedDeploy,
   } satisfies VibeSchedulerShape;
 });
 

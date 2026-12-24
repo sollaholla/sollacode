@@ -31,6 +31,8 @@ import {
   VibeDeployMode,
   VibeDeployQueuePolicy,
   VibeAutoDeploySettleMinutes,
+  VIBE_MAX_DEPLOY_COMPUTERS,
+  VibeDeployComputerId,
   VibePreInstallDrainMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
@@ -721,7 +723,15 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   preInstallDrainMinutes: Schema.optional(Schema.NullOr(VibePreInstallDrainMinutes)).annotate({
     description:
-      "For update_board: before starting a deploy, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host to finish. 0 (default) starts deploys at once.",
+      "For update_board: before starting a deploy, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host, and on the computers in deployAlsoInstallsOn, to finish. 0 (default) starts deploys at once.",
+  }),
+  deployAlsoInstallsOn: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(VibeDeployComputerId).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_COMPUTERS)),
+    ),
+  ).annotate({
+    description:
+      "For update_board: environment ids of the connected computers this deploy directory's deploy also installs on, so preInstallDrainMinutes covers their running Vibe work too. preview_release lists connectedComputers. Pass [] to clear.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

@@ -219,6 +219,7 @@ export const VibeWorkspaceSettings = Schema.Struct({
   deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
   autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   preInstallDrainMinutes: VibeBoard.fields.preInstallDrainMinutes,
+  deployAlsoInstallsOn: VibeBoard.fields.deployAlsoInstallsOn,
   deployMode: VibeBoard.fields.deployMode,
   deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
   deployPrompt: VibeBoard.fields.deployPrompt,
@@ -545,9 +546,21 @@ export interface VibeStoreShape {
   readonly getItemByWorkerThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  /**
+   * The undecided merge that claims this Release Agent chat, or else the item saved
+   * last of those that still name it. It does not say whose check the chat is running:
+   * see `getLatestReleaseCheckItemId`.
+   */
   readonly getItemByReleaseThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  /**
+   * The item named by the last release prompt sent to a chat. It is read from the chat,
+   * so it holds after that item is cancelled, requeued or deleted.
+   */
+  readonly getLatestReleaseCheckItemId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemId>, ProjectionRepositoryError>;
   readonly listItems: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
@@ -1348,13 +1361,13 @@ export interface VibeStoreShape {
     liveTaskThreadIds?: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
   /**
-   * The waiting drain of another project on this host whose bound is still
-   * ahead, latest bound first. A restart for any deploy ends its work too.
+   * The waiting drains of other projects on this host whose bound is still
+   * ahead, latest bound first. A restart for any deploy ends their work too.
    */
-  readonly otherWaitingDeployDrain: (
+  readonly otherWaitingDeployDrains: (
     projectId: ProjectId,
     now: string,
-  ) => Effect.Effect<Option.Option<VibeDeployDrain>, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<VibeDeployDrain>, ProjectionRepositoryError>;
   readonly clearDeployDrain: (
     projectId: ProjectId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

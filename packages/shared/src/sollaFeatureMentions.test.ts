@@ -39,6 +39,9 @@ describe("Solla feature mentions", () => {
     expect(getSollaFeatureMention("@vibe")?.guidance).toContain(
       "preInstallDrainMinutes (0-120, wait for running Vibe work before starting a deploy)",
     );
+    expect(getSollaFeatureMention("@vibe")?.guidance).toContain(
+      "deployAlsoInstallsOn (connected computers that wait also covers)",
+    );
     expect(getSollaFeatureMention("@vibe")?.guidance).not.toMatch(/restarts?\s+Solla/i);
     expect(getSollaFeatureMention("@action.")).toBeUndefined();
   });

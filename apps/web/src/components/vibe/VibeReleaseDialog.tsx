@@ -7,6 +7,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import {
   ProviderDriverKind,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_DEPLOY_COMPUTERS,
   VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES,
   type EnvironmentId,
   type ModelSelection,
@@ -105,6 +106,7 @@ import type { RequestProviderAccountAction } from "../chat/providerAccountAction
 import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -938,6 +940,8 @@ export function VibeReleaseDialog({
   const settleInputId = `${idPrefix}-settle-minutes`;
   const drainInputId = `${idPrefix}-drain-minutes`;
   const drainHelpId = `${idPrefix}-drain-help`;
+  const deployComputersLabelId = `${idPrefix}-deploy-computers`;
+  const deployComputersHelpId = `${idPrefix}-deploy-computers-help`;
   const fastReleaseLabelId = `${idPrefix}-fast-release`;
   const fastReleaseHelpId = `${idPrefix}-fast-release-help`;
   const fastDeployLabelId = `${idPrefix}-fast-deploy`;
@@ -1204,6 +1208,16 @@ export function VibeReleaseDialog({
       ? scopedPreview?.preInstallDrainMinutes
       : (preInstallDrainMinutes ?? scopedPreview?.preInstallDrainMinutes)) ??
     0;
+  const alsoInstallsOn =
+    scopedSnapshot?.board.deployAlsoInstallsOn ?? scopedPreview?.deployAlsoInstallsOn ?? [];
+  // A chosen computer stays listed while it is not connected, so it can be removed.
+  const connectedComputerIds = new Set(
+    scopedPreview?.connectedComputers?.map((computer) => computer.environmentId),
+  );
+  const deployComputers = [
+    ...(scopedPreview?.connectedComputers ?? []),
+    ...alsoInstallsOn.filter((computer) => !connectedComputerIds.has(computer.environmentId)),
+  ];
   const savedWorkflowFiles =
     scopedSnapshot?.board.deployWorkflowFiles ??
     (usePreviewSettings
@@ -1556,6 +1570,7 @@ export function VibeReleaseDialog({
       | { deployRequiredResources: readonly VibeResourceEstimate[] }
       | { autoDeploySettleMinutes: number }
       | { preInstallDrainMinutes: number }
+      | { deployAlsoInstallsOn: readonly EnvironmentId[] }
       | { fastDeploy: boolean },
   ) => {
     const mode = "deployMode" in change ? change.deployMode : undefined;
@@ -1592,11 +1607,15 @@ export function VibeReleaseDialog({
                   ? change.preInstallDrainMinutes > 0
                     ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
                     : "Deploys start without waiting"
-                  : "autoDeploySettleMinutes" in change
-                    ? change.autoDeploySettleMinutes > 0
-                      ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
-                      : "Auto-deploy delay removed"
-                    : "Deploy queue saved"
+                  : "deployAlsoInstallsOn" in change
+                    ? change.deployAlsoInstallsOn.length > 0
+                      ? "Computers this deploy installs on saved"
+                      : "Deploys install on this computer only"
+                    : "autoDeploySettleMinutes" in change
+                      ? change.autoDeploySettleMinutes > 0
+                        ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
+                        : "Auto-deploy delay removed"
+                      : "Deploy queue saved"
               : mode === "auto"
                 ? "Auto-deploy enabled"
                 : "Manual deploy enabled",
@@ -1605,13 +1624,15 @@ export function VibeReleaseDialog({
                 ? change.fastDeploy
                   ? "The Deploy Agent skips optional tests and verification in this directory."
                   : "The Deploy Agent runs every workflow step, including tests and verification."
-                : "autoDeploySettleMinutes" in change
-                  ? change.autoDeploySettleMinutes > 0
-                    ? "Updated waiting deploys and future auto-deploys in this directory."
-                    : "Waiting deploys in this directory can start immediately."
-                  : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
-                    ? "Waiting deploys in this directory can start immediately."
-                    : "Applies to future approvals in this directory."
+                : "deployAlsoInstallsOn" in change
+                  ? "The pre-install wait covers running Vibe work on every chosen computer."
+                  : "autoDeploySettleMinutes" in change
+                    ? change.autoDeploySettleMinutes > 0
+                      ? "Updated waiting deploys and future auto-deploys in this directory."
+                      : "Waiting deploys in this directory can start immediately."
+                    : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
+                      ? "Waiting deploys in this directory can start immediately."
+                      : "Applies to future approvals in this directory."
               : mode === "auto"
                 ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
                 : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
@@ -1769,6 +1790,7 @@ export function VibeReleaseDialog({
             deployQueuePolicy: "every",
             autoDeploySettleMinutes: 0,
             preInstallDrainMinutes: 0,
+            ...(alsoInstallsOn.length > 0 ? { deployAlsoInstallsOn: [] } : {}),
             deployWorkflowFiles: [],
             deployPrompt: null,
             deployModelSelection: null,
@@ -2777,10 +2799,72 @@ export function VibeReleaseDialog({
                           className="text-caption leading-relaxed text-muted-foreground"
                         >
                           {drainMinutes > 0
-                            ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 starts deploys at once.`
+                            ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer${alsoInstallsOn.length > 0 ? " and the ones ticked under Also installs on" : ""} to finish. Their chats are told to finish or park. 0 starts deploys at once.`
                             : `Off: deploys start at once. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for running Vibe work first.`}
                         </p>
                       </form>
+                      {deployComputers.length > 0 ? (
+                        <div
+                          role="group"
+                          aria-labelledby={deployComputersLabelId}
+                          aria-describedby={deployComputersHelpId}
+                          className="flex min-w-0 flex-col gap-1.5"
+                        >
+                          <span
+                            id={deployComputersLabelId}
+                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            Also installs on
+                          </span>
+                          {deployComputers.map((computer) => {
+                            const chosen = alsoInstallsOn.some(
+                              ({ environmentId: id }) => id === computer.environmentId,
+                            );
+                            const connected = connectedComputerIds.has(computer.environmentId);
+                            return (
+                              <label
+                                key={computer.environmentId}
+                                className="flex w-fit max-w-full min-w-0 items-center gap-2 text-xs text-foreground has-data-disabled:text-muted-foreground"
+                              >
+                                {/* Rows sit close together: a taller tap area would cover the next box. */}
+                                <Checkbox
+                                  className="max-md:after:-inset-y-0.5 pointer-coarse:after:-inset-y-0.5"
+                                  checked={chosen}
+                                  disabled={
+                                    busy ||
+                                    !deployRoot ||
+                                    (!chosen && alsoInstallsOn.length >= VIBE_MAX_DEPLOY_COMPUTERS)
+                                  }
+                                  onCheckedChange={(checked) => {
+                                    const others = alsoInstallsOn
+                                      .map(({ environmentId: id }) => id)
+                                      .filter((id) => id !== computer.environmentId);
+                                    void saveDeploySettings({
+                                      deployAlsoInstallsOn: checked
+                                        ? [...others, computer.environmentId]
+                                        : others,
+                                    });
+                                  }}
+                                />
+                                <span className="min-w-0 wrap-anywhere">
+                                  <RedactedInlineText text={computer.label} />
+                                  {connected ? null : (
+                                    <span className="text-muted-foreground"> (not connected)</span>
+                                  )}
+                                </span>
+                              </label>
+                            );
+                          })}
+                          <p
+                            id={deployComputersHelpId}
+                            className="text-[11px] leading-relaxed text-muted-foreground"
+                          >
+                            {drainMinutes > 0
+                              ? "Choose the connected computers this deploy also restarts. The pre-install wait covers running Vibe work there too, and tells its chats. This does not change where the deploy installs."
+                              : "Choose the connected computers this deploy also restarts. Their running Vibe work counts once a pre-install wait is set. This does not change where the deploy installs."}
+                          </p>
+                        </div>
+                      ) : null}
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span

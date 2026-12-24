@@ -171,6 +171,10 @@ import * as AntigravityOrphans from "./provider/antigravityOrphans.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import { relayRouteLayer } from "./relay/relayRoute.ts";
 import { remoteConsultRouteLayer } from "./mcp/toolkits/consult/remoteRoute.ts";
+import {
+  connectedDeployRouteLayer,
+  VibeConnectedComputersLive,
+} from "./vibe/connectedDeploysLive.ts";
 import { usageResetNoticeRouteLayer } from "./provider/usageResetNotice.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import * as ProjectFolderRemoval from "./project/ProjectFolderRemoval.ts";
@@ -519,6 +523,7 @@ const VibeLayerLive = VibeSchedulerLive.pipe(
       GitVcsDriver.layer,
       ProviderLayerLive,
       ServerSettingsLayerLive,
+      VibeConnectedComputersLive,
     ),
   ),
 );
@@ -711,6 +716,7 @@ export const makeRoutesLayer = Layer.mergeAll(
       HttpRouter.provideRequest(remoteMessagesHistoryLayer),
     ),
     usageResetNoticeRouteLayer,
+    connectedDeployRouteLayer,
     HostApprovalAskpass.hostApprovalAskpassRouteLayer,
   ),
   McpHttpServer.layer.pipe(

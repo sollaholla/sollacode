@@ -979,6 +979,8 @@ const buildAppUnderTest = (options?: {
                   store: {} as VibeBoardsShape["store"],
                   git: {} as VibeBoardsShape["git"],
                 }),
+            // The connected-deploy route asks it for running work.
+            Layer.mock(VibeScheduler)({}),
             // Agent-call voice routes read message delivery state.
             Layer.mock(ThreadWorkObligationRepository)({}),
           ),
