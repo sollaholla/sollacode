@@ -491,6 +491,14 @@ export interface ThreadWorkObligationRepositoryShape {
     input: ListUndeliveredUserDeliveriesInput,
   ) => Effect.Effect<ReadonlyArray<ThreadWorkObligation>, ProjectionRepositoryError>;
 
+  /**
+   * Whether any of the thread's messages still waits to be sent: pending, or
+   * asleep behind the running turn. Cheap enough to ask on every session change.
+   */
+  readonly hasWaitingUserDelivery: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+
   /** Requeue a bounded page of claims left behind by a previous server process. */
   readonly recoverOrphanedClaims: (
     input: RecoverOrphanedThreadWorkInput,

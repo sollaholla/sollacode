@@ -16,6 +16,7 @@ import {
   USER_INPUT_RESPONSE_ID_PREFIX,
   parseUserInputResponseMessage,
 } from "@t3tools/shared/userMessagePresentation";
+import { MessageId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -24,6 +25,7 @@ import {
   findDurableResponseApprovalPrompt,
   findOpenChatReplyUserInputRequests,
   findOpenResponseApprovalRequestIds,
+  heldMessageReleaseKind,
   isUserInputContinuationMessageId,
   responseApprovalAnswerFromUnknown,
   responseApprovalContinuationMessage,
@@ -265,5 +267,36 @@ describe("responseApproval helpers", () => {
         [RESPONSE_APPROVAL_QUESTION_ID]: RESPONSE_APPROVAL_DISMISS_CHOICE,
       }),
     ).toEqual({ status: "dismissed" });
+  });
+});
+
+describe("heldMessageReleaseKind", () => {
+  const ordinary = { id: MessageId.make("sent"), role: "user" as const };
+  const held = {
+    id: MessageId.make("held-user-message:one"),
+    role: "user" as const,
+    queueState: "queued" as const,
+  };
+
+  it("releases a held message on any trigger while it is queued", () => {
+    expect(heldMessageReleaseKind(held, "thread.session-set")).toBe("held");
+    expect(heldMessageReleaseKind(held, "thread.activity-appended")).toBe("held");
+    expect(heldMessageReleaseKind({ ...held, queueState: "removed" }, "thread.session-set")).toBe(
+      null,
+    );
+  });
+
+  it("releases an ordinary message only when the session changes", () => {
+    expect(heldMessageReleaseKind(ordinary, "thread.session-set")).toBe("behind-turn");
+    expect(heldMessageReleaseKind(ordinary, "thread.activity-appended")).toBe(null);
+  });
+
+  it("leaves replies and automatic messages alone", () => {
+    for (const message of [
+      { ...ordinary, role: "assistant" as const },
+      { ...ordinary, inputOrigin: "agent-loop" as const },
+      { ...ordinary, queueState: "removed" as const },
+    ])
+      expect(heldMessageReleaseKind(message, "thread.session-set")).toBe(null);
   });
 });

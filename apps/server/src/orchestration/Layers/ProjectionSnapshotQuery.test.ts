@@ -4999,6 +4999,20 @@ it.effect(
       assert.equal(shellSnapshot.projects[0]?.repositoryIdentity?.rootPath, "/tmp/shared-root");
       assert.equal(shellSnapshot.projects[1]?.repositoryIdentity?.rootPath, "/tmp/shared-root");
 
+      // Callers that only need the stored row do not make Git look at the folder.
+      resolveCalls.length = 0;
+      const projectId = ProjectId.make("project-1");
+      const light = Option.getOrThrow(
+        yield* snapshotQuery.getProjectShellById(projectId, { repositoryIdentity: false }),
+      );
+      assert.deepStrictEqual(resolveCalls, []);
+      assert.isFalse("repositoryIdentity" in light);
+      const full = Option.getOrThrow(yield* snapshotQuery.getProjectShellById(projectId));
+      assert.deepStrictEqual(resolveCalls, ["/tmp/shared-root"]);
+      const { repositoryIdentity, ...stored } = full;
+      assert.equal(repositoryIdentity?.rootPath, "/tmp/shared-root");
+      assert.deepStrictEqual(light, stored);
+
       resolveCalls.length = 0;
 
       const fullSnapshot = yield* snapshotQuery.getSnapshot();

@@ -149,7 +149,10 @@ export function makeEntityLookupAssemblers(
         ),
       );
 
-  const getProjectShellById: ProjectionSnapshotQueryShape["getProjectShellById"] = (projectId) =>
+  const getProjectShellById: ProjectionSnapshotQueryShape["getProjectShellById"] = (
+    projectId,
+    options,
+  ) =>
     getActiveProjectRowById({ projectId }).pipe(
       Effect.mapError(
         toPersistenceSqlOrDecodeError(
@@ -157,17 +160,20 @@ export function makeEntityLookupAssemblers(
           "ProjectionSnapshotQuery.getProjectShellById:decodeRow",
         ),
       ),
-      Effect.flatMap((option) =>
-        Option.isNone(option)
-          ? Effect.succeed(Option.none<OrchestrationProjectShell>())
-          : repositoryIdentityResolver
-              .resolve(option.value.workspaceRoot)
-              .pipe(
-                Effect.map((repositoryIdentity) =>
-                  Option.some(mapProjectShellRow(option.value, repositoryIdentity)),
-                ),
-              ),
-      ),
+      Effect.flatMap((option) => {
+        if (Option.isNone(option)) return Effect.succeed(Option.none<OrchestrationProjectShell>());
+        if (options?.repositoryIdentity === false) {
+          const { repositoryIdentity: _, ...shell } = mapProjectShellRow(option.value, null);
+          return Effect.succeed(Option.some<OrchestrationProjectShell>(shell));
+        }
+        return repositoryIdentityResolver
+          .resolve(option.value.workspaceRoot)
+          .pipe(
+            Effect.map((repositoryIdentity) =>
+              Option.some(mapProjectShellRow(option.value, repositoryIdentity)),
+            ),
+          );
+      }),
     );
 
   const getFirstActiveThreadIdByProjectId: ProjectionSnapshotQueryShape["getFirstActiveThreadIdByProjectId"] =

@@ -9,6 +9,7 @@ import { toPersistenceSqlError } from "../Errors.ts";
 import { refreshProjectionThreadPendingWork } from "../PendingWorkProjection.ts";
 import { ThreadPendingWorkSignal } from "../Services/ThreadPendingWorkSignal.ts";
 import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   ThreadWorkObligation,
   ThreadWorkObligationRepository,
@@ -90,6 +91,22 @@ const make = Effect.gen(function* () {
       readAndInsert
         .listUndeliveredUserDeliveriesRows(input)
         .pipe(mapError("listUndeliveredUserDeliveries")),
+    hasWaitingUserDelivery: (threadId) =>
+      sql<{ readonly waiting: number }>`
+        SELECT EXISTS (
+          SELECT 1 FROM thread_work_obligations
+          WHERE thread_id = ${threadId}
+            AND state IN ('pending', 'sleeping')
+            AND kind = 'active-turn-recovery'
+            AND (
+              state = 'pending'
+              OR blocked_reason = ${ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON}
+            )
+        ) AS "waiting"
+      `.pipe(
+        Effect.map((rows) => rows[0]?.waiting === 1),
+        mapError("hasWaitingUserDelivery"),
+      ),
     summarize: () => readAndInsert.summarizeRows().pipe(mapError("summarize")),
     summarizeSchedulable: (now) =>
       readAndInsert.summarizeSchedulableRows({ now }).pipe(mapError("summarizeSchedulable")),

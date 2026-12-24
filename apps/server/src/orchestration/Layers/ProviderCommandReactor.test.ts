@@ -4918,17 +4918,15 @@ describe("ProviderCommandReactor", () => {
       const messageId = MessageId.make("held-user-message:parked-then-removed");
       const now = "2026-09-06T17:00:00.000Z";
       const harness = await createHarness({ startReactor: false });
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("park-start"),
-          threadId,
-          message: { messageId, role: "user", text: "Parked by Stop", attachments: [] },
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          createdAt: now,
-        }),
-      );
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("park-start"),
+        threadId,
+        message: { messageId, role: "user", text: "Parked by Stop", attachments: [] },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: now,
+      });
       const key = {
         threadId,
         sourceTurnId: activeTurnWorkSourceId(messageId),
@@ -5417,6 +5415,91 @@ describe("ProviderCommandReactor", () => {
       expect(row.state).not.toBe("cancelled");
     }
   });
+
+  it.each(["delivered", "waiting behind the turn"])(
+    "a session change only looks up ordinary messages when one is waiting (%s)",
+    async (delivery) => {
+      const threadId = ThreadId.make("thread-1");
+      const turnId = TurnId.make("live-turn");
+      const messageId = MessageId.make("ordinary-message");
+      const now = DateTime.formatIso(DateTime.nowUnsafe());
+      const harness = await createHarness({ startReactor: false });
+      vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("ordinary-send"),
+        threadId,
+        message: { messageId, role: "user", text: "Fix the avatar", attachments: [] },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: now,
+      });
+      const key = {
+        threadId,
+        sourceTurnId: activeTurnWorkSourceId(messageId),
+        kind: "active-turn-recovery" as const,
+      };
+      if (delivery === "delivered") {
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const row = Option.getOrThrow(yield* harness.threadWorkObligations.getByKey(key));
+            yield* harness.threadWorkObligations.transition({
+              obligationId: row.obligationId,
+              expectedState: row.state,
+              expectedAttempt: row.attempt,
+              state: "completed",
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: null,
+              updatedAt: now,
+            });
+          }),
+        );
+      }
+      harness.runtimeSessions.push({
+        threadId,
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        status: "running",
+        activeTurnId: turnId,
+        runtimeMode: "approval-required",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await harness.startReactor();
+      await harness.drain();
+      const lookUp = vi.spyOn(harness.threadWorkObligations, "getByKey");
+      await harness.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("ordinary-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "approval-required",
+          activeTurnId: turnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      });
+      await harness.drain();
+      if (delivery === "delivered") {
+        expect(lookUp).not.toHaveBeenCalled();
+        expect(harness.sendTurn).not.toHaveBeenCalled();
+      } else {
+        expect(lookUp).toHaveBeenCalledWith(key);
+        expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+        expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({
+          messageId,
+          liveSteerTarget: { activeTurnId: turnId },
+        });
+      }
+    },
+  );
 
   it.each(["receipt first", "running first"])(
     "delivers a second Send now during background work when the replacement is %s",
