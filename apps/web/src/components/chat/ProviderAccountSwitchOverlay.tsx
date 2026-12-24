@@ -247,7 +247,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             type="button"
             variant="link"
             size="sm"
-            className="mt-2 h-auto w-full justify-center px-0 text-xs sm:text-xs text-muted-foreground"
+            className="mt-2 h-auto w-full justify-center px-0 text-muted-foreground"
             onClick={props.onOpenAuthLink}
           >
             Open on the host instead
@@ -267,7 +267,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             type="button"
             variant="link"
             size="sm"
-            className="mt-2 h-auto justify-start px-0 text-xs sm:text-xs"
+            className="mt-2 h-auto justify-start px-0"
             onClick={props.onOpenAuthLink}
           >
             Don’t see the browser? Open sign-in link

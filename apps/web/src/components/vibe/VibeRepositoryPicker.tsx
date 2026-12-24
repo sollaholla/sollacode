@@ -210,7 +210,7 @@ export function VibeRepositoryPicker({
                   onClick={() => {
                     if (!busy) void select(path, false);
                   }}
-                  className="h-auto max-w-full min-h-7 whitespace-normal py-1 text-left font-mono text-xs sm:text-xs leading-snug [overflow-wrap:anywhere]"
+                  className="h-auto max-w-full min-h-7 whitespace-normal py-1 text-left font-mono leading-snug [overflow-wrap:anywhere]"
                 >
                   {redactSensitiveTextInline(path)}
                 </Button>

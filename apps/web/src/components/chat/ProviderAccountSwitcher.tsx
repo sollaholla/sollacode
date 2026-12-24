@@ -565,7 +565,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             type="button"
             size="sm"
             variant="outline"
-            className="w-full justify-center text-xs sm:text-xs"
+            className="w-full justify-center"
             disabled={isAdding || signingInId !== null}
             onClick={() => void addAccount()}
           >

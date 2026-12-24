@@ -84,7 +84,7 @@ export function PreviewDownloadNoticeList(props: {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 shrink-0 gap-1 px-2 text-xs sm:text-xs"
+              className="h-7 shrink-0 gap-1 px-2"
               onClick={() => {
                 void window.desktopBridge?.preview
                   ?.revealPreviewDownload(download.path)

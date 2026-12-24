@@ -168,8 +168,8 @@ describe("Colored wire/outline button icon color (browser)", () => {
   });
 });
 
-describe("Button size=xs (browser)", () => {
-  it("keeps 12px text and a 14px icon at phone and desktop widths, and leaves the default size alone", async () => {
+describe("Compact button sizes (browser)", () => {
+  it("keeps 12px text and a 14px icon in xs and sm at phone and desktop widths, and leaves the default size alone", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -179,6 +179,18 @@ describe("Button size=xs (browser)", () => {
         root.render(
           <>
             <Button data-testid="xs" size="xs">
+              <PlayIcon aria-hidden="true" />
+              Start
+            </Button>
+            <Button data-testid="sm" size="sm">
+              <PlayIcon aria-hidden="true" />
+              Start
+            </Button>
+            <Button
+              data-testid="caption"
+              size="xs"
+              className="text-caption text-muted-foreground sm:text-caption"
+            >
               <PlayIcon aria-hidden="true" />
               Start
             </Button>
@@ -199,9 +211,14 @@ describe("Button size=xs (browser)", () => {
       };
       await page.viewport(960, 420);
       expect(measure("xs")).toEqual({ text: "12px", icon: 14, height: 24 });
+      expect(measure("sm")).toEqual({ text: "12px", icon: 14, height: 28 });
+      // A scale size survives beside a text color and replaces the button's own size.
+      expect(measure("caption")).toEqual({ text: "11px", icon: 14, height: 24 });
       expect(measure("default")).toEqual({ text: "14px", icon: 16, height: 32 });
       await page.viewport(375, 420);
       expect(measure("xs")).toEqual({ text: "12px", icon: 14, height: 28 });
+      expect(measure("sm")).toEqual({ text: "12px", icon: 14, height: 30 });
+      expect(measure("caption")).toEqual({ text: "11px", icon: 14, height: 28 });
       expect(measure("default")).toEqual({ text: "16px", icon: 18, height: 34 });
     } finally {
       await act(async () => root.unmount());

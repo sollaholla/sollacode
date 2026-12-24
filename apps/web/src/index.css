@@ -368,7 +368,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   /* Type scale. Pick by role, and never write a one-off `text-[Npx]`:
        text-micro    10px  chips up to 20px high, counts, small mono metadata
        text-caption  11px  section labels, 24px pills, dense secondary text
-       text-xs       12px  compact buttons, descriptions, status rows
+       text-xs       12px  compact buttons (`xs` and `sm`), descriptions, status rows
        text-body     13px  row and card titles, page intros
        text-sm       14px  page and section titles, sidebar rows
        text-base +   16px  dialog titles, large headings, phone inputs

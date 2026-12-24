@@ -112,19 +112,22 @@ The light theme is kept working, not redesigned.
 
 ### 2.2 Typography
 
-| Role                               | Size / weight / line-height              |
-| ---------------------------------- | ---------------------------------------- |
-| Brand wordmark                     | 15 / 600 / 1 (phone 16)                  |
-| Section header (AGENTS, THREADS)   | 11 / 600 / 1, uppercase, tracking 0.08em |
-| Sidebar row label                  | 13 / 500 / 1.2                           |
-| Thread row title / subtitle / meta | 13/500, 12/400, 11/400                   |
-| Header title / subtitle            | 15/600, 12/400                           |
-| Chat user text                     | 13.5 / 400 / 1.5 (phone 14.5)            |
-| Narration                          | 13 / 400 / 1.55 (phone 13.5)             |
-| Tool name / arguments              | 12.5/600 sans, 11.5/400 mono             |
-| Pills                              | 12 / 500                                 |
-| Composer placeholder               | 13 / 400                                 |
-| Tab label                          | 11 / 500                                 |
+All text uses one scale. `text-micro`, `text-caption` and `text-body` are added in
+`apps/web/src/index.css`; the rest are Tailwind's own. Pick by role, and don't write
+one-off `text-[Npx]` sizes (`apps/web/src/typeScale.test.ts` fails on them).
+
+| Class            | Size | Use                                                        |
+| ---------------- | ---- | ---------------------------------------------------------- |
+| `text-micro`     | 10   | chips up to 20 px high, counts, small mono metadata        |
+| `text-caption`   | 11   | section labels, 24 px pills, dense secondary text          |
+| `text-xs`        | 12   | compact buttons (`xs` and `sm`), descriptions, status rows |
+| `text-body`      | 13   | row and card titles, page intros                           |
+| `text-sm`        | 14   | page and section titles, sidebar rows, chat text           |
+| `text-base` or + | 16+  | dialog titles, large headings, phone inputs                |
+
+Uppercase section labels and table heads share `SECTION_LABEL_CLASS` (11/600, tracking
+0.08em) and `TABLE_HEAD_CLASS` (11/500, tracking 0.08em) from `lib/typeScale.ts`.
+Code, diff and terminal text keep their own settings.
 
 ### 2.3 Shape, depth, iconography
 
@@ -205,7 +208,7 @@ Target markup (`ChatHeader.tsx`):
 ### 3.4 Timeline
 
 1. User bubble (`UserTimelineRow`): bg `--gold-tint` over `--ink-850`, border
-   `--gold-line`, r 12 (phone: top-right 0 and flush right), padding 12×14, text 13.5.
+   `--gold-line`, r 12 (phone: top-right 0 and flush right), padding 12×14, text 14.
    Meta line: `formatShortTimestamp` + `CheckCheckIcon` in `--gold-400` when delivered,
    single check muted when sent, clock glyph when queued (`messageDeliveryState`).
 2. Work card: rows belonging to one assistant turn segment render inside one bordered
@@ -221,7 +224,7 @@ Target markup (`ChatHeader.tsx`):
 4. Narration (`AssistantTimelineRow` without meta): 13/400 `--text-2`, padding 10×14.
 5. Tool rows (`SimpleWorkEntryRow`): bordered `--ink-900` r 10 within the card, 8 px gap;
    header row h 36: icon tile 24 px (`--ink-800`, r 6, glyph 13 px `--text-2`), heading
-   12.5/600 `--text-1`, preview mono 11.5 `--gold-300/80` inside a `--ink-800` chip when
+   12/600 `--text-1`, preview mono 11 `--gold-300/80` inside a `--ink-800` chip when
    it is an argument string, otherwise `--text-3`; trailing green check 14 px `--ok`
    (failure: `--danger` x; neutral: muted dash). Expanded body keeps its indented style.
 6. Group toggle (`WorkGroupToggleTimelineRow`): pill r 999, h 24, border, sparkle glyph,
@@ -338,7 +341,7 @@ These came out of reviewing the clone with the user watching the preview.
 - **Borders.** Exactly one technique: `1px solid var(--line)` (8% white). No `ring-*` used as a border, no `shadow-xs` double edges, no alpha-faded `border-border/70` variants; those were the "inconsistent widths and sharpness". Emphasis comes from surface contrast, never from a thicker or brighter edge. Gold edges (`--gold-line`) are reserved for the user's own bubble.
 - **Radii.** 14px cards (turn box, composer banner cards, user bubble), 10px inner rows (tool rows, diff summary), 8px tiles/inputs, full pills. The composer keeps its 22px shell for now because its attachment-strip clip path is authored around 22px; changing it means re-deriving that path, tracked as follow-up.
 - **Surfaces.** Page `#050505` → card `#0f0f11` → inner row `#0a0a0b` → tile/chip `#151517`. The composer, the banner stack (version notice, agent alerts, blockers), and the user bubble all use the card surface and edge; glass blur and inner highlights are off in dark.
-- **Type.** DM Sans everywhere; body 13.5/1.55, tool heading 12.5/600, mono args 11.5 JetBrains Mono, meta 11, sidebar rows 13/500, section headers 11/600 uppercase 0.08em, header title 15/600.
+- **Type.** The scale in §2.2: chat text 14, tool heading 12/600, mono args 11 JetBrains Mono, meta 11, sidebar rows 14/500, section headers 11/600 uppercase 0.08em, header title 14/600.
 - **Preview caveat.** The in-app preview panel renders the guest at a fractional scale (measured `devicePixelRatio` 0.913), so every 1px edge is resampled and some read heavier than others there. The real window renders at integer scale; judge hairlines in the app window, not the panel.
 
 ### Agent icons are a persisted feature, not a heuristic

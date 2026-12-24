@@ -3592,7 +3592,7 @@ export function VibeReleaseDialog({
                               <SelectTrigger
                                 size="sm"
                                 aria-label="Target merge branch"
-                                className="h-9 w-full font-mono text-xs sm:text-xs sm:h-8"
+                                className="h-9 w-full font-mono sm:h-8"
                               >
                                 <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                                   <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />

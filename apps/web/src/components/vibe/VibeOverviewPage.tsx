@@ -1226,7 +1226,7 @@ export function VibeOverviewPage() {
                           aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
                           aria-busy={isRefreshingStats || undefined}
                           data-no-press-scale={isRefreshingStats ? "" : undefined}
-                          className="text-xs sm:text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
+                          className="text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
                           onClick={handleRefreshStats}
                         />
                       }

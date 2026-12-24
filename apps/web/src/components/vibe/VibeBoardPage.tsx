@@ -8956,7 +8956,7 @@ export function VibeBoardPage({
                     !pendingSwapItem ||
                     pendingItemIds.has(pendingSwapItem.itemId)
                   }
-                  className="justify-start gap-2 px-3 text-xs sm:text-xs"
+                  className="justify-start gap-2 px-3"
                   onClick={() => {
                     if (!pendingSwapItem) return;
                     void handleStartQueuedItem(pendingSwapItem, undefined, addSlotOffer.from);
@@ -10278,7 +10278,7 @@ export function VibeBoardPage({
                         <SelectTrigger
                           size="sm"
                           aria-label="New item type"
-                          className="w-full min-w-0 text-xs sm:text-xs"
+                          className="w-full min-w-0"
                         >
                           {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
                         </SelectTrigger>
@@ -10305,7 +10305,7 @@ export function VibeBoardPage({
                         <SelectTrigger
                           size="sm"
                           aria-label="New item priority"
-                          className="w-full min-w-0 text-xs sm:text-xs"
+                          className="w-full min-w-0"
                         >
                           {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
                         </SelectTrigger>

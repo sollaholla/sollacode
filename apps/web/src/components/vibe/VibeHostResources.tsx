@@ -1475,7 +1475,7 @@ export function VibeHostResourcesSettingsSection({
               size="sm"
               variant="outline"
               disabled={saving || nameInput.trim().length === 0}
-              className="h-8 sm:h-7.5 shrink-0 px-3 text-xs sm:text-xs"
+              className="h-8 sm:h-7.5 shrink-0 px-3"
             >
               <PlusIcon aria-hidden="true" className="size-3.5" />
               Add resource

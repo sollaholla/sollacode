@@ -280,12 +280,7 @@ export function NotificationBell({ className }: { readonly className?: string })
   const count = notificationCount + pendingApprovals.length;
   const clear =
     (showAll ? expanded.length : notifications.length) > 0 && !canLoadOlder ? (
-      <Button
-        variant="ghost"
-        size="sm"
-        className="text-xs sm:text-xs text-muted-foreground"
-        onClick={dismissAll}
-      >
+      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={dismissAll}>
         Dismiss all
       </Button>
     ) : null;

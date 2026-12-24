@@ -287,7 +287,7 @@ export function CodeMobileHeader({
             size="sm"
             variant="secondary"
             onClick={onSaveNow}
-            className="h-8 gap-1 px-2.5 text-xs sm:text-xs font-medium text-amber-800 dark:text-amber-300"
+            className="h-8 gap-1 px-2.5 font-medium text-amber-800 dark:text-amber-300"
           >
             <Save className="size-3.5" />
             Save
@@ -312,7 +312,7 @@ export function CodeMobileHeader({
             size="sm"
             variant="destructive"
             onClick={onRetrySave}
-            className="h-8 px-2 text-xs sm:text-xs"
+            className="h-8 px-2"
           >
             Retry
           </Button>
