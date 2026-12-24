@@ -19855,7 +19855,11 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       { doing: "working with no card open", requestId: null, tool: null },
       { doing: "working beside a card", requestId: "user-question:beside", tool: null },
       { doing: "calling tools after its own card", requestId: "native-2", tool: "after" },
-      { doing: "running a command beside its own card", requestId: "native-3", tool: "before" },
+      { doing: "thinking after its own card", requestId: "native-9", tool: "thinking" },
+      // Providers record a running command, and the question itself, differently or not at all.
+      { doing: "running a command (Claude)", requestId: "native-3", tool: "command+question" },
+      { doing: "running a command (Codex)", requestId: "native-6", tool: "command" },
+      { doing: "running a command (ACP)", requestId: "native-7", tool: "updated-command" },
       { doing: "running a background task", requestId: "native-5", tool: "background" },
     ] as const)("waits for a graded Reviewer that is still $doing", ({ requestId, tool }) => {
       const world = newWorld();
@@ -19867,14 +19871,14 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const review = yield* handInAndOpenReview(world, item.itemId);
         yield* submitGrades(review, failingGrades);
         const turnId = yield* reviewerTurn(world, review, "running");
-        const startTool = (id: string) =>
+        const toolRow = (id: string, kind = "tool.started", payload = {}) =>
           Effect.gen(function* () {
             const now = DateTime.formatIso(yield* DateTime.now);
             yield* sql`
               INSERT INTO projection_thread_activities
                 (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at)
-              VALUES (${id}, ${review.reviewerThreadId}, ${turnId}, 'tool', 'tool.started',
-                'Tool call started', '{}', ${now})
+              VALUES (${id}, ${review.reviewerThreadId}, ${turnId}, 'tool', ${kind},
+                'Tool call', ${encodeJson(payload)}, ${now})
             `;
           });
         if (tool === "background") {
@@ -19885,24 +19889,65 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
             backgroundTasks: { count: 1, startedAt: at, lastActivityAt: at },
           });
         }
-        if (tool === "before") {
-          yield* startTool("tool-command");
-          yield* startTool("tool-question");
-        }
+        const command = { itemType: "command_execution" };
+        if (tool === "command" || tool === "command+question")
+          yield* toolRow("tool-command", "tool.started", command);
+        if (tool === "command+question")
+          yield* toolRow("tool-question", "tool.started", { itemType: "dynamic_tool_call" });
+        if (tool === "updated-command")
+          yield* toolRow("tool-command", "tool.updated", { ...command, status: "inProgress" });
         if (requestId !== null) {
           yield* askOwner(world, review.reviewerThreadId, requestId);
           yield* flagWaiting(review.reviewerThreadId, 1);
         }
-        if (tool === "after") {
-          yield* TestClock.adjust(Duration.seconds(1));
-          yield* startTool("tool-later");
+        if (tool === "after" || tool === "thinking") {
+          yield* TestClock.adjust(Duration.seconds(2));
+          yield* toolRow("later", tool === "after" ? "tool.started" : "reasoning.updated");
         }
-        yield* drainSettled;
-        yield* TestClock.adjust(Duration.minutes(5));
+        yield* scheduler.drain;
+        // Commands are only told by the silence, so stop just short of it. The rest never go.
+        const timed = tool !== null && tool !== "background";
+        yield* TestClock.adjust(
+          Duration.millis(VIBE_PARKED_QUESTION_QUIET_MS - (timed ? 1_000 : 0)),
+        );
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
         assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
         assert.lengthOf(yield* movedOnNotes(item.itemId), 0);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("lets a provider's card go once the work beside it has gone quiet", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const sql = yield* SqlClient.SqlClient;
+        const item = yield* startItem(world, "Command ends after the card");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* submitGrades(review, failingGrades);
+        const turnId = yield* reviewerTurn(world, review, "running");
+        yield* askOwner(world, review.reviewerThreadId, "native-8");
+        yield* flagWaiting(review.reviewerThreadId, 1);
+        yield* TestClock.adjust(Duration.minutes(5));
+        const endedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at)
+          VALUES ('tool-ended', ${review.reviewerThreadId}, ${turnId}, 'tool', 'tool.completed',
+            'Command run', '{}', ${endedAt})
+        `;
+        // Quiet long enough since the card, but not since the command.
+        yield* TestClock.adjust(Duration.millis(VIBE_PARKED_QUESTION_QUIET_MS - 1_000));
+        yield* scheduler.drain;
+        assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* scheduler.drain;
+        assert.deepEqual(cardCommands(world, review.reviewerThreadId), [
+          "user-input.requested user-question:kept:native-8",
+          "interrupt",
+          "user-input.resolved native-8",
+        ]);
       }).pipe(Effect.provide(makeLayer(world)));
     });
 

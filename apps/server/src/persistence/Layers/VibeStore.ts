@@ -3734,23 +3734,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         reviewQuestionsLeftOpenRows({ projectId }).pipe(
           Effect.mapError(mapStoreError("VibeStore.listReviewQuestionsLeftOpen")),
         ),
-      workAroundQuestion: ({ threadId, turnId, askedAt }) =>
-        sql<{ readonly after: number; readonly unfinished: number }>`
-          SELECT
-            COALESCE(SUM(created_at > ${askedAt}), 0) AS "after",
-            COALESCE(SUM(CASE WHEN created_at > ${askedAt} THEN 0
-              WHEN kind = 'tool.started' THEN 1 WHEN kind = 'tool.completed' THEN -1 ELSE 0 END), 0)
-              AS "unfinished"
-          FROM projection_thread_activities
-          WHERE turn_id = ${turnId} AND thread_id = ${threadId}
-            AND kind IN ('tool.started', 'tool.updated', 'tool.completed',
-              'task.started', 'task.progress', 'task.completed')
+      lastWorkAfter: ({ threadId, after }) =>
+        sql<{ readonly workedAt: string | null }>`
+          SELECT MAX(created_at) AS "workedAt" FROM projection_thread_activities
+          WHERE thread_id = ${threadId} AND created_at > ${after}
+            AND (kind LIKE 'tool.%' OR kind LIKE 'task.%' OR kind = 'reasoning.updated')
         `.pipe(
-          Effect.map(([row]) => ({
-            after: (row?.after ?? 0) > 0,
-            unfinished: Math.max(0, row?.unfinished ?? 0),
-          })),
-          Effect.mapError(mapStoreError("VibeStore.workAroundQuestion")),
+          Effect.map(([row]) => row?.workedAt ?? null),
+          Effect.mapError(mapStoreError("VibeStore.lastWorkAfter")),
         ),
       wasUserInputAnswered: ({ threadId, requestId }) =>
         sql`

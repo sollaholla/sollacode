@@ -1054,7 +1054,8 @@ export const VibeItem = Schema.Struct({
   worktreeBytes: Schema.optionalKey(NonNegativeInt),
   /**
    * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
-   * first, then those of earlier Reviewers the item no longer waits for. Derived when the board is read; omitted when there are none.
+   * first, then those of earlier Reviewers the item no longer waits for.
+   * Derived when the board is read; omitted when there are none.
    */
   openQuestions: Schema.optionalKey(
     Schema.Array(VibeItemQuestion).check(Schema.isMaxLength(VIBE_ITEM_QUESTIONS_MAX)),

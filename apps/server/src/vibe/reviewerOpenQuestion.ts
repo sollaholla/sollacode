@@ -29,13 +29,14 @@ import type { VibeReviewRecord, VibeStoreShape } from "../persistence/Services/V
 import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
 import { isQuestionCard } from "./ownerDecisions.ts";
 
-/** Silence after a provider's card when the question is the only call in progress. */
-export const VIBE_PARKED_QUESTION_QUIET_MS = 3_000;
 /**
- * Silence needed when another call has no recorded end: it may still be running
- * beside the question. This is the longest a foreground command may take.
+ * How long a turn must report no work before its provider's card counts as all
+ * it waits for. Providers record running commands and their own questions
+ * differently, some not at all, so a command running beside the question can't
+ * be told from the question itself, and gets this long to report something.
+ * It is also the longest Claude lets a foreground command run.
  */
-export const VIBE_PARKED_QUESTION_TOOL_GRACE_MS = 10 * 60_000;
+export const VIBE_PARKED_QUESTION_QUIET_MS = 10 * 60_000;
 
 /** Whether every open card is an ordinary question asked once the grades were saved. */
 export function askedAfterGrading(
@@ -87,20 +88,10 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
   const last = cards.at(-1);
   if (last === undefined) return;
 
-  const work = yield* store.workAroundQuestion({
-    threadId,
-    turnId: turn.turnId,
-    askedAt: last.createdAt,
-  });
-  const quietFor = now - Date.parse(last.createdAt);
-  if (
-    work.after ||
-    quietFor <
-      (work.unfinished <= cards.length
-        ? VIBE_PARKED_QUESTION_QUIET_MS
-        : VIBE_PARKED_QUESTION_TOOL_GRACE_MS)
-  )
-    return;
+  const isQuiet = (since: string) => now - Date.parse(since) >= VIBE_PARKED_QUESTION_QUIET_MS;
+  if (!isQuiet(last.createdAt)) return;
+  const workedAt = yield* store.lastWorkAfter({ threadId, after: last.createdAt });
+  if (workedAt !== null && !isQuiet(workedAt)) return;
   if (yield* providerWorksInBackground) return;
   // An answer on its way belongs to the running turn, which is about to go on.
   for (const { requestId } of cards)

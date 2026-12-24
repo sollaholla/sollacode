@@ -172,6 +172,8 @@ Open the item to read the question in full: who asked, each question, its choice
 
 Once a Reviewer has saved its grades, a question it asks can't change them. If that question is all its chat is waiting for, the item moves on as the grades say: to release, or back to the Builder. It gives up its slot as usual.
 
+Some questions come from the provider's own question tool, which keeps the Reviewer's turn running. The item then moves on once that chat has shown no other activity for ten minutes. That gives a command running beside the question time to finish; one that stays silent for longer is stopped.
+
 The question stays open. The item keeps a muted **Question** tag in whatever lane it reaches, including **Done**, and the item's panel says "Asked after round 1 was graded. This ticket isn't waiting for it." Answer it there or in the chat that asked: your answer goes to that Reviewer, while **Steer** reaches the Builder again. The Reviewer can finish the conversation with you, but it can't change its grades or the item's files. Your answer is still saved on the item as your decision, so a later Builder or Reviewer sees it.
 
 If the item is reviewed again while the question is open, or after you answered it, the next round runs in a new Reviewer chat, so it never mixes with the old question. On a board that keeps one Reviewer chat per item, the new chat still grades the disciplines from round 1, and later rounds continue there.

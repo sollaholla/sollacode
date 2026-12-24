@@ -958,19 +958,11 @@ export interface VibeStoreShape {
     }>,
     ProjectionRepositoryError
   >;
-  /**
-   * What a chat's running turn did around its question card: whether any tool
-   * or task reported after the card, and how many tools started before it have
-   * not finished.
-   */
-  readonly workAroundQuestion: (input: {
+  /** When a tool, task or thought in the chat last reported after the given time, or null. */
+  readonly lastWorkAfter: (input: {
     readonly threadId: ThreadId;
-    readonly turnId: TurnId;
-    readonly askedAt: string;
-  }) => Effect.Effect<
-    { readonly after: boolean; readonly unfinished: number },
-    ProjectionRepositoryError
-  >;
+    readonly after: string;
+  }) => Effect.Effect<string | null, ProjectionRepositoryError>;
   /** Whether an answer to this card was sent, delivered or not. */
   readonly wasUserInputAnswered: (input: {
     readonly threadId: ThreadId;
