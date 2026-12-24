@@ -57,6 +57,7 @@ import {
   VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_INTAKE_THREAD_TITLE,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
+  VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
@@ -139,6 +140,7 @@ import {
   type VibeItemResetResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
+  type VibeItemStartInput,
   type VibeItemSteerInput,
   type VibeItemSteerResult,
   type VibeItemUpdateInput,
@@ -1039,7 +1041,7 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeItemAttestResult, VibeError>;
   readonly startItem: (
     itemId: VibeItemId,
-    options?: { readonly replaceItemId?: VibeItemId },
+    options?: Omit<VibeItemStartInput, "itemId">,
   ) => Effect.Effect<VibeItem, VibeError>;
   /** Owner decision on a deploy-recovery board hold; `actor` names who decided, for the notes. */
   readonly decideHold: (
@@ -11203,11 +11205,13 @@ export const make = Effect.gen(function* () {
   /**
    * Starts a queued item. `prelude` runs first under the same board lock and may
    * move the item into the queue (Escalate); a record it returns outside the
-   * queue is already running and ends the start.
+   * queue is already running and ends the start. `addSlotFrom` saves the higher
+   * agent count and the start together, so no other queued item can take the slot
+   * and a refused start leaves the count alone.
    */
   const startItemWith = (
     itemId: VibeItemId,
-    options: { readonly replaceItemId?: VibeItemId } | undefined,
+    options: Omit<VibeItemStartInput, "itemId"> | undefined,
     prelude?: Effect.Effect<VibeItemRecord, VibeError>,
   ) =>
     Effect.gen(function* () {
@@ -11241,8 +11245,14 @@ export const make = Effect.gen(function* () {
             item.startedAt === null &&
             item.workerThreadId === null &&
             (isVibeItemSchedulePaused(item) || (item.nextRunAt != null && item.nextRunAt > now));
+          const usesWorktrees = context.detection.kind === "worktree";
 
           if (options?.replaceItemId !== undefined) {
+            if (options.addSlotFrom !== undefined) {
+              return yield* new VibeInvalidRequestError({
+                detail: "Choose either an item to swap out or an extra slot, not both.",
+              });
+            }
             if (options.replaceItemId === itemId) {
               return yield* new VibeInvalidRequestError({
                 detail: "Choose a different active item to swap out.",
@@ -11253,7 +11263,7 @@ export const make = Effect.gen(function* () {
             if (swapRefusal !== null) {
               return yield* new VibeInvalidRequestError({ detail: swapRefusal });
             }
-            yield* requirePickupCapacity(item, board, context.detection.kind === "worktree", {
+            yield* requirePickupCapacity(item, board, usesWorktrees, {
               excludeItemId: replaceItem.itemId,
             });
             const listed = yield* store
@@ -11339,15 +11349,43 @@ export const make = Effect.gen(function* () {
             return started;
           }
 
-          yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
+          const agentLimit = board.maxConcurrentAgents;
+          const addsSlot = options?.addSlotFrom !== undefined;
+          if (addsSlot) {
+            const refusal = !usesWorktrees
+              ? "This folder runs one active item at a time, so it cannot use another agent slot."
+              : agentLimit !== options.addSlotFrom
+                ? `The board's agent count is now ${agentLimit}. Open Start again to add a slot.`
+                : agentLimit >= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                  ? `This board is already at the maximum of ${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD} agents.`
+                  : null;
+            if (refusal !== null) return yield* new VibeInvalidRequestError({ detail: refusal });
+          }
+          const nextBoard = addsSlot
+            ? {
+                ...board,
+                maxConcurrentAgents: NonNegativeInt.make(agentLimit + 1),
+                updatedAt: now,
+              }
+            : board;
+          yield* requirePickupCapacity(item, nextBoard, usesWorktrees);
           const started = startQueuedItem(item, now);
-          yield* store.saveItem(started).pipe(Effect.mapError(storeFailure("starting the item")));
+          yield* (
+            addsSlot
+              ? store.withTransaction(
+                  store.saveBoard(nextBoard).pipe(Effect.andThen(store.saveItem(started))),
+                )
+              : store.saveItem(started)
+          ).pipe(Effect.mapError(storeFailure("starting the item")));
+          const startNote = wasScheduledAhead
+            ? "Started manually ahead of schedule."
+            : "Started manually from the queue.";
           yield* addNote({
             item: started,
             kind: "system",
-            text: wasScheduledAhead
-              ? "Started manually ahead of schedule."
-              : "Started manually from the queue.",
+            text: addsSlot
+              ? `${startNote} Raised the board's agent count from ${agentLimit} to ${nextBoard.maxConcurrentAgents}.`
+              : startNote,
           });
           return started;
         }),

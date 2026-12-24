@@ -32,6 +32,7 @@ import {
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_TITLE,
+  VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_WORKTREE_RESERVE_BYTES,
   VIBE_MAX_ITEMS_PER_BOARD,
@@ -4405,6 +4406,13 @@ describe("VibeScheduler in a folder project", () => {
           ["Second", "queued"],
         ],
       );
+
+      // Another slot would not help a folder, so the count is left alone.
+      const refused = yield* Effect.flip(
+        boards.startItem(items[1]!.itemId, { addSlotFrom: NonNegativeInt.make(4) }),
+      );
+      assert.include(refused.message, "one active item at a time");
+      assert.strictEqual((yield* boards.ensureBoard(projectId)).maxConcurrentAgents, 4);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -10233,6 +10241,112 @@ describe("VibeScheduler reviewer-edited decisions", () => {
 });
 
 describe("VibeScheduler in a git project", () => {
+  const withRepository = <A, E, R>(world: World, run: Effect.Effect<A, E, R>) => {
+    const scratch = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-add-slot-")),
+    );
+    world.workspaceRoot = NodePath.join(scratch, "repo");
+    makeRepository(world.workspaceRoot);
+    return run.pipe(
+      Effect.provide(makeLayer(world, { realGit: true })),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  };
+  const agentCount = Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    return (yield* boards.snapshot(projectId)).board.maxConcurrentAgents;
+  });
+  const queueItem = (title: string) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      return yield* boards.createItem({ projectId, title, description: "" });
+    });
+
+  it.effect(
+    "adds a slot and starts exactly the chosen item, once, without pausing anything",
+    () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const active = yield* startItem(world, "Running item");
+          const first = yield* queueItem("First in the queue");
+          const target = yield* queueItem("Urgent item");
+          const addSlotFrom = yield* agentCount;
+          assert.strictEqual(addSlotFrom, 1);
+
+          // Two clients press at once while Auto looks for work to start.
+          const start = Effect.option(boards.startItem(target.itemId, { addSlotFrom }));
+          const [one, two] = yield* Effect.all([start, start, scheduler.drain], {
+            concurrency: "unbounded",
+          });
+          assert.lengthOf([one, two].filter(Option.isSome), 1);
+          yield* scheduler.drain;
+
+          assert.strictEqual(yield* agentCount, 2);
+          assert.strictEqual((yield* getItem(active.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(target.itemId)).status, "working");
+          assert.ok((yield* getItem(target.itemId)).workerThreadId);
+          assert.strictEqual((yield* getItem(first.itemId)).status, "queued");
+          assert.isFalse(world.commands.some((entry) => entry.type === "thread.turn.interrupt"));
+          const notes = yield* boards.store.listItemNotes(target.itemId, 20);
+          assert.isTrue(notes.some((note) => note.text.includes("agent count from 1 to 2")));
+
+          // A press that still shows the old count neither starts nor raises again.
+          const outdated = yield* Effect.flip(boards.startItem(first.itemId, { addSlotFrom }));
+          assert.include(outdated.message, "agent count is now 2");
+          assert.strictEqual(yield* agentCount, 2);
+          assert.strictEqual((yield* getItem(first.itemId)).status, "queued");
+        }),
+      );
+    },
+  );
+
+  it.effect("leaves the agent count alone when the item cannot start in an added slot", () => {
+    const world = newWorld();
+    return withRepository(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const active = yield* startItem(world, "Running item");
+        const target = yield* queueItem("Urgent item");
+        const refuse = (
+          itemId: VibeItemId,
+          from: number,
+          reason: string,
+          replaceItemId?: VibeItemId,
+        ) =>
+          Effect.gen(function* () {
+            const before = yield* agentCount;
+            const refused = yield* Effect.flip(
+              boards.startItem(itemId, {
+                addSlotFrom: NonNegativeInt.make(from),
+                ...(replaceItemId ? { replaceItemId } : {}),
+              }),
+            );
+            assert.include(refused.message, reason);
+            assert.strictEqual(yield* agentCount, before);
+            assert.strictEqual((yield* getItem(target.itemId)).status, "queued");
+          });
+
+        yield* refuse(active.itemId, 1, "Only queued items");
+        yield* refuse(target.itemId, 1, "not both", active.itemId);
+
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          maxConcurrentAgents: VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
+        });
+        yield* refuse(target.itemId, VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD, "maximum of 32");
+
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, status: "paused" });
+        yield* refuse(target.itemId, 1, "Resume the board");
+      }),
+    );
+  });
+
   it.effect("holds queued work while the computer is short of memory", () => {
     const world = newWorld();
     const scratch = NodeFS.realpathSync(
@@ -28204,6 +28318,16 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         for (const option of ["Escalate", "Cancel blocker", "Veto hold"]) {
           assert.include(refused.detail, option);
         }
+        // Adding a slot does not get around the hold, and the agent count stays.
+        const { maxConcurrentAgents } = yield* boards.ensureBoard(projectId);
+        const refusedSlot = yield* Effect.flip(
+          boards.startItem(other.itemId, { addSlotFrom: maxConcurrentAgents }),
+        );
+        assert.strictEqual(refusedSlot.detail, refused.detail);
+        assert.strictEqual(
+          (yield* boards.ensureBoard(projectId)).maxConcurrentAgents,
+          maxConcurrentAgents,
+        );
 
         const stale = yield* Effect.flip(
           decide({ ...recovery, deployRecovery: { failedAt: "2020-01-01T00:00:00.000Z" } }, "veto"),

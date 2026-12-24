@@ -760,6 +760,7 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 }
 
 function makeSnapshot(overrides: {
+  readonly maxConcurrentAgents?: number;
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
   readonly builder?: ModelSelection;
@@ -786,7 +787,7 @@ function makeSnapshot(overrides: {
     board: {
       projectId: PROJECT_ID,
       status: overrides.status ?? "running",
-      maxConcurrentAgents: 2,
+      maxConcurrentAgents: overrides.maxConcurrentAgents ?? 2,
       targetGrade: "A",
       maxReviewRounds: 6,
       modelSelection: overrides.builder ?? null,
@@ -9343,6 +9344,114 @@ describe("VibeBoardPage", () => {
       await board.unmount();
       container.remove();
     }
+  });
+
+  describe("Add a slot and start", () => {
+    const queued = makeItem("queued-1", "queued");
+    const working = makeItem("active-1", "working");
+    const reviewing = makeItem("review-1", "reviewing");
+    const openMenu = async (label: string) => {
+      const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger!.click());
+      return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    };
+    const withBoard = async (
+      overrides: Parameters<typeof makeSnapshot>[0],
+      check: (board: ReturnType<typeof renderBoard>) => Promise<void>,
+    ) => {
+      fixture.startItem.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, maxConcurrentAgents: 1, ...overrides }),
+      );
+      const container = document.createElement("div");
+      document.body.append(container);
+      const board = renderBoard(container);
+      try {
+        await board.render();
+        await check(board);
+      } finally {
+        await board.unmount();
+        container.remove();
+      }
+    };
+    const added = (from: number) => ({
+      environmentId: ENV_ID,
+      input: { itemId: queued.itemId, addSlotFrom: from },
+    });
+
+    it("is the last entry of a full board's Start menu, sends one start, and the new count shows", () =>
+      withBoard({ items: [working, queued] }, async (board) => {
+        let finish!: (value: { readonly _tag: "Success" }) => void;
+        fixture.startItem.mockImplementationOnce(
+          () => new Promise((resolve) => (finish = resolve)),
+        );
+        const items = await openMenu(`Start ${queued.title}`);
+        expect(items.map((entry) => entry.textContent)).toEqual([
+          `${working.title}Working`,
+          "Add a slot and start (1 → 2)",
+        ]);
+        const entry = items.at(-1)!;
+        expect(entry.previousElementSibling?.getAttribute("role")).toBe("separator");
+        await act(async () => {
+          entry.click();
+          entry.click();
+        });
+        expect(fixture.startItem.mock.calls).toEqual([[added(1)]]);
+        await act(async () => finish({ _tag: "Success" }));
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            usesWorktrees: true,
+            maxConcurrentAgents: 2,
+            items: [working, { ...queued, status: "working" }, makeItem("queued-2", "queued")],
+          }),
+        );
+        await board.render();
+        expect(document.querySelector('[aria-label="Concurrent agents"]')?.textContent).toContain(
+          "2 agents",
+        );
+        await openMenu("Start Item queued-2");
+        expect(document.body.textContent).toContain("Slots full (2/2)");
+        expect(document.body.textContent).toContain("Add a slot and start (2 → 3)");
+      }));
+
+    it("is in the phone card menu and in the dialog that chooses an item to swap", () =>
+      withBoard({ items: [working, reviewing, queued], maxConcurrentAgents: 2 }, async () => {
+        const label = "Add a slot and start (2 → 3)";
+        const phone = `Reorder or move ${queued.title}`;
+        const direct = (await openMenu(phone)).find((entry) => entry.textContent === label);
+        await act(async () => direct!.click());
+        expect(fixture.startItem.mock.calls).toEqual([[added(2)]]);
+
+        fixture.startItem.mockClear();
+        const choose = (await openMenu(phone)).find((entry) =>
+          entry.textContent?.includes("Swap into active slot"),
+        );
+        await act(async () => choose!.click());
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        const button = [...dialog.querySelectorAll("button")].find(
+          (entry) => entry.textContent === label,
+        );
+        await act(async () => button!.click());
+        expect(fixture.startItem.mock.calls).toEqual([[added(2)]]);
+      }));
+
+    it("says why it is off at the maximum and is left out of a plain folder", async () => {
+      const busy = Array.from({ length: 32 }, (_, index) => makeItem(`busy-${index}`, "working"));
+      await withBoard({ items: [...busy, queued], maxConcurrentAgents: 32 }, async () => {
+        const entry = (await openMenu(`Start ${queued.title}`)).at(-1)!;
+        expect(entry.textContent).toBe("Add a slot and startAlready at the maximum of 32 agents.");
+        expect(entry.getAttribute("aria-disabled")).toBe("true");
+        await act(async () => entry.click());
+        expect(fixture.startItem).not.toHaveBeenCalled();
+      });
+      await withBoard({ items: [working, queued], usesWorktrees: false }, async () => {
+        const items = await openMenu(`Start ${queued.title}`);
+        expect(items).toHaveLength(1);
+        expect(document.body.textContent).not.toContain("Add a slot");
+      });
+    });
   });
 
   it("applies optimistic queue order immediately on reorder without snapping back before stream catchup", async () => {

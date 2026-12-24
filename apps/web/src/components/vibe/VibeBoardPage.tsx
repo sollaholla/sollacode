@@ -189,6 +189,7 @@ import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
 import { VibeActionIcon } from "./VibeActionIcon";
+import { VibeAddSlotMenuItem, vibeAddSlotOffer, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
@@ -1226,6 +1227,8 @@ function VibeItemCard({
   swapOptions,
   swapCapacityLabel,
   onSwapStart,
+  addSlotOffer,
+  onAddSlotStart,
   onStop,
   stopDisabled,
   stopTooltip,
@@ -1258,6 +1261,8 @@ function VibeItemCard({
   readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
   readonly swapCapacityLabel?: string | undefined;
   readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly addSlotOffer?: VibeAddSlotOffer | null | undefined;
+  readonly onAddSlotStart?: ((offer: VibeAddSlotOffer) => void) | undefined;
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
@@ -1974,6 +1979,13 @@ function VibeItemCard({
                         </span>
                       </MenuItem>
                     ))}
+                    {addSlotOffer ? (
+                      <VibeAddSlotMenuItem
+                        offer={addSlotOffer}
+                        disabled={startDisabled}
+                        onSelect={() => onAddSlotStart?.(addSlotOffer)}
+                      />
+                    ) : null}
                   </MenuPopup>
                 </Menu>
               ) : onStart ? (
@@ -2033,6 +2045,7 @@ const NO_SWAP_OPTIONS: ReadonlyArray<SwappableActiveOption> = [];
 interface VibeCardActions {
   readonly open: (itemId: VibeItemId, trigger: HTMLButtonElement) => void;
   readonly start: (item: VibeItem, replaceItem?: SwappableActiveOption) => void;
+  readonly addSlotAndStart: (item: VibeItem, offer: VibeAddSlotOffer) => void;
   readonly chooseSwap: (item: VibeItem) => void;
   readonly move: (itemId: VibeItemId, to: "top" | "up" | "down" | "bottom") => void;
   readonly steer: (
@@ -2095,6 +2108,7 @@ interface QueuedCardProps extends VibeListCardProps {
   readonly capacityLabel: string | null;
   /** The active items this one could replace. Empty while a slot is free. */
   readonly swapOptions: ReadonlyArray<SwappableActiveOption>;
+  readonly addSlotOffer: VibeAddSlotOffer | null;
 }
 
 /** The queued card itself. Separate from its drag wrapper, which redraws on every drag movement. */
@@ -2107,6 +2121,7 @@ const QueuedCard = memo(function QueuedCard({
   busy,
   capacityLabel,
   swapOptions,
+  addSlotOffer,
   ...card
 }: QueuedCardProps & { readonly dragHandleProps: Record<string, unknown> }) {
   const { item, recentReleases, scheduleNowMs } = card;
@@ -2161,6 +2176,17 @@ const QueuedCard = memo(function QueuedCard({
         else if (!nothingToSwap) actions.start(item, swapOptions[0]);
       },
     },
+    ...(canSwapStart && addSlotOffer?.blockedReason === null
+      ? [
+          {
+            id: "add-slot-start",
+            label: addSlotOffer.label,
+            icon: <PlusIcon className="size-4" />,
+            disabled: busy,
+            onSelect: () => actions.addSlotAndStart(item, addSlotOffer),
+          },
+        ]
+      : []),
   ];
   const startTooltip = parked
     ? "The hold is vetoed. Open the item to escalate or reinstate it."
@@ -2169,7 +2195,7 @@ const QueuedCard = memo(function QueuedCard({
       : nothingToSwap
         ? "All agent slots are currently busy with items that cannot be swapped."
         : slotsFull
-          ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
+          ? `Slots full (${capacityLabel}) — click to ${addSlotOffer?.blockedReason === null ? "add a slot or " : ""}pause an active item and start now`
           : isVibeItemHeldBySchedule(item, scheduleNowMs)
             ? "Start immediately ahead of schedule"
             : "Start this item now";
@@ -2185,6 +2211,8 @@ const QueuedCard = memo(function QueuedCard({
       swapOptions={canSwapStart ? swapOptions : undefined}
       swapCapacityLabel={canSwapStart ? capacityLabel : undefined}
       onSwapStart={canSwapStart ? (replaceItem) => actions.start(item, replaceItem) : undefined}
+      addSlotOffer={canSwapStart ? addSlotOffer : undefined}
+      onAddSlotStart={(offer) => actions.addSlotAndStart(item, offer)}
       onSteer={(...args) => actions.steer(item, ...args)}
       dragHandleLabel={`Reorder ${item.title}`}
       mobileActions={mobileActions}
@@ -4561,6 +4589,17 @@ export function VibeBoardPage({
   );
   const slotsFull = activeAgents >= effectiveCapacity;
   const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
+  const addSlotOffer = useSameWhileEqual(
+    useMemo(
+      () =>
+        vibeAddSlotOffer({
+          usesWorktrees: snapshot?.usesWorktrees === true,
+          maxConcurrentAgents: effectiveCapacity,
+          activeAgents,
+        }),
+      [activeAgents, effectiveCapacity, snapshot?.usesWorktrees],
+    ),
+  );
   const swappableActiveItems = useSameWhileEqual(
     useMemo<ReadonlyArray<SwappableActiveOption>>(
       () =>
@@ -5138,6 +5177,7 @@ export function VibeBoardPage({
   const handleStartQueuedItem = async (
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
+    addSlotFrom?: number,
   ) => {
     if (
       heldByBlocker(item) ||
@@ -5153,6 +5193,7 @@ export function VibeBoardPage({
         input: {
           itemId: item.itemId,
           ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+          ...(addSlotFrom !== undefined ? { addSlotFrom } : {}),
         },
       });
       if (result._tag === "Failure") {
@@ -5167,7 +5208,7 @@ export function VibeBoardPage({
         toastManager.add({
           type: "success",
           title: `Starting "${item.title}"`,
-          description: describeVibeStart(item, replaceItem),
+          description: describeVibeStart(item, replaceItem, addSlotFrom),
         });
       }
     } finally {
@@ -5265,6 +5306,7 @@ export function VibeBoardPage({
   const latestCardActions = useLatestRef<VibeCardActions>({
     open: openItem,
     start: (item, replaceItem) => void handleStartQueuedItem(item, replaceItem),
+    addSlotAndStart: (item, offer) => void handleStartQueuedItem(item, undefined, offer.from),
     chooseSwap: setPendingSwapItem,
     move: (itemId, to) => {
       const ids = columns.queued.map((item) => item.itemId);
@@ -5282,6 +5324,7 @@ export function VibeBoardPage({
     () => ({
       open: (...args) => latestCardActions.current.open(...args),
       start: (...args) => latestCardActions.current.start(...args),
+      addSlotAndStart: (...args) => latestCardActions.current.addSlotAndStart(...args),
       chooseSwap: (...args) => latestCardActions.current.chooseSwap(...args),
       move: (...args) => latestCardActions.current.move(...args),
       steer: (...args) => latestCardActions.current.steer(...args),
@@ -7958,6 +8001,7 @@ export function VibeBoardPage({
                             busy={pendingItemIds.has(item.itemId)}
                             capacityLabel={slotsFull ? capacityLabel : null}
                             swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
+                            addSlotOffer={addSlotOffer}
                             scheduleNowMs={scheduleClockMs}
                           />
                         )}
@@ -8846,6 +8890,7 @@ export function VibeBoardPage({
           autoDequeue={autoDequeue}
           slotsFull={slotsFull}
           capacityLabel={capacityLabel}
+          addSlotOffer={addSlotOffer}
           swappableActiveItems={swappableActiveItems}
           onEnableAutoDequeue={handleEnableAutoDequeue}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
@@ -8922,7 +8967,7 @@ export function VibeBoardPage({
               All {capacityLabel} agent slots are busy. Pick an active item to pause and return to
               the front of the queue so{" "}
               <span className="font-medium text-foreground">"{pendingSwapItem?.title}"</span> can
-              start now.
+              start now{addSlotOffer?.blockedReason === null ? ", or add a slot instead" : ""}.
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-2 py-1">
@@ -8952,6 +8997,34 @@ export function VibeBoardPage({
                 </span>
               </Button>
             ))}
+            {addSlotOffer ? (
+              <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    addSlotOffer.blockedReason !== null ||
+                    !pendingSwapItem ||
+                    pendingItemIds.has(pendingSwapItem.itemId)
+                  }
+                  className="justify-start gap-2 px-3 text-xs"
+                  onClick={() => {
+                    if (!pendingSwapItem) return;
+                    void handleStartQueuedItem(pendingSwapItem, undefined, addSlotOffer.from);
+                  }}
+                >
+                  <PlusIcon
+                    className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                  {addSlotOffer.label}
+                </Button>
+                {addSlotOffer.blockedReason ? (
+                  <p className="text-xs text-muted-foreground">{addSlotOffer.blockedReason}</p>
+                ) : null}
+              </div>
+            ) : null}
           </DialogPanel>
           <DialogFooter>
             <Button

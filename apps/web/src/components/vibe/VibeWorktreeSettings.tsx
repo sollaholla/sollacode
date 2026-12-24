@@ -43,11 +43,15 @@ export function formatVibeSpaceWait(wait: NonNullable<VibeItem["spaceWait"]>): s
 export function describeVibeStart(
   item: Pick<VibeItem, "worktreePath">,
   replaced?: { readonly title: string },
+  addedSlotFrom?: number,
 ): string {
   if (replaced) return `Paused "${replaced.title}" and returned it to the front of the queue.`;
-  return item.worktreePath
+  const started = item.worktreePath
     ? "Moved from Queue into In progress."
     : "Work begins as soon as its workspace is ready.";
+  return addedSlotFrom === undefined
+    ? started
+    : `The board now runs up to ${addedSlotFrom + 1} agents. ${started}`;
 }
 
 /** Disk size of an item's kept worktree. Nothing while it is unknown. */

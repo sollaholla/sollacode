@@ -117,6 +117,14 @@ describe("Vibe quick start/stop RPC inputs", () => {
     const swapped = decodeVibeItemStartInput({ itemId: "item-2", replaceItemId: "item-1" });
     expect(swapped.replaceItemId).toBe("item-1");
   });
+
+  it("bounds VibeItemStartInput.addSlotFrom to a valid agent count", () => {
+    const decode = (addSlotFrom: number) =>
+      decodeVibeItemStartInput({ itemId: "item-2", addSlotFrom });
+    expect(decode(1).addSlotFrom).toBe(1);
+    expect(decode(32).addSlotFrom).toBe(32);
+    for (const invalid of [0, 33, 1.5]) expect(() => decode(invalid)).toThrow();
+  });
 });
 
 describe("Vibe review evidence decoding", () => {

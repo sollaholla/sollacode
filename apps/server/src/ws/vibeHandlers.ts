@@ -156,12 +156,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(
           WS_METHODS.vibeItemStart,
           thenWake(
-            boards.startItem(
-              input.itemId,
-              input.replaceItemId !== undefined
-                ? { replaceItemId: input.replaceItemId }
-                : undefined,
-            ),
+            boards.startItem(input.itemId, {
+              ...(input.replaceItemId !== undefined ? { replaceItemId: input.replaceItemId } : {}),
+              ...(input.addSlotFrom !== undefined ? { addSlotFrom: input.addSlotFrom } : {}),
+            }),
           ),
           { "rpc.aggregate": "vibe-item" },
         ),

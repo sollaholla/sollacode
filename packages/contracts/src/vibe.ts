@@ -2088,7 +2088,10 @@ export const VibeItemMoveInput = Schema.Struct({
 });
 export type VibeItemMoveInput = typeof VibeItemMoveInput.Type;
 
-/** Starts a queued item immediately, optionally swapping out an active item when slots are full. */
+/**
+ * Starts a queued item immediately. When slots are full it can swap out an active item
+ * (`replaceItemId`) or add an agent slot (`addSlotFrom`), but not both.
+ */
 export const VibeItemStartInput = Schema.Struct({
   itemId: VibeItemId,
   /**
@@ -2096,6 +2099,16 @@ export const VibeItemStartInput = Schema.Struct({
    * to the front of the queue atomically so this item can take its agent slot.
    */
   replaceItemId: Schema.optional(VibeItemId),
+  /**
+   * Raises the board's agent count by one together with the start. Holds the count the
+   * owner saw, so a repeated or outdated request is refused instead of raising it again.
+   */
+  addSlotFrom: Schema.optional(
+    NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD),
+    ),
+  ),
 });
 export type VibeItemStartInput = typeof VibeItemStartInput.Type;
 

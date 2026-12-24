@@ -171,6 +171,7 @@ vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
 
 import { TooltipProvider } from "../ui/tooltip";
 import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
+import { vibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -267,6 +268,7 @@ async function renderPanel({
   slotsFull,
   capacityLabel,
   swappableActiveItems,
+  addSlotOffer,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -293,6 +295,7 @@ async function renderPanel({
   readonly swappableActiveItems?: ComponentProps<
     typeof VibeItemDetailPanel
   >["swappableActiveItems"];
+  readonly addSlotOffer?: ComponentProps<typeof VibeItemDetailPanel>["addSlotOffer"];
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
@@ -333,6 +336,7 @@ async function renderPanel({
             slotsFull={slotsFull}
             capacityLabel={capacityLabel}
             swappableActiveItems={swappableActiveItems}
+            addSlotOffer={addSlotOffer}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4176,6 +4180,52 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     } finally {
       await unmount();
     }
+  });
+
+  it("offers to add a slot below the items to swap, and shows why the server refused", async () => {
+    fixture.startItem.mockClear();
+    fixture.startItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Resume the board before starting queued items.")),
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "queued" }),
+      slotsFull: true,
+      capacityLabel: "1/1",
+      swappableActiveItems: [
+        { itemId: "active-item-1" as VibeItemId, title: "Active feature", status: "working" },
+      ],
+      addSlotOffer: vibeAddSlotOffer({
+        usesWorktrees: true,
+        maxConcurrentAgents: 1,
+        activeAgents: 1,
+      }),
+    });
+    try {
+      const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")].find((entry) =>
+        entry.textContent?.includes("Start now"),
+      );
+      await act(async () => trigger!.click());
+      const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!;
+      expect(entry.textContent).toBe("Add a slot and start (1 → 2)");
+      await act(async () => entry.click());
+      expect(fixture.startItem.mock.calls).toEqual([
+        [{ environmentId: ENV_ID, input: { itemId: ITEM_ID, addSlotFrom: 1 } }],
+      ]);
+      expect(container.textContent).toContain("Resume the board before starting queued items.");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("explains why one more slot would not be enough", () => {
+    const board = { usesWorktrees: true, maxConcurrentAgents: 2 };
+    expect(vibeAddSlotOffer({ ...board, activeAgents: 1 })).toBeNull();
+    expect(vibeAddSlotOffer({ ...board, activeAgents: 3 })).toEqual({
+      from: 2,
+      label: "Add a slot and start",
+      blockedReason: "3 agents are running, so one more slot is not enough.",
+    });
   });
 
   it("surfaces all workflow chats (Builder, Advisor, Review, Release, Deploy) at the top and collapses suggested tags on mobile", async () => {
