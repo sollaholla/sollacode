@@ -37,6 +37,7 @@ import {
   isVibeReviewThreadId,
   isVibeDeployThreadId,
   isVibeSteerThreadId,
+  isVibeReleaseThreadId,
   isVibeThreadId,
   type ChatAttachment,
   type ModelSelection,
@@ -227,6 +228,7 @@ import {
   vibeItemTargetBranch,
   vibeReviewIsNext,
   vibeThreadHasActiveTurn,
+  VIBE_PROMPT_START_STALL_MS,
   providerHasThreadWork,
   syncSharedWorkerActivity,
   type VibeProjectContext,
@@ -457,8 +459,6 @@ function silenceRestartFailure(ms: number, role: "builder" | "reviewer"): string
   const minutes = Math.max(1, Math.round(ms / 60_000));
   return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. Solla tried to restart it, but the ${role} did not resume.`;
 }
-/** Retry only a dispatch with no provider turn or durable delivery owner. */
-export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
 export const VIBE_MAX_PROMPT_RETRIES = 2;
 /** Automatic restarts of a Release Agent audit if its chat is archived or deleted mid-audit. */
@@ -747,6 +747,19 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
     default:
       return false;
   }
+}
+
+/**
+ * The Release Agent chat whose turn this event ends. A merge held behind a blocker
+ * gives its agent slot back then, which saves nothing on the item, so open boards
+ * have to be told to count again.
+ */
+export function endedReleaseAuditThread(event: OrchestrationEvent): ThreadId | null {
+  return (event.type === "thread.session-set" || event.type === "thread.turn-diff-completed") &&
+    isVibeReleaseThreadId(event.payload.threadId) &&
+    shouldWakeVibeSchedulerForEvent(event)
+    ? event.payload.threadId
+    : null;
 }
 
 /** Why queued cards wait while the computer is short of memory. Holds no reading, so the cards stay still. */
@@ -12060,6 +12073,15 @@ export const make = Effect.gen(function* () {
             yield* boards.wake;
           }
         });
+      const refreshAfterReleaseAudit = (event: OrchestrationEvent) =>
+        Effect.gen(function* () {
+          const threadId = endedReleaseAuditThread(event);
+          if (threadId === null) return;
+          const item = Option.getOrNull(
+            yield* store.getItemByReleaseThread(threadId).pipe(Effect.orElseSucceed(Option.none)),
+          );
+          if (item?.status === "merging") yield* boards.changed(item.projectId);
+        });
       yield* Effect.forkScoped(
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
@@ -12079,6 +12101,7 @@ export const make = Effect.gen(function* () {
                     })
                   : Effect.void,
               ),
+              Effect.andThen(refreshAfterReleaseAudit(event)),
               Effect.andThen(shouldWakeVibeSchedulerForEvent(event) ? boards.wake : Effect.void),
             ),
           ),

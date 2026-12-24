@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  countVibeRunningItems,
   deriveVibeItemTags,
   vibeCheckLabel,
   buildLatestActiveDeployByScope,
@@ -220,6 +221,11 @@ describe("vibe columns", () => {
     // Running work behind the hold still holds its slot.
     expect(vibeItemTakesAgentSlot({ ...merging, status: "working" }, blockerId)).toBe(true);
     expect(vibeItemTakesAgentSlot({ ...merging, status: "queued" }, blockerId)).toBe(false);
+    // An audit that was already running is a running agent until it ends.
+    const auditing = { ...merging, releaseAuditRunning: true };
+    expect(vibeMergeParkedBehindHold(auditing, blockerId)).toBe(false);
+    expect(vibeItemTakesAgentSlot(auditing, blockerId)).toBe(true);
+    expect(countVibeRunningItems([merging, auditing], blockerId)).toBe(1);
   });
 
   it("says what a board's blocker is doing and what the owner must do when it cannot move", () => {

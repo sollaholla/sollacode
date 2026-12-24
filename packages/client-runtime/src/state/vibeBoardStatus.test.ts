@@ -104,6 +104,13 @@ describe("countActiveVibeAgentsFromItems", () => {
     ];
     expect(countActiveVibeAgentsFromItems(items)).toBe(4);
     expect(countActiveVibeAgentsFromItems(items, VibeItemId.make("blocker"))).toBe(2);
+    // A parked merge whose Release Agent is still running keeps its slot.
+    expect(
+      countActiveVibeAgentsFromItems(
+        [...items, { ...slotItem("auditing", "merging"), releaseAuditRunning: true }],
+        VibeItemId.make("blocker"),
+      ),
+    ).toBe(3);
     // The blocker's own merge still takes its slot.
     expect(
       countActiveVibeAgentsFromItems(

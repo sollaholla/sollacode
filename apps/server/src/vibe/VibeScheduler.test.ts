@@ -135,6 +135,7 @@ import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
+  VIBE_PROMPT_START_STALL_MS,
   VIBE_SCHEDULER_STALL_MS,
   VibeBoards,
   VibeBoardsLive,
@@ -151,7 +152,6 @@ import {
   VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
-  VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_SCHEDULER_STALL_CHECK_MS,
   VIBE_SCHEDULER_STALL_RELOG_MS,
@@ -27497,6 +27497,183 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         }),
       ),
   );
+
+  it.effect(
+    "a release audit running when a deploy fails keeps its slot, so the repair waits for it to end",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const agents = boards
+            .slotHolders()
+            .pipe(Effect.map((holders) => holders.map((holder) => holder.itemId)));
+          const passes = Effect.gen(function* () {
+            yield* boards.reconcilePendingInterrupts;
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+          });
+          yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+          const deploy = yield* launchTestDeploy("v5.2.0");
+          const audited = yield* mergingItem(world, "Add a sidebar");
+          // Main moving on makes the merge need its Release Agent.
+          git(repo, "commit", "--allow-empty", "--message", "Unrelated work");
+          const building = yield* startItem(world, "Add a search box");
+          yield* scheduler.drain;
+          const auditing = yield* getItem(audited.itemId);
+          assert.strictEqual(auditing.status, "merging");
+          assert.ok(auditing.releaseThreadId && auditing.releasePromptMessageId);
+          const releaseThreadId = auditing.releaseThreadId;
+          const mainBefore = git(repo, "rev-parse", "main");
+
+          // The audit's prompt is sent, but its turn has not started yet.
+          const sentBefore = world.commands.length;
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Build failed.",
+          });
+          yield* passes;
+          const repair = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery,
+          );
+          assert.ok(repair?.deployRecovery);
+          assert.strictEqual(repair.status, "queued");
+          assert.sameMembers(yield* agents, [building.itemId, audited.itemId]);
+          assert.isTrue(
+            (yield* noteTexts(repair.itemId)).some((text) =>
+              text.includes("2 running items carry on; new starts and merges wait"),
+            ),
+          );
+
+          // The turn runs on. Neither pickup nor Escalate starts a third agent.
+          const shell = world.shells.get(releaseThreadId);
+          assert.ok(shell);
+          world.shells.set(releaseThreadId, {
+            ...shell,
+            latestTurn: { turnId: TurnId.make("audit-turn"), state: "running" } as never,
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+          yield* passes;
+          assert.strictEqual((yield* getItem(repair.itemId)).status, "queued");
+          assert.sameMembers(yield* agents, [building.itemId, audited.itemId]);
+          const refused = yield* Effect.flip(
+            boards.decideHold(
+              {
+                itemId: repair.itemId,
+                decision: "escalate",
+                expectedFailedAt: repair.deployRecovery.failedAt,
+              },
+              "The owner",
+            ),
+          );
+          assert.include(refused.message, "All 2 agent slots are currently busy");
+          const during = yield* boards.snapshot(projectId);
+          assert.isTrue(
+            during.items.find((item) => item.itemId === audited.itemId)?.releaseAuditRunning,
+          );
+          const counts = (yield* boards.overview).boards.find(
+            (entry) => entry.projectId === projectId,
+          )?.counts;
+          assert.strictEqual(counts?.merging, 1);
+          assert.strictEqual(counts?.working, 1);
+
+          // The audit ends without a verdict. Its slot goes to the repair, and its merge waits.
+          yield* settleTurn(world, {
+            threadId: releaseThreadId,
+            messageId: auditing.releasePromptMessageId,
+            state: "completed",
+          });
+          yield* passes;
+          const fixing = yield* getItem(repair.itemId);
+          assert.strictEqual(fixing.status, "working");
+          assert.ok(fixing.worktreePath);
+          assert.sameMembers(yield* agents, [building.itemId, repair.itemId]);
+          assert.isUndefined(
+            (yield* boards.snapshot(projectId)).items.find((item) => item.itemId === audited.itemId)
+              ?.releaseAuditRunning,
+          );
+          assert.deepStrictEqual(
+            world.commands
+              .slice(sentBefore)
+              .filter((command) => command.type === "thread.turn.interrupt"),
+            [],
+          );
+          assert.strictEqual((yield* getItem(building.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(audited.itemId)).status, "merging");
+          assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+
+          // The repair lands first. Only then does the waiting audit pick up again.
+          NodeFS.writeFileSync(NodePath.join(fixing.worktreePath, "deploy-fix.txt"), "Fixed\n");
+          const fixReview = yield* inspectionRepairReview(world, repair.itemId);
+          yield* gradeAndSettle(world, fixReview, passingGrades);
+          yield* passes;
+          const landed = yield* getItem(repair.itemId);
+          assert.strictEqual(landed.status, "done");
+          assert.strictEqual(git(repo, "rev-parse", "main"), landed.mergedCommit);
+          assert.strictEqual((yield* getItem(audited.itemId)).status, "merging");
+          assert.sameMembers(yield* agents, [building.itemId, audited.itemId]);
+        }),
+      ),
+  );
+
+  for (const scope of ["ticket", "board"] as const) {
+    it.effect(
+      `switching the ${scope} model of a Builder paused on a usage limit lets the repair start`,
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const deploy = yield* launchTestDeploy("v5.3.0");
+            const item = yield* startItem(world, "Add a search box");
+            const running = yield* getItem(item.itemId);
+            yield* store.saveItem({
+              ...running,
+              status: "needs-you",
+              attention: {
+                kind: "usage-limit",
+                message: "Builder paused on a usage limit: try again later.",
+                at: running.updatedAt,
+              },
+            });
+            yield* boards.submitDeployResult({
+              threadId: deploy.threadId,
+              status: "failed",
+              failureCategory: "build",
+              summary: "Build failed.",
+            });
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const repair = (yield* boards.snapshot(projectId)).items.find(
+              (entry) => entry.deployRecovery,
+            );
+            assert.ok(repair);
+            assert.strictEqual(repair.status, "queued");
+
+            const model: ModelSelection = {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+              options: [{ id: "effort", value: "medium" }],
+            };
+            yield* scope === "ticket"
+              ? boards.updateItem({ itemId: item.itemId, builderModelSelection: model })
+              : boards.updateBoard({ projectId, modelSelection: model });
+            const revived = yield* getItem(item.itemId);
+            assert.strictEqual(revived.status, "queued");
+            assert.isNull(revived.attention);
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(repair.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+          }),
+        ),
+    );
+  }
 
   it.effect("records a merge that landed as the owner cancelled it as landed", () =>
     deployRecoveryFixture((world) =>

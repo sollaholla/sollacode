@@ -1510,16 +1510,17 @@ export function vibeItemReservesAgentCapacity(
  * Its merge step stops at the hold before any Git or Release Agent work, so it
  * gives its agent slot back: counted, parked merges could fill the board and
  * the queued blocker they wait on could never start. An audit already running
- * when the hold began may briefly overlap the blocker; it ends on its own.
- * `blockerId` is the board gate's current blocker.
+ * when the hold began is a running agent, so its merge keeps the slot until the
+ * audit ends. `blockerId` is the board gate's current blocker.
  */
 export function vibeMergeParkedBehindHold(
-  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind">,
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning">,
   blockerId: VibeItemId | null,
 ): boolean {
   return (
     item.status === "merging" &&
     item.workspaceKind === "worktree" &&
+    item.releaseAuditRunning !== true &&
     blockerId !== null &&
     blockerId !== item.itemId
   );
@@ -1530,7 +1531,7 @@ export function vibeMergeParkedBehindHold(
  * items, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
  */
 export function vibeItemTakesAgentSlot(
-  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning"> &
     Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
   blockerId: VibeItemId | null,
 ): boolean {
@@ -1595,14 +1596,20 @@ export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): b
   );
 }
 
-/** Items being built or reviewed now, leaving out `exceptId`. A failed deploy does not stop them. */
+/**
+ * Items being built, reviewed or audited for release now, leaving out `exceptId`.
+ * A failed deploy does not stop them.
+ */
 export function countVibeRunningItems(
-  items: ReadonlyArray<Pick<VibeItem, "itemId" | "status">>,
+  items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "releaseAuditRunning">>,
   exceptId: VibeItemId,
 ): number {
   return items.filter(
     (item) =>
-      item.itemId !== exceptId && (item.status === "working" || item.status === "reviewing"),
+      item.itemId !== exceptId &&
+      (item.status === "working" ||
+        item.status === "reviewing" ||
+        (item.status === "merging" && item.releaseAuditRunning === true)),
   ).length;
 }
 
@@ -1626,7 +1633,9 @@ export function describeVibeBoardHold(input: {
   readonly blocker: Pick<VibeItem, "itemId" | "status" | "deployRecovery" | "mergeResolution">;
   readonly boardStatus: "running" | "paused" | null | undefined;
   readonly autoDequeue: boolean;
-  readonly items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "attention">>;
+  readonly items: ReadonlyArray<
+    Pick<VibeItem, "itemId" | "status" | "attention" | "releaseAuditRunning">
+  >;
 }): string {
   const { blocker } = input;
   const state = describeVibeBlockerState(input);

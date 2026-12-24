@@ -62,12 +62,12 @@ export function countActiveVibeAgentsFromSummary(
 
 /**
  * Counts active agents from a full board snapshot's item list. Pass the board's
- * hold `blockerId` to leave out merges parked behind it, which give their slots
- * back (`vibeMergeParkedBehindHold`).
+ * hold `blockerId` to leave out merges parked behind it with no agent running,
+ * which give their slots back (`vibeMergeParkedBehindHold`).
  */
 export function countActiveVibeAgentsFromItems(
   items: ReadonlyArray<
-    Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+    Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning"> &
       Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>
   >,
   blockerId: VibeItemId | null = null,

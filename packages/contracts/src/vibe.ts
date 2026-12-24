@@ -1081,6 +1081,8 @@ export const VibeItem = Schema.Struct({
   mergeResolution: Schema.optionalKey(Schema.NullOr(VibeMergeResolution)),
   /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
   pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
+  /** Live: true while a merging item's Release Agent is running, so it uses an agent slot. */
+  releaseAuditRunning: Schema.optionalKey(Schema.Boolean),
   /** True while a cancelled review resumes at the item's next pickup, without its Builder. */
   reviewNext: Schema.optionalKey(Schema.Boolean),
   deployRecovery: Schema.optionalKey(VibeDeployRecovery),

@@ -293,6 +293,7 @@ import {
   countVibeRunningItems,
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
+  vibeCanResume,
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
@@ -1584,6 +1585,9 @@ export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity
   }
   return { at };
 });
+
+/** How long a prompt with no delivery record yet counts as on its way to the provider. */
+export const VIBE_PROMPT_START_STALL_MS = 120_000;
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -4378,6 +4382,43 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
+  /**
+   * Whether a merging item's Release Agent is running, or its prompt is on the way
+   * to one. The board's hold stops the merge step but not an audit already sent,
+   * so that audit keeps its agent slot until it ends.
+   */
+  const releaseAuditRunning = Effect.fn("VibeBoards.releaseAuditRunning")(function* (
+    item: VibeItemRecord,
+  ) {
+    if (item.status !== "merging" || item.releaseThreadId === null) return false;
+    const threadId = item.releaseThreadId;
+    const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+    if (shell === null || shell.archivedAt !== null) return false;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      vibeThreadHasActiveTurn(shell) ||
+      hasActiveSharedBuilder(threadId) ||
+      liveBackgroundTasks(shell, now) !== null
+    ) {
+      return true;
+    }
+    // A decision proves the prompt arrived, so only the chat itself matters after one.
+    if (item.releasePromptMessageId === null || item.releaseDecision !== null) return false;
+    const prompt = Option.getOrNull(
+      yield* store.getPromptTurn({ threadId, messageId: item.releasePromptMessageId }),
+    );
+    if (prompt === null) {
+      const sentAt = Date.parse(item.releasePromptDispatchedAt ?? "");
+      return now - sentAt < VIBE_PROMPT_START_STALL_MS;
+    }
+    return (
+      prompt.turnId === null &&
+      prompt.state !== "completed" &&
+      prompt.state !== "cancelled" &&
+      prompt.state !== "blocked-authentication"
+    );
+  });
+
   const listSlotHolders = Effect.gen(function* () {
     const blockers = new Map<ProjectId, VibeItemId | null>();
     const blockerOf = (projectId: ProjectId) =>
@@ -4392,7 +4433,10 @@ export const make = Effect.gen(function* () {
     for (const item of yield* store.listCapacityItems()) {
       // Only merges can be parked, so other rows skip the gate read.
       const blockerId = item.status === "merging" ? yield* blockerOf(item.projectId) : null;
-      if (vibeItemTakesAgentSlot(item, blockerId)) holders.push(item);
+      const auditing = blockerId !== null && (yield* releaseAuditRunning(item));
+      if (vibeItemTakesAgentSlot({ ...item, releaseAuditRunning: auditing }, blockerId)) {
+        holders.push(item);
+      }
     }
     return holders;
   });
@@ -6377,6 +6421,12 @@ export const make = Effect.gen(function* () {
       if (autoRecoveredStatusById.size > 0) {
         yield* wake;
       }
+      const auditingIds = new Set<VibeItemId>();
+      for (const item of items) {
+        if (yield* releaseAuditRunning(item).pipe(Effect.orElseSucceed(() => false))) {
+          auditingIds.add(item.itemId);
+        }
+      }
       const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -6410,6 +6460,7 @@ export const make = Effect.gen(function* () {
                 }
               : {}),
             ...liveCheckoutFields(item),
+            ...(auditingIds.has(item.itemId) ? { releaseAuditRunning: true } : {}),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -7590,7 +7641,7 @@ export const make = Effect.gen(function* () {
           for (const item of items) {
             if (
               item.status !== "needs-you" ||
-              !vibeCanActivate(gate, item.itemId) ||
+              !vibeCanResume(gate, item) ||
               item.deployRecovery?.manual === true ||
               vibeItemHoldVetoed(item) ||
               item.attention === null ||
@@ -8383,7 +8434,7 @@ export const make = Effect.gen(function* () {
         ) {
           const board = yield* ensureBoard(item.projectId);
           const gate = yield* activationGate(item.projectId);
-          if (board.status === "running" && vibeCanActivate(gate, item.itemId)) {
+          if (board.status === "running" && vibeCanResume(gate, item)) {
             const isReleasePause =
               item.attention.message.startsWith("Release ") && item.releaseApprovedAt != null;
             const isReviewerPause =
@@ -17614,10 +17665,15 @@ export const make = Effect.gen(function* () {
       secondaryDuplicates.length > 0
         ? ` Retired ${secondaryDuplicates.length} duplicate queued recovery ${secondaryDuplicates.length === 1 ? "card" : "cards"}.`
         : "";
+    const itemsNow = yield* Effect.forEach(allItems, (entry) =>
+      releaseAuditRunning(entry).pipe(
+        Effect.map((auditing) => ({ ...entry, releaseAuditRunning: auditing })),
+      ),
+    );
     const pauseSummary = `${paused.count === 0 ? "" : " Paused this item's active run."}${
       blocksBoard
         ? ` ${formatVibeRecoveryHoldScope(
-            countVibeRunningItems(allItems, next.itemId),
+            countVibeRunningItems(itemsNow, next.itemId),
             next.deployRecovery?.capacityHold ? "you decide on this hold" : "it finishes",
           )}`
         : ""
