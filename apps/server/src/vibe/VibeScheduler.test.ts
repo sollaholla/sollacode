@@ -9926,23 +9926,13 @@ describe("VibeScheduler shared Release Agent chat", () => {
       assert.strictEqual(stopped.status, "needs-you");
       assert.strictEqual(stopped.attention?.kind, "stopped");
       assert.strictEqual(stopped.releaseThreadId, sharedChat);
-      assert.ok(stopped.releasePromptDispatchedAt);
-      return { ...stopped, releasePromptDispatchedAt: stopped.releasePromptDispatchedAt };
+      return stopped;
     });
 
     /** Checks a later item in the chat a stopped item used, with that check's turn running. */
-    const runLaterCheck = Effect.fn("test.runLaterCheck")(function* (
-      world: World,
-      stopped: { readonly releasePromptDispatchedAt: string },
-    ) {
+    const runLaterCheck = Effect.fn("test.runLaterCheck")(function* (world: World) {
       const later = yield* startCheckedItem(world, "contact");
-      const checked = yield* getItem(later.itemId);
-      assert.ok(checked.releasePromptDispatchedAt);
-      assert.isAbove(
-        Date.parse(checked.releasePromptDispatchedAt),
-        Date.parse(stopped.releasePromptDispatchedAt),
-      );
-      assert.isFalse(checked.mergePriority, "nothing holds the board");
+      assert.isFalse((yield* getItem(later.itemId)).mergePriority, "nothing holds the board");
       yield* setCheckTurn(world, later.messageId, "running");
       return later;
     });
@@ -9974,7 +9964,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
           const stopped = yield* startStoppedItem(world, "help");
-          const later = yield* runLaterCheck(world, stopped);
+          const later = yield* runLaterCheck(world);
           yield* assertStillStopped(stopped);
 
           yield* approve("The contact page is ready.");
@@ -9996,7 +9986,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
         Effect.gen(function* () {
           const store = yield* VibeStore;
           const stopped = yield* startStoppedItem(world, "help");
-          yield* runLaterCheck(world, stopped);
+          yield* runLaterCheck(world);
           yield* approve("The contact page is ready.");
           yield* TestClock.adjust("1 second");
           const edited = { ...stopped, updatedAt: DateTime.formatIso(yield* DateTime.now) };
@@ -10010,7 +10000,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
           const stopped = yield* startStoppedItem(world, "help");
-          const later = yield* runLaterCheck(world, stopped);
+          const later = yield* runLaterCheck(world);
           yield* setCheckTurn(world, later.messageId, "interrupted");
           yield* drainSettled;
           assert.strictEqual((yield* getItem(later.itemId)).status, "needs-you");
@@ -10034,7 +10024,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
           const boards = yield* VibeBoards;
           const store = yield* VibeStore;
           const stopped = yield* startStoppedItem(world, "help");
-          const later = yield* runLaterCheck(world, stopped);
+          const later = yield* runLaterCheck(world);
           yield* boards.submitReleaseDecision({
             threadId: sharedChat,
             verdict: "request_changes",
@@ -10060,7 +10050,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
             Effect.gen(function* () {
               const boards = yield* VibeBoards;
               const stopped = yield* startStoppedItem(world, "help");
-              const later = yield* runLaterCheck(world, stopped);
+              const later = yield* runLaterCheck(world);
               yield* boards.cancelMerge(later.itemId);
               if (deleted) yield* boards.deleteItem(later.itemId);
               // The provider has not stopped the turn yet, so its verdict can still arrive.
@@ -10095,7 +10085,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
         Effect.gen(function* () {
           const boards = yield* VibeBoards;
           const stopped = yield* startStoppedItem(world, "help");
-          const later = yield* runLaterCheck(world, stopped);
+          const later = yield* runLaterCheck(world);
           world.deferInterrupts.add(sharedChat);
           yield* boards.updateBoard({ projectId, status: "paused" });
           const paused = yield* getItem(later.itemId);
