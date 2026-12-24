@@ -110,6 +110,9 @@ environment because the selected connection already determines its authority bou
       deduplicated by command id.
     - It is `agent-loop` housekeeping with no sender. It never replaces or stops
       a running turn: a provider that can't take it mid-turn gets it afterwards.
+      It is not newer intent either: a message, retry or resume already waiting
+      keeps its place, and lookups for a later request skip it
+      (`notTextingNudge.ts`).
       Its own turn carries on an Agent-mode loop it overtook
       (`textingNudgeInterruptedAgentLoop`) but never starts one, or restarts one
       the person stopped.

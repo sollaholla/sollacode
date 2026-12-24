@@ -10,6 +10,7 @@ import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
+import { notTextingNudge } from "../../../persistence/notTextingNudge.ts";
 import {
   ProjectionThreadDbRowSchema,
   ProjectionThreadSearchRequest,
@@ -531,10 +532,12 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
               AND later_message.role = 'user'
               -- Scheduled tasks, browser cleanup, and resolved-blocker prompts
               -- use the agent-loop origin but still own the next work slot.
-              -- Resumes and queued project cleanup do not supersede active work.
+              -- Resumes, queued project cleanup, and texting nudges do not supersede
+              -- active work.
               AND later_message.message_id NOT LIKE 'agent-auto-resume-message:%'
               AND later_message.message_id NOT LIKE 'startup-auto-resume-message:%'
               AND later_message.message_id NOT GLOB ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
+              AND ${notTextingNudge(sql, sql`later_message.message_id`)}
             WHERE later.aggregate_kind = 'thread'
               AND later.stream_id = events.stream_id
               AND later.event_type = 'thread.turn-start-requested'

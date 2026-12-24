@@ -13,8 +13,6 @@ import {
 import {
   isProjectStorageCleanupMessageId,
   isTextingNudgeMessageId,
-  TEXTING_DISABLED_MESSAGE_ID_PREFIX,
-  TEXTING_ENABLED_MESSAGE_ID_PREFIX,
 } from "@t3tools/shared/automaticMessages";
 import {
   extractResponseApprovalPrompt,
@@ -24,6 +22,7 @@ import {
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 
 import { toPersistenceSqlError } from "../../../persistence/Errors.ts";
+import { notTextingNudge } from "../../../persistence/notTextingNudge.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
@@ -160,8 +159,7 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
             SELECT nudge.row_id FROM projection_turns AS nudge
             WHERE nudge.thread_id = ${input.threadId} AND nudge.turn_id = ${input.turnId}
           )
-          AND COALESCE(pending_message_id, '') NOT LIKE ${`${TEXTING_ENABLED_MESSAGE_ID_PREFIX}%`}
-          AND COALESCE(pending_message_id, '') NOT LIKE ${`${TEXTING_DISABLED_MESSAGE_ID_PREFIX}%`}
+          AND ${notTextingNudge(sql, sql`COALESCE(pending_message_id, '')`)}
         ORDER BY row_id DESC
         LIMIT 1
       `.pipe(
@@ -516,9 +514,11 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         // messages: those deliver FIFO once the thread frees up, exactly as
         // the "Sent" indicator promised. Cancelling them here meant every
         // follow-up send silently destroyed the one before it.
+        // Housekeeping is not newer intent, so it supersedes nothing.
         if (
           !isProjectStorageCleanupMessageId(event.payload.messageId) &&
-          !isResponseRequestNudgeMessageId(event.payload.messageId)
+          !isResponseRequestNudgeMessageId(event.payload.messageId) &&
+          !isTextingNudgeMessageId(event.payload.messageId)
         ) {
           yield* threadWorkObligationRepository.cancelByThread({
             threadId: event.payload.threadId,

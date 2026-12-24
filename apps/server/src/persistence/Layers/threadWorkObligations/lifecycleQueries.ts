@@ -6,6 +6,7 @@ import {
   confirmedRecoveryChain,
   isInUnbrokenSyntheticLineage,
 } from "../../confirmedRecoveryChain.ts";
+import { notTextingNudge } from "../../notTextingNudge.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   CancelThreadWorkByThreadInput,
@@ -191,6 +192,7 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
                   AND json_extract(later.payload_json, '$.messageId') NOT LIKE 'agent-auto-resume-message:%'
                   AND json_extract(later.payload_json, '$.messageId') NOT LIKE 'startup-auto-resume-message:%'
                   AND json_extract(later.payload_json, '$.messageId') NOT GLOB ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
+                  AND ${notTextingNudge(sql, sql`json_extract(later.payload_json, '$.messageId')`)}
                   -- Grok follow-ups emit turn-start-requested then get
                   -- delivered into the in-flight turn. That is not newer
                   -- intent. Counting them here cancelled native dispatch after

@@ -21,6 +21,7 @@ import {
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 
 import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
+import { notTextingNudge } from "../../../persistence/notTextingNudge.ts";
 import {
   agentLoopSignedOffSinceUserIntent,
   KILLED_BACKGROUND_TASK_RESUME_MAX_AGE_MS,
@@ -95,6 +96,7 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
               'startup-auto-resume-message:%'
             AND json_extract(later.payload_json, '$.messageId') NOT GLOB
               ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
+            AND ${notTextingNudge(sql, sql`json_extract(later.payload_json, '$.messageId')`)}
             -- Follow-ups delivered into this turn are not a later user
             -- turn. Counting them skipped restart auto-resume (e526d4c2).
             -- Read from the projected activities, which the projector has

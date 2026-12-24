@@ -6046,6 +6046,7 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
         readonly turnId: TurnId;
         readonly sourceText: string;
         readonly laterUserText?: string;
+        readonly laterMessageId?: string;
         readonly laterUserBeforeAssistant?: boolean;
         readonly removeLaterUser?: boolean;
         readonly deliverLaterUser?: boolean;
@@ -6088,7 +6089,8 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
               threadId: input.threadId,
               message: {
                 messageId: MessageId.make(
-                  `held-user-message:agent-guards-later-user-${input.suffix}`,
+                  input.laterMessageId ??
+                    `held-user-message:agent-guards-later-user-${input.suffix}`,
                 ),
                 role: "user",
                 text,
@@ -6198,6 +6200,23 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
           AND thread_id IN (${settingsThreadId}, ${userRaceThreadId})
       `;
       assert.deepEqual(continuationRows, []);
+      // A texting nudge waiting behind the turn asks for nothing, so the loop stays armed.
+      const nudgedThreadId = ThreadId.make("thread-agent-texting-nudge-waiting");
+      yield* createThread(nudgedThreadId, "texting-nudge-waiting");
+      yield* finishTurn({
+        threadId: nudgedThreadId,
+        suffix: "texting-nudge-waiting",
+        turnId: TurnId.make("turn-agent-texting-nudge-waiting"),
+        sourceText: "Continue autonomously.",
+        laterMessageId: "texting-disabled:agent-1:flip-1",
+        laterUserText: "The user turned off texting (Messages) for you.",
+        laterUserBeforeAssistant: true,
+      });
+      const whileNudgeWaits = yield* sql<{ readonly state: string }>`
+        SELECT state FROM thread_work_obligations
+        WHERE thread_id = ${nudgedThreadId} AND kind = 'agent-continuation'
+      `;
+      assert.deepEqual(whileNudgeWaits, [{ state: "pending" }]);
       const steeredSettingsThreadId = ThreadId.make("thread-agent-settings-with-steer");
       yield* createThread(steeredSettingsThreadId, "settings-with-steer");
       yield* finishTurn({
@@ -10629,6 +10648,65 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
           assert.deepEqual(obligations, [
             { sourceTurnId: turnId, kind: "startup-resume", state: "pending" },
           ]);
+        }),
+    );
+
+    it.effect.each([
+      { later: "a texting nudge", messageId: "texting-enabled:agent-1:flip-1", resumes: true },
+      { later: "a newer request", messageId: "message-newer-request", resumes: false },
+    ])(
+      "with $later waiting, a turn cut off by a restart resumes: $resumes",
+      ({ messageId, resumes }) =>
+        Effect.gen(function* () {
+          const projectionPipeline = yield* OrchestrationProjectionPipeline;
+          const sql = yield* SqlClient.SqlClient;
+          const suffix = resumes ? "texting-nudge" : "newer-request";
+          const threadId = `thread-cut-off-${suffix}`;
+          const turnId = `turn-cut-off-${suffix}`;
+          const sourceMessageId = `message-cut-off-${suffix}`;
+          yield* seedThread({
+            threadId,
+            turnId,
+            assistantMessageId: `assistant-cut-off-${suffix}`,
+            turnState: "incomplete",
+            isStreaming: 0,
+            sessionStatus: "stopped",
+            activeTurnId: null,
+            completedAt: "2026-03-02T10:00:04.000Z",
+            assistantText: "Still working through the install.",
+            pendingMessageId: sourceMessageId,
+            interactionMode: "default",
+          });
+          for (const [index, id] of [sourceMessageId, messageId].entries()) {
+            const createdAt = `2026-03-02T10:00:0${index + 1}.000Z`;
+            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            const payload = JSON.stringify({
+              threadId,
+              messageId: id,
+              runtimeMode: "full-access",
+              createdAt,
+            });
+            yield* sql`
+              INSERT INTO orchestration_events (
+                event_id, aggregate_kind, stream_id, stream_version, event_type,
+                occurred_at, command_id, causation_event_id, correlation_id,
+                actor_kind, payload_json, metadata_json
+              ) VALUES (
+                ${`evt-cut-off-${suffix}-${index}`}, 'thread', ${threadId}, ${index + 1},
+                'thread.turn-start-requested', ${createdAt}, NULL, NULL, NULL, 'client',
+                ${payload},
+                '{}'
+              )
+            `;
+          }
+
+          yield* projectionPipeline.bootstrap;
+
+          const resumesQueued = yield* sql<{ readonly sourceTurnId: string }>`
+            SELECT source_turn_id AS "sourceTurnId" FROM thread_work_obligations
+            WHERE thread_id = ${threadId} AND kind = 'startup-resume' AND state = 'pending'
+          `;
+          assert.deepEqual(resumesQueued, resumes ? [{ sourceTurnId: turnId }] : []);
         }),
     );
 

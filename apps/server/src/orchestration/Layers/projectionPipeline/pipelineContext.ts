@@ -1,4 +1,5 @@
 import { confirmedRecoveryChain } from "../../../persistence/confirmedRecoveryChain.ts";
+import { notTextingNudge } from "../../../persistence/notTextingNudge.ts";
 import { openUserInputActivityIds } from "../../../persistence/OpenUserInputActivities.ts";
 import {
   ApprovalRequestId,
@@ -365,6 +366,7 @@ export const makeProjectionPipelineContext = Effect.fn("makeProjectionPipelineCo
                   'startup-auto-resume-message:%'
                 AND json_extract(later.payload_json, '$.messageId') NOT GLOB
                   ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
+                AND ${notTextingNudge(sql, sql`json_extract(later.payload_json, '$.messageId')`)}
                 -- Grok follow-ups emit turn-start-requested then get delivered
                 -- into the in-flight turn. That is not newer intent that
                 -- supersedes a restart resume (observed 2026-08-28 on

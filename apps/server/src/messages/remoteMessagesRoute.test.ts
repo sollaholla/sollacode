@@ -291,7 +291,8 @@ it.effect(
       yield* revoke(OTHER_ROUTE);
       expect(ids()).toHaveLength(1);
 
-      // Back after its lease ran out: the same command, which the engine runs only once.
+      // Back after its lease ran out: the same command, which the engine runs only once
+      // ("replays the accepted receipt" in OrchestrationEngine.test.ts).
       yield* TestClock.adjust(REMOTE_MESSAGES_LEASE_MS + 1);
       yield* sync(ROUTE);
       expect(new Set(nudges.map(({ commandId }) => commandId)).size).toBe(1);

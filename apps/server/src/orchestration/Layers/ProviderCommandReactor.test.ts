@@ -4445,6 +4445,139 @@ describe("ProviderCommandReactor", () => {
     expect(delivery?.state).toBe("pending");
   });
 
+  // Turning texting on or off is not news that replaces what the person asked
+  // for: their message keeps its place, and the nudge waits behind it.
+  it.each([
+    {
+      parked: "is waiting to retry",
+      failure: { detail: "the provider is overloaded", failureKind: "retryable-upstream" as const },
+      turnStarted: false,
+      state: "sleeping" as const,
+    },
+    {
+      parked: "is waiting for the provider to be signed in",
+      failure: { detail: "Not logged in. Please run /login" },
+      turnStarted: false,
+      state: "blocked-authentication" as const,
+    },
+    {
+      parked: "started a turn that is waiting to retry",
+      failure: { detail: "Request timed out", failureKind: "retryable-upstream" as const },
+      turnStarted: true,
+      state: "sleeping" as const,
+    },
+  ])(
+    "keeps a person's message that $parked when texting is toggled",
+    async ({ failure, turnStarted, state }) => {
+      const threadId = ThreadId.make("thread-1");
+      const codex = ProviderInstanceId.make("codex");
+      const personId = asMessageId("message-person-parked");
+      const nudgeId = asMessageId("texting-enabled:agent-1:flip-1");
+      const failedTurnId = asTurnId("turn-person-failed");
+      const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+      let down = true;
+      const harness = await createHarness({
+        sendTurnEffect: (_input, _sessions, sendOptions) =>
+          Effect.gen(function* () {
+            yield* sendOptions?.beforeNativeDispatch ?? Effect.void;
+            if (!down) return { threadId, turnId: asTurnId("turn-after-recovery") };
+            if (!turnStarted) {
+              return yield* new ProviderAdapterRequestError({
+                provider: "codex",
+                method: "turn/start",
+                ...failure,
+              });
+            }
+            for (const status of ["running", "error"] as const) {
+              yield* harness.engine
+                .dispatch({
+                  type: "thread.session.set",
+                  commandId: CommandId.make(`cmd-person-parked-${status}`),
+                  threadId,
+                  session: {
+                    threadId,
+                    status,
+                    providerName: "codex",
+                    providerInstanceId: codex,
+                    runtimeMode: "approval-required",
+                    activeTurnId: status === "running" ? failedTurnId : null,
+                    lastError: status === "error" ? failure.detail : null,
+                    ...(status === "error" ? { failureKind: "retryable-upstream" as const } : {}),
+                    updatedAt: at(2),
+                  },
+                  createdAt: at(2),
+                })
+                .pipe(Effect.orDie);
+            }
+            const session = harness.runtimeSessions[0]!;
+            harness.runtimeSessions[0] = { ...session, status: "error", lastError: failure.detail };
+            return { threadId, turnId: failedTurnId };
+          }),
+      });
+      const send = (messageId: MessageId, text: string, second: number, nudge: boolean) =>
+        harness.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${messageId}`),
+          threadId,
+          message: {
+            messageId,
+            role: "user",
+            text,
+            ...(nudge ? { inputOrigin: "agent-loop" as const } : {}),
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: at(second),
+        });
+      const delivery = (messageId: MessageId) =>
+        harness.obligationByKey({
+          threadId,
+          sourceTurnId: activeTurnWorkSourceId(messageId),
+          kind: "active-turn-recovery",
+        });
+      const sentIds = () =>
+        harness.sendTurn.mock.calls.map((call) => (call[0] as ProviderSendTurnInput).messageId);
+
+      await send(personId, "Fix the export page", 1, false);
+      await waitFor(async () => (await delivery(personId))?.state === state);
+      harness.sendTurn.mockClear();
+      down = false;
+
+      await send(nudgeId, "The user turned on texting (Messages) for you.", 5, true);
+      await harness.drain();
+      const parked = (await delivery(personId))!;
+      expect(parked.state).toBe(state);
+      expect(sentIds()).toEqual([]);
+
+      // What the retry timer, or signing back in, does.
+      await harness.transitionObligation({
+        obligationId: parked.obligationId,
+        expectedState: state,
+        expectedAttempt: parked.attempt,
+        state: "pending",
+        nextAttemptAt: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        blockedReason: null,
+        updatedAt: at(6),
+      });
+      await harness.wakeScheduler();
+
+      if (turnStarted) {
+        await waitFor(async () => {
+          expect((await delivery(personId))?.state).not.toBe("cancelled");
+          return sentIds().length > 0;
+        });
+        expect(sentIds()[0]).toBe(`active-turn-recovery-delivery:${threadId}:${personId}`);
+        return;
+      }
+      await waitFor(async () => (await delivery(nudgeId))?.state === "completed");
+      expect((await delivery(personId))?.state).toBe("completed");
+      expect(sentIds()).toEqual([personId, nudgeId]);
+    },
+  );
+
   it("stops a live turn for a queued message when the provider cannot steer", async () => {
     // Deep Code's `--exec` has no steering channel. A correction typed mid-turn
     // used to sit behind the whole turn (live 2026-09-11: 16 minutes). The
