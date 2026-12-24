@@ -50,7 +50,13 @@ import {
 } from "./ProviderRegistry.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
-import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
+import {
+  readProviderStatusCache,
+  resolveProviderStatusCachePath,
+  writeProviderStatusCache,
+} from "../providerStatusCache.ts";
+import { paceBackgroundWork } from "../sharedUsagePacing.ts";
+import { findProviderUsageLimit } from "../usageLimitStatus.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import * as ProviderInstanceRegistry from "../Services/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../Services/ProviderRegistry.ts";
@@ -102,6 +108,170 @@ const awaitCachedProvider = (filePath: string, checkedAt: string) =>
     );
     return yield* readProviderStatusCache(filePath);
   });
+
+const CLAUDE_USAGE_START = Date.parse("2026-12-24T21:00:00.000Z");
+const CLAUDE_WEEK_ENDS = "2026-12-25T10:00:00.000Z";
+const claudeDriver = ProviderDriverKind.make("claudeAgent");
+const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+
+/** A signed-in Claude snapshot whose usage was fully read `minutes` into the test. */
+const claudeUsageSnapshot = (
+  minutes: number,
+  usage: { readonly weekly: number; readonly session?: number; readonly fable?: number },
+  email = "work@example.com",
+) => {
+  const at = DateTime.formatIso(DateTime.makeUnsafe(CLAUDE_USAGE_START + minutes * 60_000));
+  return {
+    instanceId: claudeInstanceId,
+    driver: claudeDriver,
+    status: "ready",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated", email },
+    checkedAt: at,
+    version: "2.1.300",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    accountUsageReportedAt: at,
+    accountUsage: {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: usage.session ?? 40, resets_at: "2026-12-25T00:00:00.000Z" },
+        seven_day: { utilization: usage.weekly, resets_at: CLAUDE_WEEK_ENDS },
+        model_scoped: [
+          {
+            display_name: "Fable",
+            utilization: usage.fable ?? 30,
+            resets_at: CLAUDE_WEEK_ENDS,
+          },
+        ],
+      },
+    },
+  } as const satisfies ServerProvider;
+};
+
+/** The real registry over one Claude account whose reads the test scripts. */
+const makeClaudeUsageRegistry = Effect.fn("makeClaudeUsageRegistry")(function* (input: {
+  readonly initial: ServerProvider;
+  /** What an earlier run left in the status cache. */
+  readonly cached?: ServerProvider;
+}) {
+  yield* TestClock.setTime(CLAUDE_USAGE_START);
+  const snapshot = yield* Ref.make(input.initial);
+  const instance = {
+    instanceId: claudeInstanceId,
+    driverKind: claudeDriver,
+    continuationIdentity: { driverKind: claudeDriver, continuationKey: "claude:test" },
+    displayName: undefined,
+    enabled: true,
+    snapshot: {
+      maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
+        provider: claudeDriver,
+        packageName: null,
+      }),
+      getSnapshot: Ref.get(snapshot),
+      refresh: Ref.get(snapshot),
+      streamChanges: Stream.empty,
+    },
+    adapter: {
+      capabilities: { sessionModelSwitch: "in-session" },
+    } as ProviderInstance["adapter"],
+    textGeneration: {} as ProviderInstance["textGeneration"],
+    usageReset: { consume: () => Effect.succeed("reset" as const) },
+  } satisfies ProviderInstance;
+  const cachePath = Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    return yield* resolveProviderStatusCachePath({
+      cacheDir: config.providerStatusCacheDir,
+      instanceId: claudeInstanceId,
+    });
+  });
+  const seedCache = Effect.gen(function* () {
+    if (input.cached === undefined) return;
+    yield* writeProviderStatusCache({ filePath: yield* cachePath, provider: input.cached });
+  });
+  const scope = yield* Scope.make();
+  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+  const services = yield* Layer.build(
+    ProviderRegistryLive.pipe(
+      Layer.provideMerge(Layer.effectDiscard(seedCache)),
+      Layer.provideMerge(
+        Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+          getInstance: (instanceId) =>
+            Effect.succeed(instanceId === claudeInstanceId ? instance : undefined),
+          listInstances: Effect.succeed([instance]),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+        }),
+      ),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-claude-usage-" }),
+      ),
+      Layer.provideMerge(BackgroundPolicyAlwaysRunLayer),
+      Layer.provideMerge(NodeServices.layer),
+    ),
+  ).pipe(Scope.provide(scope));
+  const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
+
+  const provider = Effect.map(registry.getProviders, (providers) => providers[0]!);
+  const figuresOf = (from: ServerProvider | undefined) => {
+    assert.isDefined(from?.accountUsage);
+    const { rate_limits: limits } = from!.accountUsage as ReturnType<
+      typeof claudeUsageSnapshot
+    >["accountUsage"];
+    return {
+      session: limits.five_hour.utilization,
+      weekly: limits.seven_day.utilization,
+      fable: limits.model_scoped[0].utilization,
+    };
+  };
+  const at = (minutes: number) => TestClock.setTime(CLAUDE_USAGE_START + minutes * 60_000);
+  return {
+    registry,
+    provider,
+    shown: Effect.map(provider, figuresOf),
+    cached: cachePath.pipe(
+      Effect.flatMap(readProviderStatusCache),
+      Effect.map(figuresOf),
+      Effect.provide(services),
+    ),
+    at,
+    /** What the driver's next check will find. */
+    stage: (next: ServerProvider) => Ref.set(snapshot, next),
+    /** The driver's next snapshot, which the registry takes in. */
+    read: (next: ServerProvider) =>
+      Ref.set(snapshot, next).pipe(
+        Effect.andThen(registry.refreshInstance(claudeInstanceId)),
+        Effect.map((providers) => figuresOf(providers[0])),
+      ),
+    /** A running turn reports the weekly limit. */
+    live: (minutes: number, weekly: number) =>
+      at(minutes).pipe(
+        Effect.andThen(
+          registry.recordAccountUsage({
+            instanceId: claudeInstanceId,
+            driver: claudeDriver,
+            accountUsage: {
+              rate_limit_info: {
+                unifiedWindows: {
+                  seven_day: {
+                    utilization: weekly / 100,
+                    resetsAt: Date.parse(CLAUDE_WEEK_ENDS) / 1_000,
+                  },
+                },
+              },
+            },
+            reportedAt: DateTime.formatIso(
+              DateTime.makeUnsafe(CLAUDE_USAGE_START + minutes * 60_000),
+            ),
+          }),
+        ),
+        Effect.map((providers) => figuresOf(providers[0])),
+      ),
+  };
+});
 
 /**
  * Waits for `ProviderRegistry` to emit a snapshot list satisfying `predicate`
@@ -1521,6 +1691,149 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             }).pipe(Effect.provide(runtimeServices));
           }),
       );
+
+      describe("Claude usage after a reset used elsewhere", () => {
+        it.effect("falls on the second full read, then climbs from the new figure", () =>
+          Effect.gen(function* () {
+            const claude = yield* makeClaudeUsageRegistry({
+              initial: claudeUsageSnapshot(0, { weekly: 98 }),
+            });
+            const held = { session: 40, weekly: 98, fable: 30 };
+            assert.deepStrictEqual(yield* claude.shown, held);
+
+            // One low read is not enough, however often it is published.
+            const first = claudeUsageSnapshot(5, { weekly: 0, session: 38, fable: 28 });
+            yield* claude.at(5);
+            assert.deepStrictEqual(yield* claude.read(first), held);
+            assert.deepStrictEqual(yield* claude.read(first), held);
+            // Nor is a running turn's report.
+            assert.deepStrictEqual(yield* claude.live(6, 1), held);
+            assert.deepStrictEqual(yield* claude.live(7, 1), held);
+
+            // Only the limit that was reset falls; the others keep their figure.
+            const second = claudeUsageSnapshot(10, { weekly: 3.3, session: 37, fable: 28 });
+            const fallen = { session: 40, weekly: 3.3, fable: 30 };
+            yield* claude.at(10);
+            assert.deepStrictEqual(yield* claude.read(second), fallen);
+            assert.deepStrictEqual(yield* claude.read(second), fallen);
+            assert.deepStrictEqual(yield* claude.cached, fallen);
+
+            // A turn that began before the reset reports late, and an old read turns up.
+            assert.deepStrictEqual(yield* claude.live(11, 98), fallen);
+            assert.deepStrictEqual(
+              yield* claude.read(claudeUsageSnapshot(4, { weekly: 98 })),
+              fallen,
+            );
+
+            yield* claude.at(15);
+            assert.strictEqual(
+              (yield* claude.read(claudeUsageSnapshot(15, { weekly: 5 }))).weekly,
+              5,
+            );
+            assert.strictEqual((yield* claude.live(16, 6)).weekly, 6);
+          }).pipe(Effect.scoped),
+        );
+
+        it.effect("corrects a figure that was already stuck in the status cache", () =>
+          Effect.gen(function* () {
+            const claude = yield* makeClaudeUsageRegistry({
+              cached: claudeUsageSnapshot(-5, { weekly: 98 }),
+              initial: claudeUsageSnapshot(0, { weekly: 0 }),
+            });
+            assert.strictEqual((yield* claude.shown).weekly, 98);
+            yield* claude.at(5);
+            const second = yield* claude.read(claudeUsageSnapshot(5, { weekly: 3.3 }));
+            assert.strictEqual(second.weekly, 3.3);
+            assert.strictEqual((yield* claude.cached).weekly, 3.3);
+          }).pipe(Effect.scoped),
+        );
+
+        it.effect("stops pacing background work and reporting a spent limit", () =>
+          Effect.gen(function* () {
+            const claude = yield* makeClaudeUsageRegistry({
+              initial: claudeUsageSnapshot(0, { weekly: 100 }),
+            });
+            const blocked = Effect.gen(function* () {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const account = yield* claude.provider;
+              return {
+                paced:
+                  paceBackgroundWork({
+                    driver: claudeDriver,
+                    account,
+                    readings: new Map(),
+                    model: undefined,
+                    nowMs,
+                  })?.window.usedPercent ?? null,
+                refused:
+                  findProviderUsageLimit({ instanceId: claudeInstanceId }, [account], nowMs)
+                    ?.reason ?? null,
+              };
+            });
+            const spent = { paced: 100, refused: "usage-limit" } as const;
+            assert.deepStrictEqual(yield* blocked, spent);
+            yield* claude.at(5);
+            yield* claude.read(claudeUsageSnapshot(5, { weekly: 0 }));
+            assert.deepStrictEqual(yield* blocked, spent);
+            yield* claude.at(10);
+            yield* claude.read(claudeUsageSnapshot(10, { weekly: 3.3 }));
+            assert.deepStrictEqual(yield* blocked, { paced: null, refused: null });
+          }).pipe(Effect.scoped),
+        );
+
+        it.effect("starts over when another account signs in", () =>
+          Effect.gen(function* () {
+            const claude = yield* makeClaudeUsageRegistry({
+              initial: claudeUsageSnapshot(0, { weekly: 98 }),
+            });
+            yield* claude.read(claudeUsageSnapshot(5, { weekly: 0 }));
+            const other = (minutes: number, weekly: number) =>
+              Effect.map(
+                claude.read(claudeUsageSnapshot(minutes, { weekly }, "home@example.com")),
+                (shown) => shown.weekly,
+              );
+            assert.strictEqual(yield* other(10, 90), 90);
+            assert.strictEqual(yield* other(15, 70), 90);
+            assert.strictEqual(yield* other(20, 71), 71);
+          }).pipe(Effect.scoped),
+        );
+
+        it.effect("still falls at once after a reset used here or on a connected computer", () =>
+          Effect.gen(function* () {
+            const claude = yield* makeClaudeUsageRegistry({
+              initial: claudeUsageSnapshot(0, { weekly: 98 }),
+            });
+            yield* claude.at(1);
+            yield* claude.registry.consumeUsageReset({
+              instanceId: claudeInstanceId,
+              creditId: "reset-1",
+              idempotencyKey: "attempt-1",
+            });
+            assert.deepStrictEqual(
+              yield* claude.read(claudeUsageSnapshot(2, { weekly: 0, session: 2, fable: 1 })),
+              { session: 2, weekly: 0, fable: 1 },
+            );
+            assert.strictEqual((yield* claude.live(2.5, 98)).weekly, 0);
+
+            yield* claude.at(20);
+            assert.strictEqual(
+              (yield* claude.read(claudeUsageSnapshot(20, { weekly: 60 }))).weekly,
+              60,
+            );
+            yield* claude.at(30);
+            // The notice makes this computer read again, which finds the new figure.
+            yield* claude.stage(claudeUsageSnapshot(30, { weekly: 1 }));
+            assert.deepStrictEqual(
+              yield* claude.registry.applyUsageResetNotice({
+                driver: claudeDriver,
+                email: "Work@example.com",
+              }),
+              [claudeInstanceId],
+            );
+            assert.strictEqual((yield* claude.shown).weekly, 1);
+          }).pipe(Effect.scoped),
+        );
+      });
 
       it.effect("preserves cached refreshes and routes resets to the live instance", () =>
         Effect.gen(function* () {

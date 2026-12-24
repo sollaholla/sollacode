@@ -367,6 +367,40 @@ describe("focused shared mode", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("starts work paced by a live weekly report once a lower stored reading arrives", () =>
+    Effect.gen(function* () {
+      const startedAt = yield* DateTime.now;
+      const stored = (utilization: number, at: DateTime.Utc) =>
+        ({
+          driver: "claudeAgent",
+          accountUsage: {
+            rate_limits: {
+              seven_day: {
+                utilization,
+                resets_at: DateTime.formatIso(DateTime.add(startedAt, { days: 3 })),
+              },
+            },
+          },
+          accountUsageReportedAt: DateTime.formatIso(at),
+        }) as unknown as ServerProvider;
+      let account = stored(80, startedAt);
+      const fleet = yield* focusFleet({
+        shared: { accountSnapshot: Effect.sync(() => account) },
+      });
+      yield* fleet.send("person-1");
+      yield* fleet.advance(1_000);
+      yield* usageReport(fleet, 98, 3 * 24 * 60 * MINUTE, "seven_day");
+      yield* fleet.send("build-1");
+      yield* fleet.advance(5 * MINUTE, 15_000);
+      assert.deepStrictEqual(fleet.started(), ["person-1"]);
+      assert.deepInclude(fleet.waits.get("build-1")!.at(-1), { savingUsage: true });
+      // The weekly reset was used elsewhere: same end time, and no turn reports it.
+      account = stored(0, yield* DateTime.now);
+      yield* fleet.advance(5 * MINUTE, 15_000);
+      assert.deepStrictEqual(fleet.started(), ["person-1", "build-1"]);
+    }).pipe(Effect.scoped),
+  );
+
   for (const source of ["stored usage", "a live report"] as const) {
     it.effect(`lets the next person start when the job ahead is paced by ${source}`, () =>
       Effect.gen(function* () {

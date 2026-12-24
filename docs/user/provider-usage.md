@@ -80,10 +80,17 @@ Within one limit period the figure shown only climbs; it falls only when the per
 is used. For two minutes after a reset, a chat that started before it can no longer push the old
 figure back up.
 
+A reset can also be used outside Solla Code: on claude.ai, in the Claude CLI, or on a computer that
+is not connected to this one. Solla Code then notices it from the account's own usage. Once two reads
+in a row are at least 10 points below the figure shown, that limit falls to the new value; limits
+that did not fall stay as they are. Reads are about 5 minutes apart, so this usually takes about 10
+minutes, and longer while Claude refuses usage reads. A smaller drop looks the same as two chats
+disagreeing, so the old figure stays until usage passes it or the period ends.
+
 When you use a Claude reset, every computer this one is connected to (Settings → Connections, with
 **Share with connected devices and agents** on) re-reads usage for the same Claude account straight away instead
-of at its next scheduled read. A computer that is offline or runs an older version catches up at its
-next read, within 5 minutes.
+of at its next scheduled read. A computer that misses this, because it is offline or runs an older
+version, notices the reset by itself as described above.
 
 Reset redemption is supported over local and remote connections. The server performs the native
 provider request using the selected provider instance's credential home; reset credentials or

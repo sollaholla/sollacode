@@ -64,7 +64,12 @@ import {
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 import { withProviderSignInCommand } from "../providerSignIn.ts";
-import { type ClaudeUsageHold, holdClaudeUsageWindows } from "../claudeUsageHold.ts";
+import {
+  type ClaudeUsageHold,
+  type ClaudeUsageTrack,
+  holdClaudeUsageWindows,
+  trackClaudeFullRead,
+} from "../claudeUsageHold.ts";
 import type { ProviderSnapshotSource } from "../builtInProviderCatalog.ts";
 
 const loadProviders = (
@@ -240,13 +245,13 @@ const sameSignedInAccount = (left: ServerProvider, right: ServerProvider): boole
 /**
  * Merges a provider's next snapshot into its previous one. `claudeUsage`
  * decides how a new Claude usage reading meets the last one for the same
- * account: held at the higher value per window (the default), or taken as it
- * is (`"replace"`), for the first reading after a reset was used.
+ * account: held per window (at the higher value by default), or taken as it is
+ * (`"replace"`), for the first reading after a reset of the whole account.
  */
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
-  options?: { readonly claudeUsage?: "hold" | "replace" },
+  options?: { readonly claudeUsage?: ClaudeUsageHold | "replace" },
 ): ServerProvider => {
   if (!previousProvider) return nextProvider;
 
@@ -273,13 +278,16 @@ export const mergeProviderSnapshot = (
       nextUsageReportedAt === undefined ||
       Date.parse(previousUsageReportedAt) > Date.parse(nextUsageReportedAt));
 
-  const holdsClaudeUsage =
+  const claudeUsage = options?.claudeUsage ?? "higher";
+  const claudeHold =
     !shouldRetainPreviousUsage &&
-    options?.claudeUsage !== "replace" &&
+    claudeUsage !== "replace" &&
     nextProvider.driver === ProviderDriverKind.make("claudeAgent") &&
     previousProvider.accountUsage !== undefined &&
     nextProvider.accountUsage !== undefined &&
-    sameSignedInAccount(previousProvider, nextProvider);
+    sameSignedInAccount(previousProvider, nextProvider)
+      ? claudeUsage
+      : undefined;
 
   return {
     ...nextProvider,
@@ -289,11 +297,12 @@ export const mergeProviderSnapshot = (
           accountUsage: previousProvider.accountUsage,
           accountUsageReportedAt: previousUsageReportedAt,
         }
-      : holdsClaudeUsage
+      : claudeHold !== undefined
         ? {
             accountUsage: holdClaudeUsageWindows(
               previousProvider.accountUsage,
               nextProvider.accountUsage,
+              claudeHold,
             ),
           }
         : {}),
@@ -462,9 +471,13 @@ export const ProviderRegistryLive = Layer.effect(
       ),
     );
     const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(cachedProviders);
-    // When a usage reset was last used for each instance, here or on a
-    // connected computer. Usage may fall only across one of these.
-    const usageResetsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, number>>(new Map());
+    // The last usage reset for each instance: used here, on a connected
+    // computer, or noticed from the account's own reads. Usage may fall only
+    // across one of these. The evidence for the next one sits in the same Ref,
+    // so a read that is published twice cannot use it up.
+    const usageTracksRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, ClaudeUsageTrack>>(
+      new Map(),
+    );
     const maintenanceActionStatesRef = yield* Ref.make<
       ReadonlyMap<
         ProviderInstanceId,
@@ -567,7 +580,7 @@ export const ProviderRegistryLive = Layer.effect(
           concurrency: "unbounded",
         },
       );
-      const usageResets = yield* Ref.get(usageResetsRef);
+      const usageTracks = yield* Ref.get(usageTracksRef);
       const [previousProviders, providers, providersToPersist] = yield* Ref.modify(
         providersRef,
         (previousProviders) => {
@@ -580,18 +593,21 @@ export const ProviderRegistryLive = Layer.effect(
             const key = snapshotInstanceKey(provider);
             updatedKeys.add(key);
             const previous = mergedProviders.get(key);
+            const reset = usageTracks.get(key)?.reset;
+            const windowsJustReset = isFirstReadingAfterReset(
+              reset?.at,
+              previous?.accountUsageReportedAt,
+              provider.accountUsageReportedAt,
+            )
+              ? reset?.windows
+              : undefined;
             mergedProviders.set(
               key,
               options?.replace === true
                 ? provider
                 : mergeProviderSnapshot(previous, provider, {
-                    claudeUsage: isFirstReadingAfterReset(
-                      usageResets.get(key),
-                      previous?.accountUsageReportedAt,
-                      provider.accountUsageReportedAt,
-                    )
-                      ? "replace"
-                      : "hold",
+                    claudeUsage:
+                      windowsJustReset === "all" ? "replace" : (windowsJustReset ?? "higher"),
                   }),
             );
           }
@@ -619,12 +635,40 @@ export const ProviderRegistryLive = Layer.effect(
       return providers;
     });
 
+    /**
+     * Checks a Claude driver's own reading for a reset that was used outside
+     * Solla Code. Driver snapshots carry full reads only; running turns report
+     * through `recordAccountUsage` and never count as evidence.
+     */
+    const trackUsageRead = Effect.fn("trackUsageRead")(function* (provider: ServerProvider) {
+      if (provider.driver !== ProviderDriverKind.make("claudeAgent")) return;
+      const readAt = Date.parse(provider.accountUsageReportedAt ?? "");
+      if (provider.accountUsage === undefined || !Number.isFinite(readAt)) return;
+      const shown = (yield* Ref.get(providersRef)).find(
+        (candidate) => candidate.instanceId === provider.instanceId,
+      );
+      if (shown?.accountUsage === undefined) return;
+      const sameAccount = sameSignedInAccount(shown, provider);
+      // The merge drops a read older than the shown one, so it can't confirm anything.
+      if (sameAccount && Date.parse(shown.accountUsageReportedAt ?? "") > readAt) return;
+      yield* Ref.update(usageTracksRef, (current) => {
+        const track = current.get(provider.instanceId) ?? {};
+        const { low: _otherAccount, ...resetOnly } = track;
+        const next = sameAccount
+          ? trackClaudeFullRead(track, shown.accountUsage, provider.accountUsage, readAt)
+          : resetOnly;
+        return next === track ? current : new Map(current).set(provider.instanceId, next);
+      });
+    });
+
+    /** Takes a driver's own snapshot. Live usage reports go through `recordAccountUsage`. */
     const syncProvider = Effect.fn("syncProvider")(function* (
       provider: ServerProvider,
       options?: {
         readonly publish?: boolean;
       },
     ) {
+      yield* trackUsageRead(provider);
       return yield* upsertProviders([provider], options);
     });
 
@@ -794,7 +838,9 @@ export const ProviderRegistryLive = Layer.effect(
 
     const noteUsageReset = Effect.fn("noteUsageReset")(function* (instanceId: ProviderInstanceId) {
       const now = yield* Clock.currentTimeMillis;
-      yield* Ref.update(usageResetsRef, (current) => new Map(current).set(instanceId, now));
+      yield* Ref.update(usageTracksRef, (current) =>
+        new Map(current).set(instanceId, { reset: { at: now, windows: "all" } }),
+      );
     });
 
     const applyUsageResetNotice = Effect.fn("applyUsageResetNotice")(function* (input: {
@@ -843,15 +889,18 @@ export const ProviderRegistryLive = Layer.effect(
         return providers;
       }
 
-      const resetAt = (yield* Ref.get(usageResetsRef)).get(input.instanceId);
+      const reset = (yield* Ref.get(usageTracksRef)).get(input.instanceId)?.reset;
       const reportedAtMs = Date.parse(input.reportedAt);
       // Just after a reset, a turn that started before it can still report the
-      // old figure, so for a short while a live report may only lower usage.
+      // old figure, so for a short while a live report may only lower the
+      // windows that were reset.
       const hold: ClaudeUsageHold =
-        resetAt !== undefined &&
+        reset !== undefined &&
         Number.isFinite(reportedAtMs) &&
-        reportedAtMs - resetAt < CLAUDE_USAGE_RESET_GRACE_MS
-          ? "lower"
+        reportedAtMs - reset.at < CLAUDE_USAGE_RESET_GRACE_MS
+          ? reset.windows === "all"
+            ? "lower"
+            : reset.windows
           : "higher";
       return yield* upsertProviders([
         {
