@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
@@ -88,6 +92,14 @@ const unitTestProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+// Browser tests measure text in the app's own fonts. In a worktree whose packages link to another
+// checkout, the font files sit outside the repo root, where Vite refuses to serve them.
+const testFontDirectories = ["inter", "jetbrains-mono"].map((font) =>
+  NodeFS.realpathSync(
+    NodePath.join(import.meta.dirname, "node_modules/@fontsource-variable", font),
+  ),
+);
+
 const vibeGeometryTestProject = {
   define: {
     "import.meta.env.VIBE_CODEX_TRACE": JSON.stringify(process.env.VIBE_CODEX_TRACE ?? ""),
@@ -99,6 +111,8 @@ const vibeGeometryTestProject = {
     ),
   },
   extends: true,
+  // Setting `allow` replaces Vite's default, the repo root, so it is listed again here.
+  server: { fs: { allow: ["../..", ...testFontDirectories] } },
   test: {
     name: "vibe-geometry",
     include: [
