@@ -1,8 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeTimers from "node:timers";
-
 import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
 import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -74,9 +72,15 @@ interface PendingXAiPromptCompletion {
   readonly sessionId: string;
   readonly promptId: string;
   readonly deferred: Deferred.Deferred<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
+  /** A completion notice has claimed this prompt and is waiting for its trailing output. */
+  readonly completing: boolean;
 }
 
 const completedXAiPromptIdLimit = 128;
+/** How long the session must send nothing before a completion notice settles its prompt. */
+const xAiCompletionQuietMillis = 250;
+/** The longest a completion notice waits when the session never goes quiet. */
+const xAiCompletionMaxWaitMillis = 2_000;
 const xAiStopReasonMissingMetaKey = "xAiStopReasonMissing";
 
 const XAiAskUserQuestionOption = Schema.Struct({
@@ -272,35 +276,66 @@ export const makeXAiPromptCompletionRuntime = Effect.fn("makeXAiPromptCompletion
       return `t3-xai-prompt-${nextPromptFallbackId}`;
     });
 
-    const waitForNextIoTurn = Effect.callback<void>((resume) => {
-      const handle = NodeTimers.setImmediate(() => resume(Effect.void));
-      return Effect.sync(() => {
-        NodeTimers.clearImmediate(handle);
-      });
-    });
+    const lastActivityAtMillisRef = yield* Ref.make(0);
+    const recordActivity = Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => Ref.set(lastActivityAtMillisRef, now)),
+    );
+
+    const waitForQuietSession = Effect.gen(function* () {
+      yield* recordActivity;
+      while (true) {
+        const quietAtMillis = (yield* Ref.get(lastActivityAtMillisRef)) + xAiCompletionQuietMillis;
+        const remainingMillis = quietAtMillis - (yield* Clock.currentTimeMillis);
+        if (remainingMillis <= 0) return;
+        yield* Effect.sleep(remainingMillis);
+      }
+    }).pipe(Effect.timeoutOption(xAiCompletionMaxWaitMillis), Effect.asVoid);
+
+    // Child sessions share this connection, and their output says nothing about
+    // whether the active session has finished.
+    yield* runtime.handleSessionUpdate((notification) =>
+      Ref.get(activeSessionIdRef).pipe(
+        Effect.flatMap((sessionId) =>
+          notification.sessionId === sessionId ? recordActivity : Effect.void,
+        ),
+      ),
+    );
 
     yield* runtime.handleExtNotification(
       "x.ai/session/prompt_complete",
       XAiPromptCompleteNotification,
-      (notification) => {
-        // xAI can emit `_x.ai/session/prompt_complete` ahead of trailing
-        // `session/update` notifications within the same stdio chunk. Returning
-        // immediately lets the ACP reader dispatch those remaining lines into
-        // `eventQueue`, and settling on the next I/O turn ensures `drainEvents`
-        // sees them deterministically without polling or yield-count heuristics.
-        const settle = waitForNextIoTurn.pipe(
-          Effect.andThen(
-            resolveXAiPromptCompletionFallback({
-              pendingRef,
-              completedPromptIdsRef,
-              notification,
-            }),
-          ),
-        );
-        return Option.isSome(scopeOption)
-          ? Effect.forkIn(settle, scopeOption.value, { startImmediately: true }).pipe(Effect.asVoid)
-          : Effect.forkDetach(settle, { startImmediately: true }).pipe(Effect.asVoid);
-      },
+      (notification) =>
+        Effect.gen(function* () {
+          // Claimed on arrival: a notice without a prompt id would otherwise
+          // settle whichever prompt is pending once the wait is over.
+          const deferred = yield* claimXAiPromptCompletion({
+            pendingRef,
+            completedPromptIdsRef,
+            notification,
+          });
+          if (deferred === undefined) return;
+
+          // A failure settles at once, so its readable reason beats the raw
+          // error of the prompt request that is failing alongside it.
+          const failure = xAiPromptFailure(notification);
+          if (failure !== undefined) {
+            yield* Deferred.fail(deferred, failure);
+            return;
+          }
+
+          // xAI can send this notice ahead of the reply's last `session/update`s,
+          // and those can land in a later pipe read. Nothing marks the last one,
+          // so the prompt settles once the session has gone quiet. The wait is
+          // forked because the reader has to stay free to deliver them, and it
+          // ends early when Stop settles the prompt.
+          const settle = Effect.raceFirst(
+            waitForQuietSession,
+            Deferred.await(deferred).pipe(Effect.exit, Effect.asVoid),
+          ).pipe(Effect.andThen(Deferred.succeed(deferred, promptResponseFromXAi(notification))));
+          yield* Option.isSome(scopeOption)
+            ? Effect.forkIn(settle, scopeOption.value, { startImmediately: true })
+            : Effect.forkDetach(settle, { startImmediately: true });
+        }),
     );
 
     return {
@@ -361,7 +396,10 @@ const registerXAiPromptCompletionFallback = (
 ) =>
   Deferred.make<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>().pipe(
     Effect.tap((deferred) =>
-      Ref.update(pendingRef, (pending) => [...pending, { sessionId, promptId, deferred }]),
+      Ref.update(pendingRef, (pending) => [
+        ...pending,
+        { sessionId, promptId, deferred, completing: false },
+      ]),
     ),
     Effect.map((deferred) => ({ deferred, promptId })),
   );
@@ -405,7 +443,12 @@ const abortPendingPromptCompletions = (
     ] as const;
   }).pipe(Effect.flatten);
 
-const resolveXAiPromptCompletionFallback = ({
+/**
+ * Marks the prompt a completion notice is about and returns its deferred, or
+ * undefined when no unclaimed prompt matches. The prompt stays in `pendingRef`
+ * so that Stop can still settle it while the notice waits for trailing output.
+ */
+const claimXAiPromptCompletion = ({
   pendingRef,
   completedPromptIdsRef,
   notification,
@@ -414,41 +457,26 @@ const resolveXAiPromptCompletionFallback = ({
   readonly completedPromptIdsRef: Ref.Ref<ReadonlyArray<string>>;
   readonly notification: XAiPromptCompleteNotification;
 }) =>
-  Ref.get(completedPromptIdsRef).pipe(
-    Effect.flatMap((completedPromptIds) => {
-      if (
-        notification.promptId !== undefined &&
-        completedPromptIds.includes(notification.promptId)
-      ) {
-        return Effect.void;
-      }
-      return Ref.modify(pendingRef, (pending) => {
-        const index =
-          notification.promptId !== undefined
-            ? pending.findIndex(
-                (entry) =>
-                  entry.sessionId === notification.sessionId &&
-                  entry.promptId === notification.promptId,
-              )
-            : pending.findIndex((entry) => entry.sessionId === notification.sessionId);
-        if (index < 0) {
-          return [Effect.void, pending] as const;
-        }
-        const entry = pending[index];
-        if (!entry) {
-          return [Effect.void, pending] as const;
-        }
-        const failure = xAiPromptFailure(notification);
-        return [
-          (failure === undefined
-            ? Deferred.succeed(entry.deferred, promptResponseFromXAi(notification))
-            : Deferred.fail(entry.deferred, failure)
-          ).pipe(Effect.asVoid),
-          [...pending.slice(0, index), ...pending.slice(index + 1)],
-        ] as const;
-      }).pipe(Effect.flatten);
-    }),
-  );
+  Effect.gen(function* () {
+    const { promptId, sessionId } = notification;
+    if (promptId !== undefined && (yield* Ref.get(completedPromptIdsRef)).includes(promptId)) {
+      return undefined;
+    }
+    return yield* Ref.modify(pendingRef, (pending) => {
+      const claimed = pending.find(
+        (entry) =>
+          !entry.completing &&
+          entry.sessionId === sessionId &&
+          (promptId === undefined || entry.promptId === promptId),
+      );
+      return [
+        claimed?.deferred,
+        claimed === undefined
+          ? pending
+          : pending.map((entry) => (entry === claimed ? { ...entry, completing: true } : entry)),
+      ] as const;
+    });
+  });
 
 const rememberCompletedXAiPromptId = (
   completedPromptIdsRef: Ref.Ref<ReadonlyArray<string>>,

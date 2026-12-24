@@ -90,6 +90,11 @@ export function inspectionFor(item: Brief): Inspection {
   const motionTask = [item.title, ...intro.split(/\r?\n/u)].some(isMotionWork);
   return { scope, round: item.reviewRound, motionTask, records: [], retries: 0 };
 }
+/**
+ * Whether Solla may still send this round back to its Builder by itself. After
+ * two returns something else has to decide, so an item never goes in circles.
+ */
+export const mayReturnToBuilder = (item: Brief) => inspectionFor(item).retries < 2;
 export const contentRevision = (inspection: Inspection, tree: string) =>
   digest([inspection.scope, inspection.round, tree]);
 // Folders still require manual acceptance. Detect ordinary edits between inspection

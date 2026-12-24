@@ -74,6 +74,8 @@ export const VerificationReceipt = Schema.Struct({
     ),
   }),
   adHoc: Schema.optionalKey(Schema.Boolean),
+  /** Solla's own typecheck at hand-in. It proves no criterion until a Reviewer binds a copy to one. */
+  handIn: Schema.optionalKey(Schema.Boolean),
   /**
    * Ad-hoc runs only: the criteria the run was requested for, fixed when it
    * starts. Owner commands take their binding from the current owner file.

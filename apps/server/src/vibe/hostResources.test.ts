@@ -42,6 +42,7 @@ import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { currentSession, ownedCommand, type JobProcess } from "./processHost.ts";
+import { serverHeldLeases } from "./hostResources.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { clearCancelledVibeDeploy, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
@@ -3792,5 +3793,143 @@ describe("Turning device resources on and off", () => {
         yield* drain;
         assert.equal(yield* status(held), "working");
       }),
+  );
+});
+
+describe("Memory for Solla's typecheck at hand-in", () => {
+  const memoryBoard = Effect.fn("test.memoryBoard")(function* (capacity: number) {
+    yield* runMigrations();
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    yield* boards.updateBoard({
+      projectId: projectA,
+      maxConcurrentAgents: NonNegativeInt.make(2),
+      hostResources: [
+        {
+          name: VibeHostResourceName.make("Memory"),
+          mode: "count",
+          capacity: NonNegativeInt.make(capacity),
+        },
+      ],
+    });
+    const items = [];
+    for (const title of ["Tidy imports", "Rename a type"])
+      items.push(yield* boards.createItem({ projectId: projectA, title, description: "Small." }));
+    yield* drainTimes(scheduler, 4);
+    const threads: ThreadId[] = [];
+    const store = yield* VibeStore;
+    for (const { itemId } of items) {
+      const item = Option.getOrThrow(yield* store.getItem(itemId));
+      assert.strictEqual(item.status, "working");
+      threads.push(item.workerThreadId!);
+    }
+    const held = store
+      .listResourceLeases()
+      .pipe(Effect.map((leases) => leases.map((lease) => [lease.threadId, lease.state])));
+    return { boards, threads: threads as [ThreadId, ThreadId], held };
+  });
+  const withWorld = <A, E>(
+    test: (
+      world: HarnessWorld,
+    ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+  ) =>
+    Effect.acquireUseRelease(
+      Effect.sync(makeTempDirs),
+      (dirs) => {
+        const world = makeWorld(dirs.rootA, dirs.rootB);
+        return test(world).pipe(
+          Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })),
+        );
+      },
+      (dirs) => Effect.sync(dirs.cleanup),
+    );
+
+  it.effect("refuses at once when memory is taken, without queueing the item for it", () =>
+    withWorld(() =>
+      Effect.gen(function* () {
+        const { boards, threads, held } = yield* memoryBoard(1);
+        const [busy, handingIn] = threads;
+        yield* callResourceLease(busy, { action: "request", resource: "Memory" });
+        assert.deepStrictEqual(yield* boards.reserveHandInMemory(handingIn), {
+          ok: false,
+          reason: "other work has reserved this computer's memory",
+        });
+        assert.deepStrictEqual(yield* held, [[busy, "held"]]);
+        const item = Option.getOrThrow(yield* boards.store.getItemByWorkerThread(handingIn));
+        assert.strictEqual(item.status, "working");
+      }),
+    ),
+  );
+
+  it.effect("keeps the reservation when the Builder's turn ends, until the check is done", () =>
+    withWorld((world) =>
+      Effect.gen(function* () {
+        const { boards, threads, held } = yield* memoryBoard(1);
+        const [handingIn] = threads;
+        const reserved = yield* boards.reserveHandInMemory(handingIn);
+        assert.ok(reserved.ok);
+        const shell = world.shells.get(handingIn)!;
+        world.shells.set(handingIn, {
+          ...shell,
+          session: { ...shell.session!, status: "stopped", activeTurnId: null },
+        });
+        yield* boards.reconcileResourceLeases();
+        assert.deepStrictEqual(yield* held, [[handingIn, "held"]]);
+        yield* reserved.release;
+        assert.deepStrictEqual(yield* held, []);
+      }),
+    ),
+  );
+
+  it.effect("frees a reservation that outlived a restart once the Builder's turn is over", () =>
+    withWorld((world) =>
+      Effect.gen(function* () {
+        const { boards, threads, held } = yield* memoryBoard(1);
+        const [handingIn] = threads;
+        assert.ok((yield* boards.reserveHandInMemory(handingIn)).ok);
+        // A new server knows nothing of the check the old one was running.
+        serverHeldLeases.clear();
+        const shell = world.shells.get(handingIn)!;
+        world.shells.set(handingIn, {
+          ...shell,
+          session: { ...shell.session!, status: "stopped", activeTurnId: null },
+        });
+        yield* boards.reconcileResourceLeases();
+        assert.deepStrictEqual(yield* held, []);
+      }),
+    ),
+  );
+
+  it.effect("uses what the Builder holds already, and leaves it alone afterwards", () =>
+    withWorld(() =>
+      Effect.gen(function* () {
+        const { boards, threads, held } = yield* memoryBoard(1);
+        const [handingIn] = threads;
+        yield* callResourceLease(handingIn, { action: "request", resource: "Memory" });
+        const own = yield* boards.reserveHandInMemory(handingIn);
+        assert.ok(own.ok);
+        yield* own.release;
+        assert.deepStrictEqual(yield* held, [[handingIn, "held"]]);
+        yield* callResourceLease(handingIn, { action: "release", resource: "Memory" });
+
+        // Asked for by the chat while the check runs, it becomes the chat's.
+        const taken = yield* boards.reserveHandInMemory(handingIn);
+        assert.ok(taken.ok);
+        yield* callResourceLease(handingIn, { action: "request", resource: "Memory" });
+        yield* taken.release;
+        assert.deepStrictEqual(yield* held, [[handingIn, "held"]]);
+      }),
+    ),
+  );
+
+  it.effect("reserves nothing on a computer whose owner does not budget memory", () =>
+    withWorld(() =>
+      Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const reserved = yield* boards.reserveHandInMemory(ThreadId.make("vibe-item:none:1"));
+        assert.strictEqual(reserved.ok, true);
+      }),
+    ),
   );
 });

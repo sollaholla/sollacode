@@ -967,7 +967,8 @@ export type VibeItemQuestionPrompt = typeof VibeItemQuestionPrompt.Type;
 
 /**
  * A question card still open in one of the item's role chats. The item stays
- * in its lane while it waits. Answering it resolves `requestId` in `threadId`
+ * in its lane while it waits, unless the Reviewer asked it after grading
+ * (`askedAfterReviewRound`). Answering it resolves `requestId` in `threadId`
  * through `thread.user-input.respond`, the same path the chat uses.
  */
 export const VibeItemQuestion = Schema.Struct({
@@ -989,6 +990,11 @@ export const VibeItemQuestion = Schema.Struct({
   waitingOn: Schema.Literals(["auto-answer", "owner"]),
   /** Set when `waitingOn` is `owner`. */
   ownerReason: Schema.optionalKey(VibeQuestionOwnerReason),
+  /**
+   * The review round whose grades were already saved when the Reviewer asked.
+   * The item has moved on and is not waiting for the answer.
+   */
+  askedAfterReviewRound: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeItemQuestion = typeof VibeItemQuestion.Type;
 
@@ -1048,7 +1054,8 @@ export const VibeItem = Schema.Struct({
   worktreeBytes: Schema.optionalKey(NonNegativeInt),
   /**
    * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
-   * first. Derived when the board is read; omitted when there are none.
+   * first, then those of earlier Reviewers the item no longer waits for.
+   * Derived when the board is read; omitted when there are none.
    */
   openQuestions: Schema.optionalKey(
     Schema.Array(VibeItemQuestion).check(Schema.isMaxLength(VIBE_ITEM_QUESTIONS_MAX)),

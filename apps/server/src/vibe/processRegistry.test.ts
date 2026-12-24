@@ -28,6 +28,7 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as LaunchGate from "./launchGate.ts";
 import * as Data from "effect/Data";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -848,6 +849,61 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.notEqual(next, retried);
         forgetProcessSession(reviewer, next);
       }),
+  );
+  it.effect("lets a Reviewer finish the question its item went on without, and nothing more", () =>
+    Effect.gen(function* () {
+      const { sql, first, registry, start, live, stopped } = yield* fixture;
+      const asking = "vibe-review:a";
+      const cwd = NodePath.resolve("fixture");
+      yield* sql`DELETE FROM vibe_reviews`;
+      yield* sql`UPDATE vibe_items SET status='reviewing',active_review_id='r1' WHERE item_id='a'`;
+      yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('r1','a',1,${asking},'running','A','[]','prompt','now')`;
+      const graded = yield* start(asking, job.pid);
+      yield* TestClock.adjust("1 second");
+      const leftOpenAt = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`UPDATE vibe_reviews SET status='passed',question_left_open_at=${leftOpenAt}`;
+      yield* sql`UPDATE vibe_items SET status='ready-to-release',active_review_id=NULL,
+        worktree_path=${NodePath.resolve("item-checkout")} WHERE item_id='a'`;
+      yield* first.sweep;
+      assert.deepEqual(stopped, [graded], "the review's own session ends with it");
+
+      // The answer arrives after the item moved on: its turn runs, outside the item's checkout.
+      yield* TestClock.adjust("1 second");
+      const note = yield* first.recovery(asking, { cwd });
+      assert.include(note?.text ?? "", "Review round 1 is closed and its grades stand.");
+      assert.include(note?.text ?? "", "do not edit, commit or delete project files");
+      const reply = yield* start(asking, job.pid + 1);
+      const [session] = yield* sql<{ worktree: string }>`
+        SELECT worktree FROM vibe_process_sessions WHERE token=${reply}`;
+      assert.equal(session?.worktree, cwd);
+
+      // A failed round looks the same from here: back with its Builder, or in round 2 elsewhere.
+      for (const lane of ["working", "reviewing"]) {
+        yield* sql`UPDATE vibe_items SET status=${lane} WHERE item_id='a'`;
+        const again = yield* first.recovery(asking);
+        assert.include(again?.text ?? "", "Review round 1 is closed", lane);
+      }
+
+      // The item changing lanes does not cut the reply short.
+      yield* sql`UPDATE vibe_items SET status='merging' WHERE item_id='a'`;
+      yield* first.sweep;
+      assert.deepEqual(stopped, [graded]);
+      assert.isTrue(live.has(reply));
+
+      // The next round's Reviewer is not told to rerun what the old chat was doing.
+      live.delete(reply);
+      yield* registry("second").sweep;
+      const next = "vibe-review:a:2:next";
+      yield* sql`UPDATE vibe_items SET status='reviewing',active_review_id='r2' WHERE item_id='a'`;
+      yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('r2','a',2,${next},'running','A','[]','prompt','now')`;
+      assert.isUndefined(yield* registry("third").recovery(next));
+
+      // A closed review that left no question behind stays closed.
+      yield* sql`UPDATE vibe_reviews SET question_left_open_at=NULL WHERE review_id='r1'`;
+      assert.instanceOf(yield* Effect.flip(first.start(asking, cwd)), VibeInactiveOwnerError);
+    }),
   );
   it.effect("keeps the plain ownership refusal when the item state cannot be read", () =>
     Effect.gen(function* () {

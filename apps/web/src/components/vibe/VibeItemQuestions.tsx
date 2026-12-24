@@ -57,9 +57,13 @@ const OWNER_REASON_LABELS: Record<VibeQuestionOwnerReason, string> = {
   unsupported: "Only answerable in the chat",
 };
 
-/** Whether any open question on the item waits for the owner rather than Agent mode. */
+/** Whether the question holds the item until the owner, rather than Agent mode, answers it. */
+const holdsForOwner = (question: VibeItemQuestion) =>
+  question.waitingOn === "owner" && question.askedAfterReviewRound === undefined;
+
+/** Whether any open question holds the item until the owner answers it. */
 export function vibeItemWaitsOnOwnerQuestion(item: Pick<VibeItem, "openQuestions">): boolean {
-  return (item.openQuestions ?? []).some((question) => question.waitingOn === "owner");
+  return (item.openQuestions ?? []).some(holdsForOwner);
 }
 
 /** The compact Question tag on a board card. */
@@ -68,14 +72,19 @@ export function VibeItemQuestionChip({ item }: { readonly item: VibeItem }) {
   const first = questions[0];
   if (!first) return null;
   const owner = vibeItemWaitsOnOwnerQuestion(item);
-  const role = ROLE_LABELS[(questions.find((q) => q.waitingOn === "owner") ?? first).role];
+  // Questions that hold the item come first, so `first` is past only when all are.
+  const role = ROLE_LABELS[(questions.find(holdsForOwner) ?? first).role];
   const label = owner
     ? `The ${role} asked a question that is waiting on you. Open the item to answer it.`
-    : `The ${role} asked a question that Agent mode will answer. Open the item to answer it yourself.`;
+    : first.askedAfterReviewRound !== undefined
+      ? `The ${role} asked a question after grading round ${first.askedAfterReviewRound}. This ticket isn't waiting for it. Open the item to answer it.`
+      : `The ${role} asked a question that Agent mode will answer. Open the item to answer it yourself.`;
   return (
     <span
       data-testid={`vibe-item-question-${item.itemId}`}
-      data-waiting-on={owner ? "owner" : "auto-answer"}
+      data-waiting-on={
+        owner ? "owner" : first.askedAfterReviewRound !== undefined ? "nothing" : "auto-answer"
+      }
       title={label}
       aria-label={label}
       className={cn(
@@ -160,7 +169,7 @@ function VibeItemQuestionCard({
   });
   const answers = canAnswer ? buildPendingUserInputAnswers(question.questions, drafts) : null;
   // A live countdown is the ground truth; the board's label covers the moment before it arrives.
-  const waitsOnOwner = autoAnswer === null && question.waitingOn === "owner";
+  const waitsOnOwner = autoAnswer === null && holdsForOwner(question);
 
   const submit = async () => {
     if (answers === null || sending || submittingRef.current) return;
@@ -222,7 +231,9 @@ function VibeItemQuestionCard({
         <span className="text-xs text-muted-foreground">
           {waitsOnOwner
             ? `Waiting on you · ${OWNER_REASON_LABELS[question.ownerReason ?? "unsupported"]}`
-            : "Agent mode will answer this"}
+            : question.askedAfterReviewRound !== undefined
+              ? `Asked after round ${question.askedAfterReviewRound} was graded. This ticket isn't waiting for it.`
+              : "Agent mode will answer this"}
         </span>
       </div>
 

@@ -754,6 +754,9 @@ const program = Effect.gen(function* () {
       }
 
       if (emitXAiPromptCompleteThenHang) {
+        // One write for the whole burst, so a test never depends on how the
+        // operating system schedules this process between two of them.
+        process.stdout.cork();
         writeJsonRpcNotification("session/update", {
           sessionId: requestedSessionId,
           update: {
@@ -811,6 +814,7 @@ const program = Effect.gen(function* () {
             content: { type: "text", text: "mock" },
           },
         });
+        process.stdout.uncork();
 
         return yield* Effect.never;
       }

@@ -12,11 +12,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId, VibeItemId } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import { ServerConfig } from "../../config.ts";
 import { VERIFICATION_DEFAULT_WAIT_SECONDS, verificationWaitSeconds } from "../../mcp/toolWaits.ts";
+import { HostMemoryProbe, makeHostMemoryShort } from "../hostMemory.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
@@ -42,9 +43,18 @@ import {
 } from "./config.ts";
 import { hashFile, isWindows, sha256Hex } from "./files.ts";
 import {
+  HAND_IN_CHECK_LIMIT,
+  type HandInItem,
+  type HandInRunInput,
+  makeHandInTypecheck,
+} from "./handInRunner.ts";
+import type { HandInTypecheck } from "./handInTypecheck.ts";
+import {
+  type ReceiptArtifact,
   type ReceiptCommits,
   type ReceiptStore,
   type VerificationReceipt,
+  artifactsIntact,
   interruptStaleRuns,
   listReceipts,
   openReceiptStore,
@@ -53,6 +63,7 @@ import {
   readReceipt,
   receiptProves,
   saveReceipt,
+  storeArtifact,
 } from "./receipts.ts";
 import {
   type ConfigCheckStep,
@@ -154,6 +165,8 @@ export interface ReceiptSummary {
   readonly commandId?: string;
   /** The criteria this receipt may be cited for; empty means none. */
   readonly criteria: ReadonlyArray<string>;
+  /** Solla's own typecheck at hand-in; `citeHandIn` binds a copy of it to criteria. */
+  readonly handIn?: boolean;
   readonly reason?: string;
   readonly provesCommit: boolean;
   readonly exitCode?: number | null;
@@ -236,6 +249,27 @@ export interface VibeVerificationShape {
     { readonly receipt: ReceiptSummary; readonly reused: boolean },
     VibeVerificationError
   >;
+  /**
+   * Binds Solla's passed hand-in typecheck of this review's commit to the
+   * criteria the reviewer says it proves, without running it again.
+   */
+  readonly citeHandIn: (
+    threadId: ThreadId,
+    receiptId: string,
+    criteria: ReadonlyArray<string>,
+  ) => Effect.Effect<ReceiptSummary, VibeVerificationError>;
+  /**
+   * Typechecks the packages an item touched, on its submitted commit, waiting
+   * up to `waitSeconds`. Asking again for the same commit joins or returns that check.
+   */
+  readonly typecheckHandIn: (
+    item: HandInItem,
+    waitSeconds: number,
+  ) => Effect.Effect<HandInTypecheck>;
+  /** The latest hand-in check of an item since Solla started, without starting one. */
+  readonly latestTypecheck: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<{ readonly commit: string; readonly result: HandInTypecheck } | null>;
   /** The owner's check of their runner settings. Callers must be owner chats. */
   readonly check: Effect.Effect<VerificationConfigReport>;
   readonly gate: (input: {
@@ -252,6 +286,45 @@ export class VibeVerification extends Context.Service<VibeVerification, VibeVeri
 
 const fail = (detail: string) => new VibeVerificationError({ detail });
 const isCommandCriteria = Schema.is(CommandCriteria);
+
+/** Criteria IDs in a fixed order, so the same set always names the same run. */
+const checkedCriteria = (requested: ReadonlyArray<string>) => {
+  const criteria = [...new Set(requested)].toSorted(
+    (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
+  );
+  return isCommandCriteria(criteria)
+    ? Effect.succeed(criteria)
+    : Effect.fail(
+        fail(
+          "criteria must list the criterion IDs (such as C1) this run proves; its receipt counts for those only.",
+        ),
+      );
+};
+
+/** One package's typecheck can take minutes on a busy computer. */
+const HAND_IN_TIMEOUT_SECONDS = 300;
+const HAND_IN_OUTPUT_BYTES = 8 * 1024 * 1024;
+/** Keeps a script that calls pnpm from installing packages through the links into another checkout. */
+const HAND_IN_ENV = {
+  NO_COLOR: "1",
+  npm_config_verify_deps_before_run: "false",
+  pnpm_config_verify_deps_before_run: "false",
+};
+
+/** Whether a hand-in check ended by itself, so its receipt answers for that commit for good. */
+const conclusive = async (
+  store: ReceiptStore,
+  receipt: VerificationReceipt,
+  expected: { readonly commit: string; readonly commandHash: string },
+) =>
+  (await receiptProves(store, receipt, expected)) ||
+  (receipt.status === "failed" &&
+    // Every other failure, such as a timeout, says nothing about the code.
+    receipt.reason === "exited with 1" &&
+    receipt.commit === expected.commit &&
+    receipt.commandHash === expected.commandHash &&
+    receipt.selfTest?.passed === true &&
+    (await artifactsIntact(store, receipt)));
 
 /** Whether a receipt proves its own commit under the command's current definition. */
 const provesOwnCommit = async (
@@ -281,6 +354,7 @@ const summary = async (
   criteria: project
     ? (project.commands.find((entry) => entry.id === receipt.commandId)?.criteria ?? [])
     : (receipt.criteria ?? []),
+  ...(receipt.handIn ? { handIn: true } : {}),
   ...(receipt.reason ? { reason: receipt.reason } : {}),
   provesCommit: project
     ? await provesOwnCommit(store, receipt, project)
@@ -946,7 +1020,14 @@ const findAsync = async <A>(items: ReadonlyArray<A>, test: (item: A) => Promise<
 /** Runs waiting or running at once; more are refused until some finish. */
 export const MAX_QUEUED_RUNS = 8;
 
+/** Whether a run may start now, and how to give back what it took. */
+export type RunAdmission =
+  | { readonly ok: true; readonly release: Effect.Effect<void> }
+  | { readonly ok: false; readonly reason: string };
+
 export interface VerificationOptions {
+  /** Reserves memory for an item's hand-in check, without waiting for it. Without it nothing is reserved. */
+  readonly reserveMemory?: (threadId: ThreadId) => Effect.Effect<RunAdmission>;
   readonly runner?: typeof runVerification;
   /** Tests only: called once a run has settled and released its command. */
   readonly onSettled?: (receiptId: string) => void;
@@ -957,6 +1038,8 @@ export interface VerificationOptions {
   /** Tests only: free space on the drive holding a directory. */
   readonly readFreeBytes?: typeof destinationFreeBytes;
 }
+
+type AdHocRequest = Parameters<typeof runVerification>[0] & { readonly receiptId: string };
 
 /** Longer than a checkout measurement may take, so a queued run always waits for its size. */
 const CHECKOUT_MEASURE_WAIT = "6 minutes";
@@ -1123,13 +1206,38 @@ export const makeWith = (options: VerificationOptions = {}) =>
       Effect.runForkWith(services)(
         Effect.logWarning("vibe.verification.run_folder_kept", { runFolder }),
       );
-    const enqueue = (request: Parameters<typeof runVerification>[0] & { receiptId: string }) => {
+    /** `admit` is asked when the run's turn comes; refused, it leaves an unsupported receipt. */
+    const enqueue = (request: AdHocRequest, admit?: Effect.Effect<RunAdmission>) => {
+      const start = async () => {
+        await runner({ ...request, signal: controller.signal, onRunFolderKept: warnRunFolderKept });
+      };
+      const startAdmitted = async (asked: Effect.Effect<RunAdmission>) => {
+        const admission = await Effect.runPromiseWith(services)(
+          asked.pipe(
+            Effect.catchCause(() =>
+              Effect.succeed({ ok: false as const, reason: "its memory could not be reserved" }),
+            ),
+          ),
+        );
+        if (!admission.ok) {
+          saveReceipt(request.store, {
+            ...startingReceipt(request),
+            status: "unsupported",
+            reason: admission.reason.slice(0, 400),
+            finishedAt: now(),
+          });
+          return;
+        }
+        try {
+          await start();
+        } finally {
+          await Effect.runPromiseWith(services)(admission.release);
+        }
+      };
       const controller = new AbortController();
       controllers.add(controller);
       chain = chain
-        .then(() =>
-          runner({ ...request, signal: controller.signal, onRunFolderKept: warnRunFolderKept }),
-        )
+        .then(() => (admit ? startAdmitted(admit) : start()))
         .then(
           () => undefined,
           () => undefined,
@@ -1493,6 +1601,87 @@ export const makeWith = (options: VerificationOptions = {}) =>
         );
       });
 
+    /**
+     * Starts a run in its own checkout of `commit`, or finds the run or receipt
+     * that already answers it. `receipt` is set only for a finished one.
+     */
+    const launch = Effect.fn("VibeVerification.launch")(function* (input: {
+      readonly item: {
+        readonly projectId: ProjectId;
+        readonly worktreePath?: string | null | undefined;
+      };
+      readonly store: ReceiptStore;
+      readonly project: VerificationProject;
+      readonly command: VerificationCommand;
+      readonly commit: string;
+      /** Whether an earlier receipt of the same command and commit still counts. */
+      readonly reusable: typeof conclusive;
+      readonly options: Pick<
+        AdHocRequest,
+        "linkNodeModules" | "nodeModulesFrom" | "handIn" | "cwdRelative" | "extraPath"
+      >;
+      readonly admit?: Effect.Effect<RunAdmission>;
+    }): Effect.fn.Return<
+      {
+        readonly receiptId: string;
+        readonly reused: boolean;
+        readonly receipt?: VerificationReceipt;
+      },
+      VibeVerificationError
+    > {
+      const { item, project, command, commit } = input;
+      const key = receiptKey(project, command, commit);
+      const hash = commandHash(project, command);
+      const reserved = inFlight.get(key);
+      if (reserved) return { receiptId: reserved.receiptId, reused: true };
+      if (inFlight.size >= MAX_QUEUED_RUNS)
+        return yield* fail("The runner already has a full queue; try again when a run finishes.");
+      const receiptId = newReceiptId();
+      reserve(key, receiptId);
+      let accepted = false;
+      return yield* Effect.gen(function* () {
+        const existing = yield* io(async () =>
+          findAsync(
+            (await listReceipts(input.store)).filter(
+              (receipt) => receipt.adHoc === true && receipt.key === key,
+            ),
+            (receipt) => input.reusable(input.store, receipt, { commit, commandHash: hash }),
+          ),
+        );
+        if (existing) return { receiptId: existing.receiptId, reused: true, receipt: existing };
+        const place = yield* placeRunsFor(item.projectId, project.repositoryRoot);
+        const request: AdHocRequest = {
+          store: input.store,
+          runsDirectory: place.runsDirectory,
+          reserveBytes: place.reserveBytes,
+          checkRoom: checkRoomFor(project.repositoryRoot, commit, place.strict),
+          stateDir,
+          ...(baseDir ? { baseDir } : {}),
+          project,
+          command,
+          commit,
+          key,
+          receiptId,
+          now,
+          adHoc: true,
+          executionMode: "host-worktree",
+          ...(item.worktreePath ? { builderWorktreePath: item.worktreePath } : {}),
+          ...input.options,
+          onLowDisk,
+        };
+        yield* Effect.try({
+          try: () => saveReceipt(input.store, startingReceipt(request)),
+          catch: () => fail("The runner's receipts could not be read or written."),
+        });
+        enqueue(request, input.admit);
+        accepted = true;
+        return { receiptId, reused: false };
+      }).pipe(
+        // A request that ends without queueing a run gives the command back.
+        Effect.ensuring(Effect.sync(() => accepted || release(key, receiptId))),
+      );
+    });
+
     const runAdHoc: VibeVerificationShape["runAdHoc"] = (threadId, input) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
@@ -1515,13 +1704,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         }
         // The run is bound to these criteria for good: they are part of its identity,
         // so a receipt started for C1 is never reused for C2.
-        const criteria = [...new Set(input.criteria)].toSorted(
-          (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
-        );
-        if (!isCommandCriteria(criteria))
-          return yield* fail(
-            "criteria must list the criterion IDs (such as C1) this run proves; its receipt counts for those only.",
-          );
+        const criteria = yield* checkedCriteria(input.criteria);
         if (input.cwd !== undefined) {
           const cwdProblem = repoPathProblem(input.cwd);
           if (cwdProblem) return yield* fail(`Invalid cwd: ${cwdProblem}.`);
@@ -1571,81 +1754,183 @@ export const makeWith = (options: VerificationOptions = {}) =>
           ...(resolved.extraEnv ? { env: resolved.extraEnv } : {}),
           commands: [command],
         };
-        const hash = commandHash(project, command);
-        const key = receiptKey(project, command, commit);
-        const reserved = inFlight.get(key);
-        if (reserved) {
-          yield* waitForSettled(reserved.receiptId, waitSeconds);
-          const current = yield* io(() => readReceipt(host.store, reserved.receiptId));
-          if (!current) return yield* fail("A run of this command is starting; try again shortly.");
-          return {
-            receipt: yield* io(() => summary(host.store, current, undefined, true)),
-            reused: true,
-          };
-        }
-        if (inFlight.size >= MAX_QUEUED_RUNS)
-          return yield* fail("The runner already has a full queue; try again when a run finishes.");
-        const receiptId = newReceiptId();
-        reserve(key, receiptId);
-        let accepted = false;
-        const launched = yield* Effect.gen(function* () {
-          const existing = yield* io(async () =>
-            findAsync(
-              (await listReceipts(host.store)).filter(
-                (receipt) => receipt.adHoc === true && receipt.key === key,
-              ),
-              (receipt) => receiptProves(host.store, receipt, { commit, commandHash: hash }),
-            ),
-          );
-          if (existing) {
-            return {
-              receipt: yield* io(() => summary(host.store, existing, undefined, true)),
-              reused: true,
-              waited: true as const,
-            };
-          }
-          const place = yield* placeRunsFor(item.projectId, host.repositoryRoot);
-          const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
-            store: host.store,
-            runsDirectory: place.runsDirectory,
-            reserveBytes: place.reserveBytes,
-            checkRoom: checkRoomFor(host.repositoryRoot, commit, place.strict),
-            stateDir,
-            ...(baseDir ? { baseDir } : {}),
-            project,
-            command,
-            commit,
-            key,
-            receiptId,
-            now,
-            adHoc: true,
-            executionMode: "host-worktree",
-            ...(item.worktreePath ? { builderWorktreePath: item.worktreePath } : {}),
+        const launched = yield* launch({
+          item,
+          store: host.store,
+          project,
+          command,
+          commit,
+          reusable: receiptProves,
+          options: {
             linkNodeModules: resolved.linkNodeModules,
             ...(input.cwd ? { cwdRelative: input.cwd } : {}),
             ...(resolved.extraPath.length > 0 ? { extraPath: resolved.extraPath } : {}),
-            onLowDisk,
-          };
-          const first = startingReceipt(request);
-          yield* Effect.try({
-            try: () => saveReceipt(host.store, first),
-            catch: () => fail("The runner's receipts could not be read or written."),
-          });
-          enqueue(request);
-          accepted = true;
-          return { receiptId, reused: false, waited: false as const };
-        }).pipe(Effect.ensuring(Effect.sync(() => accepted || release(key, receiptId))));
-
-        if (launched.waited) {
-          return { receipt: launched.receipt, reused: true };
-        }
-        yield* waitForSettled(launched.receiptId, waitSeconds);
-        const latest = yield* io(() => readReceipt(host.store, launched.receiptId));
-        if (!latest) return yield* fail("The verification receipt could not be read.");
+          },
+        });
+        if (!launched.receipt) yield* waitForSettled(launched.receiptId, waitSeconds);
+        const latest =
+          launched.receipt ?? (yield* io(() => readReceipt(host.store, launched.receiptId)));
+        if (!latest)
+          return yield* fail(
+            launched.reused
+              ? "A run of this command is starting; try again shortly."
+              : "The verification receipt could not be read.",
+          );
         return {
           receipt: yield* io(() => summary(host.store, latest, undefined, true)),
-          reused: false,
+          reused: launched.reused,
         };
+      });
+
+    const runHandIn = Effect.fn("VibeVerification.runHandIn")(function* (
+      item: HandInItem,
+      input: HandInRunInput,
+    ) {
+      const setup = configured(item.repositoryRoot, item.worktreePath);
+      if (!("project" in setup) && setup.broken) return yield* fail(setup.reason);
+      if (!(yield* hasFullAccessForItem(item)))
+        return yield* fail("this board does not run in Full access");
+      const host = adHocHostReady(item.repositoryRoot, item.worktreePath);
+      if (!host)
+        return yield* fail(
+          "it needs Git installed outside the repository and a private receipt store",
+        );
+      const resolved = resolveAdHocInvocation({
+        rawArgv: input.argv,
+        repositoryRoot: host.repositoryRoot,
+        checkouts: [item.repositoryRoot, item.worktreePath],
+      });
+      if (!resolved.ok) return yield* fail(resolved.reason);
+      const gitSha = yield* io(() => hashFile(host.gitPath, 2 * 1024 * 1024 * 1024));
+      if (!gitSha) return yield* fail("the host's Git could not be verified");
+      const command: VerificationCommand = {
+        // The dependencies are part of what was checked, so they are part of its identity.
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        id: `typecheck-${sha256Hex(JSON.stringify([resolved.argv, input.dependencies])).slice(0, 16)}`,
+        argv: [...resolved.argv],
+        timeoutSeconds: HAND_IN_TIMEOUT_SECONDS,
+        resultFiles: [],
+        captureStdout: true,
+      };
+      const project: VerificationProject = {
+        repositoryRoot: host.repositoryRoot,
+        codex: { path: "host-worktree", sha256: "0".repeat(64) },
+        git: { path: host.gitPath, sha256: gitSha },
+        ...(resolved.readRoots.length > 0 ? { readRoots: [...resolved.readRoots] } : {}),
+        env: HAND_IN_ENV,
+        commands: [command],
+      };
+      const launched = yield* launch({
+        item,
+        store: host.store,
+        project,
+        command,
+        commit: input.commit,
+        reusable: conclusive,
+        options: {
+          linkNodeModules: true,
+          nodeModulesFrom: input.nodeModulesFrom,
+          handIn: true,
+          ...(resolved.extraPath.length > 0 ? { extraPath: resolved.extraPath } : {}),
+        },
+        admit: admitHandIn(item, input.wanted),
+      });
+      if (!launched.receipt)
+        yield* waitForSettled(launched.receiptId, Duration.toSeconds(HAND_IN_CHECK_LIMIT));
+      const receipt =
+        launched.receipt ?? (yield* io(() => readReceipt(host.store, launched.receiptId)));
+      if (!receipt) return yield* fail("its receipt could not be read");
+      const usable = yield* io(() =>
+        conclusive(host.store, receipt, {
+          commit: input.commit,
+          commandHash: commandHash(project, command),
+        }),
+      );
+      const output =
+        usable && receipt.status === "failed"
+          ? yield* io(() => readArtifact(host.store, receipt, "stdout.txt", HAND_IN_OUTPUT_BYTES))
+          : undefined;
+      if (receipt.status === "passed" && !usable)
+        return yield* fail("its receipt could not be verified");
+      return { receipt, output: output?.toString("utf8") ?? null };
+    });
+
+    const memoryShort = makeHostMemoryShort(yield* HostMemoryProbe);
+    /** Asked when the check's turn comes, so nothing is held while it is only queued. */
+    const admitHandIn = (item: HandInItem, wanted: () => boolean): Effect.Effect<RunAdmission> =>
+      Effect.gen(function* () {
+        if (!wanted()) return { ok: false, reason: "nothing waits for this check any more" };
+        if (yield* memoryShort)
+          return { ok: false, reason: "this computer is low on memory right now" };
+        return options.reserveMemory && item.workerThreadId !== null
+          ? yield* options.reserveMemory(item.workerThreadId)
+          : { ok: true, release: Effect.void };
+      });
+
+    const handIn = makeHandInTypecheck({ git, scope: yield* Effect.scope, run: runHandIn });
+
+    const citeHandIn: VibeVerificationShape["citeHandIn"] = (threadId, receiptId, requested) =>
+      Effect.gen(function* () {
+        const { review, item } = yield* scopeFor(threadId);
+        if (!isReviewOpenToReviewer(item, review))
+          return yield* fail("Only the open review can cite this check.");
+        const criteria = yield* checkedCriteria(requested);
+        const setup = configured(item.repositoryRoot, item.worktreePath);
+        if (!("project" in setup) && setup.broken) return yield* fail(setup.reason);
+        const root = item.repositoryRoot;
+        const receipts = store;
+        if (!receipts || !root) return yield* fail("The receipt store is unavailable.");
+        const source = yield* io(() => readReceipt(receipts, receiptId));
+        if (!source || !sameVerificationRepositoryRoot(source.repositoryRoot, root))
+          return yield* fail("No such receipt for this repository.");
+        if (!source.handIn)
+          return yield* fail(
+            "Only Solla's typecheck at hand-in can be bound to criteria afterwards. Every other receipt keeps the criteria it was started with.",
+          );
+        const expected = { commit: review.reviewedCommit ?? "", commandHash: source.commandHash };
+        if (!(yield* io(() => receiptProves(receipts, source, expected))))
+          return yield* fail("This receipt did not pass at the commit under review.");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        const key = sha256Hex(JSON.stringify([source.key, criteria]));
+        const cited = yield* io(async () => {
+          const existing = await findAsync(
+            (await listReceipts(receipts, { commit: source.commit, known: receiptCommits })).filter(
+              (receipt) => receipt.key === key,
+            ),
+            (receipt) => receiptProves(receipts, receipt, expected),
+          );
+          if (existing) return existing;
+          const { handIn: _own, ...result } = source;
+          const receiptId = newReceiptId();
+          const copy: VerificationReceipt = {
+            ...result,
+            receiptId,
+            key,
+            criteria,
+            artifacts: [],
+          };
+          // Unfinished until its files are copied, so a stop in between never leaves proof behind.
+          saveReceipt(receipts, { ...copy, status: "running" });
+          try {
+            const artifacts: ReceiptArtifact[] = [];
+            for (const { name, bytes } of source.artifacts) {
+              const data = await readArtifact(receipts, source, name, bytes);
+              if (!data) throw new Error("a result file changed");
+              artifacts.push(storeArtifact(receipts, receiptId, name, data));
+            }
+            const finished = { ...copy, artifacts };
+            saveReceipt(receipts, finished);
+            return finished;
+          } catch (error) {
+            saveReceipt(receipts, {
+              ...copy,
+              status: "failed",
+              reason: "its result files could not be copied",
+            });
+            throw error;
+          }
+        });
+        return yield* io(() => summary(receipts, cited, undefined, true));
       });
 
     const gate: VibeVerificationShape["gate"] = (input) =>
@@ -1794,7 +2079,17 @@ export const makeWith = (options: VerificationOptions = {}) =>
       return report;
     });
 
-    return VibeVerification.of({ list, get, run, runAdHoc, check, gate });
+    return VibeVerification.of({
+      list,
+      get,
+      run,
+      runAdHoc,
+      citeHandIn,
+      typecheckHandIn: handIn.typecheckHandIn,
+      latestTypecheck: (itemId) => Effect.sync(() => handIn.latestTypecheck(itemId)),
+      check,
+      gate,
+    });
   });
 
 export const make = makeWith();

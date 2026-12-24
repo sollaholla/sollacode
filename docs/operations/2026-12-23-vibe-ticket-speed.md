@@ -142,13 +142,13 @@ The target grade, the disciplines and the Reviewer's independence are unchanged.
 
 ## Filed as separate items
 
-| Work                                                      | Expected effect                                                                                                                                                                 |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Solla typechecks the touched packages at hand-in          | Prevents up to 6 to 9 of 46 failed rounds. At about 15 minutes each, that is 1.5 to 2.3 of 197 hours. The ticket says 24 minutes, from before one overnight wait was taken out. |
-| A failed deploy no longer stops work already running      | Up to 15.3 of 197 hours, and 14.2 of the last 95. The owner decides first, because it changes a documented rule.                                                                |
-| A question asked after grading no longer holds the ticket | 6.4 of the last 95 hours, all from one ticket.                                                                                                                                  |
-| Long waits on providers other than Claude                 | Not known. Each provider has its own limit and none has been measured.                                                                                                          |
-| A shorter reply when a chat reads the board               | One read returned about 2.9 million characters. 13 of 72 ticket chats did one, and 5 of those went on to file an item. Small effect on time.                                    |
+| Work                                                               | Expected effect                                                                                                                                                                 |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Solla typechecks the touched packages at hand-in (done 2026-12-24) | Prevents up to 6 to 9 of 46 failed rounds. At about 15 minutes each, that is 1.5 to 2.3 of 197 hours. The ticket says 24 minutes, from before one overnight wait was taken out. |
+| A failed deploy no longer stops work already running               | Up to 15.3 of 197 hours, and 14.2 of the last 95. The owner decides first, because it changes a documented rule.                                                                |
+| A question asked after grading no longer holds the ticket          | Done 2026-12-24. 6.4 of the last 95 hours, all from one ticket.                                                                                                                 |
+| Long waits on providers other than Claude                          | Not known. Each provider has its own limit and none has been measured.                                                                                                          |
+| A shorter reply when a chat reads the board                        | One read returned about 2.9 million characters. 13 of 72 ticket chats did one, and 5 of those went on to file an item. Small effect on time.                                    |
 
 ## Left over from the 2026-12-14 audit
 

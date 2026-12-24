@@ -31,6 +31,7 @@ import { ProjectionSnapshotQuery } from "../../../orchestration/Services/Project
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { submitWorkWaitSeconds } from "../../toolWaits.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
 import {
@@ -109,11 +110,13 @@ export const handleVibeSubmitWork = Effect.fn("VibeToolkit.submitWork")(function
   input: VibeSubmitWorkInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
-  yield* boards.submitWork({ ...input, threadId }).pipe(Effect.mapError(toToolError(threadId)));
+  const typecheck = yield* boards
+    .submitWork({ ...input, waitSeconds: submitWorkWaitSeconds(input.waitSeconds), threadId })
+    .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
   return {
     status: "recorded" as const,
-    detail: "Handed in. An independent reviewer grades it next; end your turn with AGENT_STOP.",
+    detail: `Handed in. ${typecheck ? `${typecheck} ` : ""}An independent reviewer grades it next; end your turn with AGENT_STOP.`,
   };
 });
 
@@ -251,6 +254,12 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
             detail:
               "criteria is required for an argv run: list the criterion IDs (such as C1) it proves. Its receipt counts for those only.",
           });
+        if (input.receiptId)
+          return yield* new VibeToolError({
+            threadId,
+            detail:
+              "Pass argv to run a command, or receiptId to cite the hand-in typecheck, not both.",
+          });
         return {
           action: "run",
           result: yield* service.value
@@ -267,6 +276,16 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
             .pipe(Effect.mapError(toToolError)),
         };
       }
+      if (input.receiptId && !input.commandId)
+        return {
+          action: "run",
+          result: {
+            receipt: yield* service.value
+              .citeHandIn(threadId, input.receiptId, input.criteria ?? [])
+              .pipe(Effect.mapError(toToolError)),
+            reused: true,
+          },
+        };
       if (!input.commandId)
         return yield* new VibeToolError({
           threadId,

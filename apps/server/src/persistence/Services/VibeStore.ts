@@ -201,6 +201,14 @@ export const VibeReviewRecord = Schema.Struct({
   promptDispatchedAt: Schema.NullOr(IsoDateTime),
   promptAttempts: NonNegativeInt,
   nudgedAt: Schema.NullOr(IsoDateTime),
+  /** When the grades were saved; null for rounds graded before this was recorded. */
+  gradedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /**
+   * When the item moved on although a question this Reviewer asked after
+   * grading was still open. Its chat then only finishes that conversation:
+   * later rounds use another one. Written by `leaveReviewQuestionOpen` alone.
+   */
+  questionLeftOpenAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
 });
 export type VibeReviewRecord = typeof VibeReviewRecord.Type;
 
@@ -931,6 +939,35 @@ export interface VibeStoreShape {
     review: VibeReviewRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveReview: (review: VibeReviewRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Lets the item go on without the Reviewer's open question: marks the review
+   * and retires the chat's idle session, whose checkout the verdict deletes.
+   * Returns false, changing nothing, when no card is open any more.
+   */
+  readonly leaveReviewQuestionOpen: (input: {
+    readonly reviewId: VibeReviewId;
+    readonly at: IsoDateTime;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /** Reviews an item moved on from whose Reviewer chat still waits on the person. */
+  readonly listReviewQuestionsLeftOpen: (projectId: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly itemId: VibeItemId;
+      readonly reviewId: VibeReviewId;
+      readonly round: number;
+      readonly threadId: ThreadId;
+    }>,
+    ProjectionRepositoryError
+  >;
+  /** When a tool, task or thought in the chat last reported after the given time, or null. */
+  readonly lastWorkAfter: (input: {
+    readonly threadId: ThreadId;
+    readonly after: string;
+  }) => Effect.Effect<string | null, ProjectionRepositoryError>;
+  /** Whether an answer to this card was sent, delivered or not. */
+  readonly wasUserInputAnswered: (input: {
+    readonly threadId: ThreadId;
+    readonly requestId: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
 
   readonly statusCounts: () => Effect.Effect<
     ReadonlyArray<VibeStatusCount>,

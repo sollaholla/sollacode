@@ -19,6 +19,13 @@ export const VERIFICATION_DEFAULT_WAIT_SECONDS = 120;
  */
 export const VERIFICATION_MAX_WAIT_SECONDS = 240;
 
+/**
+ * `vibe_submit_work`: how long a hand-in waits for Solla's typecheck when the
+ * caller names no time. Short enough to answer inside a client's usual limit;
+ * the call is made again while the check still runs.
+ */
+export const SUBMIT_WORK_DEFAULT_WAIT_SECONDS = 40;
+
 /** What an MCP client allows a call when nobody asks for longer (the MCP SDK's default). */
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 /** Time for the tool's own work before and after the wait. */
@@ -36,6 +43,10 @@ const boundedWait = (requested: unknown, fallback: number, maximum: number): num
 export const verificationWaitSeconds = (requested: unknown, fallback = 0): number =>
   boundedWait(requested, fallback, VERIFICATION_MAX_WAIT_SECONDS);
 
+/** Seconds a `vibe_submit_work` call waits for the typecheck. */
+export const submitWorkWaitSeconds = (requested: unknown): number =>
+  boundedWait(requested, SUBMIT_WORK_DEFAULT_WAIT_SECONDS, VERIFICATION_MAX_WAIT_SECONDS);
+
 /** Milliseconds a call asks its tool to wait, or 0 for a tool that answers right away. */
 const requestedWaitMs = (name: string, args: Readonly<Record<string, unknown>>): number => {
   if (name === "vibe_verification") {
@@ -46,6 +57,7 @@ const requestedWaitMs = (name: string, args: Readonly<Record<string, unknown>>):
       1000
     );
   }
+  if (name === "vibe_submit_work") return submitWorkWaitSeconds(args.waitSeconds) * 1000;
   if (name === "workspace_consult" && args.action === "ask")
     return boundedWait(args.waitMs, CONSULT_DEFAULT_WAIT_MS, CONSULT_MAX_WAIT_MS);
   return 0;

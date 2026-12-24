@@ -305,6 +305,13 @@ export function processLabel(p: Pick<JobProcess, "pid" | "executable">) {
 
 export const VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD = 3;
 
+/** Tells a Reviewer whose question outlived its round what the answer can still do. */
+export const closedReviewReplyNote = (round: number) =>
+  [
+    `Review round ${round} is closed and its grades stand. The item moved on without waiting for your question, and another chat takes any later round.`,
+    "Use the answer only to finish this conversation. Do not submit a review, and do not edit, commit or delete project files. Reply briefly, then end with AGENT_STOP on its own line.",
+  ].join("\n");
+
 function summary(live: readonly JobProcess[]) {
   return (
     live.slice(0, 16).map(processLabel).join(", ") +
@@ -706,15 +713,18 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     ),
   );
 
+  // A Reviewer the item moved on from may still finish the conversation its open
+  // question started. It owns no part of the item, so it gets no checkout.
   const owner = Effect.fn("VibeProcess.owner")(function* (thread: string) {
     const [entry] = yield* sql<{
       item_id: string | null;
       release_id: string | null;
       worktree: string | null;
       dedicated: number;
+      closed_round: number | null;
     }>`
       SELECT i.item_id, NULL AS release_id, i.worktree_path AS worktree,
-        i.workspace_kind='worktree' AS dedicated
+        i.workspace_kind='worktree' AS dedicated, NULL AS closed_round
       FROM vibe_items i
       WHERE i.item_id=${thread.split(":")[1] ?? ""}
         AND (i.status IN ('working','reviewing') OR (
@@ -726,8 +736,14 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             AND r.item_id=i.item_id AND r.reviewer_thread_id=${thread} AND r.status='running'
         ))
       UNION ALL
-      SELECT NULL, release_id, workspace_root, 0 FROM vibe_releases
-      WHERE deploy_thread_id=${thread} AND deploy_status='running' LIMIT 1
+      SELECT NULL, release_id, workspace_root, 0, NULL FROM vibe_releases
+      WHERE deploy_thread_id=${thread} AND deploy_status='running'
+      UNION ALL
+      SELECT r.item_id, NULL, NULL, 0, r.round FROM vibe_reviews r
+      JOIN vibe_items i ON i.item_id=r.item_id
+      WHERE r.reviewer_thread_id=${thread} AND r.question_left_open_at IS NOT NULL
+        AND NOT (r.status='running' AND i.active_review_id IS r.review_id)
+      LIMIT 1
     `;
     return entry;
   });
@@ -970,6 +986,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     }
     // A retained adapter can dispatch without going through startSession.
     if (turn) yield* start(thread, turn.cwd, Effect.succeed(true));
+    // Interrupted checks belong to the item's current Reviewer, not this chat.
+    if (entry.closed_round !== null)
+      return { text: closedReviewReplyNote(entry.closed_round), acknowledge: Effect.void };
     // Filter before limiting: unrelated receipts must never crowd out
     // this role's reruns. Live warnings remain visible to every role.
     const prefix = thread.slice(0, thread.indexOf(":") + 1);
@@ -978,6 +997,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id})
         AND retiring=0 AND notice IS NOT NULL
         AND (settled=0 OR (delivered=0 AND ${roleKey}=${prefix}))
+        AND NOT EXISTS (SELECT 1 FROM vibe_reviews r WHERE r.question_left_open_at IS NOT NULL
+          AND r.reviewer_thread_id=vibe_process_sessions.thread_id
+          AND r.reviewer_thread_id<>${thread})
       ORDER BY settled,rowid DESC LIMIT ${receiptLimit}
     `;
     if (!rows.length) return;
