@@ -5,7 +5,7 @@ import { runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 import { readProjectWorktreeFolders } from "../ProjectWorktreeFolders.ts";
 
-it.layer(NodeSqliteClient.layerMemory())("170_VibeBackupWorktrees", (it) => {
+it.layer(NodeSqliteClient.layerMemory())("171_VibeBackupWorktrees", (it) => {
   it.effect("lets every existing board keep using the backup, and lists recorded folders", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -13,7 +13,7 @@ it.layer(NodeSqliteClient.layerMemory())("170_VibeBackupWorktrees", (it) => {
       const now = "2026-12-23T00:00:00Z";
       yield* sql`INSERT INTO vibe_boards (project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
         VALUES ('project','running',1,'A',6,${now},${now})`;
-      yield* runMigrations({ toMigrationInclusive: 170 });
+      yield* runMigrations({ toMigrationInclusive: 171 });
       const boards = yield* sql<{ readonly use: number }>`
         SELECT use_backup_worktrees AS use FROM vibe_boards`;
       assert.deepStrictEqual(

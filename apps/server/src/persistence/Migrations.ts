@@ -98,7 +98,7 @@ import Migration0166 from "./Migrations/166_VibeProjectWorktrees.ts";
 import Migration0167 from "./Migrations/167_ThreadWorkSlotWait.ts";
 import Migration0168 from "./Migrations/168_VibeResumeReview.ts";
 import Migration0169 from "./Migrations/169_VibeItemReset.ts";
-import Migration0170 from "./Migrations/170_VibeBackupWorktrees.ts";
+import Migration0171 from "./Migrations/171_VibeBackupWorktrees.ts";
 import Migration0161 from "./Migrations/161_VibeInspection.ts";
 import Migration0160 from "./Migrations/160_SharedConversationCheckpoints.ts";
 import Migration0149 from "./Migrations/149_VibeReleaseVersionSkip.ts";
@@ -366,7 +366,7 @@ export const migrationEntries = [
   [167, "ThreadWorkSlotWait", Migration0167],
   [168, "VibeResumeReview", Migration0168],
   [169, "VibeItemReset", Migration0169],
-  [170, "VibeBackupWorktrees", Migration0170],
+  [171, "VibeBackupWorktrees", Migration0171],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
