@@ -220,6 +220,7 @@ import type {
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
+  CLEARED_RELEASE_AUDIT_FIELDS,
   clearCancelledVibeDeploy,
   releaseLabel,
   hasBuilderDelivery,
@@ -355,7 +356,8 @@ export const VIBE_MERGE_WAIT_NOTE_MS = 60_000;
  * itself (the merge lock, its own earlier step, the project folder) goes to
  * Needs you with Retry merge instead of merging forever. Waiting behind a
  * priority blocker, an interrupt hold or another item on the shared Release
- * Agent chat never escalates: each has its own bound or owner control.
+ * Agent chat never escalates: each has its own bound or owner control. The
+ * priority blocker itself waits for that chat only while a check runs in it.
  */
 export const VIBE_MERGE_STALL_MS = 30 * 60_000;
 /** Consecutive failed merge steps before the item goes to Needs you with the error. */
@@ -7414,8 +7416,61 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * Frees the project's shared Release Agent chat from a merge the board hold
+   * parked, so the item holding the board can be checked in it. Succeeds with
+   * false while that merge's check is running, about to start, or only just
+   * stopped. The parked merge loses its check, approved or not, because the
+   * target branch moves under it when the blocker lands. It is checked again then.
+   */
+  const reclaimParkedReleaseChat = Effect.fn("VibeScheduler.reclaimParkedReleaseChat")(function* (
+    parked: VibeItemRecord,
+    blocker: VibeItemRecord,
+  ) {
+    const { releaseThreadId: threadId, releasePromptMessageId: messageId } = parked;
+    if (threadId === null) return true;
+    if (messageId !== null) {
+      const observed = yield* observeChat({
+        threadId,
+        messageId,
+        dispatchedAt: parked.releasePromptDispatchedAt,
+      });
+      if (observed.kind === "busy") return false;
+      // A failed or stopped turn may still be picked up again by its provider.
+      const stableMs =
+        observed.kind === "settled" && observed.state !== "completed"
+          ? VIBE_TURN_ERROR_GRACE_MS
+          : VIBE_SETTLE_STABLE_MS;
+      if (observed.kind === "settled" && observed.settledForMs < stableMs) return false;
+    }
+    const freed = yield* patchItem(parked, (latest, now) =>
+      latest.status === "merging" &&
+      latest.releaseThreadId === threadId &&
+      latest.releasePromptMessageId === messageId &&
+      latest.releaseDecision === parked.releaseDecision
+        ? {
+            ...latest,
+            ...CLEARED_RELEASE_AUDIT_FIELDS,
+            releaseSummary: null,
+            // Without a saved audit the checkout is compared with its passed review
+            // again. Edits the owner already accepted keep their exact snapshot.
+            releaseAudit:
+              latest.releaseAudit?.acknowledgedCheckout === undefined ? null : latest.releaseAudit,
+            updatedAt: now,
+          }
+        : null,
+    );
+    if (freed === null) return false;
+    yield* note(
+      freed,
+      `The shared Release Agent chat went to "${blocker.title}", which holds the board. This item gets a fresh release check once that lands.`,
+    );
+    return true;
+  });
+
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      let holdsBoard = false;
       if (item.workspaceKind === "worktree") {
         const gate = yield* boards.activationGate(item.projectId);
         if (!vibeCanActivate(gate, item.itemId)) {
@@ -7435,6 +7490,7 @@ export const make = Effect.gen(function* () {
               );
           return;
         }
+        holdsBoard = gate.blockerId === item.itemId;
       }
       if (
         item.deployRecovery &&
@@ -8220,6 +8276,15 @@ export const make = Effect.gen(function* () {
             ) {
               continue;
             }
+            // Nothing else moves until the item holding the board lands, so it waits
+            // only for a check that is still running. A holder waiting for the owner or
+            // its Builder has finished with the chat and keeps its saved state.
+            if (
+              holdsBoard &&
+              (other.status !== "merging" || (yield* reclaimParkedReleaseChat(other, item)))
+            ) {
+              continue;
+            }
             const otherAwaitsReleasePause =
               vibeItemAwaitsReviewerEditDecision(other) &&
               (other.attention?.reviewerEditPause?.source === "release" ||
@@ -8244,7 +8309,8 @@ export const make = Effect.gen(function* () {
           }
           if (releaseThreadHolder !== null) {
             // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
-            // The holder has its own bounds, so this wait is named but never times out.
+            // The holder's check or owner decision bounds this wait, so it is named but
+            // never times out.
             yield* waitToMerge(item, "release-thread-busy", releaseThreadHolder);
             return;
           }

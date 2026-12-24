@@ -779,7 +779,7 @@ const settleTurn = (
   input: {
     readonly threadId: ThreadId;
     readonly messageId: string;
-    readonly state: "completed" | "incomplete" | "interrupted" | "error";
+    readonly state: "running" | "completed" | "incomplete" | "interrupted" | "error";
     readonly reply?: string;
     readonly lastError?: string | null;
   },
@@ -9401,6 +9401,324 @@ const assertReviewerEditHold = (item: VibeItemRecord, nextItemId: VibeItemId) =>
     for (const result of blocked) assert.strictEqual(result._tag, "Failure");
     return pause;
   });
+
+describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
+  const sharedChat = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
+  const releasePrompts = (world: World) =>
+    turnStarts(world).filter((turn) => turn.threadId.startsWith(VIBE_RELEASE_THREAD_ID_PREFIX));
+
+  /** Moves main, so the next merge needs a Release Agent check instead of the zero-drift path. */
+  const moveMain = (world: World, file: string) => {
+    NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, file), `${file}\n`);
+    gitOutput(world.workspaceRoot, "add", file);
+    gitOutput(world.workspaceRoot, "commit", "--message", `Add ${file}`);
+  };
+
+  /** Starts an item whose merge is being checked in the shared Release Agent chat. */
+  const startCheckedItem = Effect.fn("test.startCheckedItem")(function* (world: World) {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    yield* boards.updateBoard({
+      projectId,
+      autoReleaseReview: true,
+      releaseApproval: "auto",
+    });
+    const item = yield* startItem(world, "Add a help page");
+    assert.ok(item.worktreePath);
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "help.txt"), "help\n");
+    const review = yield* handInAndOpenReview(world, item.itemId);
+    moveMain(world, "first-push.txt");
+    yield* gradeAndSettle(world, review, passingGrades);
+    yield* scheduler.drain;
+    const checked = yield* getItem(item.itemId);
+    assert.strictEqual(checked.status, "merging");
+    assert.strictEqual(checked.releaseThreadId, sharedChat);
+    assert.ok(checked.releasePromptMessageId && checked.worktreePath);
+    return {
+      itemId: checked.itemId,
+      messageId: checked.releasePromptMessageId,
+      worktreePath: checked.worktreePath,
+    };
+  });
+
+  /** Fails a deploy and returns the repair that now holds the board. */
+  const failDeploy = Effect.fn("test.failDeploy")(function* (
+    deploy: Effect.Success<ReturnType<typeof launchTestDeploy>>,
+  ) {
+    const boards = yield* VibeBoards;
+    yield* boards.submitDeployResult({
+      threadId: deploy.threadId,
+      status: "failed",
+      failureCategory: "tests",
+      error: "Red",
+      summary: "Deploy failed.",
+    });
+    const repair = (yield* boards.snapshot(projectId)).items.find((item) => item.deployRecovery);
+    assert.ok(repair);
+    return repair.itemId;
+  });
+
+  /** Builds and passes an item while main moves again, so its merge needs a check. */
+  const passItem = Effect.fn("test.passItem")(function* (world: World, itemId: VibeItemId) {
+    const scheduler = yield* VibeScheduler;
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const { worktreePath } = yield* getItem(itemId);
+    assert.ok(worktreePath);
+    NodeFS.writeFileSync(NodePath.join(worktreePath, "fix.txt"), "fix\n");
+    const review = yield* inspectionRepairReview(world, itemId);
+    moveMain(world, "second-push.txt");
+    yield* gradeAndSettle(world, review, passingGrades);
+    yield* drainSettled;
+    assert.strictEqual((yield* getItem(itemId)).status, "merging");
+  });
+
+  const approve = (summary: string) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      yield* boards.submitReleaseDecision({ threadId: sharedChat, verdict: "approve", summary });
+    });
+
+  /** Marks the check's turn as running, or ends it, as the provider would report it. */
+  const setCheckTurn = Effect.fn("test.setCheckTurn")(function* (
+    world: World,
+    messageId: string,
+    state: "running" | "completed" | "interrupted",
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM projection_turns WHERE turn_id = ${`turn-${messageId}`}`;
+    yield* settleTurn(world, { threadId: sharedChat, messageId, state });
+  });
+
+  /** Approves the check now in the shared chat for `itemId`, and lands it. */
+  const landChecked = Effect.fn("test.landChecked")(function* (
+    world: World,
+    itemId: VibeItemId,
+    summary: string,
+  ) {
+    const checked = yield* getItem(itemId);
+    assert.strictEqual(checked.releaseThreadId, sharedChat);
+    assert.isNull(checked.releaseDecision);
+    assert.ok(checked.releasePromptMessageId);
+    yield* approve(summary);
+    assert.strictEqual((yield* getItem(itemId)).releaseSummary, summary);
+    yield* settleTurn(world, {
+      threadId: sharedChat,
+      messageId: checked.releasePromptMessageId,
+      state: "completed",
+    });
+    yield* drainSettled;
+    yield* drainSettled;
+    const landed = yield* getItem(itemId);
+    assert.ok(landed.mergedCommit, landed.attention?.message);
+  });
+
+  for (const check of ["approved", "silent", "stopped"] as const) {
+    it.effect(`gives a repair the shared chat when the held merge's check is ${check}`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const held = yield* startCheckedItem(world);
+          const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+          if (check === "approved") yield* approve("The help page is ready.");
+          yield* setCheckTurn(
+            world,
+            held.messageId,
+            check === "stopped" ? "interrupted" : "completed",
+          );
+          yield* passItem(world, repair);
+          if (check === "stopped") {
+            // A stopped turn gets its grace before the chat is taken.
+            assert.isNull((yield* getItem(repair)).releaseThreadId);
+            yield* TestClock.adjust(VIBE_TURN_ERROR_GRACE_MS);
+            yield* scheduler.drain;
+          }
+
+          assert.lengthOf(releasePrompts(world), 2);
+          const parked = yield* getItem(held.itemId);
+          assert.strictEqual(parked.status, "merging");
+          assert.isNull(parked.releaseThreadId);
+          assert.isNull(parked.releaseDecision);
+          assert.isNull(parked.releaseSummary);
+          assert.isTrue(
+            (yield* store.listItemNotes(held.itemId, 50)).some((note) =>
+              note.text.includes("This item gets a fresh release check once that lands."),
+            ),
+          );
+
+          // The verdict given in the reused chat belongs to the repair alone.
+          yield* landChecked(world, repair, "The repair is ready.");
+          const rechecked = yield* getItem(held.itemId);
+          assert.isNull(rechecked.releaseSummary);
+          assert.isNull(rechecked.releaseDecision);
+
+          // The held merge is checked again, against the branch the repair landed on.
+          assert.lengthOf(releasePrompts(world), 3);
+          assert.strictEqual(rechecked.releaseThreadId, sharedChat);
+          assert.strictEqual(
+            rechecked.releaseAudit?.targetCommit,
+            gitOutput(world.workspaceRoot, "rev-parse", "main"),
+          );
+          assert.strictEqual(gitOutput(held.worktreePath, "show", "HEAD:fix.txt"), "fix");
+          yield* landChecked(world, held.itemId, "Still ready after the repair.");
+          assert.strictEqual((yield* getItem(repair)).releaseSummary, "The repair is ready.");
+          assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:help.txt"), "help");
+        }),
+      ),
+    );
+  }
+
+  it.effect("waits for a running check, keeps its verdict on its item, then takes the chat", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const held = yield* startCheckedItem(world);
+        const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+        yield* setCheckTurn(world, held.messageId, "running");
+        yield* passItem(world, repair);
+        yield* TestClock.adjust(Duration.minutes(30));
+        yield* drainSettled;
+
+        assert.lengthOf(releasePrompts(world), 1);
+        assert.isNull((yield* getItem(repair)).releaseThreadId);
+        assert.isFalse(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" && command.threadId === sharedChat,
+          ),
+        );
+
+        yield* approve("The help page is ready.");
+        yield* drainSettled;
+        const decided = yield* getItem(held.itemId);
+        assert.strictEqual(decided.releaseDecision, "approved");
+        assert.strictEqual(decided.releaseSummary, "The help page is ready.");
+        assert.isNull((yield* getItem(repair)).releaseSummary);
+        assert.lengthOf(releasePrompts(world), 1, "its turn has not ended yet");
+
+        yield* setCheckTurn(world, held.messageId, "completed");
+        yield* drainSettled;
+        assert.lengthOf(releasePrompts(world), 2);
+        yield* landChecked(world, repair, "The repair is ready.");
+      }),
+    ),
+  );
+
+  it.effect("waits for a check that was sent but has not started", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const held = yield* startCheckedItem(world);
+        const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+        yield* passItem(world, repair);
+        assert.lengthOf(releasePrompts(world), 1);
+        assert.isNull((yield* getItem(repair)).releaseThreadId);
+        assert.strictEqual((yield* getItem(held.itemId)).releaseThreadId, sharedChat);
+      }),
+    ),
+  );
+
+  it.effect("asks the owner about edits made during the check it gave up", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const held = yield* startCheckedItem(world);
+        const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+        NodeFS.writeFileSync(NodePath.join(held.worktreePath, "stray.txt"), "unreviewed\n");
+        yield* approve("The help page is ready.");
+        yield* setCheckTurn(world, held.messageId, "completed");
+        yield* passItem(world, repair);
+        yield* landChecked(world, repair, "The repair is ready.");
+
+        const stopped = yield* getItem(held.itemId);
+        assert.strictEqual(stopped.status, "needs-you");
+        assert.strictEqual(stopped.attention?.kind, "merge-blocked");
+        assert.lengthOf(releasePrompts(world), 2);
+        assert.notStrictEqual(
+          runGit(world.workspaceRoot, ["cat-file", "-e", "main:stray.txt"]).exitCode,
+          0,
+        );
+      }),
+    ),
+  );
+
+  for (const answered of [false, true]) {
+    it.effect(
+      answered
+        ? "keeps edits the owner accepted when the repair takes the chat"
+        : "passes a merge that waits for the owner and leaves its pause alone",
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const held = yield* startCheckedItem(world);
+            NodeFS.writeFileSync(NodePath.join(held.worktreePath, "extra.txt"), "accepted\n");
+            yield* approve("The help page is ready.");
+            yield* setCheckTurn(world, held.messageId, "completed");
+            yield* drainSettled;
+            const paused = yield* getItem(held.itemId);
+            const pauseId = paused.attention?.reviewerEditPause?.id;
+            assert.ok(pauseId);
+            const deploy = yield* launchTestDeploy("v1.0.0");
+            const ref = { itemId: held.itemId, pauseId };
+            const resume = Effect.gen(function* () {
+              const { checkoutToken } = yield* boards.inspectReviewerEdit(ref);
+              yield* boards.decideReviewerEdit({ ...ref, decision: "resume", checkoutToken });
+            });
+            if (answered) yield* resume;
+            const repair = yield* failDeploy(deploy);
+            yield* passItem(world, repair);
+            assert.lengthOf(releasePrompts(world), 2);
+            if (!answered) assert.deepStrictEqual(yield* getItem(held.itemId), paused);
+            yield* landChecked(world, repair, "The repair is ready.");
+
+            if (!answered) {
+              assert.deepStrictEqual(yield* getItem(held.itemId), paused);
+              yield* resume;
+              yield* drainSettled;
+              yield* drainSettled;
+            }
+            assert.lengthOf(releasePrompts(world), 3);
+            yield* landChecked(world, held.itemId, "Ready with the accepted edit.");
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:extra.txt"),
+              "accepted",
+            );
+          }),
+        ),
+    );
+  }
+
+  it.effect("gives a priority merge the shared chat too", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const store = yield* VibeStore;
+        const held = yield* startCheckedItem(world);
+        const priority = yield* startItem(world, "Fix sign-in");
+        yield* store.saveItem({ ...(yield* getItem(priority.itemId)), mergePriority: true });
+        yield* setCheckTurn(world, held.messageId, "completed");
+        yield* passItem(world, priority.itemId);
+        assert.lengthOf(releasePrompts(world), 2);
+        yield* landChecked(world, priority.itemId, "The priority merge is ready.");
+        yield* landChecked(world, held.itemId, "Still ready.");
+      }),
+    ),
+  );
+
+  it.effect("keeps ordinary merges in line for the shared chat", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const held = yield* startCheckedItem(world);
+        yield* approve("The help page is ready.");
+        // Its turn is still ending, so the approved merge has not landed and keeps the chat.
+        yield* setCheckTurn(world, held.messageId, "running");
+        const next = yield* startItem(world, "Add a contact page");
+        yield* passItem(world, next.itemId);
+        assert.lengthOf(releasePrompts(world), 1);
+        assert.isNull((yield* getItem(next.itemId)).releaseThreadId);
+        assert.strictEqual((yield* getItem(held.itemId)).releaseDecision, "approved");
+      }),
+    ),
+  );
+});
 
 describe("VibeScheduler reviewer-edited decisions", () => {
   for (const outcome of [

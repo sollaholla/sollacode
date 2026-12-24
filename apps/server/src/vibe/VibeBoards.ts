@@ -2249,7 +2249,8 @@ const CLEARED_REVIEW_FIELDS = {
   briefChangedAt: null,
 } as const satisfies Partial<VibeItemRecord>;
 
-const CLEARED_RELEASE_AUDIT_FIELDS = {
+/** A merging item with no release check: the next merge step starts one from scratch. */
+export const CLEARED_RELEASE_AUDIT_FIELDS = {
   releaseThreadId: null,
   releaseDecision: null,
   releasePromptMessageId: null,
