@@ -10,7 +10,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { VibeScheduleEditor } from "./VibeScheduleEditor";
+import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 
 function setInputValue(input: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
@@ -121,6 +121,68 @@ describe("VibeScheduleEditor", () => {
     }
   });
 
+  it("offers a labelled Priority switch for every schedule, and keeps it when the timing changes", async () => {
+    const nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+    let latest = createDefaultVibeScheduleDraft(nowMs, "UTC");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (key: string) =>
+      act(async () => {
+        root.render(
+          <Harness
+            key={key}
+            initial={latest}
+            onLatest={(next) => {
+              latest = next;
+            }}
+          />,
+        );
+      });
+    const clickMode = (text: string) =>
+      act(async () => {
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((entry) => entry.textContent?.trim() === text)!
+          .click();
+      });
+    const priority = () => container.querySelector<HTMLElement>('[role="switch"]');
+
+    try {
+      await render("new");
+      expect(priority()).toBeNull();
+      for (const mode of ["One-time", "Interval", "Daily", "Weekly", "Cron"]) {
+        await clickMode(mode);
+        expect(priority()?.getAttribute("aria-checked")).toBe("false");
+      }
+
+      const hint = document.getElementById(priority()!.getAttribute("aria-describedby")!);
+      expect(hint?.textContent).toContain("Goes first when due");
+      expect(container.querySelector("label[for$='-priority']")?.textContent).toBe("Priority");
+
+      await clickMode("Daily");
+      await act(async () => priority()!.click());
+      expect(latest.priority).toBe(true);
+      await clickMode("Weekly");
+      expect(priority()?.getAttribute("aria-checked")).toBe("true");
+      const saved = draftToVibeSchedule(latest, new Date(nowMs).toISOString());
+      expect(saved.ok && saved.schedule?.priority).toBe(true);
+
+      // A saved schedule opens with its switch on, and can be turned off again.
+      latest = vibeScheduleToDraft(saved.ok ? saved.schedule : null, nowMs, "UTC");
+      await render("saved");
+      expect(priority()?.getAttribute("aria-checked")).toBe("true");
+      await act(async () => priority()!.click());
+      const off = draftToVibeSchedule(latest, new Date(nowMs).toISOString());
+      expect(off.ok && off.schedule).toBeTruthy();
+      expect(off.ok && off.schedule?.priority).toBeUndefined();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
   it("preserves clean optional startAt when switching between One-time and Interval", async () => {
     const nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
     const nowIso = "2026-12-15T10:00:00.000Z";
@@ -195,5 +257,18 @@ describe("VibeScheduleEditor", () => {
       });
       container.remove();
     }
+  });
+
+  it("names the priority chip as a schedule, so it does not read as the ticket's own priority", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(<VibeSchedulePriorityBadge paused={false} />));
+    const chip = container.firstElementChild!;
+    expect(chip.querySelector(".sr-only")?.textContent).toBe("Priority schedule");
+    expect(chip.getAttribute("title")).toContain("goes first when due");
+    expect(chip.className).toContain("indigo");
+    await act(async () => root.render(<VibeSchedulePriorityBadge paused />));
+    expect(container.firstElementChild!.className).not.toContain("indigo");
+    await act(async () => root.unmount());
   });
 });

@@ -2347,154 +2347,149 @@ it.effect(
     }),
 );
 
-it.effect(
-  "vibe_board passes fast modes and priority schedules through, but not from worker chats",
-  () =>
-    Effect.gen(function* () {
-      const projectId = ProjectId.make("project-acme");
-      const boardUpdates: Array<Record<string, unknown>> = [];
-      const itemUpdates: Array<Record<string, unknown>> = [];
-      const itemCreates: Array<Record<string, unknown>> = [];
-      const fakeItem = {
-        itemId: VibeItemId.make("item-fast"),
-        title: "Rename a label",
-      } as VibeItem;
-      const callAs = (chat: string, input: Parameters<typeof handleVibeBoard>[0]) =>
-        handleVibeBoard(input).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(McpInvocationContext.McpInvocationContext, {
-                environmentId: EnvironmentId.make("env-test"),
-                threadId: ThreadId.make(chat),
-                providerSessionId: "session-test",
-                providerInstanceId: ProviderInstanceId.make("mock-provider"),
-                capabilities: new Set<McpInvocationContext.McpCapability>([
-                  "collaboration",
-                  "vibe",
-                ]),
-                issuedAt: 1_700_000_000_000,
-              }),
-              Layer.mock(ProjectionSnapshotQuery)({
-                getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
-              }),
-              Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-              Layer.mock(VibeBoards)({
-                store: {} as VibeBoardsShape["store"],
-                git: {} as VibeBoardsShape["git"],
-                updateBoard: (input) =>
-                  Effect.sync(() => {
-                    boardUpdates.push({ ...input });
-                    return {
-                      board: {
-                        status: "running",
-                        maxConcurrentAgents: 1,
-                        targetGrade: "A",
-                        fastMode: input.fastMode ?? false,
-                        fastRelease: input.fastRelease ?? false,
-                        fastDeploy: input.fastDeploy ?? false,
-                        useBackupWorktrees: input.useBackupWorktrees ?? true,
-                      },
-                      items: [],
-                      baseBranch: "main",
-                    } as never;
-                  }),
-                createItem: (input) =>
-                  Effect.sync(() => {
-                    itemCreates.push({ ...input });
-                    return fakeItem;
-                  }),
-                updateItem: (input) =>
-                  Effect.sync(() => {
-                    itemUpdates.push({ ...input });
-                    return fakeItem;
-                  }),
-              }),
-            ),
+it.effect("vibe_board takes fast modes and priority schedules, but not from worker chats", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project-acme");
+    const boardUpdates: Array<Record<string, unknown>> = [];
+    const itemUpdates: Array<Record<string, unknown>> = [];
+    const itemCreates: Array<Record<string, unknown>> = [];
+    const fakeItem = {
+      itemId: VibeItemId.make("item-fast"),
+      title: "Rename a label",
+    } as VibeItem;
+    const callAs = (chat: string, input: Parameters<typeof handleVibeBoard>[0]) =>
+      handleVibeBoard(input).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("env-test"),
+              threadId: ThreadId.make(chat),
+              providerSessionId: "session-test",
+              providerInstanceId: ProviderInstanceId.make("mock-provider"),
+              capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+              issuedAt: 1_700_000_000_000,
+            }),
+            Layer.mock(ProjectionSnapshotQuery)({
+              getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+            }),
+            Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(VibeBoards)({
+              store: {} as VibeBoardsShape["store"],
+              git: {} as VibeBoardsShape["git"],
+              updateBoard: (input) =>
+                Effect.sync(() => {
+                  boardUpdates.push({ ...input });
+                  return {
+                    board: {
+                      status: "running",
+                      maxConcurrentAgents: 1,
+                      targetGrade: "A",
+                      fastMode: input.fastMode ?? false,
+                      fastRelease: input.fastRelease ?? false,
+                      fastDeploy: input.fastDeploy ?? false,
+                      useBackupWorktrees: input.useBackupWorktrees ?? true,
+                    },
+                    items: [],
+                    baseBranch: "main",
+                  } as never;
+                }),
+              createItem: (input) =>
+                Effect.sync(() => {
+                  itemCreates.push({ ...input });
+                  return fakeItem;
+                }),
+              updateItem: (input) =>
+                Effect.sync(() => {
+                  itemUpdates.push({ ...input });
+                  return fakeItem;
+                }),
+            }),
           ),
-        );
+        ),
+      );
 
-      const updated = yield* callAs("regular-chat-1", {
-        action: "update_board",
-        fastMode: true,
-        fastRelease: true,
-        fastDeploy: false,
-      });
-      assert.deepStrictEqual(boardUpdates, [
-        { projectId, fastMode: true, fastRelease: true, fastDeploy: false },
-      ]);
-      assert.include(updated.detail, "fastMode=on, fastRelease=on, fastDeploy=off");
+    const updated = yield* callAs("regular-chat-1", {
+      action: "update_board",
+      fastMode: true,
+      fastRelease: true,
+      fastDeploy: false,
+    });
+    assert.deepStrictEqual(boardUpdates, [
+      { projectId, fastMode: true, fastRelease: true, fastDeploy: false },
+    ]);
+    assert.include(updated.detail, "fastMode=on, fastRelease=on, fastDeploy=off");
 
-      // Null leaves board settings unchanged.
-      yield* callAs("regular-chat-1", {
-        action: "update_board",
-        fastMode: null,
-        useBackupWorktrees: null,
-      });
-      assert.deepStrictEqual(boardUpdates[1], { projectId });
+    // Null leaves board settings unchanged.
+    yield* callAs("regular-chat-1", {
+      action: "update_board",
+      fastMode: null,
+      useBackupWorktrees: null,
+    });
+    assert.deepStrictEqual(boardUpdates[1], { projectId });
 
-      const optedOut = yield* callAs("regular-chat-1", {
-        action: "update_board",
-        useBackupWorktrees: false,
-      });
-      assert.deepStrictEqual(boardUpdates[2], { projectId, useBackupWorktrees: false });
-      assert.include(optedOut.detail, "useBackupWorktrees=off");
+    const optedOut = yield* callAs("regular-chat-1", {
+      action: "update_board",
+      useBackupWorktrees: false,
+    });
+    assert.deepStrictEqual(boardUpdates[2], { projectId, useBackupWorktrees: false });
+    assert.include(optedOut.detail, "useBackupWorktrees=off");
 
-      yield* callAs("regular-chat-1", {
-        action: "create_item",
-        title: "Rename a label",
-        fastMode: true,
-      });
-      assert.strictEqual(itemCreates[0]?.fastMode, true);
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Rename a label",
+      fastMode: true,
+    });
+    assert.strictEqual(itemCreates[0]?.fastMode, true);
 
-      // Null on an item clears its override so it inherits the board.
-      yield* callAs("regular-chat-1", {
-        action: "update_item",
-        itemId: fakeItem.itemId,
-        fastMode: null,
-      });
-      assert.deepStrictEqual(itemUpdates, [{ itemId: fakeItem.itemId, fastMode: null }]);
+    // Null on an item clears its override so it inherits the board.
+    yield* callAs("regular-chat-1", {
+      action: "update_item",
+      itemId: fakeItem.itemId,
+      fastMode: null,
+    });
+    assert.deepStrictEqual(itemUpdates, [{ itemId: fakeItem.itemId, fastMode: null }]);
 
-      const refused = yield* callAs("vibe-item:item-1:abcd", {
-        action: "create_item",
-        title: "Follow-up bug",
-        fastMode: true,
-      }).pipe(Effect.flip);
-      assert.include(refused.detail, "cannot set fastMode");
-      assert.strictEqual(itemCreates.length, 1);
-      // A worker may still file a follow-up that inherits the board.
-      yield* callAs("vibe-item:item-1:abcd", { action: "create_item", title: "Follow-up bug" });
-      assert.strictEqual(itemCreates.length, 2);
-      assert.isUndefined(itemCreates[1]?.fastMode);
+    const refused = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      fastMode: true,
+    }).pipe(Effect.flip);
+    assert.include(refused.detail, "cannot set fastMode");
+    assert.strictEqual(itemCreates.length, 1);
+    // A worker may still file a follow-up that inherits the board.
+    yield* callAs("vibe-item:item-1:abcd", { action: "create_item", title: "Follow-up bug" });
+    assert.strictEqual(itemCreates.length, 2);
+    assert.isUndefined(itemCreates[1]?.fastMode);
 
-      // A priority schedule may pause other work, so it is refused the same way.
-      const nightly = { kind: "daily", hour: 2, minute: 0, timezone: "UTC" } as const;
-      const priority = { ...nightly, priority: true };
-      yield* callAs("regular-chat-1", {
-        action: "create_item",
-        title: "Nightly audit",
-        schedule: priority,
-      });
-      assert.deepStrictEqual(itemCreates[2]?.schedule, priority);
-      yield* callAs("regular-chat-1", {
-        action: "update_item",
-        itemId: fakeItem.itemId,
-        schedule: priority,
-      });
-      assert.deepStrictEqual(itemUpdates[1], { itemId: fakeItem.itemId, schedule: priority });
+    // A priority schedule may pause other work, so it is refused the same way.
+    const nightly = { kind: "daily", hour: 2, minute: 0, timezone: "UTC" } as const;
+    const priority = { ...nightly, priority: true };
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: priority,
+    });
+    assert.deepStrictEqual(itemCreates[2]?.schedule, priority);
+    yield* callAs("regular-chat-1", {
+      action: "update_item",
+      itemId: fakeItem.itemId,
+      schedule: priority,
+    });
+    assert.deepStrictEqual(itemUpdates[1], { itemId: fakeItem.itemId, schedule: priority });
 
-      const refusedPriority = yield* callAs("vibe-item:item-1:abcd", {
-        action: "create_item",
-        title: "Nightly audit",
-        schedule: priority,
-      }).pipe(Effect.flip);
-      assert.include(refusedPriority.detail, "cannot set schedule.priority");
-      yield* callAs("vibe-item:item-1:abcd", {
-        action: "create_item",
-        title: "Nightly audit",
-        schedule: nightly,
-      });
-      assert.lengthOf(itemCreates, 4);
-    }),
+    const refusedPriority = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: priority,
+    }).pipe(Effect.flip);
+    assert.include(refusedPriority.detail, "cannot set schedule.priority");
+    yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: nightly,
+    });
+    assert.lengthOf(itemCreates, 4);
+  }),
 );
 
 it.effect("vibe_report_deploy_eta forwards active deploy ETA updates and surfaces rejections", () =>
