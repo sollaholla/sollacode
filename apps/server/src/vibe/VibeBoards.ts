@@ -1828,14 +1828,19 @@ export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) 
  * a working chat alone does not say whose check it runs. Unknown counts as no.
  */
 export const isLatestReleaseCheck = (
-  store: Pick<VibeStoreShape, "getItemByReleaseThread">,
+  store: Pick<VibeStoreShape, "getItemByReleaseThread" | "getLatestReleaseCheckItemId">,
   itemId: VibeItemId,
   releaseThreadId: ThreadId,
 ) =>
-  store.getItemByReleaseThread(releaseThreadId).pipe(
-    Effect.map(Option.exists((latest) => latest.itemId === itemId)),
-    Effect.orElseSucceed(() => false),
-  );
+  Effect.gen(function* () {
+    // A merge claims the chat just before its prompt is sent.
+    const claimed = yield* store.getItemByReleaseThread(releaseThreadId);
+    if (Option.exists(claimed, (item) => item.status === "merging" && item.itemId !== itemId)) {
+      return false;
+    }
+    const checked = yield* store.getLatestReleaseCheckItemId(releaseThreadId);
+    return Option.exists(checked, (checkedId) => checkedId === itemId);
+  }).pipe(Effect.orElseSucceed(() => false));
 
 const recentReleaseLimit = 20;
 
@@ -16965,8 +16970,8 @@ export const make = Effect.gen(function* () {
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
           releaseSummary: cleanSummary,
-          // `releasePromptDispatchedAt` stays: this item owns the chat until its turn ends.
           releasePromptMessageId: null,
+          releasePromptDispatchedAt: null,
           releasePromptAttempts: 0,
           releaseNudgedAt: null,
           releaseConflictFiles: [],

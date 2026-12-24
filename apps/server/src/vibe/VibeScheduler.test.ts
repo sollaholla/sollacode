@@ -9635,6 +9635,12 @@ describe("VibeScheduler shared Release Agent chat", () => {
     state: "running" | "completed" | "interrupted",
   ) {
     const sql = yield* SqlClient.SqlClient;
+    const sentAt = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT OR IGNORE INTO projection_thread_messages
+        (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+      VALUES (${messageId}, ${sharedChat}, 'user', 'Check this item.', 0, ${sentAt}, ${sentAt})
+    `;
     yield* sql`DELETE FROM projection_turns WHERE turn_id = ${`turn-${messageId}`}`;
     yield* settleTurn(world, { threadId: sharedChat, messageId, state });
   });
@@ -10039,6 +10045,62 @@ describe("VibeScheduler shared Release Agent chat", () => {
           assert.strictEqual(sentBack.releaseDecision, "changes-requested");
           // The sent-back item holds the board. Without the hold, only the chat's owner decides.
           yield* store.saveItem({ ...sentBack, mergePriority: false });
+          yield* assertStillStopped(stopped);
+        }),
+      ),
+    );
+
+    for (const deleted of [false, true]) {
+      it.effect(
+        deleted
+          ? "deleting a cancelled item while its check is ending does not resume it"
+          : "a cancelled merge's late verdict lands nowhere, and Retry merge checks it again",
+        () =>
+          deployRecoveryFixture((world) =>
+            Effect.gen(function* () {
+              const boards = yield* VibeBoards;
+              const stopped = yield* startStoppedItem(world, "help");
+              const later = yield* runLaterCheck(world, stopped);
+              yield* boards.cancelMerge(later.itemId);
+              if (deleted) yield* boards.deleteItem(later.itemId);
+              // The provider has not stopped the turn yet, so its verdict can still arrive.
+              yield* assertStillStopped(stopped);
+              const refused = yield* Effect.flip(approve("The contact page is ready."));
+              assert.include(String(refused.detail), "This release audit is already closed");
+              yield* assertStillStopped(stopped);
+
+              yield* setCheckTurn(world, later.messageId, "interrupted");
+              yield* assertStillStopped(stopped);
+              if (deleted) return;
+              const cancelled = yield* getItem(later.itemId);
+              assert.strictEqual(cancelled.status, "needs-you");
+              assert.isTrue(isVibeMergeCancelled(cancelled));
+              assert.isNull(cancelled.releaseSummary);
+
+              yield* boards.retryItem(later.itemId, "front");
+              yield* drainSettled;
+              assert.notStrictEqual(
+                (yield* getItem(later.itemId)).releasePromptMessageId,
+                later.messageId,
+              );
+              yield* landChecked(world, later.itemId, "The contact page is still ready.");
+              yield* assertStillStopped(stopped);
+            }),
+          ),
+      );
+    }
+
+    it.effect("pausing the board while a later check is ending still shows it as stopped", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const stopped = yield* startStoppedItem(world, "help");
+          const later = yield* runLaterCheck(world, stopped);
+          world.deferInterrupts.add(sharedChat);
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          const paused = yield* getItem(later.itemId);
+          assert.strictEqual(paused.status, "queued");
+          assert.isNull(paused.releaseThreadId);
           yield* assertStillStopped(stopped);
         }),
       ),

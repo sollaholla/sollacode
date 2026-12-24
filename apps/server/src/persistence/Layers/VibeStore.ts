@@ -1198,7 +1198,6 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE release_thread_id = ${threadId}
       ORDER BY
         CASE WHEN status = 'merging' AND release_decision IS NULL THEN 0 ELSE 1 END ASC,
-        release_prompt_dispatched_at DESC,
         updated_at DESC
       LIMIT 1
     `,
@@ -4455,6 +4454,24 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ORDER BY t.thread_id ASC
         LIMIT ${limit}
       `.pipe(Effect.mapError(mapStoreError("VibeStore.listArchivableIntakeThreads"))),
+      getLatestReleaseCheckItemId: (threadId) => {
+        // Every release prompt id reads `vibe:release[-<reason>]:<itemId>:<suffix>`.
+        const prefix = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release`;
+        return sql<{ readonly messageId: string }>`
+        SELECT message_id AS "messageId"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND role = 'user' AND instr(message_id, ${prefix}) = 1
+        ORDER BY created_at DESC, message_id DESC
+        LIMIT 1
+      `.pipe(
+          Effect.map(([latest]) =>
+            Option.fromNullishOr(latest?.messageId.split(":")[2]).pipe(
+              Option.map((itemId) => VibeItemId.make(itemId)),
+            ),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.getLatestReleaseCheckItemId")),
+        );
+      },
       countThreadUserTurns: (threadId) =>
         sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count

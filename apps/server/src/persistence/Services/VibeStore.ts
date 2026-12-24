@@ -546,13 +546,20 @@ export interface VibeStoreShape {
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
   /**
-   * The item a Release Agent chat is working for. Items share one chat per project
-   * and keep its id afterwards, so this is the undecided merge being checked there,
-   * or else the item whose check was sent to the chat last.
+   * The undecided merge that claims this Release Agent chat, or else the item saved
+   * last of those that still name it. It does not say whose check the chat is running:
+   * see `getLatestReleaseCheckItemId`.
    */
   readonly getItemByReleaseThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  /**
+   * The item named by the last release prompt sent to a chat. It is read from the chat,
+   * so it holds after that item is cancelled, requeued or deleted.
+   */
+  readonly getLatestReleaseCheckItemId: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemId>, ProjectionRepositoryError>;
   readonly listItems: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
