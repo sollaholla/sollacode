@@ -50,7 +50,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
     <div data-testid="contact-change-approval-card" className={cn("min-w-0 space-y-3", className)}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-caption font-semibold tracking-wide text-amber-800 uppercase dark:text-[var(--gold-500)]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-micro font-semibold tracking-wide text-amber-800 uppercase dark:text-[var(--gold-500)]">
             {isUpdate ? (
               <UserPenIcon className="size-3" aria-hidden />
             ) : (

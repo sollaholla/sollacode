@@ -10,6 +10,7 @@ import { isPushToTalkReservedKeybinding } from "@t3tools/shared/keybindings";
 
 import { formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Kbd, KbdGroup } from "../ui/kbd";
@@ -238,7 +239,7 @@ export function KeybindingTableRow({
         ) : null}
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-micro font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className={cn(TABLE_HEAD_CLASS, "shrink-0 text-muted-foreground md:hidden")}>
           When
         </span>
         <Popover>
@@ -379,7 +380,11 @@ export function NewKeybindingTableRow({
             className="max-h-72 w-fit min-w-56"
           >
             {commandOptions.map((command) => (
-              <SelectItem key={command} value={command} className="min-h-7 w-full py-1 text-xs">
+              <SelectItem
+                key={command}
+                value={command}
+                className="min-h-7 w-full py-1 text-xs sm:text-xs"
+              >
                 <span className="truncate">{commandLabel(command)}</span>
               </SelectItem>
             ))}
@@ -411,7 +416,7 @@ export function NewKeybindingTableRow({
         </Button>
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-micro font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className={cn(TABLE_HEAD_CLASS, "shrink-0 text-muted-foreground md:hidden")}>
           When
         </span>
         <Popover>

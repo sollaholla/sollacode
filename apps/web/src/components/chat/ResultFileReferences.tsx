@@ -38,6 +38,8 @@ import { InlinePdfObject } from "../files/InlinePdfObject";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 
 const LazyGlbViewerSurface = lazy(() => import("../files/glb/GlbViewerSurface"));
 
@@ -274,7 +276,7 @@ export function ResultFileReferences(props: {
                 <PreviewKindIcon reference={activeSelected} className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="text-caption font-medium uppercase tracking-wider text-muted-foreground">
+                <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                   {previewKindLabel(activeSelected)}
                 </p>
                 <DialogTitle

@@ -353,7 +353,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               tooltipText={`Link created at ${formatAccessTimestamp(pairingLink.createdAt)}`}
               dotClassName="bg-amber-400"
             />
-            <h3 className="text-sm font-medium text-foreground">{primaryLabel}</h3>
+            <h3 className="text-body font-medium text-foreground">{primaryLabel}</h3>
             <Popover open={isQrOpen} onOpenChange={handleQrOpenChange}>
               {shareablePairingUrl ? (
                 <>
@@ -554,7 +554,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
               ariaLabel="Toggle client identity visibility"
               revealTooltip="Click to reveal client identity"
               hideTooltip="Click to hide client identity"
-              className="max-w-full truncate font-sans text-sm font-medium leading-normal text-foreground"
+              className="max-w-full truncate font-sans text-body font-medium leading-normal text-foreground"
             />
             {clientSession.current ? (
               <span className="text-micro text-muted-foreground rounded-md border border-border/50 bg-muted/50 px-1 py-0.5">

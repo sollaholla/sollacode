@@ -22,6 +22,7 @@ import type { WorkingSideChatActivity } from "../../../sideChat";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import type { SidebarThreadSummary } from "../../../types";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import {
   formatWorkingDurationLabel,
   msUntilWorkingDurationLabelChanges,
@@ -255,7 +256,12 @@ export function SidebarV2ThreadTooltip({
             data-testid="sidebar-v2-tooltip-sidechats"
             className="flex min-w-0 flex-col gap-1.5 border-t border-border/50 pt-2"
           >
-            <div className="flex items-center justify-between gap-2 text-micro font-semibold tracking-wider text-gold-700 uppercase dark:text-gold-400">
+            <div
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "flex items-center justify-between gap-2 text-gold-700 dark:text-gold-400",
+              )}
+            >
               <span className="inline-flex items-center gap-1">
                 {sideChatActivity?.waitingForSlot ? (
                   <HourglassIcon aria-hidden className="size-3 shrink-0" />

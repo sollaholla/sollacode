@@ -13,6 +13,7 @@ import { useEffect, useId, useState } from "react";
 
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -133,7 +134,7 @@ function HostUsageCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-body font-semibold text-foreground">{providerTitle}</h4>
+            <h4 className="truncate text-body font-medium text-foreground">{providerTitle}</h4>
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
               {host.instanceId}
             </span>
@@ -160,7 +161,7 @@ function HostUsageCard({
             variant="ghost"
             disabled={resetting}
             aria-label={`Reset shared usage for ${host.instanceId}`}
-            className="h-7 shrink-0 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="h-7 shrink-0 px-2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             onClick={() => onResetHost(host.instanceId)}
           >
             <RotateCcwIcon className="mr-1 size-3" aria-hidden />
@@ -172,41 +173,41 @@ function HostUsageCard({
       {/* Observed metrics */}
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-micro font-medium text-muted-foreground">Observed total</div>
+          <div className="text-caption font-medium text-muted-foreground">Observed total</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatWeighted(host.hostTotal.weightedUsage)} wu
           </div>
-          <div className="text-micro tabular-nums text-muted-foreground">
+          <div className="text-caption tabular-nums text-muted-foreground">
             {formatCompactNumber(host.hostTotal.modelCalls)} model calls
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-micro font-medium text-muted-foreground">Per completed task</div>
+          <div className="text-caption font-medium text-muted-foreground">Per completed task</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {host.weightedUsagePerCompletedTask !== null
               ? `${formatWeighted(host.weightedUsagePerCompletedTask)} wu`
               : "—"}
           </div>
-          <div className="text-micro tabular-nums text-muted-foreground">
+          <div className="text-caption tabular-nums text-muted-foreground">
             Window: {formatWeighted(host.windowUsage.weightedUsage)} wu
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-micro font-medium text-muted-foreground">Observed input</div>
+          <div className="text-caption font-medium text-muted-foreground">Observed input</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.uncachedInputTokens)} uncached
           </div>
-          <div className="text-micro tabular-nums text-muted-foreground">
+          <div className="text-caption tabular-nums text-muted-foreground">
             {formatCompactNumber(host.hostTotal.cachedInputTokens)} cached ·{" "}
             {formatCompactNumber(host.hostTotal.cacheWriteTokens)} write
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-micro font-medium text-muted-foreground">Observed output</div>
+          <div className="text-caption font-medium text-muted-foreground">Observed output</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.outputTokens)} tokens
           </div>
-          <div className="text-micro tabular-nums text-muted-foreground">
+          <div className="text-caption tabular-nums text-muted-foreground">
             {host.hostTotal.reasoningTokens > 0
               ? `${formatCompactNumber(host.hostTotal.reasoningTokens)} reasoning`
               : "Direct provider counts"}
@@ -380,7 +381,7 @@ export function SharedUsageView({
               size="xs"
               variant="outline"
               disabled={loading}
-              className="h-7 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+              className="h-7 px-2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
               onClick={onRefresh}
             >
               <RefreshCwIcon className="mr-1 size-3" aria-hidden />
@@ -392,7 +393,7 @@ export function SharedUsageView({
               size="xs"
               variant="ghost"
               disabled={resetting}
-              className="h-7 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+              className="h-7 px-2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
               onClick={() => onReset(undefined)}
             >
               <RotateCcwIcon className="mr-1 size-3" aria-hidden />
@@ -471,7 +472,12 @@ export function SharedUsageView({
             <div className="overflow-x-auto border-t border-border/60 px-3 py-2">
               <table className="w-full border-collapse text-caption">
                 <thead>
-                  <tr className="border-b border-border/60 text-left text-micro text-muted-foreground">
+                  <tr
+                    className={cn(
+                      TABLE_HEAD_CLASS,
+                      "border-b border-border/60 text-left text-muted-foreground",
+                    )}
+                  >
                     <th className="py-1 pr-2 font-medium">Task</th>
                     <th className="py-1 pr-2 font-medium">Host</th>
                     <th className="py-1 pr-2 font-medium">Status</th>
@@ -515,7 +521,7 @@ export function SharedUsageView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <h4 className="text-xs font-semibold text-foreground">
+            <h4 className="text-body font-medium text-foreground">
               Optional budget alerts (advisory only)
             </h4>
             <p className="mt-0.5 text-caption text-muted-foreground">
@@ -632,7 +638,7 @@ export function SharedUsageView({
                 size="xs"
                 variant="default"
                 disabled={savingBudget}
-                className="h-7 px-2.5 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+                className="h-7 px-2.5 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 onClick={handleApplyBudget}
               >
                 {savingBudget ? "Saving…" : "Save budget"}

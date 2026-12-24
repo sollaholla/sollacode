@@ -27,6 +27,7 @@ import {
 import { useMemo, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -687,7 +688,7 @@ export function VibeTagFilterBar({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-6 px-2 text-caption"
+                className="h-6 px-2"
                 onClick={() => setDesktopOpen(true)}
               >
                 Edit filters
@@ -697,7 +698,7 @@ export function VibeTagFilterBar({
               type="button"
               size="xs"
               variant="ghost"
-              className="h-6 px-2 text-caption"
+              className="h-6 px-2"
               onClick={() => handleClearFilters(true)}
             >
               <XIcon className="size-3" aria-hidden="true" />
@@ -774,7 +775,7 @@ export function VibeTagFilterBar({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  className="h-6 px-2 text-caption"
+                  className="h-6 px-2"
                   onClick={() => handleClearFilters(false)}
                 >
                   <XIcon className="size-3" aria-hidden="true" />
@@ -787,7 +788,7 @@ export function VibeTagFilterBar({
               size="xs"
               variant="ghost"
               aria-label="Collapse tag filters"
-              className="h-6 px-1.5 text-caption text-muted-foreground hover:text-foreground"
+              className="h-6 px-1.5 text-muted-foreground hover:text-foreground"
               onClick={() => {
                 setDesktopOpen(false);
                 queueMicrotask(() => {
@@ -820,7 +821,7 @@ export function VibeTagFilterBar({
             type="button"
             size="xs"
             variant="ghost"
-            className="h-6 shrink-0 px-2 text-caption"
+            className="h-6 shrink-0 px-2"
             onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
           >
             <XIcon className="size-3" />
@@ -852,9 +853,7 @@ export function VibeTagFilterBar({
           <DialogPanel className="flex flex-col gap-4">
             {counts.priorityEntries.length > 0 ? (
               <div className="flex flex-col gap-2">
-                <div className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                  Priority
-                </div>
+                <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Priority</div>
                 <div className="flex flex-wrap gap-2">
                   {counts.priorityEntries.map((entry) => renderPriorityPill(entry, true))}
                 </div>
@@ -863,9 +862,7 @@ export function VibeTagFilterBar({
 
             {counts.typeEntries.length > 0 ? (
               <div className="flex flex-col gap-2">
-                <div className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                  Type
-                </div>
+                <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Type</div>
                 <div className="flex flex-wrap gap-2">
                   {counts.typeEntries.map((entry) => renderTypePill(entry, true))}
                 </div>
@@ -874,9 +871,7 @@ export function VibeTagFilterBar({
 
             {counts.customEntries.length > 0 ? (
               <div className="flex flex-col gap-2">
-                <div className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                  Tags
-                </div>
+                <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Tags</div>
                 <div className="flex flex-wrap gap-2">
                   {counts.customEntries.map((entry, index) =>
                     renderCustomTagPill(entry, index, true),

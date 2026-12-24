@@ -157,7 +157,11 @@ function WhenVariableSelect({
         className="max-h-72 w-fit min-w-44"
       >
         {options.map((option) => (
-          <SelectItem key={option} value={option} className="min-h-7 w-full py-1 font-mono text-xs">
+          <SelectItem
+            key={option}
+            value={option}
+            className="min-h-7 w-full py-1 font-mono text-xs sm:text-xs"
+          >
             <span className="truncate">{option}</span>
           </SelectItem>
         ))}
@@ -194,7 +198,7 @@ function WhenExpressionNodeEditor({
           aria-label={`Negate ${condition.identifier}`}
           variant="outline"
           size="xs"
-          className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-caption pointer-coarse:h-11"
+          className="h-11 min-w-10 px-2 sm:h-7 pointer-coarse:h-11"
         >
           Not
         </Toggle>
@@ -235,7 +239,7 @@ function WhenExpressionNodeEditor({
             aria-label="Negate group"
             variant="outline"
             size="xs"
-            className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-caption pointer-coarse:h-11"
+            className="h-11 min-w-10 px-2 sm:h-7 pointer-coarse:h-11"
           >
             Not
           </Toggle>
@@ -349,10 +353,10 @@ function WhenExpressionNodeEditor({
             popupClassName="w-fit"
             className="w-fit min-w-24"
           >
-            <SelectItem value="and" className="min-h-7 py-1 font-mono text-xs">
+            <SelectItem value="and" className="min-h-7 py-1 font-mono text-xs sm:text-xs">
               and
             </SelectItem>
-            <SelectItem value="or" className="min-h-7 py-1 font-mono text-xs">
+            <SelectItem value="or" className="min-h-7 py-1 font-mono text-xs sm:text-xs">
               or
             </SelectItem>
           </SelectContent>

@@ -23,6 +23,7 @@ import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { codeIdeRpc } from "~/state/code";
 import { useEnvironmentQuery } from "~/state/query";
 
@@ -396,7 +397,10 @@ export function CodeDebugSidebar({
             type="button"
             aria-expanded={callStackOpen}
             onClick={() => setCallStackOpen((v) => !v)}
-            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "flex min-h-6 w-full items-center gap-1 px-2 py-1 text-muted-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            )}
           >
             {callStackOpen ? (
               <ChevronDown className="size-3" />
@@ -452,7 +456,10 @@ export function CodeDebugSidebar({
             type="button"
             aria-expanded={variablesOpen}
             onClick={() => setVariablesOpen((v) => !v)}
-            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "flex min-h-6 w-full items-center gap-1 px-2 py-1 text-muted-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            )}
           >
             {variablesOpen ? (
               <ChevronDown className="size-3" />
@@ -470,7 +477,7 @@ export function CodeDebugSidebar({
               ) : (
                 session.scopes.map((scope) => (
                   <div key={scope.name} className="px-2.5 py-1">
-                    <div className="mb-0.5 text-micro font-semibold text-muted-foreground uppercase">
+                    <div className={cn(SECTION_LABEL_CLASS, "mb-0.5 text-muted-foreground")}>
                       {scope.name}
                     </div>
                     {scope.variables.length === 0 ? (
@@ -502,7 +509,10 @@ export function CodeDebugSidebar({
               type="button"
               aria-expanded={breakpointsOpen}
               onClick={() => setBreakpointsOpen((v) => !v)}
-              className="flex min-h-6 flex-1 items-center gap-1 rounded text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "flex min-h-6 flex-1 items-center gap-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
             >
               {breakpointsOpen ? (
                 <ChevronDown className="size-3" />

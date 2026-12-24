@@ -18,6 +18,8 @@ import {
   ToolSnapshotImagePreview,
 } from "./WorkEntryImagePreviews";
 import { stopRowToggle } from "./workEntryHelpers";
+import { cn } from "../../../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../../../lib/typeScale";
 
 const EXPANDED_CONTENT_COLLAPSE_IGNORE_SELECTOR =
   "button, a, input, [role='scrollbar'], [data-slot='scroll-area-scrollbar'], [data-slot='scroll-area-thumb'], [data-markdown-table-scrollbar], .chat-markdown-table-container";
@@ -131,9 +133,7 @@ export function WorkEntryExpandedContent({
           </div>
           {sollaMessage.reply ? (
             <div className="mt-2.5 border-t border-[var(--line)] pt-2">
-              <p className="mb-1 text-micro font-medium tracking-wide text-muted-foreground uppercase">
-                Reply
-              </p>
+              <p className={cn(SECTION_LABEL_CLASS, "mb-1 text-muted-foreground")}>Reply</p>
               <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={sollaMessage.reply}

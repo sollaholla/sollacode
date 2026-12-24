@@ -47,7 +47,7 @@ function ProviderSettings({
           displayName={row.title}
           iconClassName="size-4.5"
         />
-        <h4 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">
+        <h4 className="min-w-0 flex-1 truncate text-body font-medium tracking-tight">
           {row.title}
         </h4>
         {row.reset && (

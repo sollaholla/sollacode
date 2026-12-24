@@ -410,7 +410,7 @@ export function ProviderInstanceCard({
   const titleHeadNode = (
     <>
       {titleIconNode}
-      <h3 className="truncate text-sm font-medium tracking-[-0.005em] text-foreground">
+      <h3 className="truncate text-body font-medium tracking-[-0.005em] text-foreground">
         {displayName}
       </h3>
       {String(instanceId) !== String(instance.driver) ? (
@@ -578,7 +578,7 @@ export function ProviderInstanceCard({
                 size="sm"
                 variant="ghost"
                 className={cn(
-                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
+                  "h-7 gap-1.5 px-2 text-xs sm:text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
                   usageOpen && "bg-surface-hover text-foreground",
                 )}
                 onClick={() =>
@@ -601,7 +601,7 @@ export function ProviderInstanceCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
+              className="h-7 gap-1 px-2 text-xs sm:text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
               onClick={() => {
                 if (!isExpanded) setUsageOpen(false);
                 onExpandedChange(!isExpanded);

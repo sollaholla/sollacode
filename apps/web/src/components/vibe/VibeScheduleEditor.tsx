@@ -363,7 +363,7 @@ export function VibeScheduleEditor({
               placeholder="0 9 * * 1-5"
               aria-label="Cron expression"
               aria-invalid={!validation.ok}
-              className="font-mono text-xs"
+              className="font-mono text-xs sm:text-xs"
               onChange={(event) => onChange({ ...draft, cronExpression: event.target.value })}
             />
           </div>

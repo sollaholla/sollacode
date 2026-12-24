@@ -41,6 +41,8 @@ import {
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 
 function ExpandableHeaderSearch({
   query,
@@ -324,7 +326,12 @@ export function KeybindingsSettingsPanel() {
           hideScrollbars
           className="w-full max-w-full rounded-none"
         >
-          <div className="hidden min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-caption font-semibold uppercase tracking-[0.07em] text-muted-foreground md:grid">
+          <div
+            className={cn(
+              TABLE_HEAD_CLASS,
+              "hidden min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-muted-foreground md:grid",
+            )}
+          >
             <div>Command</div>
             <div>Keybinding</div>
             <div>When</div>

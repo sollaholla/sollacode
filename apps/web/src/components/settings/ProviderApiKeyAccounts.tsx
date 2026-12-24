@@ -147,7 +147,7 @@ export function ProviderApiKeyAccountsView(props: {
             <div className="flex min-w-0 items-start gap-3">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="break-words font-medium text-sm">{account.name}</span>
+                  <span className="break-words font-medium text-body">{account.name}</span>
                   {account.id === activeId ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-medium text-caption text-primary">
                       <CheckIcon className="size-3" />
@@ -259,7 +259,7 @@ export function ProviderApiKeyAccountsView(props: {
       {accounts.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 border-dashed px-4 py-3 max-sm:px-3.5">
           <div className="min-w-0">
-            <p className="font-medium text-sm">CLI credentials</p>
+            <p className="font-medium text-body">CLI credentials</p>
             <p className="text-muted-foreground text-xs">
               {activeId === null
                 ? "In use for new work."

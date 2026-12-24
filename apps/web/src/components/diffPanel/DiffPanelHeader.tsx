@@ -45,6 +45,8 @@ import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AUTOMATIC_BASE_REF } from "./styles";
+import { cn } from "../../lib/utils";
+import { TABLE_HEAD_CLASS } from "../../lib/typeScale";
 
 export interface DiffPanelHeaderProps {
   readonly selectedScopeLabel: string;
@@ -239,7 +241,12 @@ export function DiffPanelHeader({
                     />
                   </div>
                 </div>
-                <div className="grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 font-medium text-micro text-muted-foreground uppercase tracking-wide">
+                <div
+                  className={cn(
+                    TABLE_HEAD_CLASS,
+                    "grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 text-muted-foreground",
+                  )}
+                >
                   <span aria-hidden="true" />
                   <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center">
                     <span>Branch</span>

@@ -57,6 +57,7 @@ import { resolvePreviewTabAgentIndicator } from "~/components/preview/previewTab
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useThreadDiscoveredPorts } from "~/portDiscoveryState";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { ProviderTask } from "~/providerTasks";
@@ -1095,9 +1096,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-2">
-        <span className="text-caption font-medium uppercase tracking-wider text-muted-foreground/80">
-          Overview
-        </span>
+        <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground/80")}>Overview</span>
         <button
           type="button"
           aria-label="Hide chat overview"

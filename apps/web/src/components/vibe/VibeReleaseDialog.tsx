@@ -78,6 +78,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useIsMobile } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import {
   getCustomModelOptionsByInstance,
   selectAppModelWithHighEffort,
@@ -424,7 +425,7 @@ function ReleaseItemCard({
 
               {item.reviewSummary ? (
                 <div className="min-w-0 rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                  <div className="mb-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className={cn(SECTION_LABEL_CLASS, "mb-1 text-muted-foreground")}>
                     Reviewer verdict
                   </div>
                   <div
@@ -446,7 +447,12 @@ function ReleaseItemCard({
 
               {item.commits.length > 0 ? (
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div
+                    className={cn(
+                      SECTION_LABEL_CLASS,
+                      "flex items-center gap-1 text-muted-foreground",
+                    )}
+                  >
                     <GitCommitHorizontalIcon className="size-3" />
                     Commits ({item.commits.length})
                   </div>
@@ -471,7 +477,12 @@ function ReleaseItemCard({
               {item.files.length > 0 ? (
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span
+                      className={cn(
+                        SECTION_LABEL_CLASS,
+                        "flex items-center gap-1 text-muted-foreground",
+                      )}
+                    >
                       <FileDiffIcon className="size-3" />
                       Changed files ({item.files.length})
                     </span>
@@ -479,7 +490,7 @@ function ReleaseItemCard({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 px-2 text-caption"
+                      className="h-6 px-2"
                       onClick={() => setShowDiff((prev) => !prev)}
                     >
                       {showDiff ? "Hide diff" : "View diff"}
@@ -720,9 +731,7 @@ function AutomationModeControl({
 }) {
   return (
     <fieldset className="flex min-w-0 flex-col gap-1.5 border-0 p-0">
-      <legend className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
-        {legend}
-      </legend>
+      <legend className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{legend}</legend>
       <div
         role="group"
         aria-label={groupAriaLabel}
@@ -783,7 +792,7 @@ function TabSectionHeading({
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <h3
         className={cn(
-          "text-caption font-semibold uppercase tracking-wider",
+          SECTION_LABEL_CLASS,
           tone === "emerald"
             ? "text-emerald-700 dark:text-emerald-300"
             : tone === "sky"
@@ -2175,7 +2184,7 @@ export function VibeReleaseDialog({
                 variant="outline"
                 size="xs"
                 disabled={busy}
-                className="h-7 shrink-0 rounded-lg px-2 text-caption font-medium sm:h-8 sm:px-2.5"
+                className="h-7 shrink-0 rounded-lg px-2 font-medium sm:h-8 sm:px-2.5"
                 onClick={() => refreshPreview()}
               >
                 <RefreshCwIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -2504,7 +2513,7 @@ export function VibeReleaseDialog({
 
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                             {environmentSettings?.chatMode === "shared-backend"
                               ? "Deploy Agent provider"
                               : "Deploy Agent model"}
@@ -2639,7 +2648,7 @@ export function VibeReleaseDialog({
                       </div>
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                             Deploy queue
                           </span>
                           <select
@@ -2682,7 +2691,7 @@ export function VibeReleaseDialog({
                           }}
                         >
                           <label
-                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                            className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                             htmlFor={settleInputId}
                           >
                             Auto-deploy delay (minutes)
@@ -2705,7 +2714,7 @@ export function VibeReleaseDialog({
                             <Button
                               type="submit"
                               variant="outline"
-                              className="h-8 px-3 text-xs"
+                              className="h-8 px-3 text-xs sm:text-xs"
                               disabled={busy || !deployRoot}
                             >
                               Save delay
@@ -2733,7 +2742,7 @@ export function VibeReleaseDialog({
                         }}
                       >
                         <label
-                          className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                          className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                           htmlFor={drainInputId}
                         >
                           Pre-install wait (minutes)
@@ -2757,7 +2766,7 @@ export function VibeReleaseDialog({
                           <Button
                             type="submit"
                             variant="outline"
-                            className="h-8 px-3 text-xs"
+                            className="h-8 px-3 text-xs sm:text-xs"
                             disabled={busy || !deployRoot}
                           >
                             Save wait
@@ -2776,7 +2785,7 @@ export function VibeReleaseDialog({
                         <div className="flex items-center justify-between gap-2">
                           <span
                             id={fastDeployLabelId}
-                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                            className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                           >
                             Fast deploy
                           </span>
@@ -2818,7 +2827,7 @@ export function VibeReleaseDialog({
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                           <label
                             htmlFor={workflowInputId}
-                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                            className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                           >
                             Workflow file(s)
                           </label>
@@ -2930,7 +2939,7 @@ export function VibeReleaseDialog({
                       <div className="flex flex-col gap-1.5">
                         <label
                           htmlFor={deployPromptId}
-                          className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                          className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                         >
                           Custom deploy prompt
                         </label>
@@ -3337,7 +3346,7 @@ export function VibeReleaseDialog({
                         {/* Release Agent model + audit toggle */}
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                            <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                               Release Agent
                             </span>
                             <button
@@ -3513,7 +3522,7 @@ export function VibeReleaseDialog({
 
                         {/* Target merge branch selector */}
                         <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
-                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                             Merge target branch
                           </span>
                           {customBranchMode ? (
@@ -3583,7 +3592,7 @@ export function VibeReleaseDialog({
                               <SelectTrigger
                                 size="sm"
                                 aria-label="Target merge branch"
-                                className="h-9 w-full font-mono text-xs sm:h-8"
+                                className="h-9 w-full font-mono text-xs sm:text-xs sm:h-8"
                               >
                                 <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                                   <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -3626,7 +3635,7 @@ export function VibeReleaseDialog({
                         <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
                           <label
                             htmlFor={versionInputId}
-                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
+                            className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                           >
                             Version:
                           </label>

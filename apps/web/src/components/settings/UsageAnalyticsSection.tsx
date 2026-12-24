@@ -173,7 +173,7 @@ export function UsageAnalyticsSection({
     <div id="setting-usage-analytics" className="mb-6 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div>
-          <h2 className="text-sm font-medium text-foreground">Usage analytics</h2>
+          <h2 className="text-sm font-semibold text-foreground">Usage analytics</h2>
           <p className="text-xs text-muted-foreground">
             Tokens spent by project, provider, app category, prompt cache and Solla ADE injections
           </p>

@@ -8,6 +8,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { primaryServerConfigEventAtom } from "../state/server";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
+import { cn } from "../lib/utils";
+import { SECTION_LABEL_CLASS } from "../lib/typeScale";
 
 const MAX_SEEN_TWEET_IDS = 128;
 
@@ -77,7 +79,7 @@ export function CodexResetTweetLightbox({ alert, onClose }: CodexResetTweetLight
       <div className="relative w-full max-w-lg rounded-2xl border border-border/80 bg-card p-5 text-card-foreground shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-caption font-semibold tracking-wide text-muted-foreground uppercase">
+            <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
               Codex Reset Announcement
             </p>
             <h2

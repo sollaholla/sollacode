@@ -115,6 +115,7 @@ import { useLatestRef } from "../../hooks/useLatestRef";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -3217,9 +3218,7 @@ export function VibeItemDetailPanel({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <TagIcon className="size-3 text-muted-foreground" />
-                <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
-                  Tags
-                </h3>
+                <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Tags</h3>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -3452,9 +3451,7 @@ export function VibeItemDetailPanel({
                     ) : (
                       <ClockIcon className="size-3 text-muted-foreground" aria-hidden="true" />
                     )}
-                    <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
-                      Schedule
-                    </h3>
+                    <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Schedule</h3>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {scheduleInfo.hasSchedule && !editingSchedule ? (
@@ -3465,7 +3462,7 @@ export function VibeItemDetailPanel({
                           variant="ghost"
                           disabled={savingSchedule}
                           aria-label={scheduleInfo.isPaused ? "Resume schedule" : "Pause schedule"}
-                          className="h-6 gap-1 px-1.5 text-caption"
+                          className="h-6 gap-1 px-1.5"
                           onClick={() => void handleToggleScheduleEnabled()}
                         >
                           {scheduleInfo.isPaused ? (
@@ -3485,7 +3482,7 @@ export function VibeItemDetailPanel({
                           size="xs"
                           variant="ghost"
                           disabled={savingSchedule}
-                          className="h-6 px-1.5 text-caption text-muted-foreground hover:text-destructive"
+                          className="h-6 px-1.5 text-muted-foreground hover:text-destructive"
                           onClick={() => void handleClearSchedule()}
                         >
                           Clear
@@ -3497,7 +3494,7 @@ export function VibeItemDetailPanel({
                       size="xs"
                       variant="ghost"
                       disabled={savingSchedule}
-                      className="h-6 px-1.5 text-caption"
+                      className="h-6 px-1.5"
                       onClick={() => {
                         if (!editingSchedule) {
                           const draft = vibeScheduleToDraft(item.schedule, Date.now());
@@ -3624,9 +3621,7 @@ export function VibeItemDetailPanel({
           {/* Brief (Markdown rendered) */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
-                Brief
-              </h3>
+              <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Brief</h3>
               {canEditBrief ? (
                 <Button
                   type="button"
@@ -3710,7 +3705,7 @@ export function VibeItemDetailPanel({
                 <h3
                   aria-live="polite"
                   aria-atomic="true"
-                  className="text-caption font-semibold uppercase tracking-wider text-muted-foreground"
+                  className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                 >
                   Attachments ({attachmentGalleryEntries.length})
                 </h3>
@@ -3789,7 +3784,7 @@ export function VibeItemDetailPanel({
                 <h3
                   aria-live="polite"
                   aria-atomic="true"
-                  className="text-caption font-semibold uppercase tracking-wider text-muted-foreground"
+                  className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                 >
                   Verification screenshots ({images.length})
                 </h3>
@@ -3836,7 +3831,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 text-caption text-muted-foreground hover:text-foreground"
+                      className="h-6 text-muted-foreground hover:text-foreground"
                       onClick={() =>
                         setVisibleScreenshotCount((prev) =>
                           Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
@@ -3854,9 +3849,7 @@ export function VibeItemDetailPanel({
           {/* Preserved Builder summary (kept even after the Builder chat is archived/settled) */}
           {item.submittedSummary ? (
             <section className="flex flex-col gap-2">
-              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
-                Builder summary
-              </h3>
+              <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Builder summary</h3>
               <div className="min-w-0 rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={item.submittedSummary}
@@ -3876,9 +3869,7 @@ export function VibeItemDetailPanel({
             <section className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
-                    Release
-                  </h3>
+                  <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Release</h3>
                   {item.releaseVersion ? (
                     <span className="max-w-full min-w-0 truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-micro font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.releaseVersion}
@@ -3922,7 +3913,7 @@ export function VibeItemDetailPanel({
 
           {/* Review history — bounded & scrollable for long critiques */}
           <section className="flex flex-col gap-2">
-            <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
+            <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
               Reviews ({orderedReviews.length})
             </h3>
             {canAcceptAsIs && hasInvalidatedGradedReview ? (
@@ -3985,7 +3976,7 @@ export function VibeItemDetailPanel({
           {/* Progress notes — bounded, paginated & keyboard-scrollable */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                 Activity ({groupedNotes.length})
               </h3>
               {groupedNotes.length > ACTIVITY_PAGE_SIZE ? (
@@ -4150,7 +4141,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 text-caption text-muted-foreground hover:text-foreground"
+                      className="h-6 text-muted-foreground hover:text-foreground"
                       onClick={() =>
                         setVisibleNoteCount((prev) =>
                           Math.min(groupedNotes.length, prev + ACTIVITY_PAGE_SIZE),

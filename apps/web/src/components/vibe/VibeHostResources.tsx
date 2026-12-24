@@ -42,6 +42,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -438,7 +439,7 @@ export function VibeHostResourcesStrip({
                     className="flex flex-col gap-1.5"
                   >
                     <div className="flex items-center justify-between">
-                      <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                      <h4 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                         In use ({resource.holders.length})
                       </h4>
                     </div>
@@ -526,7 +527,7 @@ export function VibeHostResourcesStrip({
                     data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
                     className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
                   >
-                    <h4 className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                    <h4 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                       Waiting ({resource.queue.length})
                     </h4>
                     {resource.queue.length === 0 ? (
@@ -835,7 +836,7 @@ export function VibeRequiredResourcesSelector({
                       }}
                       onBlur={() => commitAmountDraft(resource, selectedEntry)}
                       disabled={disabled}
-                      className="w-11 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                      className="w-11 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
                       inputClassName="h-5.5 px-1 text-center font-mono text-caption tabular-nums leading-4"
                     />
                     <span className="font-mono text-micro text-muted-foreground">
@@ -886,7 +887,7 @@ export function VibeRequiredResourcesSelector({
           className="mt-1 flex flex-col gap-1.5 border-t border-border/50 pt-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+            <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
               {hasOnDemandOnly ? "Active on-demand leases" : "Active device leases"}
             </span>
             {hasOnDemandOnly ? (
@@ -1273,7 +1274,7 @@ export function VibeHostResourcesSettingsSection({
                           onKeyDown={(event) => handleCapacityKeyDown(event, active)}
                           onBlur={() => void commitCapacityDraft(active)}
                           disabled={saving}
-                          className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                          className="w-12 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
                           inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
                         />
                       </label>
@@ -1357,7 +1358,7 @@ export function VibeHostResourcesSettingsSection({
                       onKeyDown={(event) => handleCapacityKeyDown(event, resource)}
                       onBlur={() => void commitCapacityDraft(resource)}
                       disabled={saving}
-                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs shadow-xs/4"
+                      className="w-12 shrink-0 border-input/80 bg-background/90 text-xs sm:text-xs shadow-xs/4"
                       inputClassName="h-7 px-1 text-center font-mono text-xs tabular-nums leading-5"
                     />
                   </label>
@@ -1474,7 +1475,7 @@ export function VibeHostResourcesSettingsSection({
               size="sm"
               variant="outline"
               disabled={saving || nameInput.trim().length === 0}
-              className="h-8 sm:h-7.5 shrink-0 px-3 text-xs"
+              className="h-8 sm:h-7.5 shrink-0 px-3 text-xs sm:text-xs"
             >
               <PlusIcon aria-hidden="true" className="size-3.5" />
               Add resource

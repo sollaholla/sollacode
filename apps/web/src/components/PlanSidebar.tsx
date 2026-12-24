@@ -18,6 +18,7 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import type { PanelProposedPlan, TaskListState } from "../session-logic";
 import { formatTimestamp } from "../timestampFormat";
 import {
@@ -327,9 +328,7 @@ const PlanSidebar = memo(function PlanSidebar({
           {taskList && taskList.steps.length > 0 ? (
             <section className="space-y-1" aria-label="Tasks">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-micro font-semibold tracking-widest text-muted-foreground uppercase">
-                  Tasks
-                </p>
+                <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Tasks</p>
                 <span className="text-caption text-muted-foreground tabular-nums">
                   {formatTimestamp(taskList.createdAt, timestampFormat)}
                 </span>

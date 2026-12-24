@@ -91,7 +91,7 @@ export function PasskeysSection({ source }: { readonly source: PasskeysSource })
             <li key={row.site} className="rounded-xl border border-border/70 bg-card px-4 py-3">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">{row.site}</p>
+                  <p className="truncate text-body font-medium text-foreground">{row.site}</p>
                   <p className="text-xs text-muted-foreground">
                     {row.enabled ? "On" : "Off"} ·{" "}
                     {row.passkeys.length === 1 ? "1 passkey" : `${row.passkeys.length} passkeys`}

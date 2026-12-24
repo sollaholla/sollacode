@@ -287,7 +287,7 @@ export function DiscoveryItemRow({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <SourceControlItemMark item={item} />
-              <span className="truncate text-sm font-medium tracking-[-0.005em] text-foreground">
+              <span className="truncate text-body font-medium tracking-[-0.005em] text-foreground">
                 {item.label}
               </span>
               {version ? <code className="text-xs text-muted-foreground">{version}</code> : null}
@@ -311,7 +311,7 @@ export function DiscoveryItemRow({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 gap-1 px-2 max-md:min-h-8 pointer-coarse:min-h-8 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 gap-1 px-2 max-md:min-h-8 pointer-coarse:min-h-8 text-xs sm:text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => setIsExpanded((open) => !open)}
                 aria-expanded={isExpanded}
                 aria-label={`Configure ${item.label}`}
@@ -495,7 +495,7 @@ function EmptySourceControlDiscovery({
           <Button
             size="sm"
             variant="outline"
-            className="h-8 gap-1.5 px-3 text-xs max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11"
+            className="h-8 gap-1.5 px-3 text-xs sm:text-xs max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11"
             onClick={onScan}
             disabled={isPending}
           >

@@ -808,7 +808,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-7 px-2 text-xs sm:h-6 sm:text-caption"
+                className="px-2"
                 onClick={props.onOpenModelPicker}
               >
                 <span className="sm:hidden">Choose</span>
@@ -820,7 +820,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-7 px-2 text-xs sm:h-6 sm:text-caption"
+                className="px-2"
                 onClick={props.onManageProviderAccounts}
               >
                 <span className="sm:hidden">Configure</span>

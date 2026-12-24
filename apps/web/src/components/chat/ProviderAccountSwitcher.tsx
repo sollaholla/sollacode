@@ -16,6 +16,7 @@ import {
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useProviderUsageStore } from "../../providerUsageStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -471,9 +472,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   return (
     <div ref={panelRef} className="flex w-full min-w-0 flex-col gap-3" data-claude-accounts-panel>
       <div className="flex min-w-0 items-center justify-between gap-2 px-0.5">
-        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          Claude accounts
-        </p>
+        <p className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Claude accounts</p>
         {props.onManageAccounts ? (
           <button
             type="button"

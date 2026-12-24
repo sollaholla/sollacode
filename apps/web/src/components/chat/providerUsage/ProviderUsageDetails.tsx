@@ -383,7 +383,7 @@ export function ProviderUsageDetails({
         <Button
           size="xs"
           variant="link"
-          className="mt-3 h-auto justify-start px-0 text-caption text-gold-700 hover:text-gold-800 dark:text-gold-300 dark:hover:text-gold-200"
+          className="mt-3 h-auto justify-start px-0 text-gold-700 hover:text-gold-800 dark:text-gold-300 dark:hover:text-gold-200"
           render={
             <a
               href={externalUsageLink.href}

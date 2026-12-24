@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS, TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { formatTokens, formatUsd } from "../../orchestrator/usageTracking";
 import {
   digestProviderUsage,
@@ -239,9 +240,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
 function StatCard({ label, totals }: { label: string; totals: UsageTotals }) {
   return (
     <div className="rounded-[10px] border border-[var(--line)] bg-surface-row px-3 py-2.5">
-      <div className="text-micro font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </div>
+      <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
       <div className="mt-1 font-mono text-base leading-none tabular-nums text-foreground">
         {formatTokens(totalTokens(totals))}
         <span className="ml-1 text-caption text-muted-foreground">tokens</span>
@@ -284,7 +283,7 @@ function DailyTable({ days }: { days: ReadonlyArray<UsageDayBucket> }) {
   return (
     <table className="w-full border-collapse text-xs">
       <thead>
-        <tr className="border-b border-[var(--line)] text-micro tracking-wide text-muted-foreground uppercase">
+        <tr className={cn(TABLE_HEAD_CLASS, "border-b border-[var(--line)] text-muted-foreground")}>
           <th className="py-1.5 pr-3 text-left font-medium">Day</th>
           <th className="py-1.5 pr-3 text-right font-medium">Turns</th>
           <th className="py-1.5 pr-3 text-right font-medium">Input</th>
@@ -375,7 +374,7 @@ export function ProviderSettingsUsage(props: {
       <div>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h4 className="text-body font-semibold text-foreground">
+            <h4 className="text-body font-medium text-foreground">
               {driverKind === "opencode"
                 ? "Session cost"
                 : driverKind === "deepcode"
@@ -501,7 +500,7 @@ export function ProviderSettingsUsage(props: {
       <div className="border-t border-[var(--line)] pt-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h4 className="text-body font-semibold text-foreground">Activity on this device</h4>
+            <h4 className="text-body font-medium text-foreground">Activity on this device</h4>
             <p className="text-caption text-muted-foreground">
               Tokens and reported cost from every {displayName} turn observed here.
             </p>

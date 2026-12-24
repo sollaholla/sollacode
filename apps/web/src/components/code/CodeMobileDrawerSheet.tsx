@@ -13,6 +13,7 @@ import {
 } from "~/components/ui/modalInert";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 
 import { OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import type { CodeDiagnosticItem } from "./CodeSurface";
@@ -245,7 +246,7 @@ export function CodeMobileDrawerSheet({
             </div>
             {openTabs.length > 0 ? (
               <div className="shrink-0 border-b border-border bg-card/30 px-2.5 py-2">
-                <div className="mb-1.5 text-micro font-semibold tracking-wide text-muted-foreground uppercase">
+                <div className={cn(SECTION_LABEL_CLASS, "mb-1.5 text-muted-foreground")}>
                   Open Files ({openTabs.length})
                 </div>
                 <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -296,7 +297,12 @@ export function CodeMobileDrawerSheet({
 
             {changedFiles.length > 0 ? (
               <div className="max-h-36 shrink-0 overflow-y-auto border-b border-border px-2 py-1.5">
-                <div className="mb-1 flex items-center gap-1.5 px-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase">
+                <div
+                  className={cn(
+                    SECTION_LABEL_CLASS,
+                    "mb-1 flex items-center gap-1.5 px-1 text-muted-foreground",
+                  )}
+                >
                   <GitBranch className="size-3" />
                   <span>Modified ({changedFiles.length})</span>
                 </div>

@@ -151,7 +151,7 @@ function AssignmentSelect({
           render={
             <SelectTrigger
               size="sm"
-              className="min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 text-xs"
+              className="min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 text-xs sm:text-xs"
               aria-label={`${label}: ${selectedLabel}`}
             />
           }

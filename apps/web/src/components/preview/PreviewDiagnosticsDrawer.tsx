@@ -328,7 +328,7 @@ export function PreviewDiagnosticsDrawer({
                       type="button"
                       size="xs"
                       variant="outline"
-                      className="h-6 shrink-0 gap-1 px-2 text-caption"
+                      className="h-6 shrink-0 gap-1 px-2"
                       onClick={handleSendAllErrors}
                     />
                   }

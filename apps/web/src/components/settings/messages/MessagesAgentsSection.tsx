@@ -331,7 +331,7 @@ function AgentCard(props: {
           className="size-9"
         />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-semibold text-foreground">{agent.name}</h3>
+          <h3 className="truncate text-body font-medium text-foreground">{agent.name}</h3>
           <p className="truncate text-xs text-muted-foreground">
             {agent.status === "running"
               ? "Hears texts as they arrive"

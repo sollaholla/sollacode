@@ -56,9 +56,9 @@ export function PreviewDownloadNoticeList(props: {
       {visible.length > 1 ? (
         <div className="flex w-full max-w-md justify-end">
           <Button
-            size="sm"
+            size="xs"
             variant="outline"
-            className="pointer-events-auto h-6 bg-background/95 px-2 text-caption shadow-sm"
+            className="pointer-events-auto h-6 bg-background/95 px-2 shadow-sm"
             onClick={() => dismiss(visible.map(previewDownloadNoticeKey))}
           >
             Clear all
@@ -84,7 +84,7 @@ export function PreviewDownloadNoticeList(props: {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 shrink-0 gap-1 px-2 text-xs"
+              className="h-7 shrink-0 gap-1 px-2 text-xs sm:text-xs"
               onClick={() => {
                 void window.desktopBridge?.preview
                   ?.revealPreviewDownload(download.path)

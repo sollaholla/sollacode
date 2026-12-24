@@ -277,7 +277,7 @@ function SavedBackendListRow({
                   : null
               }
             />
-            <h3 className="text-sm font-medium text-foreground">{environment.label}</h3>
+            <h3 className="text-body font-medium text-foreground">{environment.label}</h3>
           </div>
           {metadataBits.length > 0 ? (
             <RedactedSensitiveText
@@ -424,7 +424,7 @@ const DesktopSshHostRow = memo(function DesktopSshHostRow({
             ariaLabel="Toggle SSH host visibility"
             revealTooltip="Click to reveal SSH host"
             hideTooltip="Click to hide SSH host"
-            className="max-w-full truncate font-sans text-sm font-medium leading-normal text-foreground"
+            className="max-w-full truncate font-sans text-body font-medium leading-normal text-foreground"
           />
           {showAddress ? (
             <RedactedSensitiveText
@@ -788,7 +788,7 @@ export function RemoteEnvironmentsSection({
           </span>
         ) : null}
         <span className="min-w-0">
-          <span className="block text-sm font-medium text-foreground">{input.title}</span>
+          <span className="block text-body font-medium text-foreground">{input.title}</span>
           <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
             {input.description}
           </span>
@@ -960,7 +960,7 @@ export function RemoteEnvironmentsSection({
                     <Button
                       size="xs"
                       variant="ghost"
-                      className="h-6 max-md:min-h-11 max-md:px-2.5 pointer-coarse:min-h-11 gap-1 rounded-sm px-1 text-caption font-normal text-muted-foreground hover:text-foreground"
+                      className="h-6 max-md:min-h-11 max-md:px-2.5 pointer-coarse:min-h-11 gap-1 rounded-sm px-1 font-normal text-muted-foreground hover:text-foreground"
                       aria-label="Add environment"
                     >
                       <PlusIcon className="size-3" />

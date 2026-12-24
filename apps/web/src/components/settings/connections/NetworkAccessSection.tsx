@@ -173,7 +173,7 @@ export const AdvertisedEndpointListRow = memo(function AdvertisedEndpointListRow
       ) : null}
       <div className="flex min-h-6 min-w-0 flex-col gap-2 sm:-my-0.5 sm:flex-row sm:items-center">
         <div className="flex min-w-0 items-baseline gap-3">
-          <h3 className="shrink-0 text-sm leading-5 font-medium text-foreground">
+          <h3 className="shrink-0 text-body leading-5 font-medium text-foreground">
             {endpoint.label}
           </h3>
           {shouldShowEndpointUrl ? (
@@ -446,7 +446,7 @@ export function DesktopExposureDialogs({
           </DialogHeader>
           <DialogPanel className="space-y-4">
             <label className="block">
-              <span className="text-sm font-medium text-foreground">HTTPS port</span>
+              <span className="text-body font-medium text-foreground">HTTPS port</span>
               <Input
                 className="mt-2"
                 type="number"

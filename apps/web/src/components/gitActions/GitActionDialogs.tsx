@@ -393,7 +393,7 @@ export function GitDivergedSyncDialog({
                             variant="ghost"
                             aria-label={`Copy command: ${command}`}
                             onClick={() => handleCopyCommand(command)}
-                            className="h-6 shrink-0 px-1.5 text-caption"
+                            className="h-6 shrink-0 px-1.5"
                           >
                             {copied ? (
                               <>

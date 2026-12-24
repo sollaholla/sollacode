@@ -20,6 +20,7 @@ import { NotificationPreview } from "../NotificationPreview";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
 import { CredentialRequestForm, PasskeyRequestAction } from "./CredentialRequestForm";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import {
   AgentModeAutoAnswerCountdown,
   useAgentModeAutoAnswer,
@@ -237,7 +238,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       <div className="mb-2 flex items-center gap-3">
         <span
           className={cn(
-            "text-caption font-semibold tracking-widest uppercase",
+            SECTION_LABEL_CLASS,
             isResponseApproval ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
           )}
         >

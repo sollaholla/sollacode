@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import type { ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { formatRelativeTime } from "../../timestampFormat";
 import { useRelativeTimeTick } from "./settingsLayout";
 
@@ -210,7 +211,12 @@ export function IconStat({
 }) {
   return (
     <div className="group min-w-0 px-3 py-3.5 sm:px-5 sm:py-4">
-      <div className="flex items-center gap-1.5 text-micro font-semibold uppercase leading-tight tracking-[0.08em] text-muted-foreground sm:gap-2 sm:tracking-[0.11em]">
+      <div
+        className={cn(
+          SECTION_LABEL_CLASS,
+          "flex items-center gap-1.5 leading-tight text-muted-foreground sm:gap-2",
+        )}
+      >
         <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
           {icon}
         </span>
@@ -237,9 +243,7 @@ export function IconStat({
 function MetricPair({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-caption font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-        {label}
-      </div>
+      <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
       <div className="truncate font-mono text-xs font-medium tabular-nums text-foreground/90">
         {value}
       </div>
@@ -260,9 +264,7 @@ export function AggregateCard({
     <div className="relative overflow-hidden border-t border-border/60 px-4 py-4 first:border-t-0 md:border-t-0 md:border-l md:first:border-l-0 sm:px-5">
       <span className={cn("absolute inset-x-5 top-0 h-0.5 rounded-full opacity-75", accentClass)} />
       <div className="flex items-center justify-between gap-3">
-        <div className="text-micro font-semibold uppercase tracking-[0.11em] text-muted-foreground">
-          {label}
-        </div>
+        <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{label}</div>
         <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-caption tabular-nums text-muted-foreground">
           {aggregate.processCount} {aggregate.processCount === 1 ? "process" : "processes"}
         </div>

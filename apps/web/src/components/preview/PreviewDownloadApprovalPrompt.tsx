@@ -34,7 +34,7 @@ export function PreviewDownloadApprovalActions(props: {
       <Button
         size={size}
         variant="ghost"
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2 text-xs sm:text-xs" : undefined}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "deny")}
       >
         Deny
@@ -42,14 +42,14 @@ export function PreviewDownloadApprovalActions(props: {
       <Button
         size={size}
         variant="outline"
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2 text-xs sm:text-xs" : undefined}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "allow-once")}
       >
         Allow once
       </Button>
       <Button
         size={size}
-        className={compact ? "h-7 px-2 text-xs" : undefined}
+        className={compact ? "h-7 px-2 text-xs sm:text-xs" : undefined}
         disabled={props.approval.domain.length === 0}
         onClick={() => answerPreviewDownloadApproval(props.approval.id, "allow-domain")}
       >

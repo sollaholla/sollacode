@@ -403,7 +403,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                                 <Button
                                   variant="outline"
                                   size="xs"
-                                  className="h-5 rounded-[.25rem] px-1.5 text-micro text-warning-foreground"
+                                  className="h-5 rounded-[.25rem] px-1.5 text-micro sm:h-5 sm:text-micro text-warning-foreground"
                                   onClick={(event) => {
                                     event.preventDefault();
                                     event.stopPropagation();

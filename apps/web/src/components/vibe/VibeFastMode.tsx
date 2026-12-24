@@ -12,6 +12,7 @@ import { ZapIcon } from "lucide-react";
 import { createContext, useContext, useId, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
@@ -248,10 +249,7 @@ export function VibeItemFastModeSection({
     <section data-slot="vibe-item-fast-mode-section" className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <ZapIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-        <h3
-          id={labelId}
-          className="text-caption font-semibold uppercase tracking-wider text-muted-foreground"
-        >
+        <h3 id={labelId} className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
           Build &amp; review mode
         </h3>
       </div>

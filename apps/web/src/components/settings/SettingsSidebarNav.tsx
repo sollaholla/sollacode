@@ -33,6 +33,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import {
   SidebarContent,
   SidebarFooter,
@@ -492,7 +493,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 key={group.label}
                 className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
               >
-                <SidebarGroupLabel className="h-6 px-2 text-micro font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
+                <SidebarGroupLabel
+                  className={cn(SECTION_LABEL_CLASS, "h-6 px-2 text-sidebar-muted-foreground")}
+                >
                   {group.label}
                 </SidebarGroupLabel>
                 <SidebarMenu className="gap-0.5">
@@ -505,7 +508,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           isActive={active}
                           aria-current={active ? "page" : undefined}
                           className={cn(
-                            "settings-nav-item h-8 scroll-mt-[4.5rem] scroll-mb-10 text-body",
+                            "settings-nav-item h-8 scroll-mt-[4.5rem] scroll-mb-10",
                             active && "font-medium",
                           )}
                           render={
@@ -537,7 +540,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         <div className="flex items-center gap-1">
           <SidebarMenu className="min-w-0 flex-1">
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={handleBackClick} className="h-8 text-body">
+              <SidebarMenuButton onClick={handleBackClick} className="h-8">
                 <ArrowLeftIcon />
                 <span>Back</span>
               </SidebarMenuButton>

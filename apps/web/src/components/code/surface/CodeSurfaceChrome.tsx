@@ -46,6 +46,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { resolvePathLinkTarget } from "~/terminal-links";
 
 import type { CodeBlameLineInfo, CodeCursorInfo } from "../CodeEditorViewport";
@@ -589,7 +590,7 @@ export function CodeSurfaceDesktopEmptyState({
       </div>
       {(vcsStatus?.workingTree.files.length ?? 0) > 0 ? (
         <div className="w-full max-w-sm rounded-lg border border-border bg-card/50 p-2.5 text-left">
-          <div className="mb-1.5 text-micro font-semibold tracking-wide text-muted-foreground uppercase">
+          <div className={cn(SECTION_LABEL_CLASS, "mb-1.5 text-muted-foreground")}>
             Modified in Workspace
           </div>
           <div className="flex flex-col gap-0.5">
@@ -765,7 +766,7 @@ export function CodeSurfaceBottomPanel({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="min-h-6 shrink-0 gap-1 px-1.5 text-micro text-muted-foreground hover:text-foreground"
+                    className="min-h-6 shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground"
                     onClick={() => onAskChatToFixDiagnostic(diag)}
                   >
                     <Sparkles className="size-3 text-gold-600 dark:text-gold-400" />

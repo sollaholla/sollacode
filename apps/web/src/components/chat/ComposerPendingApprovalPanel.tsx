@@ -4,6 +4,8 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { type PendingApproval } from "../../session-logic";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -82,7 +84,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
             <Icon className="size-4" />
           </div>
           <div className="min-w-0">
-            <p className="text-caption font-semibold uppercase tracking-[0.12em] text-amber-800 dark:text-amber-300">
+            <p className={cn(SECTION_LABEL_CLASS, "text-amber-800 dark:text-amber-300")}>
               Permission needed
             </p>
             <p className="mt-0.5 text-sm font-semibold leading-snug text-foreground">{title}</p>
@@ -104,7 +106,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
               type="button"
               size="xs"
               variant="ghost"
-              className="h-6 gap-1 rounded-md px-2 text-caption text-muted-foreground hover:text-foreground"
+              className="h-6 gap-1 rounded-md px-2 text-muted-foreground hover:text-foreground"
               aria-label={`Copy ${detailLabel.toLowerCase()}`}
               onClick={handleCopyDetail}
             >

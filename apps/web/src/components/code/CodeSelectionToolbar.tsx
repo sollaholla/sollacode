@@ -126,7 +126,7 @@ export function CodeSelectionToolbar({
             type="button"
             size="sm"
             variant="secondary"
-            className="h-8 gap-1 px-2 text-xs font-medium touch-manipulation"
+            className="h-8 gap-1 px-2 text-xs sm:text-xs font-medium touch-manipulation"
             onClick={() => {
               interactingWithSelectionBarRef.current = false;
               onReferenceInChat({
@@ -144,7 +144,7 @@ export function CodeSelectionToolbar({
             type="button"
             size="sm"
             variant={noteMode ? "default" : "ghost"}
-            className="h-8 gap-1 px-2 text-xs touch-manipulation"
+            className="h-8 gap-1 px-2 text-xs sm:text-xs touch-manipulation"
             onClick={onToggleNoteMode}
           >
             <MessageCircle className="size-3.5" />
@@ -266,7 +266,7 @@ export function CodeSelectionToolbar({
           type="button"
           size="xs"
           variant="ghost"
-          className="h-6 gap-1 px-2 text-caption font-medium"
+          className="h-6 gap-1 px-2 font-medium"
           onClick={() => {
             onReferenceInChat({
               startLine: floatingSelection.startLine,
@@ -283,7 +283,7 @@ export function CodeSelectionToolbar({
           type="button"
           size="xs"
           variant="ghost"
-          className="h-6 gap-1 px-1.5 text-caption"
+          className="h-6 gap-1 px-1.5"
           title="Add a note about this code for the chat"
           onClick={onToggleNoteMode}
         >

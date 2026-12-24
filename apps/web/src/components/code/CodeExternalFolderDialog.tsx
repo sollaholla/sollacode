@@ -488,7 +488,7 @@ export function CodeExternalFolderDialog({
                       disabled={busy}
                       onClick={() => void confirmFolder(entry.fullPath)}
                       aria-label={`Select ${redactSensitiveTextInline(entry.name)}`}
-                      className="min-h-6 shrink-0 px-2 text-caption opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                      className="min-h-6 shrink-0 px-2 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                     >
                       Select
                     </Button>

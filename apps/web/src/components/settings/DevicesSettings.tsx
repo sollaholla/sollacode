@@ -259,7 +259,7 @@ function DeviceRow(props: {
     <li className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3">
       <Glyph className="size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{device.name}</p>
+        <p className="truncate text-body font-medium">{device.name}</p>
         <p className="truncate text-xs text-muted-foreground">
           {detail ? `${detail} · ` : ""}
           <span className={device.state === "on" ? "text-success-foreground" : undefined}>

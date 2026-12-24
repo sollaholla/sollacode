@@ -326,7 +326,7 @@ export function CredentialsSettingsView({
               <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{credential.label}</p>
+              <p className="truncate text-body font-medium">{credential.label}</p>
               <p className="truncate text-xs text-muted-foreground">
                 {credentialKindOf(credential) === "code"
                   ? "PIN or code · "

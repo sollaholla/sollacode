@@ -191,6 +191,7 @@ import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSession
 import { VibeActionIcon } from "./VibeActionIcon";
 import { VibeAddSlotMenuItem, vibeAddSlotOffer, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { cn, isMacPlatform } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
   getCustomModelOptionsByInstance,
@@ -6443,7 +6444,7 @@ export function VibeBoardPage({
 
                       {/* Consolidated board settings (no duplicate controls in the models drawer) */}
                       <div className="flex flex-col gap-2 border-t border-border/60 px-2.5 py-2">
-                        <div className="px-0.5 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className={cn(SECTION_LABEL_CLASS, "px-0.5 text-muted-foreground")}>
                           Board settings
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
@@ -8955,7 +8956,7 @@ export function VibeBoardPage({
                     !pendingSwapItem ||
                     pendingItemIds.has(pendingSwapItem.itemId)
                   }
-                  className="justify-start gap-2 px-3 text-xs"
+                  className="justify-start gap-2 px-3 text-xs sm:text-xs"
                   onClick={() => {
                     if (!pendingSwapItem) return;
                     void handleStartQueuedItem(pendingSwapItem, undefined, addSlotOffer.from);
@@ -10277,7 +10278,7 @@ export function VibeBoardPage({
                         <SelectTrigger
                           size="sm"
                           aria-label="New item type"
-                          className="w-full min-w-0 text-xs"
+                          className="w-full min-w-0 text-xs sm:text-xs"
                         >
                           {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
                         </SelectTrigger>
@@ -10304,7 +10305,7 @@ export function VibeBoardPage({
                         <SelectTrigger
                           size="sm"
                           aria-label="New item priority"
-                          className="w-full min-w-0 text-xs"
+                          className="w-full min-w-0 text-xs sm:text-xs"
                         >
                           {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
                         </SelectTrigger>

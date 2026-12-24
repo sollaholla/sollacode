@@ -12,6 +12,8 @@ import {
   type UsageDay,
 } from "../../orchestrator/usageTracking";
 import { Button } from "../ui/button";
+import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS, TABLE_HEAD_CLASS } from "../../lib/typeScale";
 
 /**
  * Spend and usage for the voice orchestrator.
@@ -100,7 +102,7 @@ function UsageTable({
       <div className="text-muted-foreground mb-1 text-xs font-medium">{caption}</div>
       <table className="w-full border-collapse">
         <thead>
-          <tr className="text-muted-foreground border-border/60 border-b text-micro uppercase">
+          <tr className={cn(TABLE_HEAD_CLASS, "text-muted-foreground border-border/60 border-b")}>
             <th className="py-1 pr-3 text-left font-medium">Period</th>
             <th className="py-1 pr-3 text-right font-medium">Min</th>
             <th className="py-1 pr-3 text-right font-medium">Heard</th>
@@ -152,7 +154,7 @@ export function OrchestratorUsageView({
           { label: "All time", bucket: total },
         ].map((entry) => (
           <div key={entry.label} className="border-border/60 rounded-md border p-3">
-            <div className="text-muted-foreground text-micro uppercase">{entry.label}</div>
+            <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>{entry.label}</div>
             <div className="text-foreground mt-1 text-lg tabular-nums">
               {formatUsd(entry.bucket?.costUsd ?? 0)}
             </div>

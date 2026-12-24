@@ -4,6 +4,7 @@ import { FolderOpen, FolderTree, RotateCcw, Search } from "lucide-react";
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 
 function basename(pathValue: string): string {
   const slash = pathValue.lastIndexOf("/");
@@ -120,7 +121,12 @@ export function CodeMobileEmptyState({
 
       {modifiedFiles.length > 0 ? (
         <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-card/40">
-          <div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-caption font-semibold tracking-wide text-muted-foreground uppercase">
+          <div
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "flex items-center justify-between border-b border-border/70 px-3 py-2 text-muted-foreground",
+            )}
+          >
             <span>Modified in Workspace</span>
             <span className="font-mono">{modifiedFiles.length}</span>
           </div>

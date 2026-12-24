@@ -40,7 +40,7 @@ function ComputerLabel({ label }: { label: string }) {
 /** A row name beside a computer label never shrinks below its text unless the line is full. */
 function rowTitleClass(hasComputerLabel: boolean) {
   return cn(
-    "truncate text-sm font-medium text-foreground",
+    "truncate text-body font-medium text-foreground",
     hasComputerLabel && "max-w-[calc(100%-4.5rem)] shrink-0",
   );
 }

@@ -7,6 +7,7 @@ import type { ProjectFolderRemovalCheck } from "@t3tools/contracts";
 import { AlertTriangleIcon, FolderCheckIcon, HardDriveIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../../lib/typeScale";
 import { useThreadShells } from "../../../state/entities";
 import { projectEnvironment } from "../../../state/projects";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -199,7 +200,7 @@ export function DeleteProjectDialog({
           ) : null}
 
           <div className="rounded-xl border border-[var(--line)] bg-muted/25 px-3.5 py-3">
-            <div className="mb-2 text-caption font-medium tracking-wide text-muted-foreground uppercase">
+            <div className={cn(SECTION_LABEL_CLASS, "mb-2 text-muted-foreground")}>
               Removal summary
             </div>
             <dl className="space-y-1.5 text-xs">

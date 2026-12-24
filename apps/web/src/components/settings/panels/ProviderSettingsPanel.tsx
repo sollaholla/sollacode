@@ -629,7 +629,7 @@ export function ProviderSettingsPanel() {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 gap-1.5 px-2.5 text-xs pointer-coarse:after:min-h-11"
+              className="h-7 gap-1.5 px-2.5 text-xs sm:text-xs pointer-coarse:after:min-h-11"
               onClick={() => setIsAddInstanceDialogOpen(true)}
               aria-label="Add provider instance"
             >

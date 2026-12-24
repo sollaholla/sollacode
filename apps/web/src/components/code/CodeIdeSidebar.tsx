@@ -22,6 +22,7 @@ import { Button } from "~/components/ui/button";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useProjectContentSearch } from "~/state/queries";
 
 import type { CodeSidebarView } from "./codeIdeStore";
@@ -520,7 +521,12 @@ export function CodeIdeSidebar({
           className="relative flex min-h-0 shrink-0 flex-col border-r border-border bg-background"
           style={{ width: `${sidebarWidth}px` }}
         >
-          <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2.5 text-caption font-semibold tracking-wide text-muted-foreground uppercase">
+          <div
+            className={cn(
+              SECTION_LABEL_CLASS,
+              "flex h-8 shrink-0 items-center justify-between border-b border-border px-2.5 text-muted-foreground",
+            )}
+          >
             <span className="truncate">
               {ACTIVITY_ITEMS.find((item) => item.id === sidebarView)?.label}
             </span>
@@ -601,7 +607,10 @@ export function CodeIdeSidebar({
                     type="button"
                     aria-expanded={openEditorsExpanded}
                     onClick={() => setOpenEditorsExpanded((v) => !v)}
-                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      SECTION_LABEL_CLASS,
+                      "flex min-h-6 w-full items-center gap-1 px-2 py-1 text-muted-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
                   >
                     {openEditorsExpanded ? (
                       <ChevronDown className="size-3" />
@@ -677,7 +686,10 @@ export function CodeIdeSidebar({
                     type="button"
                     aria-expanded={changedFilesExpanded}
                     onClick={() => setChangedFilesExpanded((v) => !v)}
-                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      SECTION_LABEL_CLASS,
+                      "flex min-h-6 w-full items-center gap-1 px-2 py-1 text-muted-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
                   >
                     {changedFilesExpanded ? (
                       <ChevronDown className="size-3" />

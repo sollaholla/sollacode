@@ -283,7 +283,7 @@ export function NotificationBell({ className }: { readonly className?: string })
       <Button
         variant="ghost"
         size="sm"
-        className="text-xs text-muted-foreground"
+        className="text-xs sm:text-xs text-muted-foreground"
         onClick={dismissAll}
       >
         Dismiss all

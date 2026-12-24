@@ -23,6 +23,7 @@ import {
   useResourceTelemetryHistory,
 } from "../../lib/resourceTelemetryState";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -207,7 +208,7 @@ export function ResourceTelemetryDiagnostics() {
         <div className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-[0_1px_1px_rgb(0_0_0/0.03),0_8px_30px_rgb(0_0_0/0.035)]">
           <div className="flex flex-col gap-3 border-b border-border/60 bg-linear-to-r from-muted/45 via-muted/20 to-transparent px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div>
-              <div className="text-micro font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              <div className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
                 Solla Code system footprint
               </div>
               <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
@@ -314,7 +315,12 @@ export function ResourceTelemetryDiagnostics() {
       >
         <div className="grid overflow-hidden rounded-2xl border border-border/70 bg-card shadow-[0_1px_1px_rgb(0_0_0/0.03)] md:grid-cols-2 md:divide-x md:divide-border/60">
           <div className="px-4 py-4 sm:px-5">
-            <div className="mb-3 flex items-center gap-2 text-micro font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            <div
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "mb-3 flex items-center gap-2 text-muted-foreground",
+              )}
+            >
               <span className="flex size-6 items-center justify-center rounded-md bg-muted/60">
                 <BatteryIcon className="size-3.5" />
               </span>
@@ -382,7 +388,12 @@ export function ResourceTelemetryDiagnostics() {
             )}
           </div>
           <div className="border-t border-border/60 px-4 py-4 md:border-t-0 sm:px-5">
-            <div className="mb-3 flex items-center gap-2 text-micro font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            <div
+              className={cn(
+                SECTION_LABEL_CLASS,
+                "mb-3 flex items-center gap-2 text-muted-foreground",
+              )}
+            >
               <span className="flex size-6 items-center justify-center rounded-md bg-muted/60">
                 <GaugeIcon className="size-3.5" />
               </span>

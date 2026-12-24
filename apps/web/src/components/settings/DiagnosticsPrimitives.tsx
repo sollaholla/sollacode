@@ -5,6 +5,7 @@ import type { ServerProcessDiagnosticsEntry } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS, TABLE_HEAD_CLASS } from "../../lib/typeScale";
 import { formatRelativeTimeLabel, getRelativeTimeState } from "../../timestampFormat";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
@@ -82,7 +83,12 @@ export function StatBlock({
 }) {
   return (
     <div className="min-w-0 border-border/60 px-4 py-3 sm:px-5">
-      <div className="flex min-w-0 items-center gap-1.5 text-caption font-medium uppercase tracking-[0.08em] text-muted-foreground">
+      <div
+        className={cn(
+          SECTION_LABEL_CLASS,
+          "flex min-w-0 items-center gap-1.5 text-muted-foreground",
+        )}
+      >
         <span className="min-w-0 truncate">{label}</span>
         {tooltip ? (
           <Tooltip>
@@ -213,13 +219,13 @@ export function DiagnosticsTable({
             ))}
           </colgroup>
         ) : null}
-        <thead className="border-b border-border/60 text-caption uppercase tracking-[0.08em] text-muted-foreground">
+        <thead className={cn(TABLE_HEAD_CLASS, "border-b border-border/60 text-muted-foreground")}>
           <tr>
             {headers.map((header, index) => (
               <th
                 key={header}
                 className={cn(
-                  "whitespace-nowrap px-4 py-2.5 font-semibold first:sm:pl-5 last:sm:pr-5",
+                  "whitespace-nowrap px-4 py-2.5 font-medium first:sm:pl-5 last:sm:pr-5",
                   !columnWidths && index === headers.length - 1 && "w-px",
                 )}
               >

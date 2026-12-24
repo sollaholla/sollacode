@@ -23,6 +23,7 @@ import { useParams, useRouter } from "@tanstack/react-router";
 
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { cn } from "~/lib/utils";
+import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useComposerDraftStore } from "../../../composerDraftStore";
 import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { useUpdateClientSettings } from "../../../hooks/useSettings";
@@ -447,7 +448,7 @@ function RemoveProjectMembersDialog({
           ) : null}
 
           <div className="rounded-xl border border-[var(--line)] bg-muted/25 px-3.5 py-3">
-            <div className="mb-2 text-caption font-medium tracking-wide text-muted-foreground uppercase">
+            <div className={cn(SECTION_LABEL_CLASS, "mb-2 text-muted-foreground")}>
               Removal summary
             </div>
             <dl className="space-y-1.5 text-xs">

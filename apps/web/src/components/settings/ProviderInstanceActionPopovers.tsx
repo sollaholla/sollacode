@@ -4,6 +4,7 @@ import { ArrowUpCircleIcon, CopyIcon, DownloadIcon, LoaderIcon } from "lucide-re
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
+import { SECTION_LABEL_CLASS } from "../../lib/typeScale";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
@@ -42,7 +43,7 @@ export function ProviderInstallPopover({
             type="button"
             size="xs"
             variant="outline"
-            className="h-6 gap-1 rounded-sm px-1.5 text-caption pointer-coarse:after:min-h-11"
+            className="h-6 gap-1 rounded-sm px-1.5 pointer-coarse:after:min-h-11"
             aria-label={`Install ${displayName}`}
           >
             {isInstalling ? (
@@ -95,7 +96,9 @@ export function ProviderInstallPopover({
           </Button>
           {installOffer.installCommand ? (
             <>
-              <div className="flex items-center gap-2 text-micro font-medium uppercase tracking-wider text-muted-foreground">
+              <div
+                className={cn(SECTION_LABEL_CLASS, "flex items-center gap-2 text-muted-foreground")}
+              >
                 <span aria-hidden className="h-px flex-1 bg-border" />
                 or, install manually using
                 <span aria-hidden className="h-px flex-1 bg-border" />
@@ -214,7 +217,9 @@ export function ProviderUpdateAdvisoryPopover({
             </Button>
           ) : null}
           {onRunUpdate && updateCommand ? (
-            <div className="flex items-center gap-2 text-micro font-medium uppercase tracking-wider text-muted-foreground">
+            <div
+              className={cn(SECTION_LABEL_CLASS, "flex items-center gap-2 text-muted-foreground")}
+            >
               <span aria-hidden className="h-px flex-1 bg-border" />
               or, update manually using
               <span aria-hidden className="h-px flex-1 bg-border" />
