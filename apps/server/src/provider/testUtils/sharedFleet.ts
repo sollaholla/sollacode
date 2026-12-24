@@ -61,6 +61,8 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
   readonly provider: string;
   readonly onPrompt?: (prompt: SentPrompt, turnId: TurnId) => void;
   readonly onSend?: (raw: string) => Effect.Effect<void, ProviderAdapterError>;
+  /** The adapter opened a conversation, which starts out empty. */
+  readonly onConversation?: () => void;
   readonly native?: Partial<Adapter>;
   readonly shared?: SharedConversationOptions;
 }) {
@@ -122,7 +124,10 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
     },
     startSession: (input: { readonly threadId: ThreadId; readonly cwd?: string }) =>
       Effect.sync(() => {
-        if (isSharedHost(input.threadId)) hostId = input.threadId;
+        if (isSharedHost(input.threadId)) {
+          hostId = input.threadId;
+          options.onConversation?.();
+        }
         return session(input.threadId, input.cwd);
       }),
     sendTurn: (input: ProviderSendTurnInput) =>

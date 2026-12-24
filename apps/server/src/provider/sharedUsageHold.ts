@@ -110,14 +110,14 @@ export function saysWhichLimit(driver: string, raw: unknown): boolean {
   );
 }
 
-const reportWindows = (driver: string, report: UsageReport) =>
+export const reportWindows = (driver: string, report: UsageReport) =>
   accountUsageWindowsForDriver(
     driver,
     report.raw,
     DateTime.formatIso(DateTime.makeUnsafe(report.at)),
   );
 
-const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageWindow> =>
+export const snapshotWindows = (provider: ServerProvider): ReadonlyArray<ProviderUsageWindow> =>
   provider.accountUsage === undefined || provider.accountUsageReportedAt === undefined
     ? []
     : accountUsageWindowsForDriver(
@@ -222,9 +222,11 @@ export function usageHoldUntil(input: {
   return { at: nowMs + shortWait, known: false };
 }
 
-function duration(ms: number): string {
+/** A wait in words, such as "40 min", "2 h 5 min" or "3 days". */
+export function waitDuration(ms: number): string {
   const minutes = Math.max(1, Math.floor(ms / 60_000));
   const hours = Math.floor(minutes / 60);
+  if (hours >= 48) return `${Math.floor(hours / 24)} days`;
   const rest = minutes % 60;
   if (hours === 0) return `${minutes} min`;
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
@@ -232,7 +234,7 @@ function duration(ms: number): string {
 
 /** The one line each waiting chat gets. Timeline rows are cut at 120 characters. */
 export const usageHoldNotice = (waitMs: number, resetKnown: boolean): string =>
-  `Usage limit reached on this account. ${resetKnown ? "Continues" : "Tries again"} by itself in about ${duration(waitMs)}.`;
+  `Usage limit reached on this account. ${resetKnown ? "Continues" : "Tries again"} by itself in about ${waitDuration(waitMs)}.`;
 
 /**
  * The provider's own words for a limit nobody can wait out here. The server stops
