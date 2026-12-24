@@ -47,7 +47,7 @@ export function SetupSteps(props: {
     <section aria-labelledby="messages-setup" className="flex flex-col gap-3">
       <h2
         id="messages-setup"
-        className="px-1 text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+        className="px-1 text-sm font-semibold tracking-[-0.02em] text-foreground"
       >
         Set up
       </h2>

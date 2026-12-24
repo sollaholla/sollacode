@@ -460,7 +460,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 aria-label="Settings search results"
               >
                 {results.length === 0 ? (
-                  <p className="px-2 py-3 text-[12px] text-muted-foreground">
+                  <p className="px-2 py-3 text-xs text-muted-foreground">
                     No settings match “{query.trim()}”.
                   </p>
                 ) : (
@@ -492,7 +492,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 key={group.label}
                 className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
               >
-                <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
+                <SidebarGroupLabel className="h-6 px-2 text-micro font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
                   {group.label}
                 </SidebarGroupLabel>
                 <SidebarMenu className="gap-0.5">

@@ -239,7 +239,7 @@ function CodeQuickOpenFilesModal({
                     <>
                       <span className="truncate font-medium">{fileName}</span>
                       {dirName ? (
-                        <span className="ml-auto truncate font-mono text-[10.5px] text-muted-foreground">
+                        <span className="ml-auto truncate font-mono text-micro text-muted-foreground">
                           {dirName}
                         </span>
                       ) : null}
@@ -468,7 +468,7 @@ function CodeQuickOpenLocalModal({
                     {sym.kind}
                   </span>
                   <span className="truncate font-mono">{sym.name}</span>
-                  <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">
+                  <span className="ml-auto font-mono text-micro text-muted-foreground">
                     L{sym.line}
                   </span>
                 </button>

@@ -153,7 +153,7 @@ export function WelcomeTour({
             <RotateCcwIcon aria-hidden className="size-4" />
           </button>
         </div>
-        <p className="mt-2 min-h-12 text-[15px] leading-6 text-muted-foreground">{body}</p>
+        <p className="mt-2 min-h-12 text-sm leading-6 text-muted-foreground">{body}</p>
       </div>
     );
   };

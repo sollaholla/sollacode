@@ -9846,7 +9846,7 @@ export function VibeBoardPage({
                 <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary max-sm:[[data-keyboard-open=true]_&]:hidden">
                   <SparklesIcon className="size-3.5" />
                 </span>
-                <DialogTitle className="max-md:[[data-keyboard-open=true]_&]:truncate max-md:[[data-keyboard-open=true]_&]:text-[15px]">
+                <DialogTitle className="max-md:[[data-keyboard-open=true]_&]:truncate max-md:[[data-keyboard-open=true]_&]:text-sm">
                   {editingFailedIntakeRun !== null && createMode === "auto"
                     ? "Edit & retry Auto-route"
                     : "New Vibe request"}

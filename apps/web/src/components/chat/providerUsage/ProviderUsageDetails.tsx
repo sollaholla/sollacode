@@ -207,7 +207,7 @@ export function ProviderUsageDetails({
             </p>
           ) : null}
           {message && hasUsage ? (
-            <p className="mt-2 text-[11.5px] text-muted-foreground leading-snug">
+            <p className="mt-2 text-caption text-muted-foreground leading-snug">
               <RedactedInlineText text={message} />
             </p>
           ) : null}
@@ -240,11 +240,11 @@ export function ProviderUsageDetails({
                     className="rounded-[10px] border border-[var(--line)] bg-surface-row/60 px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                      <span className="min-w-0 break-words font-medium text-[12.5px] text-foreground leading-snug">
+                      <span className="min-w-0 break-words font-medium text-xs text-foreground leading-snug">
                         {titleCaseUsageLabel(window.label)}
                       </span>
                       <span
-                        className={`shrink-0 whitespace-nowrap font-mono text-[12px] tabular-nums ${
+                        className={`shrink-0 whitespace-nowrap font-mono text-xs tabular-nums ${
                           window.usedPercent === null
                             ? "text-muted-foreground"
                             : usageValueClass(window.usedPercent)
@@ -280,7 +280,7 @@ export function ProviderUsageDetails({
               })}
             </ul>
           ) : (
-            <p className="mt-3 rounded-[10px] border border-[var(--line)] border-dashed px-3 py-3 text-center text-[11.5px] text-muted-foreground leading-snug">
+            <p className="mt-3 rounded-[10px] border border-[var(--line)] border-dashed px-3 py-3 text-center text-caption text-muted-foreground leading-snug">
               {message ? (
                 <RedactedInlineText text={message} />
               ) : state === "unsupported" ? (
@@ -299,7 +299,7 @@ export function ProviderUsageDetails({
         >
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h4 className="font-medium text-[12.5px] text-foreground">Usage limit resets</h4>
+              <h4 className="font-medium text-xs text-foreground">Usage limit resets</h4>
               <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
                 {resetCredits.availableCount} available
               </p>
@@ -383,7 +383,7 @@ export function ProviderUsageDetails({
         <Button
           size="xs"
           variant="link"
-          className="mt-3 h-auto justify-start px-0 text-[11.5px] text-gold-700 hover:text-gold-800 dark:text-gold-300 dark:hover:text-gold-200"
+          className="mt-3 h-auto justify-start px-0 text-caption text-gold-700 hover:text-gold-800 dark:text-gold-300 dark:hover:text-gold-200"
           render={
             <a
               href={externalUsageLink.href}

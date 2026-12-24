@@ -67,7 +67,7 @@ export function CodeMobileEmptyState({
             <div className="truncate font-medium text-foreground">
               {isExternalRoot ? `External: ${projectName}` : projectName}
             </div>
-            <div className="truncate font-mono text-[10.5px] text-muted-foreground">{cwd}</div>
+            <div className="truncate font-mono text-micro text-muted-foreground">{cwd}</div>
           </div>
         </button>
         <div className="flex shrink-0 items-center gap-1">

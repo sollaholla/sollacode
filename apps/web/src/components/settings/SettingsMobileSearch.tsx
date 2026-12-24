@@ -85,7 +85,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
           )}
         >
           {results.length === 0 ? (
-            <p className="px-2 py-3 text-[12px] text-muted-foreground">
+            <p className="px-2 py-3 text-xs text-muted-foreground">
               No settings match “{trimmed}”.
             </p>
           ) : (

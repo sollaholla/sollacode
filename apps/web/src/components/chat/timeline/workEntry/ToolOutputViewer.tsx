@@ -57,7 +57,7 @@ export function ToolOutputViewer(props: {
                 />
               </div>
             ) : (
-              <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-foreground/90 select-text">
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground/90 select-text">
                 {props.output}
               </pre>
             )

@@ -89,7 +89,7 @@ export function CodeGitHistorySidebar({
               aria-pressed={blameEnabled && (compactMobile || blameDisplayMode === "inline")}
               onClick={() => onSetBlameMode("inline")}
               className={cn(
-                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-micro transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 blameEnabled && (compactMobile || blameDisplayMode === "inline")
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -103,7 +103,7 @@ export function CodeGitHistorySidebar({
                 aria-pressed={blameEnabled && blameDisplayMode === "gutter"}
                 onClick={() => onSetBlameMode("gutter")}
                 className={cn(
-                  "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-micro transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   blameEnabled && blameDisplayMode === "gutter"
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -119,7 +119,7 @@ export function CodeGitHistorySidebar({
                 if (blameEnabled) onToggleBlame();
               }}
               className={cn(
-                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-micro transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 !blameEnabled
                   ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -195,7 +195,7 @@ export function CodeGitHistorySidebar({
                     {commit.subject || "(no message)"}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 pl-5 text-[10.5px] text-muted-foreground">
+                <div className="flex items-center gap-1.5 pl-5 text-micro text-muted-foreground">
                   <span className="truncate font-medium text-foreground/80">
                     {commit.authorName}
                   </span>
@@ -419,7 +419,7 @@ export function CodeRevisionDiffViewer({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[12px] leading-relaxed">
+      <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
         {revisionQuery.isPending && !data ? (
           <div className="flex h-full items-center justify-center text-muted-foreground">
             <LoaderCircle className="size-5 animate-spin" />

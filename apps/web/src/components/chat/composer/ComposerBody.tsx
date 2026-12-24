@@ -332,7 +332,7 @@ export const ComposerCollapsedMobileView = memo(function ComposerCollapsedMobile
           <button
             type="button"
             className={cn(
-              "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-[14px] focus:outline-none",
+              "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
               (
                 props.activePendingProgress
                   ? props.activePendingProgress.customAnswer

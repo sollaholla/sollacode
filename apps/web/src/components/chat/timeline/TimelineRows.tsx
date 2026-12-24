@@ -629,7 +629,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
   return (
     <div className="py-0.5 pl-1">
       <div
-        className="@container/work-row flex min-w-0 items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums"
+        className="@container/work-row flex min-w-0 items-center gap-2 pt-1 text-xs text-muted-foreground tabular-nums"
         data-working-timeline-row
       >
         <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
@@ -874,7 +874,7 @@ function WorkGroupToggleTimelineRow({
       {/* Plain inline text, like a link: the row is a quiet way back into the log. */}
       <button
         type="button"
-        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-[12px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-xs leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={row.expanded}
         onClick={() => ctx.onToggleWorkGroup(row.groupId)}
       >

@@ -157,11 +157,7 @@ function WhenVariableSelect({
         className="max-h-72 w-fit min-w-44"
       >
         {options.map((option) => (
-          <SelectItem
-            key={option}
-            value={option}
-            className="min-h-7 w-full py-1 font-mono text-[12px]"
-          >
+          <SelectItem key={option} value={option} className="min-h-7 w-full py-1 font-mono text-xs">
             <span className="truncate">{option}</span>
           </SelectItem>
         ))}
@@ -353,10 +349,10 @@ function WhenExpressionNodeEditor({
             popupClassName="w-fit"
             className="w-fit min-w-24"
           >
-            <SelectItem value="and" className="min-h-7 py-1 font-mono text-[12px]">
+            <SelectItem value="and" className="min-h-7 py-1 font-mono text-xs">
               and
             </SelectItem>
-            <SelectItem value="or" className="min-h-7 py-1 font-mono text-[12px]">
+            <SelectItem value="or" className="min-h-7 py-1 font-mono text-xs">
               or
             </SelectItem>
           </SelectContent>
@@ -513,7 +509,7 @@ export function WhenExpressionBuilder({
             aria-invalid={Boolean(parseError)}
             aria-label="When expression"
             className={cn(
-              "min-h-11 rounded-md font-mono text-base leading-11 sm:min-h-0 sm:h-7 sm:text-[12px] sm:leading-7 pointer-coarse:min-h-11 pointer-coarse:text-base",
+              "min-h-11 rounded-md font-mono text-base leading-11 sm:min-h-0 sm:h-7 sm:text-xs sm:leading-7 pointer-coarse:min-h-11 pointer-coarse:text-base",
               unknownIdentifiers.length > 0 && "pr-9",
               parseError && "border-destructive/70 focus-visible:border-destructive",
             )}

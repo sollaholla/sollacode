@@ -191,7 +191,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
         </span>
         <span
           className={cn(
-            "font-mono text-[12px] tabular-nums",
+            "font-mono text-xs tabular-nums",
             used === null ? "text-muted-foreground" : TONE_TEXT[tone],
           )}
         >
@@ -239,10 +239,10 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
 function StatCard({ label, totals }: { label: string; totals: UsageTotals }) {
   return (
     <div className="rounded-[10px] border border-[var(--line)] bg-surface-row px-3 py-2.5">
-      <div className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
+      <div className="text-micro font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </div>
-      <div className="mt-1 font-mono text-[17px] leading-none tabular-nums text-foreground">
+      <div className="mt-1 font-mono text-base leading-none tabular-nums text-foreground">
         {formatTokens(totalTokens(totals))}
         <span className="ml-1 text-caption text-muted-foreground">tokens</span>
       </div>
@@ -282,9 +282,9 @@ function DailyTable({ days }: { days: ReadonlyArray<UsageDayBucket> }) {
   const rows = days.filter((day) => day.turns > 0);
   if (rows.length === 0) return null;
   return (
-    <table className="w-full border-collapse text-[12px]">
+    <table className="w-full border-collapse text-xs">
       <thead>
-        <tr className="border-b border-[var(--line)] text-[10.5px] tracking-wide text-muted-foreground uppercase">
+        <tr className="border-b border-[var(--line)] text-micro tracking-wide text-muted-foreground uppercase">
           <th className="py-1.5 pr-3 text-left font-medium">Day</th>
           <th className="py-1.5 pr-3 text-right font-medium">Turns</th>
           <th className="py-1.5 pr-3 text-right font-medium">Input</th>
@@ -382,7 +382,7 @@ export function ProviderSettingsUsage(props: {
                   ? "Account credit"
                   : "Account limits"}
             </h4>
-            <p className="text-[11.5px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               {reportedAt
                 ? `${summary?.state === "stale" ? "Last reported" : "Reported"} ${reportedAt}`
                 : driverKind === "opencode"
@@ -412,7 +412,7 @@ export function ProviderSettingsUsage(props: {
                 disabled={refreshing}
                 aria-label={`Refresh ${displayName} usage`}
                 aria-busy={refreshing}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line)] px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--line)] px-2 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
               >
                 <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} aria-hidden />
                 Refresh
@@ -422,12 +422,12 @@ export function ProviderSettingsUsage(props: {
         </div>
 
         {summary?.message ? (
-          <p className="mt-2 text-[12px] text-muted-foreground">
+          <p className="mt-2 text-xs text-muted-foreground">
             <RedactedInlineText text={summary.message} />
           </p>
         ) : null}
         {!provider || !summary ? (
-          <p className="mt-3 text-[12px] text-muted-foreground">
+          <p className="mt-3 text-xs text-muted-foreground">
             Waiting for provider status before account usage can be requested.
           </p>
         ) : summary.windows.length > 0 ? (
@@ -437,7 +437,7 @@ export function ProviderSettingsUsage(props: {
             ))}
           </ul>
         ) : (
-          <p className="mt-3 text-[12px] text-muted-foreground">
+          <p className="mt-3 text-xs text-muted-foreground">
             {driverKind === "opencode"
               ? "Open a thread's usage bar to see its OpenCode session cost."
               : "Usage has not been reported for this provider account yet."}
@@ -502,7 +502,7 @@ export function ProviderSettingsUsage(props: {
         <div className="flex items-center justify-between gap-3">
           <div>
             <h4 className="text-body font-semibold text-foreground">Activity on this device</h4>
-            <p className="text-[11.5px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               Tokens and reported cost from every {displayName} turn observed here.
             </p>
           </div>
@@ -530,7 +530,7 @@ export function ProviderSettingsUsage(props: {
             </p>
           </div>
         ) : (
-          <p className="mt-3 rounded-[10px] border border-dashed border-[var(--line)] px-3 py-2.5 text-[12px] text-muted-foreground">
+          <p className="mt-3 rounded-[10px] border border-dashed border-[var(--line)] px-3 py-2.5 text-xs text-muted-foreground">
             No {displayName} turns observed on this device yet. Usage appears after the first
             response in any thread you open here.
           </p>
@@ -540,7 +540,7 @@ export function ProviderSettingsUsage(props: {
             href={externalLink.href}
             target="_blank"
             rel="noreferrer"
-            className="mt-3 inline-flex items-center gap-1 text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+            className="mt-3 inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {externalLink.label}
             <ExternalLinkIcon className="size-3" aria-hidden />

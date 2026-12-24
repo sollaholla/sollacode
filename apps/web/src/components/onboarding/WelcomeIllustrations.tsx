@@ -276,7 +276,7 @@ function VibeScene() {
               </p>
               <span
                 className={cn(
-                  "wt-pop mt-1.5 inline-flex items-center rounded-md px-1.5 py-0.5 text-[9px] font-semibold",
+                  "wt-pop mt-1.5 inline-flex items-center rounded-md px-1.5 py-0.5 text-micro font-semibold",
                   lane.name === "Shipped"
                     ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                     : lane.name === "In review"

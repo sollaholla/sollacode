@@ -24,11 +24,11 @@ export const VIBE_CARD_META_PILL_CLASS =
   "inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted/65 px-1.5 text-caption leading-none font-normal tabular-nums text-muted-foreground";
 
 /**
- * Passive monospace metadata pill (branch name, compact grade) optically scaled
- * to match neighboring 11px sans-serif controls while sharing the 24px row height.
+ * Passive monospace metadata pill (branch name, compact grade). One step smaller
+ * than the sans-serif controls beside it, because monospace letters look larger.
  */
 export const VIBE_CARD_MONO_META_PILL_CLASS =
-  "inline-flex h-6 items-center gap-1 rounded-md bg-muted/55 px-1.5 font-mono text-[10.5px] leading-none font-normal text-muted-foreground";
+  "inline-flex h-6 items-center gap-1 rounded-md bg-muted/55 px-1.5 font-mono text-micro leading-none font-normal text-muted-foreground";
 
 /** Compact 20px status, schedule, grade, and release pills in the card header. */
 export const VIBE_CARD_STATUS_BADGE_CLASS =

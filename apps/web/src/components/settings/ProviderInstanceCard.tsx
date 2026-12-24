@@ -389,6 +389,7 @@ export function ProviderInstanceCard({
       indicatorBackground="var(--card)"
       className="size-5"
       iconClassName="size-4 text-foreground/80"
+      // Below the type scale on purpose: two initials have to fit a 12px circle.
       badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-[7px]"
     />
   ) : FallbackIconComponent ? (

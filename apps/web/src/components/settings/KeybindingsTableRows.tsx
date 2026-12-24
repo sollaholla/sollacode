@@ -217,7 +217,7 @@ export function KeybindingTableRow({
             value={isRecording ? "" : keyDraft}
             placeholder={isRecording ? "Press shortcut" : "Unassigned"}
             className={cn(
-              "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-[12px] pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
+              "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-xs pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
               isRecording && "border-primary/70 bg-primary/5",
             )}
             onFocus={() => setDraft({ isRecording: true })}
@@ -244,7 +244,7 @@ export function KeybindingTableRow({
         <Popover>
           <PopoverTrigger
             className={cn(
-              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
+              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-xs text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabel(row.command)}`}
@@ -379,7 +379,7 @@ export function NewKeybindingTableRow({
             className="max-h-72 w-fit min-w-56"
           >
             {commandOptions.map((command) => (
-              <SelectItem key={command} value={command} className="min-h-7 w-full py-1 text-[12px]">
+              <SelectItem key={command} value={command} className="min-h-7 w-full py-1 text-xs">
                 <span className="truncate">{commandLabel(command)}</span>
               </SelectItem>
             ))}
@@ -393,7 +393,7 @@ export function NewKeybindingTableRow({
           value={isRecording ? "" : keyDraft}
           placeholder={isRecording ? "Press shortcut" : "Unassigned"}
           className={cn(
-            "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-[12px] pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
+            "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-xs pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
             isRecording && "border-primary/70 bg-primary/5",
           )}
           onFocus={() => setDraft({ isRecording: true })}
@@ -417,7 +417,7 @@ export function NewKeybindingTableRow({
         <Popover>
           <PopoverTrigger
             className={cn(
-              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
+              "relative inline-flex min-h-11 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-xs text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabelText}`}

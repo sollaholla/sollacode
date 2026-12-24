@@ -250,7 +250,7 @@ export function CodeDebugSidebar({
                 />
                 {isPaused ? `Paused (${session.stopReason ?? "breakpoint"})` : "Running"}
               </span>
-              <span className="truncate font-mono text-[10.5px] text-muted-foreground">
+              <span className="truncate font-mono text-micro text-muted-foreground">
                 {session.runtime}
               </span>
             </div>
@@ -396,7 +396,7 @@ export function CodeDebugSidebar({
             type="button"
             aria-expanded={callStackOpen}
             onClick={() => setCallStackOpen((v) => !v)}
-            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {callStackOpen ? (
               <ChevronDown className="size-3" />
@@ -452,7 +452,7 @@ export function CodeDebugSidebar({
             type="button"
             aria-expanded={variablesOpen}
             onClick={() => setVariablesOpen((v) => !v)}
-            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {variablesOpen ? (
               <ChevronDown className="size-3" />
@@ -502,7 +502,7 @@ export function CodeDebugSidebar({
               type="button"
               aria-expanded={breakpointsOpen}
               onClick={() => setBreakpointsOpen((v) => !v)}
-              className="flex min-h-6 flex-1 items-center gap-1 rounded text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex min-h-6 flex-1 items-center gap-1 rounded text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {breakpointsOpen ? (
                 <ChevronDown className="size-3" />
@@ -616,7 +616,7 @@ export function CodeDebugConsole({
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-code-debug-console>
-      <div className="min-h-0 flex-1 overflow-y-auto font-mono text-[11.5px] leading-relaxed">
+      <div className="min-h-0 flex-1 overflow-y-auto font-mono text-caption leading-relaxed">
         {!session || session.consoleEntries.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-6 font-sans text-xs text-muted-foreground">
             <Bug className="size-3.5" />

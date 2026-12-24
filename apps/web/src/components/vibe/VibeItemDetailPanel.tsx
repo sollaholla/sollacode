@@ -3426,7 +3426,7 @@ export function VibeItemDetailPanel({
                     >
                       <span>{formatVibeResourceEstimate(entry)}</span>
                       {entry.legacyFallback ? (
-                        <span className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-800 dark:text-amber-200">
+                        <span className="rounded bg-amber-500/20 px-1 text-micro text-amber-800 dark:text-amber-200">
                           Legacy
                         </span>
                       ) : null}

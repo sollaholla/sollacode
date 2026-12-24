@@ -443,7 +443,7 @@ function ReferenceImageTile({
         />
       ) : null}
       {isGif && src ? (
-        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-[8px] font-bold leading-tight text-white">
+        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 text-micro font-bold leading-tight text-white">
           GIF
         </span>
       ) : null}

@@ -59,7 +59,7 @@ export function SlotWaitTimelineRow(props: {
   );
   const unnamed = props.wait === null ? 0 : unnamedSlotHolderCount(props.wait);
   return (
-    <div className="flex min-w-0 items-start gap-2 py-0.5 pt-1.5 pl-1 text-[12px] text-muted-foreground">
+    <div className="flex min-w-0 items-start gap-2 py-0.5 pt-1.5 pl-1 text-xs text-muted-foreground">
       <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-muted">
         <HourglassIcon className="size-3.5" aria-hidden />
       </span>

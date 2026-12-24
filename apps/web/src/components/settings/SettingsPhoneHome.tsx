@@ -50,7 +50,7 @@ export function SettingsPhoneHome(): React.JSX.Element {
                       <Icon className="size-4" />
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-[14.5px] font-medium text-foreground">
+                      <span className="truncate text-sm font-medium text-foreground">
                         {item.label}
                       </span>
                       <span className="truncate text-xs text-muted-foreground">

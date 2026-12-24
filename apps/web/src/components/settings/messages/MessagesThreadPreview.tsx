@@ -174,7 +174,7 @@ function Bubble(props: {
       <span className="px-1 text-caption text-muted-foreground">{props.meta}</span>
       <span
         className={cn(
-          "rounded-[18px] px-3.5 py-2 text-[14px] leading-snug break-words",
+          "rounded-[18px] px-3.5 py-2 text-sm leading-snug break-words",
           props.side === "out"
             ? props.muted
               ? "rounded-br-md border border-dashed border-[var(--gold-line)] bg-[var(--gold-tint)] text-foreground"

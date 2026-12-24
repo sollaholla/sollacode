@@ -86,7 +86,7 @@ function BreakdownSummaryTile({
   return (
     <div className="min-w-0 rounded-lg border border-border/65 bg-background/50 px-2.5 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-[11.5px] font-medium text-muted-foreground">{label}</span>
+        <span className="truncate text-caption font-medium text-muted-foreground">{label}</span>
         <span className="shrink-0 text-xs font-semibold tabular-nums text-foreground">
           {formatWeighted(breakdown.weightedUsage)} wu
         </span>
@@ -134,21 +134,21 @@ function HostUsageCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h4 className="truncate text-body font-semibold text-foreground">{providerTitle}</h4>
-            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
               {host.instanceId}
             </span>
             {host.model ? (
-              <span className="max-w-full truncate rounded border border-border/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
+              <span className="max-w-full truncate rounded border border-border/60 px-1.5 py-0.5 text-micro text-muted-foreground">
                 {host.model}
               </span>
             ) : null}
             {host.epoch > 0 ? (
-              <span className="rounded border border-border/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
+              <span className="rounded border border-border/60 px-1.5 py-0.5 text-micro text-muted-foreground">
                 Epoch {host.epoch + 1}
               </span>
             ) : null}
           </div>
-          <p className="mt-0.5 text-[11.5px] text-muted-foreground tabular-nums">
+          <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
             {host.completedTasks} completed · {host.activeTasks} active · Rolling{" "}
             {host.window.windowMinutes}m window (next expiry {formatShortTime(host.window.resetsAt)}
             )
@@ -160,7 +160,7 @@ function HostUsageCard({
             variant="ghost"
             disabled={resetting}
             aria-label={`Reset shared usage for ${host.instanceId}`}
-            className="h-7 shrink-0 px-2 text-[11.5px] pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="h-7 shrink-0 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             onClick={() => onResetHost(host.instanceId)}
           >
             <RotateCcwIcon className="mr-1 size-3" aria-hidden />
@@ -172,41 +172,41 @@ function HostUsageCard({
       {/* Observed metrics */}
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-[10.5px] font-medium text-muted-foreground">Observed total</div>
+          <div className="text-micro font-medium text-muted-foreground">Observed total</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatWeighted(host.hostTotal.weightedUsage)} wu
           </div>
-          <div className="text-[10.5px] tabular-nums text-muted-foreground">
+          <div className="text-micro tabular-nums text-muted-foreground">
             {formatCompactNumber(host.hostTotal.modelCalls)} model calls
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-[10.5px] font-medium text-muted-foreground">Per completed task</div>
+          <div className="text-micro font-medium text-muted-foreground">Per completed task</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {host.weightedUsagePerCompletedTask !== null
               ? `${formatWeighted(host.weightedUsagePerCompletedTask)} wu`
               : "—"}
           </div>
-          <div className="text-[10.5px] tabular-nums text-muted-foreground">
+          <div className="text-micro tabular-nums text-muted-foreground">
             Window: {formatWeighted(host.windowUsage.weightedUsage)} wu
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-[10.5px] font-medium text-muted-foreground">Observed input</div>
+          <div className="text-micro font-medium text-muted-foreground">Observed input</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.uncachedInputTokens)} uncached
           </div>
-          <div className="text-[10.5px] tabular-nums text-muted-foreground">
+          <div className="text-micro tabular-nums text-muted-foreground">
             {formatCompactNumber(host.hostTotal.cachedInputTokens)} cached ·{" "}
             {formatCompactNumber(host.hostTotal.cacheWriteTokens)} write
           </div>
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
-          <div className="text-[10.5px] font-medium text-muted-foreground">Observed output</div>
+          <div className="text-micro font-medium text-muted-foreground">Observed output</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.outputTokens)} tokens
           </div>
-          <div className="text-[10.5px] tabular-nums text-muted-foreground">
+          <div className="text-micro tabular-nums text-muted-foreground">
             {host.hostTotal.reasoningTokens > 0
               ? `${formatCompactNumber(host.hostTotal.reasoningTokens)} reasoning`
               : "Direct provider counts"}
@@ -217,7 +217,7 @@ function HostUsageCard({
       {/* Separate Estimated Fallback Banner */}
       {hasEstimated ? (
         <div
-          className="mt-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200"
+          className="mt-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-caption text-amber-800 dark:text-amber-200"
           aria-label={`Estimated fallback usage for ${host.instanceId}`}
         >
           <span className="font-semibold">Estimated fallback (separate from observed):</span>{" "}
@@ -367,7 +367,7 @@ export function SharedUsageView({
     <div className="mt-2.5 space-y-3">
       {/* Action bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="min-w-0 text-[12px] text-muted-foreground">
+        <p className="min-w-0 text-xs text-muted-foreground">
           {hosts.length > 0
             ? `Tracking ${hosts.length} shared ${hosts.length === 1 ? "host" : "hosts"} locally.`
             : loading
@@ -380,7 +380,7 @@ export function SharedUsageView({
               size="xs"
               variant="outline"
               disabled={loading}
-              className="h-7 px-2 text-[11.5px] pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+              className="h-7 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
               onClick={onRefresh}
             >
               <RefreshCwIcon className="mr-1 size-3" aria-hidden />
@@ -392,7 +392,7 @@ export function SharedUsageView({
               size="xs"
               variant="ghost"
               disabled={resetting}
-              className="h-7 px-2 text-[11.5px] pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+              className="h-7 px-2 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
               onClick={() => onReset(undefined)}
             >
               <RotateCcwIcon className="mr-1 size-3" aria-hidden />
@@ -415,7 +415,7 @@ export function SharedUsageView({
             {activeAlerts.slice(0, 4).map((alert) => (
               <div
                 key={alert.alertId}
-                className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-900 dark:text-amber-100"
+                className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100"
               >
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                 <div className="min-w-0 flex-1 space-y-0.5">
@@ -423,7 +423,7 @@ export function SharedUsageView({
                     Sustained shared usage alert · {providerDisplayLabel(undefined, alert.provider)}{" "}
                     ({alert.instanceId})
                   </div>
-                  <p className="text-[11.5px] leading-snug">{alert.advisoryNote}</p>
+                  <p className="text-caption leading-snug">{alert.advisoryNote}</p>
                   <p className="text-caption text-amber-800/90 dark:text-amber-200/85">
                     Cooldown active until {formatShortTime(alert.cooldownUntil)} to avoid alert
                     storms.
@@ -455,7 +455,7 @@ export function SharedUsageView({
           <button
             type="button"
             aria-expanded={showTasks}
-            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium text-foreground hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => setShowTasks((prev) => !prev)}
           >
             <span>Recent attributed tasks ({recentTasks.length})</span>
@@ -469,9 +469,9 @@ export function SharedUsageView({
           </button>
           {showTasks ? (
             <div className="overflow-x-auto border-t border-border/60 px-3 py-2">
-              <table className="w-full border-collapse text-[11.5px]">
+              <table className="w-full border-collapse text-caption">
                 <thead>
-                  <tr className="border-b border-border/60 text-left text-[10.5px] text-muted-foreground">
+                  <tr className="border-b border-border/60 text-left text-micro text-muted-foreground">
                     <th className="py-1 pr-2 font-medium">Task</th>
                     <th className="py-1 pr-2 font-medium">Host</th>
                     <th className="py-1 pr-2 font-medium">Status</th>
@@ -515,10 +515,10 @@ export function SharedUsageView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <h4 className="text-[12.5px] font-semibold text-foreground">
+            <h4 className="text-xs font-semibold text-foreground">
               Optional budget alerts (advisory only)
             </h4>
-            <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+            <p className="mt-0.5 text-caption text-muted-foreground">
               {budget.enabled
                 ? "Notifies on sustained window breaches with a cooldown. Never changes selected models, concurrency, approvals, or running work."
                 : "Budget alerts are off by default. Turn on to receive advisory alerts when sustained shared usage crosses your chosen limits."}
@@ -536,7 +536,7 @@ export function SharedUsageView({
           <div className="mt-3 space-y-2.5 border-t border-border/60 pt-2.5">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               <label className="block space-y-1" htmlFor={`${idPrefix}-window`}>
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   Rolling window (min)
                 </span>
                 <input
@@ -553,7 +553,7 @@ export function SharedUsageView({
               </label>
 
               <label className="block space-y-1" htmlFor={`${idPrefix}-weighted`}>
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   Max weighted usage (optional)
                 </span>
                 <input
@@ -569,7 +569,7 @@ export function SharedUsageView({
               </label>
 
               <label className="block space-y-1" htmlFor={`${idPrefix}-calls`}>
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   Max model calls (optional)
                 </span>
                 <input
@@ -585,7 +585,7 @@ export function SharedUsageView({
               </label>
 
               <label className="block space-y-1" htmlFor={`${idPrefix}-sustained`}>
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   Sustained checks required
                 </span>
                 <input
@@ -601,7 +601,7 @@ export function SharedUsageView({
               </label>
 
               <label className="block space-y-1" htmlFor={`${idPrefix}-cooldown`}>
-                <span className="text-[11.5px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   Alert cooldown (min)
                 </span>
                 <input
@@ -632,7 +632,7 @@ export function SharedUsageView({
                 size="xs"
                 variant="default"
                 disabled={savingBudget}
-                className="h-7 px-2.5 text-[11.5px] pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+                className="h-7 px-2.5 text-caption pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 onClick={handleApplyBudget}
               >
                 {savingBudget ? "Saving…" : "Save budget"}

@@ -258,7 +258,7 @@ export function CodeMobileHeader({
               {activeName}
             </span>
             {isExternalRoot ? (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-800 dark:text-amber-300">
+              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-micro font-semibold text-amber-800 dark:text-amber-300">
                 External
               </span>
             ) : null}
@@ -273,7 +273,7 @@ export function CodeMobileHeader({
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           </div>
           {activeDir ? (
-            <div className="truncate font-mono text-[10.5px] leading-tight text-muted-foreground">
+            <div className="truncate font-mono text-micro leading-tight text-muted-foreground">
               {activeDir}
             </div>
           ) : null}
@@ -421,7 +421,7 @@ export function CodeMobileHeader({
               <AlertCircle className="size-4" />
               <span className="flex-1">Problems</span>
               {totalProblems > 0 ? (
-                <span className="rounded-full bg-muted px-1.5 font-mono text-[10.5px]">
+                <span className="rounded-full bg-muted px-1.5 font-mono text-micro">
                   {totalProblems}
                 </span>
               ) : null}
@@ -648,7 +648,7 @@ export function CodeMobileStatusBar({
           >
             L{cursorInfo.line}:{cursorInfo.column}
           </button>
-          <span className="max-w-24 truncate font-mono text-[10.5px]">{activeLanguageLabel}</span>
+          <span className="max-w-24 truncate font-mono text-micro">{activeLanguageLabel}</span>
         </div>
       ) : null}
     </div>

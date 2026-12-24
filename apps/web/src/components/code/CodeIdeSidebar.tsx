@@ -163,7 +163,7 @@ export function WorkspaceSearchPane({
               "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               compactMobile
                 ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
-                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-micro",
               caseSensitive
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -181,7 +181,7 @@ export function WorkspaceSearchPane({
               "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               compactMobile
                 ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
-                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-micro",
               wholeWord
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -199,7 +199,7 @@ export function WorkspaceSearchPane({
               "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               compactMobile
                 ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
-                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-micro",
               useRegex
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -283,7 +283,7 @@ export function WorkspaceSearchPane({
                             compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-caption",
                           )}
                         >
-                          <span className="w-8 shrink-0 text-right text-[10.5px]">
+                          <span className="w-8 shrink-0 text-right text-micro">
                             {match.lineNumber}
                           </span>
                           <span className="min-w-0 flex-1 truncate">
@@ -365,12 +365,12 @@ export function OutlinePane({
               <span
                 className={cn(
                   "min-w-0 flex-1 truncate font-mono text-foreground",
-                  compactMobile ? "text-xs" : "text-[11.5px]",
+                  compactMobile ? "text-xs" : "text-caption",
                 )}
               >
                 {sym.name}
               </span>
-              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+              <span className="shrink-0 font-mono text-micro text-muted-foreground">
                 {sym.line}
               </span>
             </button>
@@ -501,7 +501,7 @@ export function CodeIdeSidebar({
                     ) : null}
                     <Icon className="size-4" />
                     {badge !== null ? (
-                      <span className="absolute -right-0.5 -bottom-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 font-mono text-[9px] font-semibold text-primary-foreground">
+                      <span className="absolute -right-0.5 -bottom-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 font-mono text-micro font-semibold text-primary-foreground">
                         {badge > 99 ? "99" : badge}
                       </span>
                     ) : null}
@@ -601,7 +601,7 @@ export function CodeIdeSidebar({
                     type="button"
                     aria-expanded={openEditorsExpanded}
                     onClick={() => setOpenEditorsExpanded((v) => !v)}
-                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {openEditorsExpanded ? (
                       <ChevronDown className="size-3" />
@@ -677,7 +677,7 @@ export function CodeIdeSidebar({
                     type="button"
                     aria-expanded={changedFilesExpanded}
                     onClick={() => setChangedFilesExpanded((v) => !v)}
-                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-micro font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {changedFilesExpanded ? (
                       <ChevronDown className="size-3" />

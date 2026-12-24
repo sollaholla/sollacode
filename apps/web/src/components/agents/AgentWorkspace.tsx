@@ -375,7 +375,7 @@ function AgentWorkspaceResolved(props: {
                       />
                     }
                   >
-                    <h1 className="truncate text-[15px] font-semibold leading-5 text-foreground">
+                    <h1 className="truncate text-sm font-semibold leading-5 text-foreground">
                       {agent.name}
                     </h1>
                     <ChevronDownIcon

@@ -170,7 +170,7 @@ export function useNativeComposerSlashCommandOverlay(input: {
           aria-hidden="true"
           data-native-composer-slash-command-overlay="true"
           className={[
-            "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-foreground",
+            "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-base leading-relaxed text-foreground",
             className ?? "",
           ].join(" ")}
         >

@@ -113,7 +113,7 @@ export function ComposerFollowUpSuggestion(props: { suggestion: string; onAccept
         aria-label="Suggested reply"
         tabIndex={0}
         data-chat-composer-scroll-container="true"
-        className="max-h-24 min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain whitespace-pre-wrap wrap-break-word text-[14px] leading-relaxed text-muted-foreground select-text [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="max-h-24 min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain whitespace-pre-wrap wrap-break-word text-sm leading-relaxed text-muted-foreground select-text [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {props.suggestion}
       </div>
@@ -200,7 +200,7 @@ export function NativeIOSComposerView({
             <span
               key={context.id}
               className={cn(
-                "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-accent/40 px-1.5 py-0.5 text-[12px] font-medium leading-tight text-foreground",
+                "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-accent/40 px-1.5 py-0.5 text-xs font-medium leading-tight text-foreground",
                 isTerminalContextExpired(context) &&
                   "border-destructive/35 bg-destructive/8 text-destructive",
               )}
@@ -227,7 +227,7 @@ export function NativeIOSComposerView({
             aria-hidden="true"
             data-native-composer-inline-mentions="true"
             className={cn(
-              "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-transparent select-none",
+              "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-base leading-relaxed text-transparent select-none",
               className,
             )}
           >
@@ -256,7 +256,7 @@ export function NativeIOSComposerView({
             aria-hidden="true"
             data-testid="composer-placeholder"
             className={cn(
-              "pointer-events-none col-start-1 row-start-1 min-w-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none",
+              "pointer-events-none col-start-1 row-start-1 min-w-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-base leading-relaxed text-muted-foreground select-none",
               className,
               "pe-8",
             )}
@@ -284,7 +284,7 @@ export function NativeIOSComposerView({
           {...NO_INLINE_PREDICTIONS}
           rows={1}
           className={cn(
-            "relative col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start resize-none overflow-hidden whitespace-pre-wrap wrap-break-word bg-transparent text-[16px] leading-relaxed text-foreground outline-none touch-auto",
+            "relative col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start resize-none overflow-hidden whitespace-pre-wrap wrap-break-word bg-transparent text-base leading-relaxed text-foreground outline-none touch-auto",
             slashCommandOverlay.active && "text-transparent caret-foreground",
             className,
             // Keeps the hint clear of the emoji button floating at the top right.
@@ -363,7 +363,7 @@ export function LexicalComposerView({
             contentEditable={
               <ContentEditable
                 className={cn(
-                  "col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start whitespace-pre-wrap wrap-break-word bg-transparent text-[16px] leading-relaxed text-foreground focus:outline-none sm:text-[14px]",
+                  "col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start whitespace-pre-wrap wrap-break-word bg-transparent text-base leading-relaxed text-foreground focus:outline-none sm:text-sm",
                   disabled && "cursor-not-allowed",
                   className,
                 )}
@@ -386,7 +386,7 @@ export function LexicalComposerView({
                   aria-hidden="true"
                   data-testid="composer-placeholder"
                   className={cn(
-                    "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none sm:text-[14px]",
+                    "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-base leading-relaxed text-muted-foreground select-none sm:text-sm",
                     className,
                     // Stays clear of the emoji button floating at the top right,
                     // which hid words of the hint on phones.

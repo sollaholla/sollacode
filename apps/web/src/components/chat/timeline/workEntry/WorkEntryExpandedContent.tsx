@@ -121,7 +121,7 @@ export function WorkEntryExpandedContent({
           }}
           onPointerDown={stopRowToggle}
         >
-          <div className="max-h-72 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12.5px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+          <div className="max-h-72 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
             <ChatMarkdown
               text={sollaMessage.body}
               cwd={ctx.markdownCwd}
@@ -131,10 +131,10 @@ export function WorkEntryExpandedContent({
           </div>
           {sollaMessage.reply ? (
             <div className="mt-2.5 border-t border-[var(--line)] pt-2">
-              <p className="mb-1 text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
+              <p className="mb-1 text-micro font-medium tracking-wide text-muted-foreground uppercase">
                 Reply
               </p>
-              <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={sollaMessage.reply}
                   cwd={ctx.markdownCwd}
@@ -187,7 +187,7 @@ export function WorkEntryExpandedContent({
           ) : null}
           {expandedBody ? (
             renderOutputAsMarkdown ? (
-              <div className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-xs leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={expandedBody}
                   cwd={ctx.markdownCwd}

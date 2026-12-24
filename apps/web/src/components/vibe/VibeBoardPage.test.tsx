@@ -13503,7 +13503,7 @@ describe("VibeBoardPage", () => {
           ).toBeLessThanOrEqual(25);
 
           // Standardized compact typography scale (never leaks Button's 14px sm:text-sm).
-          const expectedFontSize = isMonoPill ? 10.5 : 11;
+          const expectedFontSize = isMonoPill ? 10 : 11;
           expect(
             Math.abs(fontSize - expectedFontSize),
             `${contextLabel} ${itemId}: "${current.label}" font-size ${style.fontSize} matches ${expectedFontSize}px`,

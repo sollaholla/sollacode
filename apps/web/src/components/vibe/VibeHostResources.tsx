@@ -845,7 +845,7 @@ export function VibeRequiredResourcesSelector({
                       <span
                         data-testid={`${idPrefix}-legacy-${key}`}
                         title="Converted from a legacy reservation without an explicit numeric estimate"
-                        className="rounded-full border border-amber-500/40 bg-amber-500/12 px-1 py-0.25 text-[9px] font-medium text-amber-800 dark:text-amber-200"
+                        className="rounded-full border border-amber-500/40 bg-amber-500/12 px-1 py-0.25 text-micro font-medium text-amber-800 dark:text-amber-200"
                       >
                         Legacy
                       </span>

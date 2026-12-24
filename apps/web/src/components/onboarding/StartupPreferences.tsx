@@ -146,7 +146,7 @@ export function StartupPreferences({
       <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
         Make it yours
       </h1>
-      <p className="mt-2 text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
         Pick your theme and workflow defaults. Every choice saves immediately and can be changed
         anytime in Settings.
       </p>

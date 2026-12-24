@@ -125,7 +125,7 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
           <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
             Which AI tools do you use?
           </h1>
-          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
             Turn on the AI tools you want in Solla Code. Anything already installed is preselected
             for you, and you can change this anytime in Settings.
           </p>
@@ -355,7 +355,7 @@ function ProviderSignInStep({
       <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
         Sign in to your tools
       </h1>
-      <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+      <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground">
         Each AI tool uses its own account on {notificationDisplayText(environmentLabel)}. No
         separate Solla Code account is needed.
       </p>

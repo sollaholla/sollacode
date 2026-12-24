@@ -284,7 +284,7 @@ export function RulesSection(props: {
       <div className="flex items-baseline justify-between gap-3 px-1">
         <h2
           id="messages-rules"
-          className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+          className="text-sm font-semibold tracking-[-0.02em] text-foreground"
         >
           Rules
         </h2>

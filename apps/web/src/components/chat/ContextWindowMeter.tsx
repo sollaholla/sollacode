@@ -66,7 +66,7 @@ export function AutoCompactionThresholdControl(props: {
         className="h-4 w-full cursor-pointer accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
       />
       <div
-        className="flex items-start justify-between px-0.5 text-[9px] tabular-nums text-muted-foreground"
+        className="flex items-start justify-between px-0.5 text-micro tabular-nums text-muted-foreground"
         aria-hidden="true"
       >
         {AUTO_COMPACTION_TICKS.map((tick) => (
