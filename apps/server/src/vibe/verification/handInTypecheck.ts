@@ -330,7 +330,9 @@ export const newErrorsMessage = (result: NewErrors, limit = MAX_LISTED_ERRORS) =
     `Not handed in: Solla typechecked ${packageNames(result.packages)} and found ${count(result.errors.length, "new error")}. Fix ${result.errors.length === 1 ? "it" : "them"}, refresh the inspection checks this makes stale, and call vibe_submit_work again.`,
     ...errorLines(result.errors, limit),
     ...(result.existing > 0
-      ? [`${count(result.existing, "other error")} already on the base branch: leave those.`]
+      ? [
+          `${count(result.existing, "other error")} already on the base branch: leave ${result.existing === 1 ? "it" : "them"} alone.`,
+        ]
       : []),
   ].join("\n");
 
@@ -361,7 +363,7 @@ export function typecheckReviewLine(result: HandInTypecheck | null): string | nu
   switch (result?.status) {
     case "clear":
       return result.existing > 0
-        ? `Solla typechecked ${packageNames(result.packages)} at this commit: no new errors, but ${result.existing} were already on the base branch, so its receipt proves nothing and cannot be cited. ${scope}`
+        ? `Solla typechecked ${packageNames(result.packages)} at this commit: no new errors, but ${result.existing} already on the base branch, so its receipt proves nothing and cannot be cited. ${scope}`
         : `Solla typechecked ${packageNames(result.packages)} at this commit and it passed, so there is no need to run that again. To cite it, call vibe_verification with action run, receiptId ${result.receiptId} and the criteria it proves, then cite the receipt that returns. ${scope}`;
     case "not-run":
       return `Solla could not typecheck ${packageNames(result.packages)} at hand-in: ${result.reason}.`;

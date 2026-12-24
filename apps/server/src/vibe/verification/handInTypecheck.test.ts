@@ -204,7 +204,7 @@ describe("what people and agents read", () => {
     NodeAssert.match(message, /found 25 new errors/u);
     NodeAssert.match(message, /^src\/a\.ts\(1,1\): TS2322 Not a number\.$/mu);
     NodeAssert.match(message, /^…and 5 more\.$/mu);
-    NodeAssert.match(message, /2 other errors already on the base branch: leave those/u);
+    NodeAssert.match(message, /2 other errors already on the base branch: leave them alone/u);
   });
 
   it("offers the Reviewer a receipt to cite only when the check passed", () => {
