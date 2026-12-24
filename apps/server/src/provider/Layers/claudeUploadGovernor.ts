@@ -2,6 +2,8 @@
 // @effect-diagnostics globalDate:off - Queue-wait timing is wall-clock telemetry on the same non-Effect path.
 import * as NodeTimers from "node:timers";
 
+import { remoteDeviceActivity } from "../../http/remoteDeviceActivity.ts";
+
 /**
  * Serializes large Claude upstream uploads across every session in the
  * process.
@@ -13,18 +15,22 @@ import * as NodeTimers from "node:timers";
  * latency from 33 ms to ~1.7 s, and starved every other chat's small
  * interactive requests.
  *
- * Small requests always pass immediately. Large ones take one of a fixed
- * number of process-wide slots, FIFO. A slot is released when upstream
- * response headers arrive, when the attempt fails or is aborted, or at the
- * latest after a size-derived hold: headers can lag minutes behind the actual
- * upload on a big-context generation, and the uplink is long idle by then.
+ * Small requests always pass immediately. Others take one of a few
+ * process-wide slots, FIFO. Taking turns gets the same amount through, but
+ * leaves a fair share for everything else: connections compete one against
+ * one, so a phone next to twenty uploads got about a twentieth of the uplink.
+ *
+ * A slot is released as soon as the body has been sent, when the attempt fails
+ * or is aborted, or at the latest after a size-derived hold.
  * Waiters admit themselves after a capped queue wait instead of failing — a
  * queue can only delay a request, never kill it, because the CLI's first-byte
  * deadline is final.
  */
 
-export const CLAUDE_LARGE_UPLOAD_THRESHOLD_BYTES = 1024 * 1024;
+export const CLAUDE_LARGE_UPLOAD_THRESHOLD_BYTES = 64 * 1024;
 export const CLAUDE_MAX_CONCURRENT_LARGE_UPLOADS = 2;
+/** While a phone or another computer waits for this one, so it gets at least half. */
+export const CLAUDE_MAX_CONCURRENT_UPLOADS_WHILE_REMOTE_LOADS = 1;
 export const CLAUDE_UPLOAD_QUEUE_WAIT_CAP_MS = 60_000;
 /**
  * Minimum spacing between over-limit admissions. Waiters that queued together
@@ -81,17 +87,16 @@ interface Waiter {
 }
 
 export function makeClaudeUploadGovernor(options?: {
-  readonly maxConcurrentLargeUploads?: number;
+  /** A function is asked again at every admission. */
+  readonly maxConcurrentLargeUploads?: number | (() => number);
   readonly largeUploadThresholdBytes?: number;
   readonly maxQueueWaitMs?: number;
   readonly maxSlotHoldMs?: (bytes: number) => number;
   readonly overCapSpacingMs?: number;
   readonly maxTotalQueueWaitMs?: number;
 }): ClaudeUploadGovernor {
-  const maxConcurrent = Math.max(
-    1,
-    options?.maxConcurrentLargeUploads ?? CLAUDE_MAX_CONCURRENT_LARGE_UPLOADS,
-  );
+  const limit = options?.maxConcurrentLargeUploads ?? CLAUDE_MAX_CONCURRENT_LARGE_UPLOADS;
+  const maxConcurrent = () => Math.max(1, typeof limit === "function" ? limit() : limit);
   const thresholdBytes = options?.largeUploadThresholdBytes ?? CLAUDE_LARGE_UPLOAD_THRESHOLD_BYTES;
   const maxQueueWaitMs = options?.maxQueueWaitMs ?? CLAUDE_UPLOAD_QUEUE_WAIT_CAP_MS;
   const overCapSpacingMs = options?.overCapSpacingMs ?? CLAUDE_UPLOAD_OVER_CAP_SPACING_MS;
@@ -115,9 +120,8 @@ export function makeClaudeUploadGovernor(options?: {
       active -= 1;
       admitNext();
     };
-    // Headers from a big-context generation can arrive minutes after the body
-    // finished uploading, and a wedged connection may never produce them. The
-    // hold cap frees the uplink for the next waiter in both cases.
+    // A wedged connection may never finish sending. The hold cap frees the
+    // uplink for the next waiter.
     const holdTimer = NodeTimers.setTimeout(release, slotHoldMs(bytes));
     holdTimer.unref?.();
     return { large: true, queuedMs, release };
@@ -132,7 +136,7 @@ export function makeClaudeUploadGovernor(options?: {
 
   const admitNext = () => {
     while (queue.length > 0) {
-      if (active >= maxConcurrent) return;
+      if (active >= maxConcurrent()) return;
       const waiter = queue.shift();
       if (!waiter) return;
       waiter.signal.removeEventListener("abort", waiter.onAbort);
@@ -147,7 +151,7 @@ export function makeClaudeUploadGovernor(options?: {
       if (bytes < thresholdBytes) {
         return Promise.resolve({ large: false, queuedMs: 0, release: () => undefined });
       }
-      if (active < maxConcurrent) {
+      if (active < maxConcurrent()) {
         return Promise.resolve(makeSlot(bytes, 0));
       }
       return new Promise<ClaudeUploadSlot>((resolve, reject) => {
@@ -199,4 +203,9 @@ function toAbortError(reason: unknown): unknown {
 }
 
 /** One governor per process: the uplink the slots protect is shared by every chat. */
-export const defaultClaudeUploadGovernor = makeClaudeUploadGovernor();
+export const defaultClaudeUploadGovernor = makeClaudeUploadGovernor({
+  maxConcurrentLargeUploads: () =>
+    remoteDeviceActivity.isLoading()
+      ? CLAUDE_MAX_CONCURRENT_UPLOADS_WHILE_REMOTE_LOADS
+      : CLAUDE_MAX_CONCURRENT_LARGE_UPLOADS,
+});

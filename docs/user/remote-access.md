@@ -102,6 +102,15 @@ Solla Code keeps a phone's data use low without changing what you see.
   the snapshot fallback, which also omits an unchanged picture. See
   [remote browser streaming](./remote-browser-control.md#streaming-and-compatibility).
 
+Your phone and other devices go before Claude when the internet connection of
+your computer is busy. Requests to Claude can be several megabytes, so with many
+chats at work they could fill the upload and leave little for a phone. They now
+take turns, two at a time, and one at a time while another device is loading
+something. If uploads slow down everything else on the connection, they are sent
+more slowly until it has recovered. This adapts to the speed of your connection.
+Chats still work at the same time: only sending a request waits for its turn, not
+the answer.
+
 ## Long thread names
 
 The thread name in the header stays on one line and is cut off with an ellipsis when it does not fit.

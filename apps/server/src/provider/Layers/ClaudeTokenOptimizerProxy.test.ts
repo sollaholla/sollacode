@@ -785,20 +785,12 @@ describe("claudeUpstreamRetryDelayMs", () => {
 
   it("shares the large-upload limit across sessions while small requests pass through", async () => {
     const arrivals: string[] = [];
-    let releaseFirst = () => undefined as void;
-    const firstHeld = new Promise<void>((resolve) => {
-      releaseFirst = () => resolve();
-    });
     const upstream = NodeHttp.createServer((req, res) => {
       const label = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("s") ?? "?";
       arrivals.push(label);
       req.resume();
-      const respond = () => {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ label }));
-      };
-      if (label === "first") void firstHeld.then(respond);
-      else respond();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ label }));
     });
     const upstreamUrl = await listen(upstream);
     cleanup.push(
@@ -835,9 +827,10 @@ describe("claudeUpstreamRetryDelayMs", () => {
     const [a, b] = await Promise.all([start("upload-chat-a"), start("upload-chat-b")]);
 
     const largeBody = { prompt: "x".repeat(4096) };
-    const firstRequest = postJson(`${a.baseUrl}/v1/messages?s=first`, largeBody);
-    // Wait for the first large upload to reach upstream and hold its slot.
-    await expect.poll(() => arrivals).toContain("first");
+    const first = await postJson(`${a.baseUrl}/v1/messages?s=first`, largeBody);
+    expect(first.body).toEqual({ label: "first" });
+    // Another upload is under way.
+    const uploading = await governor.acquire(4096, new AbortController().signal);
 
     const queuedRequest = postJson(`${b.baseUrl}/v1/messages?s=queued`, largeBody);
     // A small request from the other session is never held behind the queue.
@@ -846,9 +839,8 @@ describe("claudeUpstreamRetryDelayMs", () => {
     expect(arrivals).toEqual(["first", "small"]);
     expect(governor.queuedCount()).toBe(1);
 
-    releaseFirst();
-    const [first, queued] = await Promise.all([firstRequest, queuedRequest]);
-    expect(first.body).toEqual({ label: "first" });
+    uploading.release();
+    const queued = await queuedRequest;
     expect(queued.body).toEqual({ label: "queued" });
     expect(arrivals).toEqual(["first", "small", "queued"]);
     const expectedBytes = Buffer.byteLength(JSON.stringify(largeBody));
@@ -858,14 +850,68 @@ describe("claudeUpstreamRetryDelayMs", () => {
     ]);
   });
 
+  it("frees the upload slot once the body is sent, before Claude answers", async () => {
+    const largeBody = JSON.stringify({ prompt: "\u00e9".repeat(400_000) });
+    let received: { length: string | undefined; chunked: string | undefined; body: string } | null =
+      null;
+    let answer = () => undefined as void;
+    const upstream = NodeHttp.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received = {
+          length: req.headers["content-length"],
+          chunked: req.headers["transfer-encoding"],
+          body: Buffer.concat(chunks).toString("utf8"),
+        };
+        answer = () => {
+          // The status must reach Claude Code: a sign-in error is not a lost connection.
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "sign in" }));
+        };
+      });
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          upstream.close(() => resolve());
+          upstream.closeAllConnections();
+        }),
+    );
+    const governor = makeClaudeUploadGovernor({
+      maxConcurrentLargeUploads: 1,
+      largeUploadThresholdBytes: 1024,
+    });
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-upload-sent"),
+      attachmentsDir: NodeOS.tmpdir(),
+      state: { enabled: false, activeTurnId: TurnId.make("turn-upload-sent") },
+      upstream: upstreamUrl,
+      uploadGovernor: governor,
+      onApplied: () => undefined,
+    });
+    cleanup.push(proxy.close);
+
+    const request = postJson(`${proxy.baseUrl}/v1/messages`, JSON.parse(largeBody));
+    await expect.poll(() => received).not.toBeNull();
+    expect(received).toEqual({
+      length: String(Buffer.byteLength(largeBody)),
+      chunked: undefined,
+      body: largeBody,
+    });
+    await expect.poll(() => governor.activeCount()).toBe(0);
+    answer();
+    expect((await request).status).toBe(401);
+  });
+
   it("frees the upload slot when the client aborts an in-flight large upload", async () => {
     let sawRequest = () => undefined as void;
     const requestArrived = new Promise<void>((resolve) => {
       sawRequest = () => resolve();
     });
-    // Never answers: the upload slot can only come back via the abort path.
-    const upstream = NodeHttp.createServer((req) => {
-      req.resume();
+    // Never reads the body: the upload slot can only come back via the abort path.
+    const upstream = NodeHttp.createServer(() => {
       sawRequest();
     });
     const upstreamUrl = await listen(upstream);
@@ -897,7 +943,7 @@ describe("claudeUpstreamRetryDelayMs", () => {
       headers: { "content-type": "application/json" },
     });
     clientRequest.on("error", () => undefined);
-    clientRequest.end(JSON.stringify({ prompt: "z".repeat(4096) }));
+    clientRequest.end(JSON.stringify({ prompt: "z".repeat(16 * 1024 * 1024) }));
     await requestArrived;
     expect(governor.activeCount()).toBe(1);
 

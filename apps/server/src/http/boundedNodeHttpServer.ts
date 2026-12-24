@@ -16,6 +16,7 @@ import { normalizeSecurityRoutePath } from "../httpSecurity.ts";
 import { MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "../media/MediaRelay.ts";
 import { parseRelayPath } from "../relay/relayRoute.ts";
 import { isLoopbackHost } from "../startupAccess.ts";
+import { remoteDeviceActivity } from "./remoteDeviceActivity.ts";
 
 /** Maximum single inbound WebSocket message allowed on `/ws` (32 MiB). */
 export const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
@@ -197,6 +198,7 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
         socket: NodeNet.Socket,
         head: Buffer,
       ) => {
+        remoteDeviceActivity.noteSocket(nodeRequest, socket);
         if (isMediaChannelUpgradeUrl(nodeRequest.url)) {
           mediaUpgradeHandler(nodeRequest, socket, head);
         } else {
@@ -206,10 +208,12 @@ export const makeBoundedNodeHttpServer = Effect.fnUntraced(function* (
       };
 
       yield* Scope.addFinalizerExit(serveScope, () => {
+        server.off("request", remoteDeviceActivity.noteRequest);
         server.off("request", handler);
         server.off("upgrade", upgradeDispatcher);
         return preemptiveShutdown;
       });
+      server.on("request", remoteDeviceActivity.noteRequest);
       server.on("request", handler);
       server.on("upgrade", upgradeDispatcher);
     }),

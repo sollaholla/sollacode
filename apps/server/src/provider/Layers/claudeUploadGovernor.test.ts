@@ -34,6 +34,20 @@ describe("claudeUploadGovernor", () => {
     expect(governor.activeCount()).toBe(0);
   });
 
+  it("asks for the current limit at every admission", async () => {
+    let limit = 2;
+    const governor = makeClaudeUploadGovernor({ maxConcurrentLargeUploads: () => limit });
+    const first = await governor.acquire(LARGE, neverAborts);
+    const second = await governor.acquire(LARGE, neverAborts);
+    limit = 1;
+    const third = governor.acquire(LARGE, neverAborts);
+    first.release();
+    expect(await settled(third)).toBe(false);
+    second.release();
+    (await third).release();
+    expect(governor.activeCount()).toBe(0);
+  });
+
   it("lets small requests pass while every large slot is held", async () => {
     const governor = makeClaudeUploadGovernor({ maxConcurrentLargeUploads: 1 });
     const large = await governor.acquire(LARGE, neverAborts);

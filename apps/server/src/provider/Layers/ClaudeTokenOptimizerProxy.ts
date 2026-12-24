@@ -17,6 +17,7 @@ import {
 import { attachmentRelativePath, createAttachmentId } from "../../attachmentStore.ts";
 import { isClaudeMessagesRequest, pinClaudeRequestEffort } from "../claudeAutoEffort.ts";
 import { isRetryableUpstreamStatus } from "../providerOverloadRetry.ts";
+import { fetchInTurn, withUploadTurn } from "./claudeUploadBody.ts";
 import {
   CLAUDE_UPLOAD_QUEUE_MAX_TOTAL_WAIT_MS,
   defaultClaudeUploadGovernor,
@@ -696,6 +697,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
     // transform's local estimates and never needed them. Patched into
     // pxpipe-proxy via patches/pxpipe-proxy@0.11.1.patch.
     disableBaselineProbes: true,
+    fetch: fetchInTurn,
     ...(upstream !== undefined ? { upstream } : {}),
     transform: () => ({
       compress: input.state.enabled,
@@ -802,10 +804,13 @@ export async function startClaudeTokenOptimizerProxy(input: {
                   attempt: attempt + 1,
                 });
               }
-              response = await abortableAttempt(proxy(new Request(url, init)), controller.signal);
+              response = await abortableAttempt(
+                withUploadTurn({ onSent: uploadSlot.release }, () => proxy(new Request(url, init))),
+                controller.signal,
+              );
             } finally {
-              // Upstream headers mean the request body is long uploaded; a
-              // thrown transport error means the upload is dead either way.
+              // Normally released already, when the body was sent. This covers
+              // a failed attempt and a body that never went upstream.
               uploadSlot.release();
             }
             if (!isRetryableUpstreamStatus(response.status)) {
