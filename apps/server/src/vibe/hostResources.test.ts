@@ -42,6 +42,7 @@ import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { currentSession, ownedCommand, type JobProcess } from "./processHost.ts";
+import { serverHeldLeases } from "./hostResources.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { clearCancelledVibeDeploy, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
@@ -3875,6 +3876,25 @@ describe("Memory for Solla's typecheck at hand-in", () => {
         yield* boards.reconcileResourceLeases();
         assert.deepStrictEqual(yield* held, [[handingIn, "held"]]);
         yield* reserved.release;
+        assert.deepStrictEqual(yield* held, []);
+      }),
+    ),
+  );
+
+  it.effect("frees a reservation that outlived a restart once the Builder's turn is over", () =>
+    withWorld((world) =>
+      Effect.gen(function* () {
+        const { boards, threads, held } = yield* memoryBoard(1);
+        const [handingIn] = threads;
+        assert.ok((yield* boards.reserveHandInMemory(handingIn)).ok);
+        // A new server knows nothing of the check the old one was running.
+        serverHeldLeases.clear();
+        const shell = world.shells.get(handingIn)!;
+        world.shells.set(handingIn, {
+          ...shell,
+          session: { ...shell.session!, status: "stopped", activeTurnId: null },
+        });
+        yield* boards.reconcileResourceLeases();
         assert.deepStrictEqual(yield* held, []);
       }),
     ),

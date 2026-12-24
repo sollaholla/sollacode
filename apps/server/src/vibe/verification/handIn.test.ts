@@ -14,6 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { afterEach, beforeEach, describe } from "vite-plus/test";
 
 import { ServerConfig } from "../../config.ts";
+import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import { HostMemoryProbe } from "../hostMemory.ts";
 import type { VibeGitRunner } from "../vibeGit.ts";
@@ -284,6 +285,22 @@ describe("Solla's typecheck at hand-in", () => {
         NodeAssert.match(result.status === "not-run" ? result.reason : "", reason);
       }).pipe(Effect.provide(verification(fakeRunner(() => outcome)))),
     );
+  });
+
+  it.effect("runs nothing on a board without Full access, as for a Reviewer's own runs", () => {
+    write(worktree, "packages/shared/src/lib.ts", "BAD New mistake.\n");
+    const commit = commitAll(worktree, "change");
+    const fake = fakeRunner(() => passed);
+    const shells = Layer.mock(ProjectionSnapshotQuery)({
+      getThreadShellById: () =>
+        Effect.succeed(Option.some({ runtimeMode: "approval-required" } as never)),
+    });
+    return Effect.gen(function* () {
+      const result = yield* typecheck(handIn(commit));
+      NodeAssert.equal(result.status, "not-run");
+      NodeAssert.match(result.status === "not-run" ? result.reason : "", /Full access/u);
+      NodeAssert.deepEqual(fake.runs, []);
+    }).pipe(Effect.provide(verification(fake).pipe(Layer.provide(shells))));
   });
 
   it.effect("does not guess when the base branch cannot be checked", () => {
