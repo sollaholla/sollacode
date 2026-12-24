@@ -6,11 +6,14 @@ import {
   computeNextVibeRunAt,
   countAdditionalElapsedVibeRuns,
   isVibeItemHeldBySchedule,
+  isVibePriorityRunDue,
   isVibeScheduleEnabled,
+  isVibeSchedulePriority,
   isVibeScheduleRecurring,
   isValidIanaTimezone,
   parseVibeCronExpression,
   validateAndNormalizeVibeItemSchedule,
+  vibeScheduleTimingsEqual,
   vibeSchedulesEqual,
 } from "./vibeSchedule.ts";
 
@@ -106,6 +109,35 @@ describe("vibeSchedule validation and normalization", () => {
     expect(isVibeScheduleRecurring({ kind: "once", runAt: iso("2026-12-20T10:00:00.000Z") })).toBe(
       false,
     );
+  });
+
+  it("normalizes and compares the priority flag on every schedule kind", () => {
+    const schedules: ReadonlyArray<VibeItemSchedule> = [
+      { kind: "once", runAt: iso("2026-12-20T10:00:00.000Z"), timezone: "UTC" },
+      { kind: "interval", everyMinutes: 60, timezone: "UTC" },
+      { kind: "daily", hour: 9, minute: 0, timezone: "UTC" },
+      { kind: "weekly", weekdays: [1, 3], hour: 9, minute: 0, timezone: "UTC" },
+      { kind: "cron", expression: "0 9 * * 1-5", timezone: "UTC" },
+    ];
+    for (const schedule of schedules) {
+      const priority: VibeItemSchedule = { ...schedule, priority: true };
+      expect(validateAndNormalizeVibeItemSchedule(priority)).toEqual({
+        ok: true,
+        schedule: priority,
+      });
+      // `false` is the default, so it is not stored.
+      expect(validateAndNormalizeVibeItemSchedule({ ...schedule, priority: false })).toEqual({
+        ok: true,
+        schedule,
+      });
+      expect(isVibeSchedulePriority(priority)).toBe(true);
+      expect(isVibeSchedulePriority(schedule)).toBe(false);
+      expect(vibeSchedulesEqual(schedule, { ...schedule, priority: false })).toBe(true);
+      expect(vibeSchedulesEqual(schedule, priority)).toBe(false);
+      expect(vibeScheduleTimingsEqual(schedule, priority)).toBe(true);
+      expect(vibeScheduleTimingsEqual(schedule, { ...priority, enabled: false })).toBe(false);
+    }
+    expect(isVibeSchedulePriority(null)).toBe(false);
   });
 });
 
@@ -273,6 +305,30 @@ describe("vibeSchedule next-run calculations", () => {
         },
         nowMs,
       ),
+    ).toBe(false);
+  });
+
+  it("treats only a due, enabled, never-started priority schedule as a priority run", () => {
+    const nowMs = Date.parse("2026-12-15T10:00:00.000Z");
+    const due = {
+      status: "queued" as const,
+      startedAt: null,
+      workerThreadId: null,
+      schedule: { kind: "interval" as const, everyMinutes: 60, priority: true },
+      nextRunAt: iso("2026-12-15T10:00:00.000Z"),
+    };
+    expect(isVibePriorityRunDue(due, nowMs)).toBe(true);
+    expect(isVibePriorityRunDue(due, nowMs - 1)).toBe(false);
+    expect(isVibePriorityRunDue({ ...due, nextRunAt: null }, nowMs)).toBe(false);
+    expect(isVibePriorityRunDue({ ...due, status: "working" }, nowMs)).toBe(false);
+    expect(
+      isVibePriorityRunDue({ ...due, startedAt: iso("2026-12-15T09:00:00.000Z") }, nowMs),
+    ).toBe(false);
+    expect(
+      isVibePriorityRunDue({ ...due, schedule: { ...due.schedule, priority: false } }, nowMs),
+    ).toBe(false);
+    expect(
+      isVibePriorityRunDue({ ...due, schedule: { ...due.schedule, enabled: false } }, nowMs),
     ).toBe(false);
   });
 });

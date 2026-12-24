@@ -11,6 +11,7 @@ import {
   isVibeItemHeldBySchedule,
   isVibeItemSchedulePaused,
   isVibeScheduleEnabled,
+  isVibeSchedulePriority,
   isVibeScheduleRecurring,
   validateAndNormalizeVibeItemSchedule,
   zonedWallClockToUtcMs,
@@ -37,12 +38,16 @@ export interface VibeScheduleDraft {
   readonly timezone: string;
   /** Whether schedule triggers are enabled (`false` = paused). */
   readonly enabled: boolean;
+  /** Whether due runs start ahead of the queue. */
+  readonly priority: boolean;
 }
 
 export interface VibeItemSchedulePresentation {
   readonly hasSchedule: boolean;
   readonly isRecurring: boolean;
   readonly isPaused: boolean;
+  /** Due runs of this schedule start ahead of the queue. */
+  readonly isPriority: boolean;
   readonly isFutureHeld: boolean;
   readonly isDueNow: boolean;
   readonly cadenceLabel: string | null;
@@ -165,6 +170,7 @@ export function createDefaultVibeScheduleDraft(
     cronExpression: "0 9 * * 1-5",
     timezone: safeTz,
     enabled: true,
+    priority: false,
   };
 }
 
@@ -174,8 +180,9 @@ export function vibeScheduleToDraft(
   nowMs: number,
   fallbackTimezone: string = getDefaultVibeScheduleTimezone(),
 ): VibeScheduleDraft {
-  const base = createDefaultVibeScheduleDraft(nowMs, schedule?.timezone ?? fallbackTimezone);
-  if (!schedule) return base;
+  const defaults = createDefaultVibeScheduleDraft(nowMs, schedule?.timezone ?? fallbackTimezone);
+  if (!schedule) return defaults;
+  const base = { ...defaults, priority: isVibeSchedulePriority(schedule) };
   const tz =
     schedule.timezone && isValidIanaTimezone(schedule.timezone) ? schedule.timezone : base.timezone;
   const enabled = isVibeScheduleEnabled(schedule);
@@ -256,7 +263,10 @@ export function draftToVibeSchedule(
   if (!isValidIanaTimezone(tz)) {
     return { ok: false, error: `Unknown timezone "${tz}".` };
   }
-  const enabledPatch = draft.enabled ? {} : { enabled: false as const };
+  const flags = {
+    ...(draft.enabled ? {} : { enabled: false as const }),
+    ...(draft.priority ? { priority: true as const } : {}),
+  };
 
   let rawSchedule: VibeItemSchedule;
   switch (draft.mode) {
@@ -265,7 +275,7 @@ export function draftToVibeSchedule(
       if (runAt === null) {
         return { ok: false, error: "Choose a valid date and time." };
       }
-      rawSchedule = { kind: "once", runAt, timezone: tz, ...enabledPatch };
+      rawSchedule = { kind: "once", runAt, timezone: tz, ...flags };
       break;
     }
     case "interval": {
@@ -286,7 +296,7 @@ export function draftToVibeSchedule(
         everyMinutes: minutes,
         ...(startAt ? { startAt } : {}),
         timezone: tz,
-        ...enabledPatch,
+        ...flags,
       };
       break;
     }
@@ -298,7 +308,7 @@ export function draftToVibeSchedule(
         hour: time.hour,
         minute: time.minute,
         timezone: tz,
-        ...enabledPatch,
+        ...flags,
       };
       break;
     }
@@ -314,7 +324,7 @@ export function draftToVibeSchedule(
         hour: time.hour,
         minute: time.minute,
         timezone: tz,
-        ...enabledPatch,
+        ...flags,
       };
       break;
     }
@@ -327,7 +337,7 @@ export function draftToVibeSchedule(
         kind: "cron",
         expression: expr,
         timezone: tz,
-        ...enabledPatch,
+        ...flags,
       };
       break;
     }
@@ -492,6 +502,7 @@ export function getVibeItemSchedulePresentation(
   const hasSchedule = schedule !== null;
   const isRecurring = isVibeScheduleRecurring(schedule);
   const isPaused = isVibeItemSchedulePaused(item);
+  const isPriority = isVibeSchedulePriority(schedule);
   const isFutureHeld = isVibeItemHeldBySchedule(item, nowMs);
   const nextRunMs = item.nextRunAt ? Date.parse(item.nextRunAt) : Number.NaN;
   const isDueNow =
@@ -541,6 +552,7 @@ export function getVibeItemSchedulePresentation(
         isDueNow ? `— Due since ${nextRunExactLabel}` : `— Next run: ${nextRunExactLabel}`,
       );
     }
+    if (isPriority) parts.push("· Priority");
     if (runCount > 0) {
       parts.push(`· ${runCount} ${runCount === 1 ? "run" : "runs"}`);
     }
@@ -551,6 +563,7 @@ export function getVibeItemSchedulePresentation(
     hasSchedule,
     isRecurring,
     isPaused,
+    isPriority,
     isFutureHeld,
     isDueNow,
     cadenceLabel,

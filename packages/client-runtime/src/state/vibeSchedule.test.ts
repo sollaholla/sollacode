@@ -33,6 +33,14 @@ describe("client-runtime vibeSchedule helpers", () => {
       if (!converted.ok) continue;
       expect(converted.schedule).toEqual(schedule);
       expect(converted.nextRunAt).not.toBeNull();
+
+      // Priority goes both ways in every mode, and turning it off leaves no trace.
+      expect(draft.priority).toBe(false);
+      const priority: VibeItemSchedule = { ...schedule, priority: true };
+      const priorityDraft = vibeScheduleToDraft(priority, nowMs, "UTC");
+      expect(priorityDraft).toEqual({ ...draft, priority: true });
+      expect(draftToVibeSchedule(priorityDraft, nowIso)).toMatchObject({ schedule: priority });
+      expect(draftToVibeSchedule({ ...priorityDraft, priority: false }, nowIso)).toEqual(converted);
     }
 
     const emptyDraft = createDefaultVibeScheduleDraft(nowMs, "UTC");
@@ -82,13 +90,15 @@ describe("client-runtime vibeSchedule helpers", () => {
     expect(futureQueued.isDueNow).toBe(false);
     expect(futureQueued.isRecurring).toBe(true);
     expect(futureQueued.badgeLabel).toContain("Daily");
+    expect(futureQueued.isPriority).toBe(false);
+    expect(futureQueued.fullTooltip).not.toContain("Priority");
 
     const dueQueued = getVibeItemSchedulePresentation(
       {
         status: "queued",
         startedAt: null,
         workerThreadId: null,
-        schedule: { kind: "interval", everyMinutes: 60, timezone: "UTC" },
+        schedule: { kind: "interval", everyMinutes: 60, timezone: "UTC", priority: true },
         nextRunAt: iso("2026-12-15T13:55:00.000Z"),
         lastTriggeredAt: null,
         scheduleRunCount: NonNegativeInt.make(0),
@@ -99,6 +109,8 @@ describe("client-runtime vibeSchedule helpers", () => {
     expect(dueQueued.isFutureHeld).toBe(false);
     expect(dueQueued.isDueNow).toBe(true);
     expect(dueQueued.badgeLabel).toBe("Due now · Hourly");
+    expect(dueQueued.isPriority).toBe(true);
+    expect(dueQueued.fullTooltip).toContain("· Priority");
 
     const pausedQueued = getVibeItemSchedulePresentation(
       {

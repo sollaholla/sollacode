@@ -599,6 +599,11 @@ export function isVibeScheduleEnabled(schedule: VibeItemSchedule | null | undefi
   return schedule != null && schedule.enabled !== false;
 }
 
+/** True when a schedule's due runs start ahead of the queue. */
+export function isVibeSchedulePriority(schedule: VibeItemSchedule | null | undefined): boolean {
+  return schedule?.priority === true;
+}
+
 /** True when an item has a configured schedule that is explicitly paused/disabled. */
 export function isVibeItemSchedulePaused(item: Pick<VibeItem, "schedule">): boolean {
   return item.schedule != null && item.schedule.enabled === false;
@@ -621,6 +626,25 @@ export function isVibeItemHeldBySchedule(
   return Number.isFinite(nextMs) && nextMs > nowMs;
 }
 
+/**
+ * True when a queued item is a priority-scheduled run that is due and has not started.
+ * A run already under way that returned to the queue is ordinary queued work, so an
+ * owner who sends it back is not overruled on the next pass.
+ */
+export function isVibePriorityRunDue(
+  item: Pick<VibeItem, "status" | "startedAt" | "workerThreadId" | "schedule" | "nextRunAt">,
+  nowMs: number,
+): boolean {
+  return (
+    item.status === "queued" &&
+    item.startedAt === null &&
+    item.workerThreadId === null &&
+    item.nextRunAt != null &&
+    isVibeSchedulePriority(item.schedule) &&
+    !isVibeItemHeldBySchedule(item, nowMs)
+  );
+}
+
 /** Validates and canonicalizes a `VibeItemSchedule` before persisting. */
 export function validateAndNormalizeVibeItemSchedule(
   schedule: VibeItemSchedule,
@@ -628,7 +652,11 @@ export function validateAndNormalizeVibeItemSchedule(
 ):
   | { readonly ok: true; readonly schedule: VibeItemSchedule }
   | { readonly ok: false; readonly detail: string } {
-  const pausedFlag = schedule.enabled === false ? { enabled: false as const } : {};
+  // Both flags are saved only when they differ from the default, so equal schedules look equal.
+  const flags = {
+    ...(schedule.enabled === false ? { enabled: false as const } : {}),
+    ...(schedule.priority === true ? { priority: true as const } : {}),
+  };
 
   switch (schedule.kind) {
     case "once": {
@@ -646,7 +674,7 @@ export function validateAndNormalizeVibeItemSchedule(
           kind: "once",
           runAt: normalizedRunAt,
           ...(tz ? { timezone: tz } : {}),
-          ...pausedFlag,
+          ...flags,
         },
       };
     }
@@ -684,7 +712,7 @@ export function validateAndNormalizeVibeItemSchedule(
           everyMinutes: schedule.everyMinutes,
           ...(normalizedStartAt !== undefined ? { startAt: normalizedStartAt } : {}),
           ...(tz ? { timezone: tz } : {}),
-          ...pausedFlag,
+          ...flags,
         },
       };
     }
@@ -707,7 +735,7 @@ export function validateAndNormalizeVibeItemSchedule(
           hour: schedule.hour,
           minute: schedule.minute,
           timezone: tz,
-          ...pausedFlag,
+          ...flags,
         },
       };
     }
@@ -745,7 +773,7 @@ export function validateAndNormalizeVibeItemSchedule(
           hour: schedule.hour,
           minute: schedule.minute,
           timezone: tz,
-          ...pausedFlag,
+          ...flags,
         },
       };
     }
@@ -776,7 +804,7 @@ export function validateAndNormalizeVibeItemSchedule(
           kind: "cron",
           expression: normalizedExpr,
           timezone: tz,
-          ...pausedFlag,
+          ...flags,
         },
       };
     }
@@ -785,6 +813,20 @@ export function validateAndNormalizeVibeItemSchedule(
 
 /** Structural equality check on two normalized (or unnormalized) `VibeItemSchedule` values. */
 export function vibeSchedulesEqual(
+  left: VibeItemSchedule | null | undefined,
+  right: VibeItemSchedule | null | undefined,
+): boolean {
+  return (
+    vibeScheduleTimingsEqual(left, right) &&
+    isVibeSchedulePriority(left) === isVibeSchedulePriority(right)
+  );
+}
+
+/**
+ * Whether two schedules trigger at the same times, whatever their Priority flag says.
+ * Turning Priority on or off must not move a ticket's next run.
+ */
+export function vibeScheduleTimingsEqual(
   left: VibeItemSchedule | null | undefined,
   right: VibeItemSchedule | null | undefined,
 ): boolean {
