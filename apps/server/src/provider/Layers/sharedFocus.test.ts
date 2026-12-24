@@ -1,5 +1,13 @@
-import { MessageId, type ProviderRuntimeEvent, RuntimeItemId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  type ProviderRuntimeEvent,
+  RuntimeItemId,
+  type ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts";
+import type { KimiAccountUsage } from "@t3tools/shared/kimiUsage";
 import { assert, describe, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { BUILT_IN_DRIVERS } from "../builtInDrivers.ts";
@@ -102,6 +110,14 @@ const usageReport = (fleet: Fleet, percent: number, resetInMs: number, type = "f
     });
     yield* settle;
   });
+/** A provider that finishes one request before it takes the next. */
+const ONE_REQUEST_AT_A_TIME = {
+  capabilities: {
+    sessionModelSwitch: "in-session",
+    liveSteering: "unsupported",
+    messageDeliveryReceipts: false,
+  },
+} as const;
 const notices = (fleet: Fleet, name: string) =>
   fleet.emitted.flatMap((event: ProviderRuntimeEvent) =>
     event.type === "runtime.warning" && event.threadId === name ? [event.payload.message] : [],
@@ -351,6 +367,56 @@ describe("focused shared mode", () => {
     }).pipe(Effect.scoped),
   );
 
+  for (const source of ["stored usage", "a live report"] as const) {
+    it.effect(`lets the next person start when the job ahead is paced by ${source}`, () =>
+      Effect.gen(function* () {
+        const startedAt = yield* DateTime.now;
+        const usage = (usedPercent: number): KimiAccountUsage => ({
+          source: "kimi-usages",
+          windows: [
+            {
+              key: "5h",
+              label: "5h",
+              usedPercent,
+              windowDurationMs: 300 * MINUTE,
+              resetsAt: DateTime.formatIso(DateTime.add(startedAt, { hours: 2 })),
+            },
+          ],
+        });
+        const stored = (usedPercent: number, at: DateTime.Utc) =>
+          ({
+            driver: "kimi",
+            accountUsage: usage(usedPercent),
+            accountUsageReportedAt: DateTime.formatIso(at),
+          }) as unknown as ServerProvider;
+        let account = stored(10, startedAt);
+        const fleet = yield* focusFleet({
+          provider: "kimi",
+          native: ONE_REQUEST_AT_A_TIME,
+          shared: { accountSnapshot: Effect.sync(() => account) },
+        });
+        for (const n of [0, 1, 2, 3, 4]) yield* fleet.send(`person-${n}`);
+        yield* fleet.send("build-1");
+        for (const n of [0, 1, 2]) {
+          yield* fleet.say(`person-${n}`, "final");
+          yield* fleet.endTurn;
+        }
+        // Three people in a row, so the job is owed the next turn when usage jumps.
+        yield* fleet.say("person-3", "final");
+        yield* fleet.advance(1_000);
+        if (source === "stored usage") account = stored(80, yield* DateTime.now);
+        else {
+          fleet.emitHost("account.rate-limits.updated", { rateLimits: usage(80) });
+          yield* settle;
+        }
+        assert.strictEqual(fleet.started().at(-1), "person-3");
+        yield* fleet.endTurn;
+        assert.strictEqual(fleet.started().at(-1), "person-4");
+        assert.deepInclude(fleet.waits.get("build-1")!.at(-1), { savingUsage: true });
+      }).pipe(Effect.scoped),
+    );
+  }
+
   it.effect("lets go of a paced turn that is stopped", () =>
     Effect.gen(function* () {
       const fleet = yield* focusFleet();
@@ -394,13 +460,7 @@ describe("focused shared mode", () => {
           ...(live
             ? {}
             : {
-                native: {
-                  capabilities: {
-                    sessionModelSwitch: "in-session",
-                    liveSteering: "unsupported",
-                    messageDeliveryReceipts: false,
-                  },
-                },
+                native: ONE_REQUEST_AT_A_TIME,
               }),
         });
         yield* fleet.send("build-1");

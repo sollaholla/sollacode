@@ -143,6 +143,10 @@ tool that is running. Separate sessions make them wait for the whole turn in fro
 | 3. People within 2 minutes         | No, 44 min           | Pass, 119 s | No, 33 min        |
 | 4. No refusals with pacing         | No, it had no pacing | Pass        | Not measured      |
 
+Gates 1 and 2 were measured for the two designs that run through the real adapter. Separate sessions
+pass them by construction: their model runs one turn after the other and never mixes up a reply, so
+those two cells say nothing about how a real version would do.
+
 Focused is the only design that passes. Separate sessions also miss the savings bar: 11% and 5%
 where 15% was needed at both cache lifetimes. The one-agent rule stays as it is.
 
@@ -155,6 +159,9 @@ The first safeguard let it in after three people had gone ahead. That also happe
 long build, so conversations grew again: the wait rose to 126 s and the small account below was
 refused twice. The shipped safeguard is a limit of 10 minutes on that one wait. It leaves all the
 figures here unchanged.
+
+The undocumented `SOLLA_SHARED_MAX_ACTIVE` environment variable, which changed the limit of six active
+chats, is gone. The limits now belong together and were measured together.
 
 ### Separate sessions had been tried before
 
@@ -204,6 +211,11 @@ All 68 requests finished in every run. Background work stops starting at 75% of 
 hours, and at 90% of a longer one. Limits that rise as the reset comes closer finished about a tenth
 sooner, but were refused more often, because they leave less room for a long turn that is running.
 Such a turn can still pass the limit. The provider's refusal then holds the conversation as before.
+
+A job that becomes paced just when it is next in line wakes the people behind it. The first version
+didn't, and on a provider that takes one request at a time (Kimi) a person could be left waiting
+beside an idle agent. The benchmark can't show this, because its agent takes new messages while it
+works. `sharedFocus.test.ts` covers it.
 
 **One agent has less room than the work asks for on a busy day.** In the recorded period, about two
 background turns ran at the same time on average, with peaks of 11 to 13. A single slot makes that

@@ -1968,6 +1968,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           const account = givesWay(ticket) ? yield* accountNow : undefined;
           const nowMs = yield* Clock.currentTimeMillis;
           // Nothing else runs between here and `entering`, so two tickets can't both be next.
+          const wasPaced = ticket.paced;
           ticket.pacing = givesWay(ticket)
             ? paceBackgroundWork({
                 driver: provider,
@@ -1977,6 +1978,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 nowMs,
               })
             : null;
+          // The others chose before this was known, and may have stepped back for this ticket.
+          if (ticket.paced !== wasPaced) notifyWaiters();
           // Starts over when another job takes the background place, which may end this wait.
           const heldBySize =
             !ticket.paced &&
