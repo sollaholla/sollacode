@@ -280,7 +280,7 @@ export function ResourceTelemetryDiagnostics() {
             </div>
           ) : null}
           {snapshot ? (
-            <div className="grid border-t border-border/60 bg-muted/10 md:grid-cols-3">
+            <div className="grid border-t border-border/60 bg-muted/10 lg:grid-cols-3">
               <AggregateCard
                 label="Backend + agents"
                 accentClass="bg-emerald-500/80"

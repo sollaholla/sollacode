@@ -284,28 +284,30 @@ function DailyTable({ days }: { days: ReadonlyArray<UsageDayBucket> }) {
     <table className="w-full border-collapse text-xs">
       <thead>
         <tr className={cn(TABLE_HEAD_CLASS, "border-b border-[var(--line)] text-muted-foreground")}>
-          <th className="py-1.5 pr-3 text-left font-medium">Day</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Turns</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Input</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Cached</th>
-          <th className="py-1.5 pr-3 text-right font-medium">Output</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-left font-medium">Day</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Turns</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Input</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Cached</th>
+          <th className="py-1.5 pr-1.5 sm:pr-3 text-right font-medium">Output</th>
           <th className="py-1.5 text-right font-medium">Cost</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((day) => (
           <tr key={day.day} className="border-b border-[var(--line)] last:border-0">
-            <td className="py-1.5 pr-3 whitespace-nowrap text-foreground">{formatDay(day.day)}</td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 whitespace-nowrap text-foreground">
+              {formatDay(day.day)}
+            </td>
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {day.turns}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.inputTokens)}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.cachedInputTokens)}
             </td>
-            <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted-foreground">
+            <td className="py-1.5 pr-1.5 sm:pr-3 text-right font-mono tabular-nums text-muted-foreground">
               {formatTokens(day.outputTokens + day.reasoningTokens)}
             </td>
             <td className="py-1.5 text-right font-mono tabular-nums text-foreground">
