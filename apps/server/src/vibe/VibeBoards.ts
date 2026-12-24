@@ -1379,6 +1379,8 @@ export interface VibeBoardsShape {
   readonly reconcileMergeWaits: (projectId?: ProjectId) => Effect.Effect<void>;
   /** Reconciles due scheduled/recurring items in place without duplicating items or bursting runs. */
   readonly reconcileSchedules: () => Effect.Effect<void>;
+  /** Turns Auto-dequeue back on for boards whose saved time has come, paused boards included. */
+  readonly reconcileAutoDequeue: () => Effect.Effect<void>;
   /** MCP: active worker declares that it is waiting for another item on the same board to merge. */
   readonly requestMergeWait: (input: {
     readonly threadId: ThreadId;
@@ -7529,6 +7531,24 @@ export const make = Effect.gen(function* () {
           }
           nextSnoozedUntil = DateTime.formatIso(wakeAt.value);
         }
+        let nextAutoDequeueResumesAt: VibeBoard["autoDequeueResumesAt"];
+        if (input.autoDequeueResumesAt === null) {
+          nextAutoDequeueResumesAt = null;
+        } else if (input.autoDequeueResumesAt !== undefined) {
+          if ((input.autoDequeue ?? board.autoDequeue) !== false) {
+            return yield* new VibeInvalidRequestError({
+              detail:
+                "Auto-dequeue is on, so there is nothing to turn back on. Switch to Manual dequeue first.",
+            });
+          }
+          const resumesAt = DateTime.make(input.autoDequeueResumesAt);
+          if (Option.isNone(resumesAt) || resumesAt.value.epochMilliseconds <= Date.parse(now)) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Choose a time in the future to turn Auto-dequeue back on.",
+            });
+          }
+          nextAutoDequeueResumesAt = DateTime.formatIso(resumesAt.value);
+        }
         // Pausing a board that is already paused changes nothing: the owner may have
         // queued a deploy or accepted work on it since.
         const pausing = board.status === "running" && input.status === "paused";
@@ -7563,6 +7583,9 @@ export const make = Effect.gen(function* () {
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
+          ...(nextAutoDequeueResumesAt !== undefined
+            ? { autoDequeueResumesAt: nextAutoDequeueResumesAt }
+            : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
           ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
           ...(input.fastRelease !== undefined ? { fastRelease: input.fastRelease } : {}),
@@ -18861,6 +18884,14 @@ export const make = Effect.gen(function* () {
       })),
     );
 
+  const reconcileAutoDequeue: VibeBoardsShape["reconcileAutoDequeue"] = () =>
+    nowIso.pipe(
+      Effect.flatMap((now) => withLock(store.resumeDueAutoDequeue(now))),
+      Effect.flatMap((projectIds) => Effect.forEach(projectIds, changed, { discard: true })),
+      Effect.ignoreCause({ log: true }),
+      Effect.withSpan("VibeBoards.reconcileAutoDequeue"),
+    );
+
   const reconcileSchedules: VibeBoardsShape["reconcileSchedules"] = () =>
     Effect.gen(function* () {
       const now = yield* nowIso;
@@ -19385,6 +19416,7 @@ export const make = Effect.gen(function* () {
     revokeResourceLease,
     reconcileMergeWaits,
     reconcileSchedules,
+    reconcileAutoDequeue,
     returnSwappedItem,
     stopSwappedChats,
     requestMergeWait,

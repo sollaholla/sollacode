@@ -20,6 +20,11 @@ import {
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import {
+  describeVibeStuckWait,
+  findVibeStuckWaits,
+  formatVibeMergeWaitLabel,
+} from "@t3tools/shared/vibe";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1022,5 +1027,151 @@ describe("Vibe item merge waits", () => {
           assert.include(lastTurn.message.text, "owner manually cleared your merge wait");
         }).pipe(Effect.provide(layer));
       }),
+  );
+
+  // What a card on this board says it is stuck on, read from the same snapshot clients get.
+  const stuckOn = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      const { board, items } = yield* boards.snapshot(projectA);
+      const waiter = items.find((entry) => entry.itemId === itemId)!;
+      const stuck = findVibeStuckWaits({
+        items,
+        boardStatus: board.status,
+        autoDequeue: board.autoDequeue !== false,
+        nowMs: (yield* DateTime.now).epochMilliseconds,
+      }).get(itemId);
+      return {
+        label: formatVibeMergeWaitLabel(waiter.mergeWait!),
+        stuck: stuck ? { ...stuck, text: describeVibeStuckWait(waiter, stuck) } : null,
+      };
+    });
+  const statusOf = (itemId: VibeItemId) =>
+    VibeStore.pipe(
+      Effect.flatMap((store) => store.getItem(itemId)),
+      Effect.map((item) => Option.getOrThrow(item).status),
+    );
+
+  it.effect(
+    "on Manual, names the queued ticket that needs Start; starting it lands the wait by itself",
+    () =>
+      withTempRepos(({ rootA, rootB }) => {
+        const world = makeWorld(rootA, rootB);
+        return Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId: projectA,
+            status: "running",
+            maxConcurrentAgents: NonNegativeInt.make(1),
+          });
+          const waiter = yield* boards.createItem({
+            projectId: projectA,
+            title: "Build dashboard",
+            description: "",
+          });
+          const target = yield* boards.createItem({
+            projectId: projectA,
+            title: "Add shared schema",
+            description: "",
+          });
+          yield* scheduler.drain;
+          const worker = Option.getOrThrow(yield* store.getItem(waiter.itemId)).workerThreadId!;
+          yield* callMergeWait(worker, { action: "wait", itemId: target.itemId });
+          finishTurn(world, worker);
+
+          // On Auto the target starts by itself, so nothing is stuck and the wording stays.
+          assert.deepStrictEqual(yield* stuckOn(waiter.itemId), {
+            label: "Waiting on Add shared schema to merge",
+            stuck: null,
+          });
+
+          yield* boards.updateBoard({ projectId: projectA, autoDequeue: false });
+          assert.deepStrictEqual((yield* stuckOn(waiter.itemId)).stuck, {
+            itemId: target.itemId,
+            title: "Add shared schema",
+            reason: "needs-start",
+            action: "start",
+            text: "Waiting on Add shared schema, which is queued and needs Start.",
+          });
+          yield* scheduler.drain;
+          assert.strictEqual(yield* statusOf(target.itemId), "queued");
+
+          // The waiting ticket gave its slot back, so Start works on a one-slot board.
+          yield* boards.startItem(target.itemId);
+          assert.strictEqual(yield* statusOf(target.itemId), "working");
+          assert.isNull((yield* stuckOn(waiter.itemId)).stuck);
+
+          const running = Option.getOrThrow(yield* store.getItem(target.itemId));
+          finishTurn(world, running.workerThreadId!);
+          yield* store.saveItem({
+            ...running,
+            status: "done",
+            mergedCommit: "deadbeef1234567890abcdef1234567890abcdef",
+          });
+          yield* scheduler.drain;
+          assert.strictEqual(yield* statusOf(waiter.itemId), "working");
+          const { board } = yield* boards.snapshot(projectA);
+          assert.isFalse(board.autoDequeue);
+        }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
+      }),
+  );
+
+  it.effect("on Manual, a wait on a merge parked behind a queued blocker names the blocker", () =>
+    withTempRepos(({ rootA, rootB }) => {
+      const world = makeWorld(rootA, rootB);
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          status: "running",
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        const create = (title: string) =>
+          boards.createItem({ projectId: projectA, title, description: "" });
+        const waiter = yield* create("Build dashboard");
+        const parked = yield* create("Add shared schema");
+        const blocker = yield* create("Fix login redirect");
+        yield* scheduler.drain;
+        const worker = Option.getOrThrow(yield* store.getItem(waiter.itemId)).workerThreadId!;
+        yield* callMergeWait(worker, { action: "wait", itemId: parked.itemId });
+        finishTurn(world, worker);
+
+        yield* boards.updateBoard({ projectId: projectA, autoDequeue: false });
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(parked.itemId)),
+          status: "merging",
+          workspaceKind: "worktree",
+        });
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(blocker.itemId)),
+          mergePriority: true,
+          mergeResolution: {
+            source: "merge-conflict",
+            targetBranch: "main",
+            conflictFiles: ["README.md"],
+            reviewedCommit: null,
+            detail: null,
+            since: "2026-12-14T12:00:00.000Z",
+          },
+        });
+
+        assert.deepStrictEqual((yield* stuckOn(waiter.itemId)).stuck, {
+          itemId: blocker.itemId,
+          title: "Fix login redirect",
+          reason: "needs-start",
+          action: "start",
+          text: "Waiting on Add shared schema to merge. It is held up by Fix login redirect, which is queued and needs Start.",
+        });
+        yield* boards.startItem(blocker.itemId);
+        assert.strictEqual(yield* statusOf(blocker.itemId), "working");
+        assert.isNull((yield* stuckOn(waiter.itemId)).stuck);
+      }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
+    }),
   );
 });

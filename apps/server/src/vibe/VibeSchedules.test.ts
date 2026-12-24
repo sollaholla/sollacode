@@ -12,6 +12,7 @@ import {
   type OrchestrationCommand,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type VibeBoardUpdateInput,
   type VibeItemCreateInput,
   type VibeItemId,
   type VibeItemSchedule,
@@ -667,6 +668,154 @@ describe("Vibe scheduled and recurring tickets", () => {
         assert.isNull(toggled.nextRunAt ?? null);
         yield* scheduler.drain;
         assert.strictEqual((yield* stored(single.itemId)).status, "done");
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+  });
+
+  describe("a time that ends Manual dequeue", () => {
+    const at = (iso: string) => IsoDateTime.make(`2026-12-15T${iso}:00.000Z`);
+    const boardMode = VibeBoards.pipe(
+      Effect.flatMap((boards) => boards.snapshot(projectId)),
+      Effect.map(({ board }) => ({
+        autoDequeue: board.autoDequeue,
+        resumesAt: board.autoDequeueResumesAt,
+      })),
+    );
+    const update = (input: Omit<VibeBoardUpdateInput, "projectId">) =>
+      VibeBoards.pipe(Effect.flatMap((boards) => boards.updateBoard({ projectId, ...input })));
+    const createItem = (title: string) =>
+      VibeBoards.pipe(
+        Effect.flatMap((boards) => boards.createItem({ projectId, title, description: "" })),
+      );
+    const statusOf = (itemId: VibeItemId) =>
+      VibeStore.pipe(
+        Effect.flatMap((store) => store.getItem(itemId)),
+        Effect.map((item) => Option.getOrThrow(item).status),
+      );
+    const manual = { autoDequeue: false, resumesAt: null };
+    const auto = { autoDequeue: true, resumesAt: null };
+
+    it.effect("turns Auto-dequeue back on once, and the same pass starts the queue", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const scheduler = yield* VibeScheduler;
+        assert.deepStrictEqual(yield* boardMode, auto);
+        yield* update({ autoDequeue: false, autoDequeueResumesAt: at("11:00") });
+        const queued = yield* createItem("Add shared schema");
+
+        // Saving another setting keeps the time.
+        yield* update({ targetGrade: "B" });
+        assert.deepStrictEqual(yield* boardMode, { autoDequeue: false, resumesAt: at("11:00") });
+        yield* TestClock.adjust(Duration.minutes(59));
+        yield* scheduler.drain;
+        assert.strictEqual(yield* statusOf(queued.itemId), "queued");
+
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, auto);
+        assert.strictEqual(yield* statusOf(queued.itemId), "working");
+
+        // It was for that hold only: the next one lasts until someone ends it.
+        yield* update({ autoDequeue: false });
+        yield* TestClock.adjust(Duration.hours(24));
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, manual);
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+
+    it.effect("can be changed or cleared, and switching to Auto by hand leaves no timer", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const scheduler = yield* VibeScheduler;
+        yield* update({ autoDequeue: false, autoDequeueResumesAt: at("11:00") });
+        // Any offset is accepted and stored as the same moment in UTC.
+        yield* update({ autoDequeueResumesAt: IsoDateTime.make("2026-12-15T07:00:00-05:00") });
+        yield* TestClock.adjust(Duration.minutes(90)); // 11:30
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, { autoDequeue: false, resumesAt: at("12:00") });
+
+        yield* update({ autoDequeueResumesAt: null });
+        assert.deepStrictEqual(yield* boardMode, manual);
+        yield* TestClock.adjust(Duration.hours(1)); // 12:30
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, manual);
+
+        yield* update({ autoDequeueResumesAt: at("14:00") });
+        yield* update({ autoDequeue: true });
+        assert.deepStrictEqual(yield* boardMode, auto);
+        yield* update({ autoDequeue: false });
+        assert.deepStrictEqual(yield* boardMode, manual);
+        yield* TestClock.adjust(Duration.hours(2)); // 14:30
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, manual);
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+
+    it.effect("leaves a paused board paused", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const scheduler = yield* VibeScheduler;
+        const boards = yield* VibeBoards;
+        yield* update({
+          status: "paused",
+          autoDequeue: false,
+          autoDequeueResumesAt: at("11:00"),
+        });
+        const queued = yield* createItem("Add shared schema");
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* boardMode, auto);
+        assert.strictEqual((yield* boards.snapshot(projectId)).board.status, "paused");
+        assert.strictEqual(yield* statusOf(queued.itemId), "queued");
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+
+    it.effect("takes effect at the next start when the time passed while Solla was closed", () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-dequeue-restart-"));
+        const dbPath = NodePath.join(tmpDir, "state.sqlite");
+        try {
+          const itemId = yield* Effect.gen(function* () {
+            yield* setClockTo(T0);
+            yield* update({ autoDequeue: false, autoDequeueResumesAt: at("11:00") });
+            return (yield* createItem("Add shared schema")).itemId;
+          }).pipe(Effect.provide(makeLayer(makeWorld(), dbPath)));
+
+          yield* Effect.gen(function* () {
+            yield* setClockTo(Date.UTC(2026, 11, 16, 8, 0, 0));
+            const scheduler = yield* VibeScheduler;
+            assert.deepStrictEqual(yield* boardMode, {
+              autoDequeue: false,
+              resumesAt: at("11:00"),
+            });
+            yield* scheduler.drain;
+            assert.deepStrictEqual(yield* boardMode, auto);
+            assert.strictEqual(yield* statusOf(itemId), "working");
+          }).pipe(Effect.provide(makeLayer(makeWorld(), dbPath)));
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+    );
+
+    it.effect("refuses a time that has passed, is unreadable, or is set on Auto", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const refusal = (input: Omit<VibeBoardUpdateInput, "projectId">) =>
+          Effect.flip(update(input)).pipe(Effect.map(({ message }) => message));
+        const later = { autoDequeueResumesAt: at("11:00") };
+        assert.include(yield* refusal(later), "Switch to Manual dequeue first");
+        assert.include(
+          yield* refusal({ ...later, autoDequeue: true }),
+          "Switch to Manual dequeue first",
+        );
+        for (const autoDequeueResumesAt of [at("10:00"), at("09:00"), "tomorrow-ish"]) {
+          assert.include(
+            yield* refusal({ autoDequeue: false, autoDequeueResumesAt }),
+            "Choose a time in the future",
+          );
+        }
+        assert.deepStrictEqual(yield* boardMode, auto);
       }).pipe(Effect.provide(makeLayer(makeWorld()))),
     );
   });

@@ -186,6 +186,7 @@ const BoardDbRow = Schema.Struct({
   deployPrompt: NullableString,
   deployModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   autoDequeue: Schema.Number,
+  autoDequeueResumesAt: Schema.NullOr(IsoDateTime),
   reuseChats: Schema.Number,
   fastMode: Schema.Number,
   fastRelease: Schema.Number,
@@ -857,6 +858,7 @@ const BOARD_COLUMNS = `
   deploy_prompt AS "deployPrompt",
   deploy_model_selection_json AS "deployModelSelection",
   auto_dequeue AS "autoDequeue",
+  auto_dequeue_resumes_at AS "autoDequeueResumesAt",
   reuse_chats AS "reuseChats",
   fast_mode AS "fastMode",
   fast_release AS "fastRelease",
@@ -1119,6 +1121,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deploy_prompt = ${board.deployPrompt ?? null},
         deploy_model_selection_json = ${encodeModel(board.deployModelSelection ?? null)},
         auto_dequeue = ${board.autoDequeue === false ? 0 : 1},
+        auto_dequeue_resumes_at = ${board.autoDequeue === false ? (board.autoDequeueResumesAt ?? null) : null},
         reuse_chats = ${board.reuseChats === false ? 0 : 1},
         fast_mode = ${board.fastMode ? 1 : 0},
         fast_release = ${board.fastRelease ? 1 : 0},
@@ -1133,6 +1136,19 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));
+
+    const resumeDueAutoDequeue: VibeStoreShape["resumeDueAutoDequeue"] = (now) =>
+      sql<{ readonly projectId: ProjectId }>`
+      UPDATE vibe_boards SET
+        auto_dequeue = 1,
+        auto_dequeue_resumes_at = NULL,
+        updated_at = ${now}
+      WHERE auto_dequeue = 0 AND auto_dequeue_resumes_at <= ${now}
+      RETURNING project_id AS "projectId"
+    `.pipe(
+        Effect.map((rows) => rows.map((row) => row.projectId)),
+        Effect.mapError(mapStoreError("VibeStore.resumeDueAutoDequeue")),
+      );
 
     const updateBoardSteering: VibeStoreShape["updateBoardSteering"] = (input) =>
       sql`
@@ -2754,6 +2770,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       insertBoardIfMissing,
       saveBoard,
+      resumeDueAutoDequeue,
       updateBoardSteering,
       getWorkspaceSettings: (projectId, root) =>
         getWorkspaceSettingsRow({ projectId, root }).pipe(

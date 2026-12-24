@@ -5,9 +5,12 @@ import type {
   VibeKnownItemStatus,
 } from "@t3tools/contracts";
 import {
+  describeVibeStuckWait,
+  findVibeStuckWaits,
   formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
   vibeActivationBlocker,
+  type VibeStuckWait,
 } from "@t3tools/shared/vibe";
 import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
 
@@ -25,6 +28,8 @@ export const VIBE_BOARD_MAX_LEASES = 20;
 /** Room kept for item rows when a board has very long settings. A row is at most about 3 KB. */
 const ROWS_RESERVE_BYTES = 4 * 1024;
 const WAITING_ON_MAX_BYTES = 200;
+/** Leaves room in `WAITING_ON_MAX_BYTES` for two titles and what has to be done. */
+const STUCK_TITLE_MAX_BYTES = 45;
 const DEPLOY_PROMPT_MAX_BYTES = 300;
 const WORKFLOW_FILE_MAX_BYTES = 256;
 const PATH_MAX_BYTES = 1024;
@@ -52,9 +57,9 @@ function clipBytes(text: string, maxBytes: number): string {
   return bytes.toString("utf8", 0, end);
 }
 
-function shorten(text: string): string {
+function shorten(text: string, maxBytes = WAITING_ON_MAX_BYTES): string {
   const line = text.replace(/\s+/gu, " ").trim();
-  const kept = clipBytes(line, WAITING_ON_MAX_BYTES);
+  const kept = clipBytes(line, maxBytes);
   return kept === line ? line : `${kept.trimEnd()}…`;
 }
 
@@ -85,8 +90,35 @@ function describeQuestion(question: VibeItemQuestion): string {
     : `An automatic answer to the ${question.role}'s question`;
 }
 
-/** What an open item is waiting on, in one short line; `undefined` when nothing holds it. */
-export function describeVibeItemWait(item: VibeItem, nowMs: number): string | undefined {
+/** Names the item to act on, by title and ID. Titles are cut so the rest is always whole. */
+function describeStuckWait(item: VibeItem, stuck: VibeStuckWait): string {
+  const { mergeWait } = item;
+  const text = describeVibeStuckWait(
+    {
+      ...item,
+      ...(mergeWait
+        ? {
+            mergeWait: {
+              ...mergeWait,
+              targetItemTitle: shorten(mergeWait.targetItemTitle, STUCK_TITLE_MAX_BYTES),
+            },
+          }
+        : {}),
+    },
+    { ...stuck, title: shorten(stuck.title, STUCK_TITLE_MAX_BYTES) },
+  );
+  return stuck.itemId === item.itemId ? text : `${text} (${stuck.itemId})`;
+}
+
+/**
+ * What an open item is waiting on, in one short line; `undefined` when nothing holds it.
+ * `stuck` is its entry from `findVibeStuckWaits`, if it has one.
+ */
+export function describeVibeItemWait(
+  item: VibeItem,
+  nowMs: number,
+  stuck?: VibeStuckWait | undefined,
+): string | undefined {
   if (item.status === "done") return undefined;
   // A question asked after grading no longer holds the item.
   const questions = (item.openQuestions ?? []).filter(
@@ -94,6 +126,7 @@ export function describeVibeItemWait(item: VibeItem, nowMs: number): string | un
   );
   const question = questions.find((entry) => entry.waitingOn === "owner") ?? questions[0];
   if (question) return describeQuestion(question);
+  if (stuck) return describeStuckWait(item, stuck);
   switch (item.status) {
     case "needs-you":
       return item.attention
@@ -117,8 +150,12 @@ export function describeVibeItemWait(item: VibeItem, nowMs: number): string | un
 }
 
 /** Named field by field, so a new item field never reaches the reply by accident. */
-function boardRow(item: VibeItem, nowMs: number): VibeBoardToolRow {
-  const waitingOn = describeVibeItemWait(item, nowMs);
+function boardRow(
+  item: VibeItem,
+  nowMs: number,
+  stuck: VibeStuckWait | undefined,
+): VibeBoardToolRow {
+  const waitingOn = describeVibeItemWait(item, nowMs, stuck);
   return {
     itemId: item.itemId,
     title: item.title,
@@ -252,9 +289,15 @@ export function vibeBoardOverviewReply(input: {
   const ordered = [...open, ...finished];
   const total = ordered.length;
   const firstPage = input.offset == null && !searched;
+  const stuckWaits = findVibeStuckWaits({
+    items: snapshot.items,
+    boardStatus: snapshot.board.status,
+    autoDequeue: snapshot.board.autoDequeue !== false,
+    nowMs,
+  });
   const candidates = ordered
     .slice(offset, firstPage ? open.length + VIBE_BOARD_RECENT_FINISHED : undefined)
-    .map((item) => boardRow(item, nowMs));
+    .map((item) => boardRow(item, nowMs, stuckWaits.get(item.itemId)));
 
   const reply = (
     settings: VibeBoardToolBoard,

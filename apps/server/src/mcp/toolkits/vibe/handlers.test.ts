@@ -743,6 +743,7 @@ it.effect(
                   deployPrompt: input.deployPrompt ?? null,
                   deployModelSelection: input.deployModelSelection ?? null,
                   autoDequeue: input.autoDequeue ?? true,
+                  autoDequeueResumesAt: input.autoDequeueResumesAt ?? null,
                   reuseChats: input.reuseChats ?? true,
                   fastMode: input.fastMode ?? false,
                   fastRelease: input.fastRelease ?? false,
@@ -863,6 +864,8 @@ it.effect(
         deployMode: "auto",
         deployQueuePolicy: "newest",
         autoDeploySettleMinutes: 0,
+        autoDequeue: false,
+        autoDequeueResumesAt: "2026-12-11T09:00:00.000Z",
         preInstallDrainMinutes: 45,
         deployAlsoInstallsOn: [EnvironmentId.make("env-studio")],
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
@@ -884,13 +887,19 @@ it.effect(
       assert.deepInclude(updates[1] as object, { deployAlsoInstallsOn: ["env-studio"] });
       assert.notProperty(updates[0], "deployAlsoInstallsOn");
       assert.include(updates[1] as object, { gitRepoPath: "./app" });
+      assert.include(updates[1] as object, { autoDequeueResumesAt: "2026-12-11T09:00:00.000Z" });
+      assert.include(updated.detail, "autoDequeue=off until 2026-12-11T09:00:00.000Z");
+      // A missing time leaves the saved one alone; null has to reach the board to clear it.
+      assert.notProperty(updates[0], "autoDequeueResumesAt");
       const cleared = yield* handleVibeBoard({
         action: "update_board",
+        autoDequeueResumesAt: null,
         gitRepoPath: null,
         expectedGitRepoPath: "/workspace/app",
       }).pipe(Effect.provide(layer));
       assert.strictEqual(cleared.board?.board.gitRepoPath, null);
       assert.include(updates[2] as object, {
+        autoDequeueResumesAt: null,
         gitRepoPath: null,
         expectedGitRepoPath: "/workspace/app",
       });

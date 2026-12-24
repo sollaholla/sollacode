@@ -517,7 +517,15 @@ export interface VibeStoreShape {
   readonly insertBoardIfMissing: (
     board: VibeBoard,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Saves the board. `autoDequeueResumesAt` is dropped unless the board is on Manual dequeue. */
   readonly saveBoard: (board: VibeStoredBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Returns every Manual board whose `autoDequeueResumesAt` has come to Auto-dequeue, and
+   * lists their projects. Board status, merge waits and holds stay as they are.
+   */
+  readonly resumeDueAutoDequeue: (
+    now: IsoDateTime,
+  ) => Effect.Effect<ReadonlyArray<ProjectId>, ProjectionRepositoryError>;
   readonly updateBoardSteering: (
     input: VibeBoardSteeringUpdate,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

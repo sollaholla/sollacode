@@ -1194,6 +1194,35 @@ describe("Vibe fast (expedited) modes", () => {
     expect(decodeUpdate({ projectId: "proj-acme" })).not.toHaveProperty("snoozedUntil");
   });
 
+  it("decodes when Auto-dequeue comes back, and boards and updates without it", () => {
+    const decodeUpdate = Schema.decodeUnknownSync(VibeBoardUpdateInput);
+    const decodeBoard = Schema.decodeUnknownSync(VibeBoard);
+    const board = {
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      maxReviewRounds: 6,
+      modelSelection: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const autoDequeueResumesAt = "2026-01-02T09:00:00.000Z";
+    expect(decodeBoard(board)).not.toHaveProperty("autoDequeueResumesAt");
+    expect(decodeBoard({ ...board, autoDequeueResumesAt: null }).autoDequeueResumesAt).toBeNull();
+    expect(decodeBoard({ ...board, autoDequeueResumesAt }).autoDequeueResumesAt).toBe(
+      autoDequeueResumesAt,
+    );
+
+    expect(
+      decodeUpdate({ projectId: "proj-acme", autoDequeueResumesAt }).autoDequeueResumesAt,
+    ).toBe(autoDequeueResumesAt);
+    expect(
+      decodeUpdate({ projectId: "proj-acme", autoDequeueResumesAt: null }).autoDequeueResumesAt,
+    ).toBeNull();
+    expect(decodeUpdate({ projectId: "proj-acme" })).not.toHaveProperty("autoDequeueResumesAt");
+  });
+
   it("decodes device resource presets, spaced custom names like Unity Editor, and item requiredResources", () => {
     const decodeUpdateBoard = Schema.decodeUnknownSync(VibeBoardUpdateInput);
     const decodeCreateItem = Schema.decodeUnknownSync(VibeItemCreateInput);

@@ -811,6 +811,11 @@ export const VibeBoard = Schema.Struct({
   /** Whether queued items start automatically as agent slots open (defaults to true). */
   autoDequeue: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
+   * When a board on Manual dequeue returns to Auto-dequeue by itself; `null` while no time
+   * is set, which is always the case on Auto. Absent from servers that cannot store one.
+   */
+  autoDequeueResumesAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /**
    * Whether Vibe reuses chats per ticket for prompt-cache efficiency (defaults to true):
    * 1 main Builder chat + up to 2 reusable side chats (Reviewer & Advisor), settling once on Done.
    * When false, spawns fresh separate top-level chats per round (busts prompt cache).
@@ -2002,6 +2007,8 @@ export const VibeBoardUpdateInput = Schema.Struct({
   ),
   deployModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   autoDequeue: Schema.optional(Schema.Boolean),
+  /** A future time ends Manual dequeue by itself; `null` clears it. Refused while on Auto. */
+  autoDequeueResumesAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   reuseChats: Schema.optional(Schema.Boolean),
   fastMode: Schema.optional(Schema.Boolean),
   fastRelease: Schema.optional(Schema.Boolean),

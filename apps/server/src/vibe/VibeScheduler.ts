@@ -12433,6 +12433,8 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
     yield* refreshRestartImpactFile;
+    // First, so the whole pass already sees Auto-dequeue on a board whose hold just ended.
+    yield* inStep({ phase: "load" }, boards.reconcileAutoDequeue());
     yield* stepPhaseNow("needs-you", reconcileNeedsYou);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
