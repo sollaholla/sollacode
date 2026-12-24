@@ -1198,6 +1198,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE release_thread_id = ${threadId}
       ORDER BY
         CASE WHEN status = 'merging' AND release_decision IS NULL THEN 0 ELSE 1 END ASC,
+        release_prompt_dispatched_at DESC,
         updated_at DESC
       LIMIT 1
     `,

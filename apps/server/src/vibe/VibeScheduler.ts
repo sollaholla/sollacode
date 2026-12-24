@@ -226,6 +226,7 @@ import {
   clearCancelledVibeDeploy,
   releaseLabel,
   hasBuilderDelivery,
+  isLatestReleaseCheck,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   resolveVibeBuilderModel,
@@ -10120,15 +10121,19 @@ export const make = Effect.gen(function* () {
             continue;
           }
         }
+        const { releaseThreadId } = item;
+        // The shared Release Agent chat may be working on another item's check. Two
+        // merging items on one chat would let that verdict land on the wrong one.
         if (
-          item.releaseThreadId !== null &&
-          (yield* isThreadActivelyWorking(item.releaseThreadId))
+          releaseThreadId !== null &&
+          (yield* isThreadActivelyWorking(releaseThreadId)) &&
+          (yield* isLatestReleaseCheck(store, item.itemId, releaseThreadId))
         ) {
           const saved = yield* patchItem(
             item,
             (latest, now) =>
               canAutoRecoverActiveNeedsYou(latest) &&
-              latest.releaseThreadId === item.releaseThreadId &&
+              latest.releaseThreadId === releaseThreadId &&
               latest.attention?.at === item.attention?.at
                 ? {
                     ...latest,
@@ -10140,24 +10145,12 @@ export const make = Effect.gen(function* () {
                     updatedAt: now,
                   }
                 : null,
-            // The shared Release Agent chat may be working on another item's check. Two
-            // merging items on one chat would let that verdict land on the wrong one.
-            (latest) =>
-              store.listProjectItemsByStatus(latest.projectId, ["merging"]).pipe(
-                Effect.map(
-                  (merging) =>
-                    !merging.some(
-                      (other) =>
-                        other.itemId !== latest.itemId &&
-                        other.releaseThreadId === latest.releaseThreadId,
-                    ),
-                ),
-                Effect.orElseSucceed(() => false),
-              ),
+            // Another item may have claimed the chat since the check above.
+            (latest) => isLatestReleaseCheck(store, latest.itemId, releaseThreadId),
           );
           if (saved !== null) {
             reconciledActiveIds.add(item.itemId);
-            settleSeen.delete(item.releaseThreadId);
+            settleSeen.delete(releaseThreadId);
             yield* note(saved, "Resumed automatically. The release agent is working again.");
           }
           continue;

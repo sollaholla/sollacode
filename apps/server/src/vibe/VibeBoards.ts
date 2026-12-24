@@ -1823,6 +1823,20 @@ export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) 
     );
 };
 
+/**
+ * Whether a release chat's current work is this item's check. Items share the chat, so
+ * a working chat alone does not say whose check it runs. Unknown counts as no.
+ */
+export const isLatestReleaseCheck = (
+  store: Pick<VibeStoreShape, "getItemByReleaseThread">,
+  itemId: VibeItemId,
+  releaseThreadId: ThreadId,
+) =>
+  store.getItemByReleaseThread(releaseThreadId).pipe(
+    Effect.map(Option.exists((latest) => latest.itemId === itemId)),
+    Effect.orElseSucceed(() => false),
+  );
+
 const recentReleaseLimit = 20;
 
 function activeDeploySummaries(
@@ -6180,7 +6194,7 @@ export const make = Effect.gen(function* () {
     function* (input: {
       readonly status: VibeItem["status"];
       readonly attention: VibeItemRecord["attention"];
-      readonly itemId?: VibeItemId | undefined;
+      readonly itemId: VibeItemId;
       readonly promptMessageId?: MessageId | null | undefined;
       readonly workerThreadId?: ThreadId | null | undefined;
       readonly advisorThreadId?: ThreadId | null | undefined;
@@ -6248,7 +6262,11 @@ export const make = Effect.gen(function* () {
       ) {
         return "reviewing" as const;
       }
-      if (yield* threadActivelyRecovering(input.releaseThreadId)) {
+      if (
+        input.releaseThreadId != null &&
+        (yield* threadActivelyRecovering(input.releaseThreadId)) &&
+        (yield* isLatestReleaseCheck(store, input.itemId, input.releaseThreadId))
+      ) {
         return "merging" as const;
       }
       let workerDeliveryCancelled = false;
@@ -6256,17 +6274,13 @@ export const make = Effect.gen(function* () {
         const promptMessageId =
           input.promptMessageId !== undefined
             ? input.promptMessageId
-            : input.itemId !== undefined
-              ? Option.match(
-                  yield* store
-                    .getItem(input.itemId)
-                    .pipe(Effect.orElseSucceed(() => Option.none())),
-                  {
-                    onNone: () => null,
-                    onSome: (record) => record.promptMessageId,
-                  },
-                )
-              : null;
+            : Option.match(
+                yield* store.getItem(input.itemId).pipe(Effect.orElseSucceed(() => Option.none())),
+                {
+                  onNone: () => null,
+                  onSome: (record) => record.promptMessageId,
+                },
+              );
         if (promptMessageId !== null) {
           workerDeliveryCancelled = Option.match(
             yield* store
@@ -16951,8 +16965,8 @@ export const make = Effect.gen(function* () {
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
           releaseSummary: cleanSummary,
+          // `releasePromptDispatchedAt` stays: this item owns the chat until its turn ends.
           releasePromptMessageId: null,
-          releasePromptDispatchedAt: null,
           releasePromptAttempts: 0,
           releaseNudgedAt: null,
           releaseConflictFiles: [],

@@ -9548,7 +9548,7 @@ const assertReviewerEditHold = (item: VibeItemRecord, nextItemId: VibeItemId) =>
     return pause;
   });
 
-describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
+describe("VibeScheduler shared Release Agent chat", () => {
   const sharedChat = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
   const releasePrompts = (world: World) =>
     turnStarts(world).filter((turn) => turn.threadId.startsWith(VIBE_RELEASE_THREAD_ID_PREFIX));
@@ -9561,7 +9561,10 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
   };
 
   /** Starts an item whose merge is being checked in the shared Release Agent chat. */
-  const startCheckedItem = Effect.fn("test.startCheckedItem")(function* (world: World) {
+  const startCheckedItem = Effect.fn("test.startCheckedItem")(function* (
+    world: World,
+    page = "help",
+  ) {
     const boards = yield* VibeBoards;
     const scheduler = yield* VibeScheduler;
     yield* boards.updateBoard({
@@ -9569,11 +9572,11 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
       autoReleaseReview: true,
       releaseApproval: "auto",
     });
-    const item = yield* startItem(world, "Add a help page");
+    const item = yield* startItem(world, `Add a ${page} page`);
     assert.ok(item.worktreePath);
-    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "help.txt"), "help\n");
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, `${page}.txt`), `${page}\n`);
     const review = yield* handInAndOpenReview(world, item.itemId);
-    moveMain(world, "first-push.txt");
+    moveMain(world, `${page}-push.txt`);
     yield* gradeAndSettle(world, review, passingGrades);
     yield* scheduler.drain;
     const checked = yield* getItem(item.itemId);
@@ -9903,6 +9906,168 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
       }),
     ),
   );
+
+  describe("after a stopped check, on a board without a hold", () => {
+    /** Checks an item in the shared chat, then stops that check so the item needs the owner. */
+    const startStoppedItem = Effect.fn("test.startStoppedItem")(function* (
+      world: World,
+      page: string,
+    ) {
+      const { itemId, messageId } = yield* startCheckedItem(world, page);
+      yield* setCheckTurn(world, messageId, "interrupted");
+      yield* drainSettled;
+      const stopped = yield* getItem(itemId);
+      assert.strictEqual(stopped.status, "needs-you");
+      assert.strictEqual(stopped.attention?.kind, "stopped");
+      assert.strictEqual(stopped.releaseThreadId, sharedChat);
+      assert.ok(stopped.releasePromptDispatchedAt);
+      return { ...stopped, releasePromptDispatchedAt: stopped.releasePromptDispatchedAt };
+    });
+
+    /** Checks a later item in the chat a stopped item used, with that check's turn running. */
+    const runLaterCheck = Effect.fn("test.runLaterCheck")(function* (
+      world: World,
+      stopped: { readonly releasePromptDispatchedAt: string },
+    ) {
+      const later = yield* startCheckedItem(world, "contact");
+      const checked = yield* getItem(later.itemId);
+      assert.ok(checked.releasePromptDispatchedAt);
+      assert.isAbove(
+        Date.parse(checked.releasePromptDispatchedAt),
+        Date.parse(stopped.releasePromptDispatchedAt),
+      );
+      assert.isFalse(checked.mergePriority, "nothing holds the board");
+      yield* setCheckTurn(world, later.messageId, "running");
+      return later;
+    });
+
+    /** What the board shows for an item: its status, and whether it is listed as needing you. */
+    const shownAs = Effect.fn("test.shownAs")(function* (itemId: VibeItemId) {
+      const boards = yield* VibeBoards;
+      const { items } = yield* boards.snapshot(projectId);
+      const { attentionItems } = (yield* boards.overview).boards[0] ?? {};
+      return {
+        status: items.find((item) => item.itemId === itemId)?.status,
+        needsYou: (attentionItems ?? []).some((item) => item.itemId === itemId),
+      };
+    });
+
+    /** The stopped item is untouched in the store and still asks for the owner on the board. */
+    const assertStillStopped = Effect.fn("test.assertStillStopped")(function* (
+      stopped: VibeItemRecord,
+    ) {
+      yield* drainSettled;
+      assert.deepStrictEqual(yield* getItem(stopped.itemId), stopped);
+      assert.deepStrictEqual(yield* shownAs(stopped.itemId), {
+        status: "needs-you",
+        needsYou: true,
+      });
+    });
+
+    it.effect("a later item's check never resumes it, and the verdict stays on that item", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const stopped = yield* startStoppedItem(world, "help");
+          const later = yield* runLaterCheck(world, stopped);
+          yield* assertStillStopped(stopped);
+
+          yield* approve("The contact page is ready.");
+          const decided = yield* getItem(later.itemId);
+          assert.strictEqual(decided.releaseDecision, "approved");
+          assert.strictEqual(decided.releaseSummary, "The contact page is ready.");
+          yield* assertStillStopped(stopped);
+
+          yield* setCheckTurn(world, later.messageId, "completed");
+          yield* drainSettled;
+          assert.ok((yield* getItem(later.itemId)).mergedCommit);
+          yield* assertStillStopped(stopped);
+        }),
+      ),
+    );
+
+    it.effect("saving it while the approved check's turn is ending does not resume it", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          const stopped = yield* startStoppedItem(world, "help");
+          yield* runLaterCheck(world, stopped);
+          yield* approve("The contact page is ready.");
+          yield* TestClock.adjust("1 second");
+          const edited = { ...stopped, updatedAt: DateTime.formatIso(yield* DateTime.now) };
+          yield* store.saveItem(edited);
+          yield* assertStillStopped(edited);
+        }),
+      ),
+    );
+
+    it.effect("only the item checked last resumes when both checks were stopped", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const stopped = yield* startStoppedItem(world, "help");
+          const later = yield* runLaterCheck(world, stopped);
+          yield* setCheckTurn(world, later.messageId, "interrupted");
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(later.itemId)).status, "needs-you");
+
+          yield* setCheckTurn(world, later.messageId, "running");
+          yield* assertStillStopped(stopped);
+          assert.strictEqual((yield* getItem(later.itemId)).status, "merging");
+          yield* approve("The contact page is ready.");
+          assert.strictEqual(
+            (yield* getItem(later.itemId)).releaseSummary,
+            "The contact page is ready.",
+          );
+          yield* assertStillStopped(stopped);
+        }),
+      ),
+    );
+
+    it.effect("a check that sent its item back does not resume it while its turn is ending", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const stopped = yield* startStoppedItem(world, "help");
+          const later = yield* runLaterCheck(world, stopped);
+          yield* boards.submitReleaseDecision({
+            threadId: sharedChat,
+            verdict: "request_changes",
+            summary: "The contact page needs a title.",
+          });
+          const sentBack = yield* getItem(later.itemId);
+          assert.strictEqual(sentBack.status, "working");
+          assert.strictEqual(sentBack.releaseDecision, "changes-requested");
+          // The sent-back item holds the board. Without the hold, only the chat's owner decides.
+          yield* store.saveItem({ ...sentBack, mergePriority: false });
+          yield* assertStillStopped(stopped);
+        }),
+      ),
+    );
+
+    it.effect("its own check working again resumes it, though landed items used the chat", () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const landed = yield* startCheckedItem(world, "contact");
+          yield* landChecked(world, landed.itemId, "The contact page is ready.");
+          assert.strictEqual((yield* getItem(landed.itemId)).releaseThreadId, sharedChat);
+          const stopped = yield* startStoppedItem(world, "help");
+          yield* assertStillStopped(stopped);
+
+          assert.ok(stopped.releasePromptMessageId);
+          yield* setCheckTurn(world, stopped.releasePromptMessageId, "running");
+          assert.deepStrictEqual(yield* shownAs(stopped.itemId), {
+            status: "merging",
+            needsYou: false,
+          });
+          yield* drainSettled;
+          const resumed = yield* getItem(stopped.itemId);
+          assert.strictEqual(resumed.status, "merging");
+          assert.isNull(resumed.attention);
+          yield* landChecked(world, stopped.itemId, "The help page is ready.");
+        }),
+      ),
+    );
+  });
 });
 
 describe("VibeScheduler reviewer-edited decisions", () => {
