@@ -824,6 +824,25 @@ describe("Vibe item schedule contracts", () => {
   const decodeCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
   const decodeUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
 
+  it("keeps the optional priority flag on every schedule kind", () => {
+    const schedules = [
+      { kind: "once", runAt: "2026-12-20T14:00:00.000Z" },
+      { kind: "interval", everyMinutes: 60 },
+      { kind: "daily", hour: 9, minute: 30, timezone: "UTC" },
+      { kind: "weekly", weekdays: [1], hour: 8, minute: 0, timezone: "UTC" },
+      { kind: "cron", expression: "0 9 * * 1-5", timezone: "UTC" },
+    ];
+    for (const schedule of schedules) {
+      // Schedules saved before the flag existed have no such key, and stay that way.
+      expect(decodeSchedule(schedule)).toEqual(schedule);
+      expect(decodeSchedule({ ...schedule, priority: true })).toEqual({
+        ...schedule,
+        priority: true,
+      });
+      expect(() => decodeSchedule({ ...schedule, priority: "high" })).toThrow();
+    }
+  });
+
   it("decodes one-time, interval, daily, weekly, and cron schedules", () => {
     expect(decodeSchedule({ kind: "once", runAt: "2026-12-20T14:00:00.000Z" })).toEqual({
       kind: "once",

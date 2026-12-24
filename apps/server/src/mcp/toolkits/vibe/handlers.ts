@@ -22,6 +22,7 @@ import {
   vibeHostResourceEffectiveMode,
 } from "@t3tools/shared/vibe";
 import { formatVibeDeviceHardwareSummary } from "../../../vibe/hostHardware.ts";
+import { isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -760,6 +761,14 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           threadId,
           detail:
             "Vibe worker chats cannot set fastMode. File the follow-up without it; the owner decides whether an item runs in fast mode.",
+        });
+      }
+      if (isVibeSchedulePriority(input.schedule) && isVibeWorkerThreadId(threadId)) {
+        // A priority schedule can pause other active items, so it is the owner's choice too.
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "Vibe worker chats cannot set schedule.priority. File the follow-up without it; the owner decides which schedules go first.",
         });
       }
       let builderModelSelection: ModelSelection | null | undefined;

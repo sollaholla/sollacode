@@ -31,6 +31,8 @@ const REPLY_KINDS: ReadonlySet<AutomaticMessageKind> = new Set([
   "sign-in-answer",
   "tab-taken",
   "tab-returned",
+  "texting-enabled",
+  "texting-disabled",
   "chat-ended",
   "chat-waiting",
   "chat-blocked",

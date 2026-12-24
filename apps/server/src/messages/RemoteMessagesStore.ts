@@ -141,6 +141,7 @@ export const makeRemoteMessagesStore = (sql: SqlClient.SqlClient) => {
       );
   });
 
+  /** Ends a route; true only when there was one to end. */
   const revoke = (vmAgentId: VmAgentId, routeId: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -152,6 +153,7 @@ export const makeRemoteMessagesStore = (sql: SqlClient.SqlClient) => {
         if (removed.length > 0) {
           yield* removeThrough("to-mac", routeId, Number.MAX_SAFE_INTEGER);
         }
+        return removed.length > 0;
       }),
     );
 

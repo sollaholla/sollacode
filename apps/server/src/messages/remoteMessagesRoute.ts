@@ -8,6 +8,7 @@ import {
   CommandId,
   MessageId,
   type ChatAttachment,
+  type VmAgent,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -39,10 +40,35 @@ import {
 } from "./remoteMessagesProtocol.ts";
 import { makeRemoteMessagesStore } from "./RemoteMessagesStore.ts";
 import { RemoteMessagesHistory } from "./RemoteMessagesHistory.ts";
+import {
+  dispatchTextingNudge,
+  findTextingNudgeTarget,
+  remoteTextingNudgeText,
+} from "./textingNudge.ts";
 
 const decodeStoredImages = Schema.decodeUnknownOption(Schema.fromJsonString(RemoteMessagesImages));
 
 const refusal = (detail: string): RemoteMessagesResponse => ({ kind: "error", detail });
+
+/**
+ * Tells the agent that a Mac turned its texting on or off. The route id names
+ * the change: each time the Mac turns texting on it makes a new route, so a
+ * repeated registration, or a Mac back after its lease ran out, is not news.
+ * Call it outside any transaction: the engine commits on the same connection.
+ */
+const nudgeRemoteAgent = Effect.fn("RemoteMessages.nudgeAgent")(function* (
+  agent: VmAgent,
+  routeId: string,
+  enabled: boolean,
+) {
+  const target = yield* findTextingNudgeTarget(yield* ProjectionSnapshotQuery, agent);
+  if (target === null) return;
+  yield* dispatchTextingNudge(yield* OrchestrationEngineService, target, {
+    enabled,
+    id: routeId,
+    text: remoteTextingNudgeText(enabled, target.interactionMode),
+  });
+});
 
 export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function* (
   input: RemoteMessagesRequest,
@@ -61,7 +87,12 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
   const sql = yield* SqlClient.SqlClient;
   const store = makeRemoteMessagesStore(sql);
   if (input.action === "revoke") {
-    yield* store.revoke(input.vmAgentId, input.routeId);
+    if (yield* store.revoke(input.vmAgentId, input.routeId)) {
+      const revoked = yield* agents
+        .getById(input.vmAgentId)
+        .pipe(Effect.orElseSucceed(Option.none));
+      if (Option.isSome(revoked)) yield* nudgeRemoteAgent(revoked.value, input.routeId, false);
+    }
     return { kind: "ok" as const };
   }
   const agent = yield* agents.getById(input.vmAgentId);
@@ -72,11 +103,15 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
   const now = yield* Clock.currentTimeMillis;
   if (input.action === "sync") {
     const history = yield* RemoteMessagesHistory;
-    return yield* sql.withTransaction(
+    const { activated, response } = yield* sql.withTransaction(
       Effect.gen(function* () {
+        const previousSender = yield* store.sender(input.vmAgentId, now);
         yield* store.register(input.vmAgentId, input.routeId, now);
         if ((yield* store.sender(input.vmAgentId, now)) !== input.routeId) {
-          return refusal("This agent already uses Messages through another Mac.");
+          return {
+            activated: false,
+            response: refusal("This agent already uses Messages through another Mac."),
+          };
         }
         if (input.contacts !== undefined)
           yield* store.setContacts(input.vmAgentId, input.routeId, input.contacts);
@@ -101,7 +136,7 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
         ORDER BY created_at, notification_id
         LIMIT ${REMOTE_MESSAGES_BATCH_SIZE}
       `;
-        return {
+        const updates: RemoteMessagesResponse = {
           kind: "updates" as const,
           contactBridge: true as const,
           imageBridge: true as const,
@@ -133,8 +168,11 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
               .slice(0, MAX_OUTBOUND_TEXT_LENGTH),
           })),
         };
+        return { activated: previousSender === null, response: updates };
       }),
     );
+    if (activated) yield* nudgeRemoteAgent(agent.value, input.routeId, true);
+    return response;
   }
 
   if ((yield* store.sender(input.vmAgentId, now)) !== input.routeId) {

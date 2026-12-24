@@ -17,6 +17,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
+  IsoDateTime,
   type ServerSettings,
   isVibeDeployThreadId,
   NonNegativeInt,
@@ -51,6 +52,7 @@ import {
   type UploadChatImageAttachment,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
+  type VibeItemCreateInput,
   type VibeTag,
   type VibeDeployDrain,
   type VibeRestartImpactEntry,
@@ -140,6 +142,7 @@ import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_PARKED_QUESTION_QUIET_MS } from "./reviewerOpenQuestion.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
+  choosePriorityRunSwap,
   makeInitialReleaseRecord,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_SCHEDULER_STALL_MS,
@@ -1947,6 +1950,26 @@ describe("interrupted reviewer", () => {
         yield* boards.startItem(other.itemId, { replaceItemId: itemId });
         return Effect.gen(function* () {
           yield* (yield* VibeBoards).startItem(itemId, { replaceItemId: other.itemId });
+        });
+      }),
+    "a priority-scheduled ticket taking its slot": (_world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const urgent = yield* boards.createItem({
+          projectId,
+          title: "Urgent item",
+          description: "",
+          schedule: {
+            kind: "once",
+            runAt: IsoDateTime.make(DateTime.formatIso(yield* DateTime.now)),
+            priority: true,
+          },
+        });
+        yield* boards.updateBoard({ projectId, autoDequeue: true });
+        yield* (yield* VibeScheduler).drain;
+        assert.strictEqual((yield* getItem(urgent.itemId)).status, "working");
+        return Effect.gen(function* () {
+          yield* (yield* VibeBoards).startItem(itemId, { replaceItemId: urgent.itemId });
         });
       }),
     "an interruption that needs Retry": (
@@ -10029,6 +10052,38 @@ describe("VibeScheduler shared Release Agent chat", () => {
     ),
   );
 
+  it.effect("hands the shared chat to a priority-scheduled ticket before older merges", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
+        const held = yield* startCheckedItem(world);
+        yield* setCheckTurn(world, held.messageId, "running");
+        const older = yield* startItem(world, "Add a contact page");
+        yield* passItem(world, older.itemId);
+        yield* TestClock.adjust(Duration.minutes(1));
+        const urgent = yield* startItem(world, "Scheduled audit");
+        yield* store.saveItem({
+          ...(yield* getItem(urgent.itemId)),
+          schedule: { kind: "interval", everyMinutes: 600, priority: true },
+        });
+        yield* passItem(world, urgent.itemId, { file: "audit.txt", push: "third-push.txt" });
+        // A check already under way keeps the chat.
+        assert.lengthOf(releasePrompts(world), 1);
+
+        yield* approve("The help page is ready.");
+        yield* setCheckTurn(world, held.messageId, "completed");
+        yield* drainSettled;
+        assert.ok((yield* getItem(held.itemId)).mergedCommit);
+        assert.strictEqual((yield* getItem(urgent.itemId)).releaseThreadId, sharedChat);
+        assert.isNull((yield* getItem(older.itemId)).releaseThreadId);
+        yield* landChecked(world, urgent.itemId, "The audit is ready.");
+        yield* landChecked(world, older.itemId, "The contact page is ready.");
+      }),
+    ),
+  );
+
   describe("versions of a merge that a repair overtakes", () => {
     const versionOf = (itemId: VibeItemId) =>
       Effect.map(getItem(itemId), (item) => item.releaseVersion);
@@ -11356,6 +11411,391 @@ describe("VibeScheduler in a git project", () => {
       );
     },
   );
+
+  describe("priority-scheduled tickets", () => {
+    const minutesFromNow = (minutes: number) =>
+      Effect.map(DateTime.now, (now) =>
+        IsoDateTime.make(DateTime.formatIso(DateTime.add(now, { minutes }))),
+      );
+    /** Queues a priority-scheduled ticket that comes due in one minute. */
+    const queuePriorityRun = (title: string, extra: Partial<VibeItemCreateInput> = {}) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        return yield* boards.createItem({
+          projectId,
+          title,
+          description: "[inspection] Inspect the settings page source.",
+          schedule: { kind: "once", runAt: yield* minutesFromNow(1), priority: true },
+          ...extra,
+        });
+      });
+    const comesDue = Effect.gen(function* () {
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* (yield* VibeScheduler).drain;
+    });
+    const setPriority = (itemId: VibeItemId, priority: "low" | "high") =>
+      Effect.flatMap(VibeBoards, (boards) => boards.updateItem({ itemId, priority }));
+    const statusOf = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
+    const noteTexts = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const notes = yield* (yield* VibeStore).listItemNotes(itemId, 50);
+        return notes.map((note) => note.text);
+      });
+    const interrupted = (world: World) =>
+      world.commands.flatMap((command) =>
+        command.type === "thread.turn.interrupt" ? [command.threadId] : [],
+      );
+    const finish = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* (yield* VibeStore).saveItem({
+          ...(yield* getItem(itemId)),
+          status: "done",
+          completedAt: now,
+        });
+      });
+
+    it.effect("pauses the lowest-priority, newest ticket on a full board and resumes it", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
+          const started: Array<VibeItemRecord> = [];
+          for (const [title, priority] of [
+            ["Older low", "low"],
+            ["Newer low", "low"],
+            ["Newest high", "high"],
+          ] as const) {
+            const item = yield* startItem(world, title);
+            yield* setPriority(item.itemId, priority);
+            started.push(yield* getItem(item.itemId));
+            yield* TestClock.adjust(Duration.minutes(1));
+          }
+          const [olderLow, newerLow, newestHigh] = started;
+          assert.ok(olderLow && newerLow && newestHigh);
+          const waiting = yield* queueItem("Waiting low");
+          yield* setPriority(waiting.itemId, "low");
+          const urgent = yield* queuePriorityRun("Urgent audit", { priority: "low" });
+
+          // Nothing moves before it is due.
+          yield* scheduler.drain;
+          assert.strictEqual(yield* statusOf(urgent.itemId), "queued");
+          assert.deepStrictEqual(interrupted(world), []);
+
+          yield* comesDue;
+          const run = yield* getItem(urgent.itemId);
+          assert.strictEqual(run.status, "working");
+          assert.strictEqual(run.scheduleRunCount, 1);
+          const paused = yield* getItem(newerLow.itemId);
+          assert.strictEqual(paused.status, "queued");
+          assert.include(paused.resumeNote ?? "", "Pick up right where you left off");
+          assert.isBelow(paused.position, (yield* getItem(waiting.itemId)).position);
+          assert.deepStrictEqual(interrupted(world), [newerLow.workerThreadId]);
+          assert.strictEqual(yield* statusOf(olderLow.itemId), "working");
+          assert.strictEqual(yield* statusOf(newestHigh.itemId), "working");
+          assert.isTrue(
+            (yield* noteTexts(newerLow.itemId)).some(
+              (text) => text.startsWith("Paused") && text.includes('"Urgent audit"'),
+            ),
+          );
+          assert.isTrue(
+            (yield* noteTexts(urgent.itemId)).some(
+              (text) => text.startsWith("Priority schedule") && text.includes('"Newer low"'),
+            ),
+          );
+
+          // One trigger pauses one ticket, however often the board is looked at.
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.lengthOf(interrupted(world), 1);
+          assert.lengthOf(yield* boards.slotHolders(), 3);
+
+          yield* finish(urgent.itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const resumed = yield* getItem(newerLow.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.strictEqual(resumed.workerThreadId, newerLow.workerThreadId);
+          assert.strictEqual(resumed.worktreePath, newerLow.worktreePath);
+          assert.include(lastTurnStart(world).message.text, "Pick up right where you left off");
+          assert.strictEqual(yield* statusOf(waiting.itemId), "queued");
+        }),
+      );
+    });
+
+    it.effect("gives two runs due together two different tickets to replace", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+          const one = yield* startItem(world, "One");
+          const two = yield* startItem(world, "Two");
+          const first = yield* queuePriorityRun("First audit");
+          const second = yield* queuePriorityRun("Second audit");
+          const third = yield* queuePriorityRun("Third audit");
+          yield* comesDue;
+          assert.strictEqual(yield* statusOf(first.itemId), "working");
+          assert.strictEqual(yield* statusOf(second.itemId), "working");
+          assert.strictEqual(yield* statusOf(one.itemId), "queued");
+          assert.strictEqual(yield* statusOf(two.itemId), "queued");
+
+          // Only priority runs are left, and they never pause each other.
+          assert.strictEqual(yield* statusOf(third.itemId), "queued");
+          const next = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.status === "queued",
+          );
+          assert.strictEqual(next?.itemId, third.itemId);
+          yield* finish(first.itemId);
+          yield* (yield* VibeScheduler).drain;
+          assert.strictEqual(yield* statusOf(third.itemId), "working");
+        }),
+      );
+    });
+
+    it.effect("pauses nobody while the run could not start anyway", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const active = yield* startItem(world, "Running item");
+          const other = yield* queueItem("Other item");
+          const urgent = yield* queuePriorityRun("Urgent audit");
+          const expectHeld = (why: string) =>
+            Effect.gen(function* () {
+              yield* scheduler.drain;
+              assert.strictEqual(yield* statusOf(urgent.itemId), "queued", why);
+              assert.strictEqual(yield* statusOf(active.itemId), "working");
+              assert.deepStrictEqual(interrupted(world), []);
+            });
+
+          // Manual pickup: the owner starts queued work, but the run still moves up the queue.
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          yield* TestClock.adjust(Duration.minutes(1));
+          yield* expectHeld("manual pickup");
+          assert.isBelow(
+            (yield* getItem(urgent.itemId)).position,
+            (yield* getItem(other.itemId)).position,
+          );
+          yield* boards.updateBoard({ projectId, autoDequeue: true, status: "running" });
+
+          // Another item holds the board.
+          const running = yield* getItem(active.itemId);
+          yield* boards.store.saveItem({ ...running, mergePriority: true });
+          yield* expectHeld("a hold on the board");
+          yield* boards.store.saveItem(running);
+
+          // The board's provider is out of usage.
+          const limited = yield* getItem(other.itemId);
+          yield* boards.store.saveItem({
+            ...limited,
+            status: "needs-you",
+            attention: {
+              kind: "usage-limit",
+              message: "Builder paused on a usage limit.",
+              at: limited.createdAt,
+            },
+          });
+          yield* expectHeld("a usage limit");
+          yield* boards.store.saveItem(limited);
+
+          // The computer is short of memory.
+          world.hostMemory = { freePercent: 5, lowPercent: 25 };
+          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+          yield* expectHeld("short on memory");
+          world.hostMemory = { freePercent: 60, lowPercent: 25 };
+          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+
+          yield* scheduler.drain;
+          assert.strictEqual(yield* statusOf(urgent.itemId), "working");
+          assert.strictEqual(yield* statusOf(active.itemId), "queued");
+        }),
+      );
+    });
+
+    it.effect("waits for a busy device first, and pauses a ticket only once it has it", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = [{ resource: "GPU", amount: 60, unit: "percent" as const }];
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: 2,
+            hostResources: [
+              { name: "GPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "gpu" },
+            ],
+          });
+          const renders = yield* boards.createItem({
+            projectId,
+            title: "Renders",
+            description: "",
+            requiredResources: gpu,
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.minutes(1));
+          const plain = yield* startItem(world, "Plain item");
+          const urgent = yield* queuePriorityRun("Urgent render", { requiredResources: gpu });
+
+          yield* comesDue;
+          assert.strictEqual(yield* statusOf(urgent.itemId), "waiting-resource");
+          assert.strictEqual(yield* statusOf(renders.itemId), "working");
+          assert.strictEqual(yield* statusOf(plain.itemId), "working");
+          assert.deepStrictEqual(interrupted(world), []);
+
+          // The device frees up while both slots stay busy.
+          yield* store.deleteItemResourceLeases(renders.itemId);
+          yield* scheduler.drain;
+          assert.strictEqual(yield* statusOf(urgent.itemId), "working");
+          assert.strictEqual(yield* statusOf(plain.itemId), "queued");
+          assert.deepStrictEqual(interrupted(world), [plain.workerThreadId]);
+          assert.lengthOf(yield* store.listItemResourceLeases(urgent.itemId), 1);
+        }),
+      );
+    });
+
+    it.effect("runs straight through build, review and merge, then re-arms as one ticket", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+          const active = yield* startItem(world, "Running item");
+          const waiting = yield* queueItem("Waiting item");
+          const schedule = {
+            kind: "interval" as const,
+            everyMinutes: 600,
+            startAt: yield* minutesFromNow(1),
+            priority: true,
+          };
+          const urgent = yield* queuePriorityRun("Recurring audit", { schedule });
+
+          /** Takes the running ticket through its review; the queue must not get its slot. */
+          const passReview = (file: string) =>
+            Effect.gen(function* () {
+              yield* scheduler.drain;
+              const { worktreePath } = yield* getItem(urgent.itemId);
+              assert.ok(worktreePath);
+              NodeFS.writeFileSync(NodePath.join(worktreePath, file), "audit\n");
+              const review = yield* handInAndOpenReview(world, urgent.itemId);
+              assert.strictEqual(yield* statusOf(active.itemId), "queued");
+              assert.strictEqual(yield* statusOf(waiting.itemId), "queued");
+              yield* gradeAndSettle(world, review, passingGrades);
+              yield* scheduler.drain;
+            });
+
+          yield* comesDue;
+          yield* passReview("first.txt");
+          const landed = yield* getItem(urgent.itemId);
+          assert.strictEqual(landed.status, "done");
+          assert.ok(landed.mergedCommit);
+          assert.strictEqual(yield* statusOf(active.itemId), "working");
+          assert.strictEqual(yield* statusOf(waiting.itemId), "queued");
+
+          // The next trigger takes the slot again, on the same ticket, still with priority.
+          yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+          yield* TestClock.setTime(Date.parse(landed.nextRunAt!));
+          yield* scheduler.drain;
+          const again = yield* getItem(urgent.itemId);
+          assert.strictEqual(again.status, "working");
+          assert.strictEqual(again.scheduleRunCount, 2);
+          assert.isTrue(again.schedule?.priority);
+          assert.strictEqual(yield* statusOf(active.itemId), "queued");
+          assert.lengthOf((yield* boards.snapshot(projectId)).items, 3);
+
+          // Priority does not skip the owner's own release approval.
+          yield* passReview("second.txt");
+          assert.strictEqual(yield* statusOf(urgent.itemId), "ready-to-release");
+          assert.isNull((yield* getItem(urgent.itemId)).mergedCommit);
+        }),
+      );
+    });
+
+    it.effect("chooses which ticket to pause by priority, stage and age", () =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const created = yield* boards.createItem({ projectId, title: "Base", description: "" });
+        const base: VibeItemRecord = {
+          ...(yield* getItem(created.itemId)),
+          status: "working",
+          workspaceKind: "worktree",
+          startedAt: "2026-06-01T10:00:00.000Z",
+        };
+        const run = { ...base, itemId: VibeItemId.make("run"), status: "queued" as const };
+        const make = (id: string, patch: Partial<VibeItemRecord> = {}): VibeItemRecord => ({
+          ...base,
+          itemId: VibeItemId.make(id),
+          ...patch,
+        });
+        const choose = (items: ReadonlyArray<VibeItemRecord>, busy: ReadonlyArray<string> = []) =>
+          choosePriorityRunSwap(run, items, new Set(busy.map((id) => VibeItemId.make(id))))?.itemId;
+        const later = "2026-06-01T11:00:00.000Z";
+
+        assert.isUndefined(choose([]));
+        // Ticket priority decides first. No priority counts as medium.
+        assert.strictEqual(
+          choose([
+            make("blocker", { priority: "blocker", startedAt: later }),
+            make("high", { priority: "high", startedAt: later }),
+            make("unset", { priority: null, startedAt: later }),
+            make("low", { priority: "low", status: "reviewing" }),
+          ]),
+          "low",
+        );
+        // Then building before in review, whichever started last.
+        assert.strictEqual(
+          choose([make("reviewing", { status: "reviewing", startedAt: later }), make("working")]),
+          "working",
+        );
+        // Then the newest start, then a stable order.
+        assert.strictEqual(choose([make("old"), make("new", { startedAt: later })]), "new");
+        assert.strictEqual(choose([make("b"), make("a")]), "a");
+
+        const spare = make("spare", { priority: "blocker" });
+        const protectedItems: ReadonlyArray<Partial<VibeItemRecord>> = [
+          { status: "merging" },
+          { status: "needs-you" },
+          { status: "waiting-resource" },
+          { mergePriority: true },
+          { mergeResolution: { since: later } as NonNullable<VibeItemRecord["mergeResolution"]> },
+          { deployRecovery: {} as NonNullable<VibeItemRecord["deployRecovery"]> },
+          { releaseApprovedAt: later },
+          { releaseThreadId: ThreadId.make("vibe-release:x") },
+          { releaseDecision: "changes-requested" },
+          { schedule: { kind: "interval", everyMinutes: 60, priority: true } },
+          {
+            status: "reviewing",
+            reviewAcknowledgment: {} as NonNullable<VibeItemRecord["reviewAcknowledgment"]>,
+          },
+          { workspaceKind: "folder" },
+          { projectId: ProjectId.make("another-project") },
+        ];
+        for (const patch of protectedItems) {
+          const item = make("protected", { priority: "low", ...patch });
+          assert.isUndefined(choose([item]), Object.keys(patch).join(", "));
+          assert.strictEqual(choose([item, spare]), "spare");
+        }
+        assert.strictEqual(choose([make("busy", { priority: "low" }), spare], ["busy"]), "spare");
+        // An ordinary schedule is no protection.
+        assert.strictEqual(
+          choose([make("plain", { schedule: { kind: "interval", everyMinutes: 60 } })]),
+          "plain",
+        );
+      }).pipe(Effect.provide(makeLayer(newWorld()))),
+    );
+  });
 
   it.effect("leaves the agent count alone when the item cannot start in an added slot", () => {
     const world = newWorld();

@@ -380,6 +380,13 @@ export const VibeScheduleMinute = Schema.Int.check(Schema.isBetween({ minimum: 0
 export type VibeScheduleMinute = typeof VibeScheduleMinute.Type;
 
 /**
+ * When true, a due run starts ahead of the rest of the queue. On a full board it may
+ * pause the lowest-priority, newest active ticket. Absent means false. This is about
+ * the scheduled run; the ticket's own `priority` label is separate.
+ */
+const VibeSchedulePriority = Schema.optionalKey(Schema.Boolean);
+
+/**
  * One-time or recurring schedule controlling when a Vibe ticket becomes eligible
  * to run. A scheduled ticket stays a single item in place so overlapping triggers
  * and catch-up after downtime/pause never duplicate items in the queue.
@@ -392,6 +399,7 @@ export const VibeItemSchedule = Schema.Union([
     timezone: Schema.optionalKey(VibeScheduleTimezone),
     /** When false, holds the scheduled start without losing the configured time. */
     enabled: Schema.optionalKey(Schema.Boolean),
+    priority: VibeSchedulePriority,
   }),
   Schema.Struct({
     kind: Schema.Literal("interval"),
@@ -404,6 +412,7 @@ export const VibeItemSchedule = Schema.Union([
     timezone: Schema.optionalKey(VibeScheduleTimezone),
     /** When false, disables recurrence and holds fresh queued runs until resumed or cleared. */
     enabled: Schema.optionalKey(Schema.Boolean),
+    priority: VibeSchedulePriority,
   }),
   Schema.Struct({
     kind: Schema.Literal("daily"),
@@ -411,6 +420,7 @@ export const VibeItemSchedule = Schema.Union([
     minute: VibeScheduleMinute,
     timezone: VibeScheduleTimezone,
     enabled: Schema.optionalKey(Schema.Boolean),
+    priority: VibeSchedulePriority,
   }),
   Schema.Struct({
     kind: Schema.Literal("weekly"),
@@ -420,6 +430,7 @@ export const VibeItemSchedule = Schema.Union([
     minute: VibeScheduleMinute,
     timezone: VibeScheduleTimezone,
     enabled: Schema.optionalKey(Schema.Boolean),
+    priority: VibeSchedulePriority,
   }),
   Schema.Struct({
     kind: Schema.Literal("cron"),
@@ -427,6 +438,7 @@ export const VibeItemSchedule = Schema.Union([
     expression: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_SCHEDULE_CRON_MAX_LENGTH)),
     timezone: VibeScheduleTimezone,
     enabled: Schema.optionalKey(Schema.Boolean),
+    priority: VibeSchedulePriority,
   }),
 ]);
 export type VibeItemSchedule = typeof VibeItemSchedule.Type;

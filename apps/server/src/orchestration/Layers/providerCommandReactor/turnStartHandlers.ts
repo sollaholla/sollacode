@@ -6,7 +6,10 @@ import {
   isVibeThreadId,
   type TurnId,
 } from "@t3tools/contracts";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  isTextingNudgeMessageId,
+} from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
 import { formatVibeChatInactiveDetail, isVibeAutomatedPromptMessageId } from "@t3tools/shared/vibe";
@@ -461,10 +464,10 @@ export function makeTurnStartHandlers(
       }
     }
 
-    // Cleanup can use the provider's existing input channel, but must never
-    // replace or stop an active turn to make room for housekeeping.
+    // Housekeeping can use the provider's existing input channel, but must never
+    // replace or stop an active turn to make room for itself.
     if (
-      storageCleanup &&
+      (storageCleanup || isTextingNudgeMessageId(event.payload.messageId)) &&
       activeTurnId !== undefined &&
       (replacesSession || providerCannotLiveSteer)
     ) {

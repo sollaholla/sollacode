@@ -446,6 +446,18 @@ describe("ProviderCommandReactor", () => {
       ).toBe(2);
     });
 
+    it("does not spend the budget on texting nudges", () => {
+      const nudge = (id: string) => ({ id, role: "user", inputOrigin: "agent-loop" });
+      expect(
+        countContinuationsSinceUserIntent([
+          typed("m1"),
+          resume("r1"),
+          nudge("texting-enabled:a1:1"),
+          nudge("texting-disabled:a1:2"),
+        ]),
+      ).toBe(1);
+    });
+
     it("resets on a typed message", () => {
       expect(countContinuationsSinceUserIntent([resume("r1"), typed("m1"), resume("r2")])).toBe(1);
     });
@@ -4386,6 +4398,187 @@ describe("ProviderCommandReactor", () => {
     );
     expect(work.state).toBe("executing");
   });
+
+  it("leaves a turn that cannot be steered running when texting is toggled", async () => {
+    const threadId = ThreadId.make("thread-1");
+    const messageId = MessageId.make("texting-disabled:agent-1:flip-1");
+    const activeTurnId = asTurnId("live-no-steer-turn");
+    const now = "2026-01-01T00:00:01.000Z";
+    const harness = await createHarness({ startReactor: false, liveSteering: "unsupported" });
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      activeTurnId,
+      model: "gpt-5-codex",
+      runtimeMode: "approval-required",
+      cwd: "/tmp/provider-project",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make(messageId),
+      threadId,
+      message: {
+        messageId,
+        role: "user",
+        text: "The user turned off texting (Messages) for you.",
+        inputOrigin: "agent-loop",
+        attachments: [],
+      },
+      runtimeMode: "approval-required",
+      interactionMode: "agent",
+      createdAt: "2026-01-01T00:00:02.000Z",
+    });
+    await harness.drain();
+
+    expect(harness.interruptTurn).not.toHaveBeenCalled();
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    // Still waiting, so it reaches the agent once the turn is over.
+    const delivery = await harness.obligationByKey({
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery",
+    });
+    expect(delivery?.state).toBe("pending");
+  });
+
+  // Turning texting on or off is not news that replaces what the person asked
+  // for: their message keeps its place, and the nudge waits behind it.
+  it.each([
+    {
+      parked: "is waiting to retry",
+      failure: { detail: "the provider is overloaded", failureKind: "retryable-upstream" as const },
+      turnStarted: false,
+      state: "sleeping" as const,
+    },
+    {
+      parked: "is waiting for the provider to be signed in",
+      failure: { detail: "Not logged in. Please run /login" },
+      turnStarted: false,
+      state: "blocked-authentication" as const,
+    },
+    {
+      parked: "started a turn that is waiting to retry",
+      failure: { detail: "Request timed out", failureKind: "retryable-upstream" as const },
+      turnStarted: true,
+      state: "sleeping" as const,
+    },
+  ])(
+    "keeps a person's message that $parked when texting is toggled",
+    async ({ failure, turnStarted, state }) => {
+      const threadId = ThreadId.make("thread-1");
+      const codex = ProviderInstanceId.make("codex");
+      const personId = asMessageId("message-person-parked");
+      const nudgeId = asMessageId("texting-enabled:agent-1:flip-1");
+      const failedTurnId = asTurnId("turn-person-failed");
+      const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+      let down = true;
+      const harness = await createHarness({
+        sendTurnEffect: (_input, _sessions, sendOptions) =>
+          Effect.gen(function* () {
+            yield* sendOptions?.beforeNativeDispatch ?? Effect.void;
+            if (!down) return { threadId, turnId: asTurnId("turn-after-recovery") };
+            if (!turnStarted) {
+              return yield* new ProviderAdapterRequestError({
+                provider: "codex",
+                method: "turn/start",
+                ...failure,
+              });
+            }
+            for (const status of ["running", "error"] as const) {
+              yield* harness.engine
+                .dispatch({
+                  type: "thread.session.set",
+                  commandId: CommandId.make(`cmd-person-parked-${status}`),
+                  threadId,
+                  session: {
+                    threadId,
+                    status,
+                    providerName: "codex",
+                    providerInstanceId: codex,
+                    runtimeMode: "approval-required",
+                    activeTurnId: status === "running" ? failedTurnId : null,
+                    lastError: status === "error" ? failure.detail : null,
+                    ...(status === "error" ? { failureKind: "retryable-upstream" as const } : {}),
+                    updatedAt: at(2),
+                  },
+                  createdAt: at(2),
+                })
+                .pipe(Effect.orDie);
+            }
+            const session = harness.runtimeSessions[0]!;
+            harness.runtimeSessions[0] = { ...session, status: "error", lastError: failure.detail };
+            return { threadId, turnId: failedTurnId };
+          }),
+      });
+      const send = (messageId: MessageId, text: string, second: number, nudge: boolean) =>
+        harness.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${messageId}`),
+          threadId,
+          message: {
+            messageId,
+            role: "user",
+            text,
+            ...(nudge ? { inputOrigin: "agent-loop" as const } : {}),
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: at(second),
+        });
+      const delivery = (messageId: MessageId) =>
+        harness.obligationByKey({
+          threadId,
+          sourceTurnId: activeTurnWorkSourceId(messageId),
+          kind: "active-turn-recovery",
+        });
+      const sentIds = () =>
+        harness.sendTurn.mock.calls.map((call) => (call[0] as ProviderSendTurnInput).messageId);
+
+      await send(personId, "Fix the export page", 1, false);
+      await waitFor(async () => (await delivery(personId))?.state === state);
+      harness.sendTurn.mockClear();
+      down = false;
+
+      await send(nudgeId, "The user turned on texting (Messages) for you.", 5, true);
+      await harness.drain();
+      const parked = (await delivery(personId))!;
+      expect(parked.state).toBe(state);
+      expect(sentIds()).toEqual([]);
+
+      // What the retry timer, or signing back in, does.
+      await harness.transitionObligation({
+        obligationId: parked.obligationId,
+        expectedState: state,
+        expectedAttempt: parked.attempt,
+        state: "pending",
+        nextAttemptAt: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        blockedReason: null,
+        updatedAt: at(6),
+      });
+      await harness.wakeScheduler();
+
+      if (turnStarted) {
+        await waitFor(async () => {
+          expect((await delivery(personId))?.state).not.toBe("cancelled");
+          return sentIds().length > 0;
+        });
+        expect(sentIds()[0]).toBe(`active-turn-recovery-delivery:${threadId}:${personId}`);
+        return;
+      }
+      await waitFor(async () => (await delivery(nudgeId))?.state === "completed");
+      expect((await delivery(personId))?.state).toBe("completed");
+      expect(sentIds()).toEqual([personId, nudgeId]);
+    },
+  );
 
   it("stops a live turn for a queued message when the provider cannot steer", async () => {
     // Deep Code's `--exec` has no steering channel. A correction typed mid-turn
@@ -9796,6 +9989,100 @@ describe("ProviderCommandReactor", () => {
     );
     expect(handoff.currentRequest).toBe(RESUME_PROMPT);
   });
+
+  effectIt.effect("resumes a turn a restart cut off before it mentions a texting change", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-1");
+      const codex = ProviderInstanceId.make("codex");
+      const cutOffTurnId = asTurnId("turn-cut-off");
+      const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+      const harness = yield* Effect.promise(() => createHarness());
+      yield* harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-cut-off-start"),
+        threadId,
+        message: {
+          messageId: asMessageId("message-cut-off"),
+          role: "user",
+          text: "Fix the export page",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(0),
+      });
+      yield* Effect.promise(() => waitFor(() => harness.sendTurn.mock.calls.length === 1));
+      yield* harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-cut-off-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: codex,
+          runtimeMode: "approval-required",
+          activeTurnId: cutOffTurnId,
+          lastError: null,
+          updatedAt: at(1),
+        },
+        createdAt: at(1),
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.session.stop",
+        commandId: CommandId.make("cmd-cut-off-stop"),
+        threadId,
+        createdAt: at(2),
+      });
+      yield* Effect.promise(() =>
+        waitFor(async () => {
+          const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+          return thread?.session?.status === "stopped" && thread.latestTurn?.state === "incomplete";
+        }),
+      );
+      yield* Effect.promise(() => harness.drain());
+      harness.sendTurn.mockClear();
+
+      // What the restart queues, still unclaimed when the nudge joins it.
+      const resumeKey = { threadId, sourceTurnId: cutOffTurnId, kind: "startup-resume" as const };
+      yield* harness.threadWorkObligations.insert({
+        ...resumeKey,
+        obligationId: threadWorkObligationId(resumeKey),
+        state: "pending",
+        providerInstanceId: codex,
+        attempt: 0,
+        nextAttemptAt: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        blockedReason: null,
+        createdAt: at(3),
+        updatedAt: at(3),
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("texting-disabled:agent-1:flip-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("texting-disabled:agent-1:flip-1"),
+          role: "user",
+          text: "The user turned off texting (Messages) for you.",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(4),
+      });
+      yield* harness.threadWorkScheduler.wake();
+
+      yield* Effect.promise(() => waitFor(() => harness.sendTurn.mock.calls.length > 0));
+      expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({
+        messageId: startupAutoResumeIds({ threadId, incompleteTurnId: cutOffTurnId }).messageId,
+      });
+      const resume = yield* Effect.promise(() => harness.obligationByKey(resumeKey));
+      expect(resume?.state).not.toBe("cancelled");
+    }),
+  );
 
   for (const [scenario, description] of [
     ["builder", "dispatches an eligible durable startup resume and retries a silent builder"],
@@ -17184,142 +17471,148 @@ describe("ProviderCommandReactor", () => {
     ).toBe(false);
   });
 
-  it("keeps Monitors open on browser-tab-cleanup AGENT_STOP and for non-Claude providers", async () => {
-    const harness = await createHarness();
-    const threadId = ThreadId.make("thread-1");
-    const cleanupTurnId = asTurnId("turn-browser-cleanup");
-    harness.runtimeSessions.push({
-      threadId,
-      provider: ProviderDriverKind.make("claudeAgent"),
-      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-      status: "ready",
-      runtimeMode: "full-access",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-cleanup-session"),
+  it.each([
+    ["browser-tab-cleanup", "browser-tab-cleanup-message:thread-1:turn-prev"],
+    ["texting nudge", "texting-enabled:agent-1:flip-1"],
+  ])(
+    "keeps Monitors open on %s AGENT_STOP and for non-Claude providers",
+    async (_name, housekeepingId) => {
+      const harness = await createHarness();
+      const threadId = ThreadId.make("thread-1");
+      const cleanupTurnId = asTurnId("turn-browser-cleanup");
+      harness.runtimeSessions.push({
         threadId,
-        session: {
-          threadId,
-          status: "running",
-          providerName: "claudeAgent",
-          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-          runtimeMode: "full-access",
-          activeTurnId: cleanupTurnId,
-          lastError: null,
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        },
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-cleanup-monitor-start"),
-        threadId,
-        activity: {
-          id: EventId.make("evt-cleanup-monitor-start"),
-          tone: "info",
-          kind: "task.started",
-          summary: "local_monitor task started",
-          payload: { taskId: "watch-keep", taskType: "local_monitor", detail: "Deploy watch" },
-          turnId: null,
-          createdAt: "2026-01-01T00:00:01.000Z",
-        },
-        createdAt: "2026-01-01T00:00:01.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("cmd-cleanup-user-msg"),
-        threadId,
-        message: {
-          messageId: MessageId.make("browser-tab-cleanup-message:thread-1:turn-prev"),
-          role: "user",
-          text: "Browser tab check: review open tabs.",
-          attachments: [],
-        },
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-sonnet-4-6",
-        },
+        provider: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        status: "ready",
         runtimeMode: "full-access",
-        interactionMode: "agent",
-        createdAt: "2026-01-01T00:00:02.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.message.assistant.delta",
-        commandId: CommandId.make("cmd-cleanup-assistant-delta"),
-        threadId,
-        messageId: MessageId.make("assistant-cleanup-stop"),
-        delta: "No tabs closed.\n\nAGENT_STOP",
-        turnId: cleanupTurnId,
-        createdAt: "2026-01-01T00:00:03.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.message.assistant.complete",
-        commandId: CommandId.make("cmd-cleanup-assistant-complete"),
-        threadId,
-        messageId: MessageId.make("assistant-cleanup-stop"),
-        turnId: cleanupTurnId,
-        createdAt: "2026-01-01T00:00:04.000Z",
-      }),
-    );
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
 
-    // Switch session to Antigravity and sign off a non-cleanup turn: schedules must not be stopped.
-    const agyTurnId = asTurnId("turn-agy-stop");
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-agy-session"),
-        threadId,
-        session: {
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-cleanup-session"),
           threadId,
-          status: "running",
-          providerName: "antigravity",
-          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          session: {
+            threadId,
+            status: "running",
+            providerName: "claudeAgent",
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            runtimeMode: "full-access",
+            activeTurnId: cleanupTurnId,
+            lastError: null,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make("cmd-cleanup-monitor-start"),
+          threadId,
+          activity: {
+            id: EventId.make("evt-cleanup-monitor-start"),
+            tone: "info",
+            kind: "task.started",
+            summary: "local_monitor task started",
+            payload: { taskId: "watch-keep", taskType: "local_monitor", detail: "Deploy watch" },
+            turnId: null,
+            createdAt: "2026-01-01T00:00:01.000Z",
+          },
+          createdAt: "2026-01-01T00:00:01.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("cmd-cleanup-user-msg"),
+          threadId,
+          message: {
+            messageId: MessageId.make(housekeepingId),
+            role: "user",
+            text: "Browser tab check: review open tabs.",
+            attachments: [],
+          },
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-sonnet-4-6",
+          },
           runtimeMode: "full-access",
-          activeTurnId: agyTurnId,
-          lastError: null,
-          updatedAt: "2026-01-01T00:00:05.000Z",
-        },
-        createdAt: "2026-01-01T00:00:05.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.message.assistant.delta",
-        commandId: CommandId.make("cmd-agy-assistant-delta"),
-        threadId,
-        messageId: MessageId.make("assistant-agy-stop"),
-        delta: "Standing schedule configured.\n\nAGENT_STOP",
-        turnId: agyTurnId,
-        createdAt: "2026-01-01T00:00:06.000Z",
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.message.assistant.complete",
-        commandId: CommandId.make("cmd-agy-assistant-complete"),
-        threadId,
-        messageId: MessageId.make("assistant-agy-stop"),
-        turnId: agyTurnId,
-        createdAt: "2026-01-01T00:00:07.000Z",
-      }),
-    );
+          interactionMode: "agent",
+          createdAt: "2026-01-01T00:00:02.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.message.assistant.delta",
+          commandId: CommandId.make("cmd-cleanup-assistant-delta"),
+          threadId,
+          messageId: MessageId.make("assistant-cleanup-stop"),
+          delta: "No tabs closed.\n\nAGENT_STOP",
+          turnId: cleanupTurnId,
+          createdAt: "2026-01-01T00:00:03.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.message.assistant.complete",
+          commandId: CommandId.make("cmd-cleanup-assistant-complete"),
+          threadId,
+          messageId: MessageId.make("assistant-cleanup-stop"),
+          turnId: cleanupTurnId,
+          createdAt: "2026-01-01T00:00:04.000Z",
+        }),
+      );
 
-    await harness.drain();
-    expect(harness.stopTask.mock.calls.length).toBe(0);
-  });
+      // Switch session to Antigravity and sign off a non-cleanup turn: schedules must not be stopped.
+      const agyTurnId = asTurnId("turn-agy-stop");
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-agy-session"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "antigravity",
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            runtimeMode: "full-access",
+            activeTurnId: agyTurnId,
+            lastError: null,
+            updatedAt: "2026-01-01T00:00:05.000Z",
+          },
+          createdAt: "2026-01-01T00:00:05.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.message.assistant.delta",
+          commandId: CommandId.make("cmd-agy-assistant-delta"),
+          threadId,
+          messageId: MessageId.make("assistant-agy-stop"),
+          delta: "Standing schedule configured.\n\nAGENT_STOP",
+          turnId: agyTurnId,
+          createdAt: "2026-01-01T00:00:06.000Z",
+        }),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.message.assistant.complete",
+          commandId: CommandId.make("cmd-agy-assistant-complete"),
+          threadId,
+          messageId: MessageId.make("assistant-agy-stop"),
+          turnId: agyTurnId,
+          createdAt: "2026-01-01T00:00:07.000Z",
+        }),
+      );
+
+      await harness.drain();
+      expect(harness.stopTask.mock.calls.length).toBe(0);
+    },
+  );
 
   it("does not queue a turn interrupt behind a blocked task kill", async () => {
     const taskStopStarted = await Effect.runPromise(Deferred.make<void>());

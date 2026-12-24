@@ -652,7 +652,7 @@ Give an absolute executable path followed by individual arguments. Review the co
 
 ## When the computer is low on memory
 
-Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: higher priority first, then queue order. The other cards are waiting their turn. Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. An item you start by hand starts anyway.
+Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: due [priority schedules](#scheduled-and-recurring-tickets) first, then higher priority, then queue order. The other cards are waiting their turn. Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. An item you start by hand starts anyway.
 
 A running job can still use up the memory by itself. If a board has a **Memory** resource, builders are told to reserve it before they start programs that use several gigabytes.
 
@@ -716,6 +716,14 @@ You can defer a Vibe ticket to start at a future date and time or configure a re
 
 - **Future gating & manual controls**: Tickets scheduled in the future (or with a paused schedule) are visually distinguished in **Queue** with a dashed tint and next-run/recurrence badge, and are held out of automatic dequeue while unscheduled queued items behind them continue normally. You can **Start now** to run a scheduled ticket ahead of schedule, **Pause** / **Resume** its schedule, reschedule it, or **Clear** the schedule at any time.
 - **Anti-flood non-duplication**: Scheduled and recurring tickets always stay a single item in place rather than spawning stacked copies. When a recurring ticket finishes a run, it stays visible in **Staged** (and is protected from bulk **Clear finished** / `clear_done` while active) until its next trigger arrives, when the server re-arms the same ticket in place. If a scheduled trigger fires while the ticket is already queued, in progress, in review, waiting, or in **Needs you**, Solla coalesces/skips the overlapping trigger and advances `nextRunAt` to the next future occurrence.
+- **Priority schedules**: Turn on **Priority** under the schedule, or pass `priority: true` in the schedule through `vibe_board`, for work that should not wait its turn. It is off by default, and separate from the ticket's own Low to Blocker priority. The card and the item details show a **Priority** chip next to the schedule.
+  - When a run is due, the ticket moves to the front of the queue and takes the next free slot, ahead of tickets with a higher ticket priority.
+  - If every slot is busy, Vibe pauses one running ticket to make room: the one with the lowest ticket priority, **In progress** before **In review**, then the most recently started. That ticket keeps its chat, worktree and review history, returns to the front of the queue and resumes when a slot opens. Queued tickets with a higher ticket priority can still go before it. Both tickets get a note.
+  - Vibe never pauses a ticket that is merging, holds the board, is part of a release, or is another running priority schedule. If nothing can be paused, the run waits at the front of the queue.
+  - It pauses nothing while the run could not start anyway: when the board is paused, held or out of usage, the computer is short of memory, or a device the ticket needs is busy.
+  - On a board with **Auto** dequeue off, or a project without Git, the run moves to the front of the queue but never pauses another ticket.
+  - The run keeps its slot through review, and its merge goes before other waiting merges. A merge that already has the Release Agent finishes first. Review grades and manual release approval apply as usual.
+  - A recurring ticket stays a priority schedule for every run until you turn it off. Turning **Priority** on or off does not change the next run time. Vibe Builder chats cannot set it on the follow-up tickets they file.
 - **Restart & downtime catch-up without bursts**: Schedule configuration and `nextRunAt` are persisted in SQLite and survive server restarts, respecting board **Paused** and **Manual dequeue** states. After server downtime, machine sleep, or resuming a paused board, missed triggers coalesce to at most one due run and advance cleanly to the next future slot without burst-firing a backlog.
 
 ## Per-ticket role model overrides

@@ -590,7 +590,10 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     statuses: ReadonlyArray<VibeItemStatus>,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
-  /** `skip` never hides a merge-priority item: a hold keeps holding the board. */
+  /**
+   * Holds go first, then due priority-scheduled runs, then ticket priority and position.
+   * `skip` never hides a merge-priority item: a hold keeps holding the board.
+   */
   readonly nextQueuedItemId: (
     projectId: ProjectId,
     nowIso: string,

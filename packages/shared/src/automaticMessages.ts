@@ -27,6 +27,13 @@ export const BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX = "blocker-resolved:";
 export const TAB_CONTROL_TAKEN_MESSAGE_ID_PREFIX = "tab-control-taken:";
 export const TAB_CONTROL_RETURNED_MESSAGE_ID_PREFIX = "tab-control-returned:";
 
+/** Message-id prefixes of the notes an agent gets when the person turns its texting on or off. */
+export const TEXTING_ENABLED_MESSAGE_ID_PREFIX = "texting-enabled:";
+export const TEXTING_DISABLED_MESSAGE_ID_PREFIX = "texting-disabled:";
+export const isTextingNudgeMessageId = (id: string) =>
+  id.startsWith(TEXTING_ENABLED_MESSAGE_ID_PREFIX) ||
+  id.startsWith(TEXTING_DISABLED_MESSAGE_ID_PREFIX);
+
 export const PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX = `${HELD_MESSAGE_PREFIX}project-storage-cleanup:`;
 export const isProjectStorageCleanupMessageId = (id: string) =>
   id.startsWith(PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX);
@@ -34,7 +41,8 @@ export const isProjectStorageCleanupMessageId = (id: string) =>
 /**
  * True for automated housekeeping notices persisted as `role: "user"` (browser
  * tab cleanup, project checks, storage cleanup, tool updates, tab-control
- * notices). These are never a human reply to a preceding assistant prompt.
+ * notices, texting on/off). These are never a human reply to a preceding
+ * assistant prompt.
  */
 export function isSyntheticHousekeepingUserMessageId(id: string): boolean {
   return (
@@ -44,7 +52,8 @@ export function isSyntheticHousekeepingUserMessageId(id: string): boolean {
     isResponseRequestNudgeMessageId(id) ||
     id.startsWith(SOLLA_TOOL_UPDATE_MESSAGE_ID_PREFIX) ||
     id.startsWith(TAB_CONTROL_TAKEN_MESSAGE_ID_PREFIX) ||
-    id.startsWith(TAB_CONTROL_RETURNED_MESSAGE_ID_PREFIX)
+    id.startsWith(TAB_CONTROL_RETURNED_MESSAGE_ID_PREFIX) ||
+    isTextingNudgeMessageId(id)
   );
 }
 
@@ -72,6 +81,8 @@ export type AutomaticMessageKind =
   | "sign-in-answer"
   | "tab-taken"
   | "tab-returned"
+  | "texting-enabled"
+  | "texting-disabled"
   | "chat-ended"
   | "chat-waiting"
   | "chat-blocked"
@@ -140,6 +151,12 @@ export function automaticMessageChip(message: {
   }
   if (message.id.startsWith(TAB_CONTROL_RETURNED_MESSAGE_ID_PREFIX)) {
     return { kind: "tab-returned", label: "You handed a tab back" };
+  }
+  if (message.id.startsWith(TEXTING_ENABLED_MESSAGE_ID_PREFIX)) {
+    return { kind: "texting-enabled", label: "Texting enabled" };
+  }
+  if (message.id.startsWith(TEXTING_DISABLED_MESSAGE_ID_PREFIX)) {
+    return { kind: "texting-disabled", label: "Texting disabled" };
   }
   if (message.id.startsWith(BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX)) {
     return { kind: "blocker-resolved", label: "Request answered" };
