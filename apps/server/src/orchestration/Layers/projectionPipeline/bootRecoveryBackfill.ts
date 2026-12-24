@@ -10,6 +10,7 @@ import {
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import {
   isProjectStorageCleanupMessageId,
+  isTextingNudgeMessageId,
   PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX,
 } from "@t3tools/shared/automaticMessages";
 import {
@@ -543,6 +544,7 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
           !isBrowserTabCleanupMessageId(row.sourceMessageId ?? "") &&
           !isProjectStorageCleanupMessageId(row.sourceMessageId ?? "") &&
           !isResponseRequestNudgeMessageId(row.sourceMessageId ?? "") &&
+          !isTextingNudgeMessageId(row.sourceMessageId ?? "") &&
           row.assistantText !== null &&
           !hasResponseWaitingOnPerson(row.assistantText) &&
           extractResponseApprovalPrompt(row.assistantText) === null &&

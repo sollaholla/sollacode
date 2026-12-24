@@ -6634,6 +6634,160 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
     }),
   );
 
+  // Turning an agent's texting on or off starts a short turn in its chat. That
+  // turn must neither end work in progress nor restart work the person stopped.
+  it.effect.each([
+    {
+      before: "unfinished work",
+      mode: "agent",
+      stop: false,
+      reply: "More to do.",
+      continues: true,
+    },
+    { before: "work the person stopped", mode: "agent", stop: true, continues: false },
+    {
+      before: "a question for the person",
+      mode: "agent",
+      stop: false,
+      reply: "Both versions are ready. Should I publish the new page now?",
+      continues: false,
+    },
+    {
+      before: "work the agent finished",
+      mode: "agent",
+      stop: false,
+      reply: "All done.\n\nAGENT_STOP",
+      continues: false,
+    },
+    {
+      before: "an ordinary Build turn",
+      mode: "default",
+      stop: false,
+      reply: "The page is fixed.",
+      continues: false,
+    },
+  ] as const)("a texting nudge after $before continues: $continues", (scenario) =>
+    Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const sql = yield* SqlClient.SqlClient;
+      const suffix = `texting-nudge-${scenario.before.replaceAll(" ", "-")}`;
+      const threadId = ThreadId.make(`thread-${suffix}`);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+      yield* createAgentThread({
+        projectId: ProjectId.make(`project-${suffix}`),
+        threadId,
+        providerInstanceId,
+        suffix,
+      });
+      const session = (turnId: TurnId | null, second: number) =>
+        engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(`cmd-${suffix}-session-${second}`),
+          threadId,
+          session: {
+            threadId,
+            status: turnId === null ? "ready" : "running",
+            providerName: "codex",
+            providerInstanceId,
+            runtimeMode: "full-access",
+            activeTurnId: turnId,
+            lastError: null,
+            updatedAt: at(second),
+          },
+          createdAt: at(second),
+        });
+      const start = (messageId: string, second: number, nudge: boolean) =>
+        engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${messageId}`),
+          threadId,
+          message: {
+            messageId: MessageId.make(messageId),
+            role: "user",
+            text: nudge ? "The user turned on texting (Messages) for you." : "Build the page.",
+            ...(nudge ? { inputOrigin: "agent-loop" as const } : {}),
+            attachments: [],
+          },
+          interactionMode: nudge ? "agent" : scenario.mode,
+          runtimeMode: "full-access",
+          createdAt: at(second),
+        });
+      const reply = (turnId: TurnId, text: string, second: number) =>
+        Effect.gen(function* () {
+          const messageId = MessageId.make(`assistant-${turnId}`);
+          yield* engine.dispatch({
+            type: "thread.message.assistant.delta",
+            commandId: CommandId.make(`cmd-${turnId}-delta`),
+            threadId,
+            messageId,
+            delta: text,
+            turnId,
+            createdAt: at(second),
+          });
+          yield* engine.dispatch({
+            type: "thread.message.assistant.complete",
+            commandId: CommandId.make(`cmd-${turnId}-complete`),
+            threadId,
+            messageId,
+            turnId,
+            createdAt: at(second),
+          });
+        });
+
+      const setMode = (interactionMode: "agent" | "default") =>
+        engine.dispatch({
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make(`cmd-${suffix}-mode-${interactionMode}`),
+          threadId,
+          interactionMode,
+          createdAt: at(0),
+        });
+
+      yield* setMode(scenario.mode);
+      const workTurnId = TurnId.make(`turn-${suffix}-work`);
+      yield* start(`message-${suffix}`, 1, false);
+      yield* session(workTurnId, 2);
+      if (scenario.stop) {
+        yield* engine.dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.make(`cmd-${suffix}-stop`),
+          threadId,
+          turnId: workTurnId,
+          createdAt: at(3),
+        });
+      } else {
+        yield* reply(workTurnId, scenario.reply, 3);
+      }
+      yield* session(null, 4);
+
+      yield* setMode("agent");
+
+      // Off and on again: the second nudge still answers for the work, not for the first nudge.
+      let second = 5;
+      for (const change of ["texting-disabled", "texting-enabled"]) {
+        const nudgeTurnId = TurnId.make(`turn-${suffix}-${change}`);
+        yield* start(`${change}:${suffix}`, second, true);
+        yield* session(nudgeTurnId, second + 1);
+        yield* reply(nudgeTurnId, `Noted: ${change}.`, second + 2);
+        yield* session(null, second + 3);
+        second += 5;
+      }
+
+      const continuations = yield* sql<{ readonly sourceTurnId: string }>`
+        SELECT source_turn_id AS "sourceTurnId"
+        FROM thread_work_obligations
+        WHERE thread_id = ${threadId}
+          AND kind = 'agent-continuation'
+          AND state = 'pending'
+      `;
+      assert.deepEqual(
+        continuations,
+        scenario.continues ? [{ sourceTurnId: `turn-${suffix}-texting-enabled` }] : [],
+      );
+    }),
+  );
+
   it.effect("does not continue cleanup behind a real user turn queued before its reply", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngineService;
@@ -9968,27 +10122,33 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
         }),
     );
 
-    it.effect("does not synthesize Agent continuation from a completed cleanup turn at boot", () =>
-      Effect.gen(function* () {
-        const projectionPipeline = yield* OrchestrationProjectionPipeline;
-        const sql = yield* SqlClient.SqlClient;
-        const threadId = "thread-completed-browser-cleanup";
-        const turnId = "turn-completed-browser-cleanup";
-        const cleanupMessageId = `browser-tab-cleanup-message:${threadId}:source-turn`;
+    it.effect.each([
+      { source: "browser cleanup", idPrefix: "browser-tab-cleanup-message:" },
+      { source: "texting nudge", idPrefix: "texting-enabled:" },
+    ])(
+      "does not synthesize Agent continuation from a completed $source turn at boot",
+      (housekeeping) =>
+        Effect.gen(function* () {
+          const projectionPipeline = yield* OrchestrationProjectionPipeline;
+          const sql = yield* SqlClient.SqlClient;
+          const suffix = housekeeping.source.replaceAll(" ", "-");
+          const threadId = `thread-completed-${suffix}`;
+          const turnId = `turn-completed-${suffix}`;
+          const cleanupMessageId = `${housekeeping.idPrefix}${threadId}:source-turn`;
 
-        yield* seedThread({
-          threadId,
-          turnId,
-          assistantMessageId: "assistant-completed-browser-cleanup",
-          turnState: "completed",
-          isStreaming: 0,
-          sessionStatus: "ready",
-          activeTurnId: null,
-          completedAt: "2026-03-02T10:00:04.000Z",
-          assistantText: "Closed the unused browser tabs.",
-          pendingMessageId: cleanupMessageId,
-        });
-        yield* sql`
+          yield* seedThread({
+            threadId,
+            turnId,
+            assistantMessageId: `assistant-completed-${suffix}`,
+            turnState: "completed",
+            isStreaming: 0,
+            sessionStatus: "ready",
+            activeTurnId: null,
+            completedAt: "2026-03-02T10:00:04.000Z",
+            assistantText: "Closed the unused browser tabs.",
+            pendingMessageId: cleanupMessageId,
+          });
+          yield* sql`
           INSERT INTO projection_thread_messages (
             message_id, thread_id, turn_id, role, text, input_origin,
             is_streaming, created_at, updated_at
@@ -9998,23 +10158,23 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
             0, '2026-03-02T10:00:01.000Z', '2026-03-02T10:00:01.000Z'
           )
         `;
-        yield* sql`
+          yield* sql`
           UPDATE projection_thread_sessions
           SET updated_at = '2026-03-02T10:00:04.000Z'
           WHERE thread_id = ${threadId}
         `;
 
-        yield* projectionPipeline.reconcileOrphanedInFlightWork;
-        yield* projectionPipeline.reconcileOrphanedInFlightWork;
+          yield* projectionPipeline.reconcileOrphanedInFlightWork;
+          yield* projectionPipeline.reconcileOrphanedInFlightWork;
 
-        const continuations = yield* sql<{ readonly state: string }>`
+          const continuations = yield* sql<{ readonly state: string }>`
           SELECT state
           FROM thread_work_obligations
           WHERE thread_id = ${threadId}
             AND kind = 'agent-continuation'
         `;
-        assert.deepEqual(continuations, []);
-      }),
+          assert.deepEqual(continuations, []);
+        }),
     );
 
     it.effect("never revives terminal startup-resume verdicts during reconciliation", () =>

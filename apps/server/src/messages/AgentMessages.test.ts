@@ -13,6 +13,7 @@ import {
   type OrchestrationCommand,
   type VmAgent,
 } from "@t3tools/contracts";
+import { isTextingNudgeMessageId } from "@t3tools/shared/automaticMessages";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -29,6 +30,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { VmAgentStoreLive } from "../persistence/Layers/VmAgents.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { AgentMessages, makeAgentMessages } from "./AgentMessages.ts";
 import {
   clearMessagesPermissionNotice,
@@ -185,10 +187,20 @@ const makeFakeHost = (options?: {
   };
 };
 
+type TurnStart = Extract<OrchestrationCommand, { type: "thread.turn.start" }>;
+/** The notes an agent gets when its texting is turned on or off, apart from the texts it hears. */
+const isTextingNudge = (command: OrchestrationCommand): command is TurnStart =>
+  command.type === "thread.turn.start" && isTextingNudgeMessageId(command.message.messageId);
+
 const makeLayer = (
   host: MessagesHost,
   dispatched: Array<OrchestrationCommand>,
   transport?: RemoteMessagesTransport,
+  options: {
+    readonly nudges?: Array<TurnStart>;
+    readonly agents?: () => ReadonlyArray<VmAgent>;
+    readonly nudgeFailure?: () => Effect.Effect<never, OrchestrationCommandInvariantError>;
+  } = {},
 ) =>
   Layer.effect(
     AgentMessages,
@@ -198,10 +210,12 @@ const makeLayer = (
       Layer.mergeAll(
         remoteMessagesHistoryLayer,
         Layer.mock(VmAgentStore)({
-          list: () => Effect.succeed([assistant, helper]),
+          list: () => Effect.succeed(options.agents?.() ?? [assistant, helper]),
           getById: (vmAgentId) =>
             Effect.succeed(
-              Option.fromNullishOr([assistant, helper].find((a) => a.vmAgentId === vmAgentId)),
+              Option.fromNullishOr(
+                (options.agents?.() ?? [assistant, helper]).find((a) => a.vmAgentId === vmAgentId),
+              ),
             ),
         }),
         Layer.mock(ProjectionSnapshotQuery)({
@@ -212,9 +226,11 @@ const makeLayer = (
         }),
         Layer.mock(OrchestrationEngineService)({
           dispatch: (command) =>
-            Effect.sync(() => {
-              dispatched.push(command);
-              return { sequence: dispatched.length };
+            Effect.suspend(() => {
+              if (!isTextingNudge(command)) dispatched.push(command);
+              else if (options.nudgeFailure !== undefined) return options.nudgeFailure();
+              else options.nudges?.push(command);
+              return Effect.succeed({ sequence: dispatched.length });
             }),
         }),
       ),
@@ -254,6 +270,7 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
         const requestQueue = yield* Queue.unbounded<RemoteMessagesRequest>();
         const remoteSql = yield* Layer.build(Layer.fresh(NodeSqliteClient.layerMemory()));
         const remoteCommands: Array<OrchestrationCommand> = [];
+        const remoteNudges: Array<TurnStart> = [];
         const remoteCommandQueue = yield* Queue.unbounded<OrchestrationCommand>();
         yield* runMigrations().pipe(Effect.provide(remoteSql));
         const windows = Layer.mergeAll(
@@ -272,6 +289,10 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
           Layer.mock(OrchestrationEngineService)({
             dispatch: (command) =>
               Effect.sync(() => {
+                if (isTextingNudge(command)) {
+                  remoteNudges.push(command);
+                  return { sequence: 0 };
+                }
                 remoteCommands.push(command);
                 Queue.offerUnsafe(remoteCommandQueue, command);
                 return { sequence: remoteCommands.length };
@@ -659,6 +680,11 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
               .pipe(Effect.option);
           }).pipe(Effect.provide(remoteServices));
           assert.isTrue(Option.isNone(refused));
+          // One nudge on, one off, whatever number of polls and edits came between.
+          assert.deepStrictEqual(
+            remoteNudges.map(({ message }) => message.messageId.split(":")[0]),
+            ["texting-enabled", "texting-disabled"],
+          );
         }).pipe(Effect.provide(makeLayer(mac.host, [], transport)));
       }).pipe(Effect.provide(Layer.fresh(NodeSqliteClient.layerMemory()))),
   );
@@ -1448,71 +1474,206 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
       }),
   );
 
-  it.effect("queues a one-shot permission-change notice only when setAgent mutates settings", () =>
+  it.effect("queues a one-shot permission-change notice for edits that leave texting on", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.now());
       yield* runMigrations();
       const fake = makeFakeHost();
-      const dispatched: Array<OrchestrationCommand> = [];
+      const nudges: Array<TurnStart> = [];
+      const notice = () => peekMessagesPermissionNotice(assistant.threadId!);
       clearMessagesPermissionNotice(assistant.threadId!);
       yield* Effect.gen(function* () {
         const messages = yield* AgentMessages;
+        const save = (contact: Partial<VmAgentMessagesContact>, enabled = true) =>
+          messages.setAgent({
+            vmAgentId: assistant.vmAgentId,
+            enabled,
+            noteToSelf: true,
+            contacts: [
+              { handle: FRIEND, name: "Alex", mode: "listen", instructions: null, ...contact },
+            ],
+          });
         // Nothing front-loaded at startup before any edit in this session.
-        assert.isNull(peekMessagesPermissionNotice(assistant.threadId!));
+        assert.isNull(notice());
 
-        // Reset to disabled, clear the notice, then verify enabling from off records a fresh notice.
-        yield* messages.setAgent({
-          vmAgentId: assistant.vmAgentId,
-          enabled: false,
-          noteToSelf: false,
-          contacts: [],
-        });
-        clearMessagesPermissionNotice(assistant.threadId!);
-
-        // Enabling Messages records a concise one-shot update.
-        yield* messages.setAgent({
-          vmAgentId: assistant.vmAgentId,
-          enabled: true,
-          noteToSelf: true,
-          contacts: [{ handle: FRIEND, name: "Alex", mode: "listen", instructions: null }],
-        });
-        const firstNotice = consumeMessagesPermissionNotice(assistant.threadId!);
-        assert.isNotNull(firstNotice);
-        assert.include(firstNotice!, "Messages enabled");
-        assert.include(firstNotice!, "Alex (listen)");
-        assert.include(firstNotice!, "list_chats");
-        // Consumed once: next turn carries zero tokens.
-        assert.isNull(peekMessagesPermissionNotice(assistant.threadId!));
+        // Turning Messages on is told at once, so no notice repeats it on the next turn.
+        yield* save({}, false);
+        yield* save({});
+        assert.strictEqual(nudges.at(-1)?.message.messageId.startsWith("texting-enabled:"), true);
+        assert.isNull(notice());
+        nudges.length = 0;
 
         // Flipping mode to reply + enabling group chats queues one crisp delta.
-        yield* messages.setAgent({
-          vmAgentId: assistant.vmAgentId,
-          enabled: true,
-          noteToSelf: true,
-          contacts: [
-            {
-              handle: FRIEND,
-              name: "Alex",
-              mode: "reply",
-              allowGroupChats: true,
-              instructions: null,
-            },
-          ],
-        });
-        const secondNotice = peekMessagesPermissionNotice(assistant.threadId!);
-        assert.isNotNull(secondNotice);
-        assert.include(secondNotice!, "mode is now reply");
-        assert.include(secondNotice!, "group chats enabled");
+        yield* save({ mode: "reply", allowGroupChats: true });
+        assert.include(notice()!, "Alex (mode is now reply, group chats enabled)");
+        assert.include(notice()!, "list_chats");
+        // Consumed once: next turn carries zero tokens.
+        consumeMessagesPermissionNotice(assistant.threadId!);
+        assert.isNull(notice());
 
         // Toggling back to baseline before the agent's next turn cancels the notice completely.
-        yield* messages.setAgent({
-          vmAgentId: assistant.vmAgentId,
-          enabled: true,
-          noteToSelf: true,
-          contacts: [{ handle: FRIEND, name: "Alex", mode: "listen", instructions: null }],
-        });
-        assert.isNull(peekMessagesPermissionNotice(assistant.threadId!));
-      }).pipe(Effect.provide(makeLayer(fake.host, dispatched)));
+        yield* save({});
+        assert.include(notice()!, "mode is now listen");
+        yield* save({ mode: "reply", allowGroupChats: true });
+        assert.isNull(notice());
+
+        // A notice still waiting is dropped when Messages goes off: the nudge says it all.
+        yield* save({});
+        assert.isNotNull(notice());
+        assert.lengthOf(nudges, 0);
+        yield* save({}, false);
+        assert.isNull(notice());
+        assert.lengthOf(nudges, 1);
+      }).pipe(Effect.provide(makeLayer(fake.host, [], undefined, { nudges })));
+    }),
+  );
+
+  it.effect("nudges a running agent once each time its texting is turned on or off", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.now());
+      yield* runMigrations();
+      const fake = makeFakeHost();
+      const nudges: Array<TurnStart> = [];
+      const flipper = makeAgent("flipper", "Flipper");
+      yield* Effect.gen(function* () {
+        const messages = yield* AgentMessages;
+        const save = (enabled: boolean, contacts: ReadonlyArray<VmAgentMessagesContact>) =>
+          messages.setAgent({ vmAgentId: flipper.vmAgentId, enabled, noteToSelf: false, contacts });
+        const friend = { handle: FRIEND, name: null, mode: "reply" as const, instructions: null };
+        const listened = { ...friend, handle: "sam@example.com", mode: "listen" as const };
+
+        // Saving "off" for an agent that never had it changes nothing.
+        yield* save(false, []);
+        assert.lengthOf(nudges, 0);
+
+        yield* save(true, [friend, listened]);
+        assert.lengthOf(nudges, 1);
+        const on = nudges[0]!;
+        assert.strictEqual(on.threadId, flipper.threadId);
+        assert.strictEqual(on.runtimeMode, "full-access");
+        assert.strictEqual(on.interactionMode, "agent");
+        assert.match(on.message.messageId, /^texting-enabled:flipper:[0-9a-f-]{36}$/);
+        // App housekeeping: never the person's words, and never another chat's.
+        assert.strictEqual(on.message.inputOrigin, "agent-loop");
+        assert.isUndefined(on.message.senderThreadId);
+        for (const words of [
+          "turned on texting",
+          "note-to-self chat is off",
+          "You may text 1 person.",
+          "You may read texts from 1 person but not text them.",
+          "list_chats",
+          "send_text",
+          "Don't text anyone because of it.",
+          "AGENT_STOP",
+        ]) {
+          assert.include(on.message.text, words);
+        }
+        // The chat shows this text, so it counts people and never prints an address.
+        assert.notInclude(on.message.text, FRIEND);
+        assert.notInclude(on.message.text, "sam@example.com");
+
+        // The same settings again, then an edit to the people: texting never flipped.
+        yield* save(true, [friend, listened]);
+        yield* save(true, [friend]);
+        assert.lengthOf(nudges, 1);
+
+        yield* save(false, [friend]);
+        yield* save(false, [friend]);
+        assert.lengthOf(nudges, 2);
+        assert.match(nudges[1]!.message.messageId, /^texting-disabled:flipper:/);
+        assert.include(nudges[1]!.message.text, "turned off texting");
+        assert.include(nudges[1]!.message.text, "will be refused");
+        assert.isNull(peekMessagesPermissionNotice(flipper.threadId!));
+
+        // On again is news again, under an id of its own.
+        yield* save(true, [friend]);
+        assert.lengthOf(nudges, 3);
+        assert.notStrictEqual(nudges[2]!.commandId, on.commandId);
+      }).pipe(
+        Effect.provide(
+          makeLayer(fake.host, [], undefined, { nudges, agents: () => [assistant, flipper] }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("never wakes a stopped agent to say its texting changed", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.now());
+      yield* runMigrations();
+      const fake = makeFakeHost();
+      const nudges: Array<TurnStart> = [];
+      const stopped: VmAgent = { ...makeAgent("stopped", "Stopped"), status: "stopped" };
+      const chatless: VmAgent = { ...makeAgent("chatless", "Chatless"), threadId: null };
+      yield* Effect.gen(function* () {
+        const messages = yield* AgentMessages;
+        const save = (agent: VmAgent, enabled: boolean) =>
+          messages.setAgent({
+            vmAgentId: agent.vmAgentId,
+            enabled,
+            noteToSelf: false,
+            contacts: [],
+          });
+        yield* save(stopped, true);
+        yield* save(chatless, true);
+        assert.lengthOf(nudges, 0);
+        // It hears on its next turn instead, unless texting is off again by then.
+        assert.include(peekMessagesPermissionNotice(stopped.threadId!)!, "Messages enabled");
+        yield* save(stopped, false);
+        assert.isNull(peekMessagesPermissionNotice(stopped.threadId!));
+        assert.lengthOf(nudges, 0);
+      }).pipe(
+        Effect.provide(
+          makeLayer(fake.host, [], undefined, { nudges, agents: () => [stopped, chatless] }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("saves the setting when the nudge can't be sent, and tells the agent next turn", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.now());
+      yield* runMigrations();
+      const fake = makeFakeHost();
+      const agent = makeAgent("unreachable", "Unreachable");
+      const failures = [
+        Effect.fail(
+          new OrchestrationCommandInvariantError({
+            commandType: "thread.turn.start",
+            detail: "The chat was deleted.",
+          }),
+        ),
+        Effect.die(new Error("engine stopped")),
+      ];
+      yield* Effect.gen(function* () {
+        const messages = yield* AgentMessages;
+        for (const enabled of [true, false]) {
+          clearMessagesPermissionNotice(agent.threadId!);
+          const saved = yield* messages.setAgent({
+            vmAgentId: agent.vmAgentId,
+            enabled,
+            noteToSelf: false,
+            contacts: [],
+          });
+          assert.strictEqual(
+            saved.agents.find((entry) => entry.vmAgentId === agent.vmAgentId)?.enabled,
+            enabled,
+          );
+          assert.include(
+            peekMessagesPermissionNotice(agent.threadId!)!,
+            enabled ? "Messages enabled" : "Messages is now turned off",
+          );
+        }
+        assert.lengthOf(failures, 0);
+        clearMessagesPermissionNotice(agent.threadId!);
+      }).pipe(
+        Effect.provide(
+          makeLayer(fake.host, [], undefined, {
+            agents: () => [agent],
+            nudgeFailure: () => failures.shift()!,
+          }),
+        ),
+      );
     }),
   );
 });

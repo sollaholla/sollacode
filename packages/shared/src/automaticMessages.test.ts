@@ -4,7 +4,10 @@ import { AGENT_CONTINUE_PROMPT } from "./agentMode.ts";
 import {
   automaticMessageChip,
   isSyntheticHousekeepingUserMessageId,
+  isTextingNudgeMessageId,
   PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX,
+  TEXTING_DISABLED_MESSAGE_ID_PREFIX,
+  TEXTING_ENABLED_MESSAGE_ID_PREFIX,
 } from "./automaticMessages.ts";
 import { perfectRequestMessage } from "./perfect.ts";
 import { responseRequestNudgeMessageId } from "./responseApprovalPrompt.ts";
@@ -42,6 +45,21 @@ describe("automaticMessageChip", () => {
     });
     expect(isSyntheticHousekeepingUserMessageId(id)).toBe(true);
   });
+  it.each([
+    [TEXTING_ENABLED_MESSAGE_ID_PREFIX, "texting-enabled", "Texting enabled"],
+    [TEXTING_DISABLED_MESSAGE_ID_PREFIX, "texting-disabled", "Texting disabled"],
+  ])("collapses a %s nudge to a chip that is never a person's reply", (prefix, kind, label) => {
+    const id = `${prefix}agent-1:flip-1`;
+    const text = "The user changed texting (Messages) for you.";
+    expect(automaticMessageChip({ id, text })).toEqual({ kind, label });
+    expect(isTextingNudgeMessageId(id)).toBe(true);
+    expect(isSyntheticHousekeepingUserMessageId(id)).toBe(true);
+    // The person's own message about texting is an ordinary message.
+    expect(automaticMessageChip({ id: "message-1", text })).toBeNull();
+    expect(isTextingNudgeMessageId("message-1")).toBe(false);
+    expect(isSyntheticHousekeepingUserMessageId("message-1")).toBe(false);
+  });
+
   it("names a scheduled task by its title", () => {
     expect(
       automaticMessageChip({

@@ -672,6 +672,11 @@ latest texts your agents heard and sent. Changes save as you make them. You can 
 on or off for an agent directly from the message-bubble toggle beside the Call button in the agent
 header without losing its contacts or Note to self setting.
 
+A running agent is told right away when you turn its texting on or off, on this Mac or for an agent on
+a connected computer. The note shows in its chat as a small **Texting enabled** or **Texting disabled**
+chip; click it to read what the agent was told. It doesn't interrupt work in progress, and it doesn't
+wake a stopped agent.
+
 Agents can also look back: they search everything they may read (your
 note-to-self chat, their people, and any authorized group chats, on iMessage, SMS and RCS) by
 words, exact phrases, a person, a group chat, or a date range, and get each match with the
