@@ -7,14 +7,16 @@ import { describe, expect, it, vi } from "vite-plus/test";
 vi.mock("@tanstack/react-router", () => ({
   Link: ({
     to,
+    params = {},
     children,
     ...rest
   }: {
-    to?: string;
+    to: string;
+    params?: Record<string, string>;
     children?: React.ReactNode;
     [key: string]: unknown;
   }) => (
-    <a href={typeof to === "string" ? to : "/vibe"} {...rest}>
+    <a href={to.replace(/\$(\w+)/g, (_, name: string) => params[name] ?? "")} {...rest}>
       {children}
     </a>
   ),
@@ -58,6 +60,31 @@ const header = (projectReadOnly: boolean) =>
     />,
   );
 
+const vibeHeader = (threadId: string, projectId?: ProjectId) =>
+  renderToStaticMarkup(
+    <ChatHeader
+      activeThreadEnvironmentId={EnvironmentId.make("env-1")}
+      activeThreadId={ThreadId.make(threadId)}
+      activeProjectId={projectId}
+      activeThreadTitle="Review mobile declutter"
+      activeProjectName="Acme App"
+      projectReadOnly={false}
+      activeProjectCwd="/Users/me/acme"
+      openInCwd={null}
+      activeProjectScripts={[]}
+      preferredScriptId={null}
+      keybindings={[]}
+      availableEditors={[]}
+      rightPanelOpen={false}
+      gitCwd={null}
+      onNewThreadInProject={vi.fn()}
+      onRunProjectScript={vi.fn()}
+      onAddProjectScript={vi.fn()}
+      onUpdateProjectScript={vi.fn()}
+      onDeleteProjectScript={vi.fn()}
+    />,
+  );
+
 describe("ChatHeader", () => {
   it("shows Solla Code's own workspace by name, with nothing to start or run there", () => {
     const markup = header(true);
@@ -77,33 +104,37 @@ describe("ChatHeader", () => {
     expect(markup).toContain("data-git-actions");
   });
 
-  it("surfaces a direct Vibe workflow badge link and hides scripts/git on read-only Vibe review chats", () => {
-    const markup = renderToStaticMarkup(
-      <ChatHeader
-        activeThreadEnvironmentId={EnvironmentId.make("env-1")}
-        activeThreadId={ThreadId.make("vibe-review:item-1")}
-        activeProjectId={ProjectId.make("proj-1")}
-        activeThreadTitle="Review mobile declutter"
-        activeProjectName="Acme App"
-        projectReadOnly={false}
-        activeProjectCwd="/Users/me/acme"
-        openInCwd={null}
-        activeProjectScripts={[]}
-        preferredScriptId={null}
-        keybindings={[]}
-        availableEditors={[]}
-        rightPanelOpen={false}
-        gitCwd={null}
-        onNewThreadInProject={vi.fn()}
-        onRunProjectScript={vi.fn()}
-        onAddProjectScript={vi.fn()}
-        onUpdateProjectScript={vi.fn()}
-        onDeleteProjectScript={vi.fn()}
-      />,
-    );
-    expect(markup).toContain('data-slot="vibe-thread-board-link"');
-    expect(markup).toContain("Back to Vibe board (Review chat)");
-    expect(markup).toContain(">Review<");
+  it.each([
+    ["vibe-item:item-1", "Builder chat"],
+    ["vibe-review:item-1", "Review chat"],
+    ["vibe-advisor:item-1", "Advisor chat"],
+    ["vibe-release:item-1", "Release chat"],
+    ["vibe-deploy:release-1", "Deploy chat"],
+    ["vibe-intake:run-1", "Auto-route chat"],
+    ["vibe-tag:run-1", "Auto-tag chat"],
+    ["vibe-steer:proj-1:run-1", "Steering chat"],
+  ])("leads %s back to its board with a ‹ Vibe chip", (threadId, role) => {
+    const template = document.createElement("template");
+    template.innerHTML = vibeHeader(threadId, ProjectId.make("proj-1"));
+    const chip = template.content.querySelector('[data-slot="vibe-thread-board-link"]')!;
+    expect(chip.getAttribute("href")).toBe("/vibe/env-1/proj-1");
+    expect(chip.getAttribute("aria-label")).toBe(`Back to Vibe board (${role})`);
+    expect(chip.textContent).toBe("Vibe");
+    expect(chip.children).toHaveLength(2);
+    expect(chip.firstElementChild?.classList.contains("lucide-chevron-left")).toBe(true);
+    expect(chip.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("leads a Vibe chat without a project to the Vibe dashboard", () => {
+    expect(vibeHeader("vibe-item:item-1")).toMatch(/<a href="\/vibe"[^>]*vibe-thread-board-link/);
+  });
+
+  it("shows no Vibe chip on an ordinary chat", () => {
+    expect(header(false)).not.toContain("vibe-thread-board-link");
+  });
+
+  it("hides scripts and git on read-only Vibe review chats", () => {
+    const markup = vibeHeader("vibe-review:item-1", ProjectId.make("proj-1"));
     expect(markup).not.toContain("data-project-scripts");
     expect(markup).not.toContain("data-git-actions");
   });
