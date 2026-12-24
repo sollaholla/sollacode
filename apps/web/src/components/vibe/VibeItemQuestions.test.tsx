@@ -214,6 +214,46 @@ describe("VibeItemQuestionsSection", () => {
   });
 });
 
+describe("a question asked after grading", () => {
+  const late = question({
+    role: "reviewer",
+    threadId: "vibe-review:item-1" as ThreadId,
+    askedAfterReviewRound: 1,
+  });
+
+  it("names its round, says the ticket is not waiting, and can still be answered", async () => {
+    fixture.respond.mockResolvedValue({ _tag: "Success", value: undefined });
+    const container = await render(
+      <VibeItemQuestionsSection environmentId={environmentId} item={item([late])} />,
+    );
+    expect(container.textContent).toContain(
+      "Asked after round 1 was graded. This ticket isn't waiting for it.",
+    );
+    expect(container.textContent).not.toContain("Waiting on you");
+    await act(async () => {
+      container.querySelector<HTMLElement>("[role=radio], input[type=radio], button")?.click();
+    });
+    await act(async () => answerButton(container)?.click());
+    expect(fixture.respond).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ threadId: late.threadId, requestId: late.requestId }),
+      }),
+    );
+  });
+
+  it("stays off the tag that says a ticket is waiting on you", async () => {
+    const only = await render(<VibeItemQuestionChip item={item([late])} />);
+    const tag = only.querySelector("[data-waiting-on]");
+    expect(tag?.getAttribute("data-waiting-on")).toBe("nothing");
+    expect(tag?.getAttribute("aria-label")).toContain("after grading round 1");
+    // A question that does hold the ticket still wins.
+    const both = await render(<VibeItemQuestionChip item={item([question(), late])} />);
+    const waiting = both.querySelector("[data-waiting-on]");
+    expect(waiting?.getAttribute("data-waiting-on")).toBe("owner");
+    expect(waiting?.getAttribute("aria-label")).toContain("The Builder asked");
+  });
+});
+
 describe("VibeItemQuestionChip", () => {
   it("says whether the question waits on the owner or on Agent mode", async () => {
     const owner = await render(<VibeItemQuestionChip item={item([question()])} />);

@@ -150,6 +150,8 @@ What still needs you: an action request (`request_action_approval`) from a Build
 
 When a Builder, Reviewer or Advisor asks you something, the item stays in its lane (**In progress** or **In review**). It keeps its slot, never moves to **Needs you**, and is never treated as stalled or retried while it waits. Only the turn that asked waits on the card. A Builder waiting on you does not hand in: no review round starts while its question is open.
 
+The exception is a question a Reviewer asks [after its grades are in](#a-question-asked-after-grading).
+
 ### Answered automatically
 
 With **Agent mode answers for you** on (Settings › General › Threads), Agent mode can answer a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. Agent mode can't read the brief itself, so for Vibe roles it answers only when all of these hold:
@@ -165,6 +167,16 @@ A marked card that names any of these still waits for you: the marker is only th
 A question that waits for you shows a **Question** tag on the item's card. The board header shows a **Questions** count; select it to see only items with an open question, and again to show everything (on the phone layout it is in the board menu). A question Agent mode is about to answer shows a muted tag.
 
 Open the item to read the question in full: who asked, each question, its choices and why it waits for you. Pick a choice or type your own answer and choose **Answer**. This answers the same card in the role's chat, so answering in either place clears both, and an answer that lands second is ignored. Pointing at or typing in the card holds Agent mode's countdown. Sign-in cards, and cards too large for the board, are answered in the chat. Replying directly in the chat, or with **Steer**, also counts as the answer. Steer goes to the Reviewer or Advisor that asked, so it never abandons a review. If the question closes another way (cancelled, or its turn ends), the tag goes away.
+
+### A question asked after grading
+
+Once a Reviewer has saved its grades, a question it asks can't change them. If that question is all its chat is waiting for, the item moves on as the grades say: to release, or back to the Builder. It gives up its slot as usual.
+
+The question stays open. The item keeps a muted **Question** tag in whatever lane it reaches, including **Done**, and the item's panel says "Asked after round 1 was graded. This ticket isn't waiting for it." Your answer goes to the Reviewer that asked, in its own chat. That Reviewer can finish the conversation with you, but it can't change its grades or the item's files. Your answer is still saved on the item as your decision, so a later Builder or Reviewer sees it.
+
+If the item is reviewed again while the question is open, or after you answered it, the next round runs in a new Reviewer chat, so it never mixes with the old question. On a board that keeps one Reviewer chat per item, the new chat still grades the disciplines from round 1, and later rounds continue there.
+
+The item still waits when the Reviewer asked before its grades were saved, when it is still working on something else, and when the card is a sign-in or an action to approve.
 
 ### Your answer is the decision
 

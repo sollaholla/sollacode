@@ -5857,8 +5857,10 @@ export const make = Effect.gen(function* () {
    * chats the projection flags as waiting are read, through the same bounded
    * open-request query the scheduler uses, and each card says whether Agent
    * mode will answer it ({@link vibeQuestionDecision}) or it waits for the owner.
+   * Questions a Reviewer asked after grading follow, whatever lane the item is in.
    */
   const resolveOpenQuestions = Effect.fn("VibeBoards.resolveOpenQuestions")(function* (
+    projectId: ProjectId,
     items: ReadonlyArray<VibeItemRecord>,
     reviews: ReadonlyArray<VibeReviewRecord>,
   ) {
@@ -5870,7 +5872,10 @@ export const make = Effect.gen(function* () {
         // A legacy parked question, until the scheduler moves it back to its lane.
         (item.status === "needs-you" && item.attention?.kind === "owner-question"),
     );
-    if (active.length === 0) return byItem;
+    const leftOpen = yield* store
+      .listReviewQuestionsLeftOpen(projectId)
+      .pipe(Effect.orElseSucceed(() => []));
+    if (active.length === 0 && leftOpen.length === 0) return byItem;
     const answering = Option.isSome(retentionSettings)
       ? yield* agentModeAnswersFrom(retentionSettings.value)
       : false;
@@ -5878,17 +5883,28 @@ export const make = Effect.gen(function* () {
     const reviewerThreads = new Map<string, ThreadId>(
       reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
     );
+    // Each chat, with the round it already graded when the item no longer waits for it.
+    const chatsByItem = new Map<VibeItemId, Map<ThreadId, number | null>>();
     for (const item of active) {
-      const threadIds = new Set<ThreadId>();
+      const chats = new Map<ThreadId, number | null>();
       for (const threadId of [
         item.advisorThreadId,
         item.workerThreadId,
         item.activeReviewId === null ? null : reviewerThreads.get(item.activeReviewId),
       ]) {
-        if (threadId) threadIds.add(threadId);
+        if (threadId) chats.set(threadId, null);
       }
+      chatsByItem.set(item.itemId, chats);
+    }
+    for (const { itemId, threadId, round } of leftOpen) {
+      const chats = chatsByItem.get(itemId) ?? new Map<ThreadId, number | null>();
+      if (!chats.has(threadId)) chats.set(threadId, round);
+      chatsByItem.set(itemId, chats);
+    }
+    for (const [itemId, chats] of chatsByItem) {
       const questions: Array<VibeItemQuestion> = [];
-      for (const threadId of threadIds) {
+      for (const [threadId, gradedRound] of chats) {
+        const movedOn = gradedRound === null ? {} : { askedAfterReviewRound: gradedRound };
         const role = vibeQuestionRole(threadId);
         if (role === null || questions.length >= VIBE_ITEM_QUESTIONS_MAX) continue;
         const shell = yield* projections
@@ -5911,6 +5927,7 @@ export const make = Effect.gen(function* () {
             answerInChat: true,
             waitingOn: "owner",
             ownerReason: "unsupported",
+            ...movedOn,
           });
           continue;
         }
@@ -5944,10 +5961,11 @@ export const make = Effect.gen(function* () {
             ...(auto
               ? {}
               : { ownerReason: decision.kind === "owner" ? decision.reason : "auto-answer-off" }),
+            ...movedOn,
           });
         }
       }
-      if (questions.length > 0) byItem.set(item.itemId, questions);
+      if (questions.length > 0) byItem.set(itemId, questions);
     }
     return byItem;
   });
@@ -6483,7 +6501,7 @@ export const make = Effect.gen(function* () {
       if (autoRecoveredStatusById.size > 0) {
         yield* wake;
       }
-      const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
+      const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
       const attachedAutoIntakeRuns = yield* resolveActiveAutoIntakeRunsForSnapshot(projectId);
@@ -16382,6 +16400,7 @@ export const make = Effect.gen(function* () {
               findings: entry.findings.trim(),
             })),
             summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
+            gradedAt: yield* nowIso,
           };
           if (vibeReviewPasses(grades, next.targetGrade)) {
             const runner =

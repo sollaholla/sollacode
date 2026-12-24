@@ -26,6 +26,9 @@ const tickets = [
     description: "It keeps counting.",
     openQuestions: [{ question: "Which lap?" }],
   }),
+  ticket("New engine sound", "ready-to-release", {
+    openQuestions: [{ question: "Louder?", askedAfterReviewRound: 1 }],
+  }),
   ticket("Sky colours", "queued", { attention: { message: "Claude is out of usage." } }),
   ticket("Old menu", "done", { updatedAt: at(1) }),
   ticket("New menu", "done", { updatedAt: at(2) }),
@@ -52,10 +55,11 @@ describe("read_board", () => {
       expect(yield* look("read_board", { project: "the racer project" }, tickets)).toEqual({
         project: "Acme Racer",
         status: "running",
-        openTickets: 2,
+        openTickets: 3,
         doneTickets: 2,
         tickets: [
           { title: "Lap timer", stage: "working", waitsFor: "an answer from the person" },
+          { title: "New engine sound", stage: "ready-to-release" },
           { title: "Sky colours", stage: "queued", waitsFor: "Claude is out of usage." },
         ],
         latestDone: ["New menu", "Old menu"],

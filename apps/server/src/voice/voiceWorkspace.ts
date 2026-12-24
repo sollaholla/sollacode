@@ -60,7 +60,7 @@ const byNewest = (left: ChatRow, right: ChatRow) =>
 
 /** What keeps a ticket from going on, or null when nothing does. */
 export function ticketWaitsFor(item: VibeItem): string | null {
-  if (item.openQuestions !== undefined && item.openQuestions.length > 0)
+  if (item.openQuestions?.some((question) => question.askedAfterReviewRound === undefined))
     return "an answer from the person";
   if (item.attention !== null) return clip(item.attention.message, 200);
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;

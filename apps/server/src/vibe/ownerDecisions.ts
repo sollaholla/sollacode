@@ -110,7 +110,8 @@ function openCard(
   };
 }
 
-const isQuestionCard = (requestId: string) =>
+/** An ordinary question, as opposed to an approval, a sign-in or a contact change. */
+export const isQuestionCard = (requestId: string) =>
   isChatReplySupersedeableUserInputRequestId(requestId) && !isResponseApprovalRequestId(requestId);
 
 /**

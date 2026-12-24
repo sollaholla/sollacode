@@ -160,7 +160,13 @@ import {
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
-import { ownerCards, ownerDecisionLines, ownerWaiverLines } from "./ownerDecisions.ts";
+import {
+  keepOpenCards,
+  ownerCards,
+  ownerDecisionLines,
+  ownerWaiverLines,
+} from "./ownerDecisions.ts";
+import { askedAfterGrading, keepProviderQuestion } from "./reviewerOpenQuestion.ts";
 import { itemIdOfVibeThread, vibeQuestionRole } from "./questionPolicy.ts";
 import { recoverDurableJobs } from "./durableJobs.ts";
 import {
@@ -1344,6 +1350,18 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  /** Whether the item moved on while a question in this Reviewer chat stayed open. */
+  const reviewQuestionLeftOpen = (threadId: ThreadId) =>
+    isVibeReviewThreadId(threadId)
+      ? store
+          .getReviewByThread(threadId)
+          .pipe(
+            Effect.map(
+              (review) => Option.isSome(review) && review.value.questionLeftOpenAt != null,
+            ),
+          )
+      : Effect.succeed(false);
+
   const settleSingleThreadIfReady = (threadId: ThreadId, prefix: string) =>
     Effect.gen(function* () {
       const shell = yield* getShell(threadId);
@@ -1358,6 +1376,8 @@ export const make = Effect.gen(function* () {
         return false;
       }
       if (shell.value.hasPendingUserInput) {
+        // The item moved on without this answer, but the person may still give it.
+        if (yield* reviewQuestionLeftOpen(threadId)) return false;
         yield* dismissPendingUserInputsOnSettledThread(threadId);
       }
       if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
@@ -2442,6 +2462,8 @@ export const make = Effect.gen(function* () {
     readonly messageId: MessageId;
     readonly dispatchedAt: string | null;
     readonly ignoreTrackedProcesses?: boolean;
+    /** Set once a review is graded: questions asked after this no longer hold the chat. */
+    readonly gradedAt?: string | null;
   }) =>
     Effect.gen(function* (): Effect.fn.Return<ChatObservation> {
       const now = yield* Clock.currentTimeMillis;
@@ -2453,10 +2475,21 @@ export const make = Effect.gen(function* () {
       // the prompt may be the turn that asked, or queued behind it unstarted.
       // The item stays in its lane meanwhile, never stalled or retried: the
       // board shows the card as a Question tag (Agent mode may answer it).
-      let answeredInChat = false;
+      // Except one a Reviewer asked after its grades were saved.
+      let cardsHold = chat.hasPendingUserInput;
       if (chat.hasPendingUserInput && isVibeOwnerQuestionThread(input.threadId)) {
-        answeredInChat = yield* ownerQuestionAnsweredInChat(input.threadId, chat);
-        if (!answeredInChat) {
+        cardsHold =
+          !(yield* ownerQuestionAnsweredInChat(input.threadId, chat)) &&
+          !(
+            input.gradedAt != null &&
+            askedAfterGrading(
+              yield* store
+                .listOpenUserInputRequests(input.threadId)
+                .pipe(Effect.orElseSucceed(() => [])),
+              input.gradedAt,
+            )
+          );
+        if (cardsHold) {
           settleSeen.delete(input.threadId);
           return { kind: "busy" };
         }
@@ -2520,7 +2553,7 @@ export const make = Effect.gen(function* () {
         shellHasLiveBackgroundTasks(chat, now) ||
         ((latest.state === "error" || latest.state === "interrupted") &&
           hasActiveSharedBuilder(input.threadId)) ||
-        (chat.hasPendingUserInput && !answeredInChat) ||
+        cardsHold ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId)) ||
         (input.ignoreTrackedProcesses ||
@@ -3987,11 +4020,28 @@ export const make = Effect.gen(function* () {
         const canonical = ThreadId.make(
           `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}${runSuffix}`,
         );
-        const reusable = yield* resolveReusableThread(canonical);
+        const reviews = (yield* store
+          .listItemReviews(item.itemId)
+          .pipe(Effect.mapError(storeFailure("reading earlier reviews")))).toSorted((left, right) =>
+          left.createdAt.localeCompare(right.createdAt),
+        );
+        const leftOpen = new Set(
+          reviews.flatMap((entry) =>
+            entry.questionLeftOpenAt == null ? [] : [entry.reviewerThreadId],
+          ),
+        );
+        // A chat whose question outlived its round keeps to that question, so
+        // the rounds after it continue together in the chat opened next.
+        const chat = leftOpen.has(canonical)
+          ? (reviews.at(-1)?.reviewerThreadId ?? canonical)
+          : canonical;
+        const reusable = leftOpen.has(chat)
+          ? ({ kind: "unavailable" } as const)
+          : yield* resolveReusableThread(chat);
         if (reusable.kind === "create-canonical") {
-          reviewerThreadId = canonical;
+          reviewerThreadId = chat;
         } else if (reusable.kind === "reuse-active") {
-          reviewerThreadId = canonical;
+          reviewerThreadId = chat;
           reusingWarmReviewer = reusable.shell.latestTurn !== null;
         } else {
           reviewerThreadId = ThreadId.make(
@@ -6455,26 +6505,26 @@ export const make = Effect.gen(function* () {
       review.fastMode === true
         ? null
         : typecheckReviewLine(yield* knownTypecheck(item, review.reviewedCommit));
-    if (!isWarmReusedReviewer) {
-      return {
-        text: vibeReviewerPrompt({
-          item: brief,
-          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
-          reviewWorktreePath,
-          reviewedCommit: review.reviewedCommit,
-          ownerSteering,
-          ownerDecisions,
-          typecheck,
-        }),
-        deltaBaseCommit: null as string | null,
-      };
-    }
-    const priorReviews = yield* store.listReviews(item.projectId).pipe(
+    const fullPrompt = (lockedDisciplines: ReadonlyArray<string>) => ({
+      text: vibeReviewerPrompt({
+        item: brief,
+        workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
+        lockedDisciplines,
+        reviewWorktreePath,
+        reviewedCommit: review.reviewedCommit,
+        ownerSteering,
+        ownerDecisions,
+        typecheck,
+      }),
+      deltaBaseCommit: null as string | null,
+    });
+    // Fresh-chat boards never tell a new Reviewer about earlier rounds.
+    if (!isWarmReusedReviewer && board.reuseChats === false) return fullPrompt([]);
+    const priorReviews = yield* store.listItemReviews(item.itemId).pipe(
       Effect.map((reviews) =>
         reviews
           .filter(
             (entry) =>
-              entry.itemId === item.itemId &&
               entry.round < review.round &&
               entry.status !== "invalid" &&
               entry.status !== "paused" &&
@@ -6493,21 +6543,17 @@ export const make = Effect.gen(function* () {
     // errored/was interrupted and closed invalid, or a reopened deploy recovery
     // pass has not been reviewed yet), send the full initial review prompt
     // instead of a delta-only follow-up.
-    if (currentPassReviews.length === 0) {
-      return {
-        text: vibeReviewerPrompt({
-          item: brief,
-          workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
-          reviewWorktreePath,
-          reviewedCommit: review.reviewedCommit,
-          ownerSteering,
-          ownerDecisions,
-          typecheck,
-        }),
-        deltaBaseCommit: null as string | null,
-      };
-    }
+    if (currentPassReviews.length === 0) return fullPrompt([]);
     const firstGraded = currentPassReviews[0] ?? null;
+    const lockedDisciplines = firstGraded
+      ? firstGraded.grades.map((entry) => entry.discipline)
+      : [];
+    // A new chat has no history to follow up on. When it replaces one that kept
+    // its open question, the item's disciplines still stay as Round 1 set them.
+    if (!isWarmReusedReviewer)
+      return fullPrompt(
+        priorReviews.some((entry) => entry.questionLeftOpenAt != null) ? lockedDisciplines : [],
+      );
     const previousGraded = currentPassReviews.at(-1) ?? null;
     const latestPassed = currentPassReviews.findLast((entry) => entry.status === "passed") ?? null;
     const priorPassedCommit = latestPassed?.reviewedCommit ?? null;
@@ -6520,7 +6566,7 @@ export const make = Effect.gen(function* () {
         ownerSteering,
         ownerDecisions,
         typecheck,
-        lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
+        lockedDisciplines,
         previousReviewedCommit,
         priorPassedCommit,
         reviewWorktreePath,
@@ -6782,9 +6828,14 @@ export const make = Effect.gen(function* () {
             createChat({
               threadId,
               item,
-              title: reuseAsSideChat
-                ? `Reviewer: ${item.title}`
-                : `Review ${review.round}: ${item.title}`,
+              // A chat opened for one later round says which, next to the first one.
+              title:
+                reuseAsSideChat &&
+                !threadId.startsWith(
+                  `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${review.round}:`,
+                )
+                  ? `Reviewer: ${item.title}`
+                  : `Review ${review.round}: ${item.title}`,
               modelSelection,
               context,
               ...(preparedReviewWorktree
@@ -6967,11 +7018,15 @@ export const make = Effect.gen(function* () {
         threadId: review.reviewerThreadId,
         messageId: review.promptMessageId,
         dispatchedAt: review.promptDispatchedAt,
+        ...(review.grades.length > 0 ? { gradedAt: review.gradedAt ?? null } : {}),
       });
       switch (observed.kind) {
         case "busy":
           if (Option.isSome(shell)) {
             yield* syncLiveWorkerProgress(item, shell.value);
+            yield* keepProviderQuestion(store, engine, review, shell.value).pipe(
+              Effect.ignoreCause({ log: true }),
+            );
           }
           if (observed.authenticationRequired)
             yield* pauseReviewerStart(
@@ -7054,6 +7109,22 @@ export const make = Effect.gen(function* () {
         }
         case "settled": {
           if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          // Asked after the grades were saved, or this chat would not have settled.
+          const questionStaysOpen = review.grades.length > 0 && observed.shell.hasPendingUserInput;
+          if (questionStaysOpen) {
+            // A late answer is still read against the brief it was asked about.
+            yield* keepOpenCards(store, item).pipe(
+              Effect.mapError(storeFailure("saving the Reviewer's question")),
+            );
+            const left = yield* store
+              .leaveReviewQuestionOpen({ reviewId: review.reviewId, at: yield* nowIso })
+              .pipe(Effect.mapError(storeFailure("leaving the Reviewer's question open")));
+            // Answered since the chat was read: it goes on, and the item waits for it.
+            if (!left) return;
+            // The verdict deletes the checkout this chat was working in.
+            if (observed.shell.worktreePath !== null)
+              yield* boards.clearThreadWorktreePath(review.reviewerThreadId);
+          }
           // A passing verdict verifies the accepted tree as part of its commit
           // step. Other outcomes must verify it before handing off to a Builder.
           if (
@@ -7076,6 +7147,18 @@ export const make = Effect.gen(function* () {
           }
           if (review.grades.length > 0) {
             yield* finishReview(item, review, board, context);
+            const moved = questionStaysOpen
+              ? Option.getOrNull(
+                  yield* store
+                    .getItem(item.itemId)
+                    .pipe(Effect.mapError(storeFailure("reading the reviewed item"))),
+                )
+              : null;
+            if (moved !== null && moved.status !== "reviewing")
+              yield* note(
+                moved,
+                `The Reviewer's question from round ${review.round} is still open in its chat. This ticket isn't waiting for it, and any later round uses a new Reviewer chat.`,
+              );
             return;
           }
           const remindReviewer = (failedTurn?: TurnId) => {

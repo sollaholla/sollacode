@@ -602,6 +602,8 @@ const ReviewDbRow = Schema.Struct({
   promptDispatchedAt: Schema.NullOr(IsoDateTime),
   promptAttempts: NonNegativeInt,
   nudgedAt: Schema.NullOr(IsoDateTime),
+  gradedAt: Schema.NullOr(IsoDateTime),
+  questionLeftOpenAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
 });
@@ -826,6 +828,8 @@ const REVIEW_COLUMNS = `
   prompt_dispatched_at AS "promptDispatchedAt",
   prompt_attempts AS "promptAttempts",
   nudged_at AS "nudgedAt",
+  graded_at AS "gradedAt",
+  question_left_open_at AS "questionLeftOpenAt",
   created_at AS "createdAt",
   completed_at AS "completedAt"
 `;
@@ -2081,6 +2085,31 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     `,
     });
 
+    const reviewQuestionsLeftOpenRows = SqlSchema.findAll({
+      Request: Schema.Struct({ projectId: ProjectId }),
+      Result: Schema.Struct({
+        itemId: VibeItemId,
+        reviewId: VibeReviewId,
+        round: NonNegativeInt,
+        threadId: ThreadId,
+      }),
+      // An item still on its own review is waiting for that chat, not past it.
+      execute: ({ projectId }) => sql`
+      SELECT r.item_id AS "itemId", r.review_id AS "reviewId", r.round,
+        r.reviewer_thread_id AS "threadId"
+      FROM vibe_reviews AS r
+      JOIN vibe_items AS i ON i.item_id = r.item_id
+      JOIN projection_threads AS t ON t.thread_id = r.reviewer_thread_id
+      WHERE r.question_left_open_at IS NOT NULL
+        AND i.project_id = ${projectId}
+        AND NOT (r.status = 'running' AND i.active_review_id IS r.review_id)
+        AND t.pending_user_input_count > 0
+        AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+      ORDER BY r.question_left_open_at ASC, r.review_id ASC
+    `,
+    });
+
     const ClosedReviewNeedingSettleRow = Schema.Struct({
       ...ReviewDbRow.fields,
       projectId: ProjectId,
@@ -2108,6 +2137,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         reviews.prompt_dispatched_at AS "promptDispatchedAt",
         reviews.prompt_attempts AS "promptAttempts",
         reviews.nudged_at AS "nudgedAt",
+        reviews.graded_at AS "gradedAt",
+        reviews.question_left_open_at AS "questionLeftOpenAt",
         reviews.created_at AS "createdAt",
         reviews.completed_at AS "completedAt",
         items.project_id AS "projectId",
@@ -2135,14 +2166,15 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           INSERT INTO vibe_reviews (
             review_id, item_id, round, reviewer_thread_id, status, target_grade, fast_mode, grades_json, evidence_json,
             summary, reviewed_commit, workspace_fingerprint, prompt_message_id, prompt_dispatched_at,
-            prompt_attempts, nudged_at, created_at, completed_at
+            prompt_attempts, nudged_at, graded_at, created_at, completed_at
           ) VALUES (
             ${review.reviewId}, ${review.itemId}, ${review.round}, ${review.reviewerThreadId},
             ${review.status}, ${review.targetGrade}, ${review.fastMode ? 1 : 0}, ${grades}, ${evidence},
             ${review.summary},
             ${review.reviewedCommit ?? null},
             ${review.workspaceFingerprint}, ${review.promptMessageId}, ${review.promptDispatchedAt},
-            ${review.promptAttempts}, ${review.nudgedAt}, ${review.createdAt}, ${review.completedAt}
+            ${review.promptAttempts}, ${review.nudgedAt}, ${review.gradedAt ?? null},
+            ${review.createdAt}, ${review.completedAt}
           )
         `
         : sql`
@@ -2157,6 +2189,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             prompt_dispatched_at = ${review.promptDispatchedAt},
             prompt_attempts = ${review.promptAttempts},
             nudged_at = ${review.nudgedAt},
+            graded_at = ${review.gradedAt ?? null},
             completed_at = ${review.completedAt}
           WHERE review_id = ${review.reviewId}
         `;
@@ -3673,6 +3706,62 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         writeReview(review, "update").pipe(
           Effect.asVoid,
           Effect.mapError(mapStoreError("VibeStore.saveReview")),
+        ),
+      leaveReviewQuestionOpen: ({ reviewId, at }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const left = yield* sql`
+                UPDATE vibe_reviews SET question_left_open_at = COALESCE(question_left_open_at, ${at})
+                WHERE review_id = ${reviewId} AND EXISTS (
+                  SELECT 1 FROM projection_threads
+                  WHERE thread_id = reviewer_thread_id AND pending_user_input_count > 0
+                )
+                RETURNING review_id
+              `;
+              if (left.length === 0) return false;
+              yield* sql`
+                UPDATE vibe_process_sessions SET stopping = 1, retiring = 1
+                WHERE settled = 0 AND stopping = 0 AND thread_id = (
+                  SELECT reviewer_thread_id FROM vibe_reviews WHERE review_id = ${reviewId}
+                )
+              `;
+              return true;
+            }),
+          )
+          .pipe(Effect.mapError(mapStoreError("VibeStore.leaveReviewQuestionOpen"))),
+      listReviewQuestionsLeftOpen: (projectId) =>
+        reviewQuestionsLeftOpenRows({ projectId }).pipe(
+          Effect.mapError(mapStoreError("VibeStore.listReviewQuestionsLeftOpen")),
+        ),
+      workAroundQuestion: ({ threadId, turnId, askedAt }) =>
+        sql<{ readonly after: number; readonly unfinished: number }>`
+          SELECT
+            COALESCE(SUM(created_at > ${askedAt}), 0) AS "after",
+            COALESCE(SUM(CASE WHEN created_at > ${askedAt} THEN 0
+              WHEN kind = 'tool.started' THEN 1 WHEN kind = 'tool.completed' THEN -1 ELSE 0 END), 0)
+              AS "unfinished"
+          FROM projection_thread_activities
+          WHERE turn_id = ${turnId} AND thread_id = ${threadId}
+            AND kind IN ('tool.started', 'tool.updated', 'tool.completed',
+              'task.started', 'task.progress', 'task.completed')
+        `.pipe(
+          Effect.map(([row]) => ({
+            after: (row?.after ?? 0) > 0,
+            unfinished: Math.max(0, row?.unfinished ?? 0),
+          })),
+          Effect.mapError(mapStoreError("VibeStore.workAroundQuestion")),
+        ),
+      wasUserInputAnswered: ({ threadId, requestId }) =>
+        sql`
+          SELECT 1 FROM orchestration_events
+          WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            AND event_type = 'thread.user-input-response-requested'
+            AND json_extract(payload_json, '$.requestId') = ${requestId}
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(mapStoreError("VibeStore.wasUserInputAnswered")),
         ),
       statusCounts: () =>
         statusCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.statusCounts"))),

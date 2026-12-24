@@ -215,7 +215,7 @@ In a chat in Agent mode, with Settings › Agent mode answers for you on, the se
 
 #### Vibe question tag
 
-A Vibe Builder, Reviewer or Advisor question keeps its item in its lane. The board snapshot carries each open card as `VibeItem.openQuestions` ([vibe.ts](../../packages/contracts/src/vibe.ts)), derived from the role chats when the board is read, and the board answers it through `thread.user-input.respond`. The Agent mode countdown answers a role's question only inside the safety boundary in [questionPolicy.ts](../../apps/server/src/vibe/questionPolicy.ts). See [vibe.md](../user/vibe.md#when-an-agent-asks-you).
+A Vibe Builder, Reviewer or Advisor question keeps its item in its lane. The board snapshot carries each open card as `VibeItem.openQuestions` ([vibe.ts](../../packages/contracts/src/vibe.ts)), derived from the role chats when the board is read, and the board answers it through `thread.user-input.respond`. The exception is a question a Reviewer asks after its grades are saved: the item moves on, the review records `questionLeftOpenAt`, and that chat only finishes the conversation while later rounds use a new one ([reviewerOpenQuestion.ts](../../apps/server/src/vibe/reviewerOpenQuestion.ts)). The Agent mode countdown answers a role's question only inside the safety boundary in [questionPolicy.ts](../../apps/server/src/vibe/questionPolicy.ts). See [vibe.md](../user/vibe.md#when-an-agent-asks-you).
 
 #### Owner decision
 

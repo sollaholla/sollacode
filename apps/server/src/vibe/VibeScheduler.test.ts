@@ -114,6 +114,7 @@ import {
   type VibeStoreShape,
   type VibeItemRecord,
   type VibeReleaseRecord,
+  type VibeReviewRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
@@ -133,6 +134,7 @@ import {
 import { HOST_MEMORY_CACHE_MS, HostMemoryProbe, type HostMemoryReading } from "./hostMemory.ts";
 import { acquireItemRequiredResourcesTx } from "./hostResources.ts";
 import { recordOwnerAnswer } from "./ownerDecisions.ts";
+import { VIBE_PARKED_QUESTION_QUIET_MS } from "./reviewerOpenQuestion.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
@@ -19557,6 +19559,370 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
+
+    /** Flags the chat as waiting on the owner, as the projection does while a card is open. */
+    const flagWaiting = (threadId: ThreadId, count: number) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_threads
+            (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode,
+             is_side_chat, pending_approval_count, pending_user_input_count)
+          VALUES (${threadId}, ${projectId}, 'Reviewer', ${now}, ${now}, 'full-access', 'agent', 1,
+            0, ${count})
+          ON CONFLICT(thread_id) DO UPDATE SET pending_user_input_count = ${count}
+        `;
+      });
+    /** The Reviewer's turn as the chat shows it now, for a turn that is still going or just ended. */
+    const reviewerTurn = (
+      world: World,
+      review: VibeReviewRecord,
+      state: "running" | "interrupted",
+    ) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const turnId = TurnId.make(`turn-${review.promptMessageId}`);
+        const requestedAt = review.promptDispatchedAt ?? review.createdAt;
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${review.reviewerThreadId}, ${turnId}, ${review.promptMessageId}, ${state},
+            ${requestedAt}, '[]')
+          ON CONFLICT DO UPDATE SET state = ${state}
+        `;
+        const shell = world.shells.get(review.reviewerThreadId)!;
+        world.shells.set(review.reviewerThreadId, {
+          ...shell,
+          latestTurn: { turnId, state, requestedAt } as never,
+          session: {
+            threadId: review.reviewerThreadId,
+            status: state === "running" ? "running" : "ready",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: state === "running" ? turnId : null,
+            lastError: null,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          } as never,
+        });
+        return turnId;
+      });
+    const submitGrades = (review: VibeReviewRecord, grades: ReadonlyArray<VibeDisciplineGrade>) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades,
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+          summary: "Reviewed.",
+        });
+        yield* TestClock.adjust(Duration.seconds(1));
+      });
+    /** What `ask_user_question` leaves behind: an open card in a chat whose turn it ended. */
+    const askAndStop = (world: World, review: VibeReviewRecord, requestId: string) =>
+      Effect.gen(function* () {
+        yield* askOwner(world, review.reviewerThreadId, requestId, "Rename the old board too?");
+        yield* flagWaiting(review.reviewerThreadId, 1);
+        yield* reviewerTurn(world, review, "interrupted");
+      });
+    const movedOnNotes = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const notes = yield* (yield* VibeStore).listItemNotes(itemId, 50);
+        return notes.filter(({ text }) => text.includes("isn't waiting for it"));
+      });
+    const cardCommands = (world: World, threadId: ThreadId) =>
+      world.commands.flatMap((command) => {
+        if (command.type === "thread.turn.interrupt" && command.threadId === threadId)
+          return ["interrupt"];
+        if (command.type !== "thread.activity.append" || command.threadId !== threadId) return [];
+        const { kind, payload } = command.activity;
+        return kind.startsWith("user-input.")
+          ? [`${kind} ${(payload as { requestId: string }).requestId}`]
+          : [];
+      });
+
+    it.effect.each([{ reuseChats: true }, { reuseChats: false }])(
+      "sends a passed ticket on to release while the question its Reviewer asked after grading stays open (reuseChats=$reuseChats)",
+      ({ reuseChats }) =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            yield* boards.updateBoard({
+              projectId,
+              maxConcurrentAgents: 1,
+              releaseApproval: "manual",
+              reuseChats,
+            });
+            const item = yield* startItem(world, "Passed with a question");
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            const queued = yield* boards.createItem({
+              projectId,
+              title: "Next in line",
+              description: "## Acceptance\n- [inspection] Inspect change",
+            });
+            yield* submitGrades(review, passingGrades);
+            yield* askAndStop(world, review, "user-question:after-grades");
+            assert.isNotNull(world.shells.get(review.reviewerThreadId)!.worktreePath);
+            yield* drainSettled;
+
+            const passed = yield* getItem(item.itemId);
+            assert.strictEqual(passed.status, "ready-to-release");
+            const closed = Option.getOrThrow(yield* store.getReview(review.reviewId));
+            assert.strictEqual(closed.status, "passed");
+            assert.isString(closed.questionLeftOpenAt);
+            // Saved with the criteria it was asked about, whatever the brief says later.
+            const sql = yield* SqlClient.SqlClient;
+            const saved = yield* sql`SELECT request_id AS id FROM vibe_item_decisions`;
+            assert.deepEqual(
+              saved.map(({ id }) => id),
+              ["user-question:after-grades"],
+            );
+
+            // The slot is free: the next ticket starts while the card is still open.
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
+
+            // The card is still there, on its ticket, and says it holds nothing up.
+            yield* TestClock.adjust(LONG_WAIT);
+            yield* scheduler.drain;
+            const [question, ...others] = yield* openQuestionsOf(item.itemId);
+            assert.lengthOf(others, 0);
+            assert.strictEqual(question?.requestId, "user-question:after-grades");
+            assert.strictEqual(question?.threadId, review.reviewerThreadId);
+            assert.strictEqual(question?.askedAfterReviewRound, 1);
+            assert.lengthOf(yield* movedOnNotes(item.itemId), 1);
+            assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
+            // Answering starts a turn in this chat, so it cannot point at the deleted checkout.
+            const cleared = world.commands.filter(
+              (command) =>
+                command.type === "thread.meta.update" &&
+                command.threadId === review.reviewerThreadId &&
+                command.worktreePath === null,
+            );
+            assert.lengthOf(cleared, 1);
+
+            // Finishing the ticket does not dismiss the card either.
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* store.saveItem({
+              ...(yield* getItem(item.itemId)),
+              status: "done",
+              completedAt: now,
+              updatedAt: now,
+            });
+            yield* scheduler.drain;
+            assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
+            assert.strictEqual(
+              (yield* openQuestionsOf(item.itemId))[0]?.requestId,
+              "user-question:after-grades",
+            );
+
+            yield* answerOwner(world, review.reviewerThreadId, "user-question:after-grades");
+            yield* flagWaiting(review.reviewerThreadId, 0);
+            assert.lengthOf(yield* openQuestionsOf(item.itemId), 0);
+          }),
+        ),
+    );
+
+    it.effect(
+      "sends a failed ticket back to its Builder, keeping the Reviewer's own question card, and reviews the next round in a new chat",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world, "Failed with a question");
+          const first = yield* handInAndOpenReview(world, item.itemId);
+          const chat = first.reviewerThreadId;
+          yield* submitGrades(first, failingGrades);
+          // The provider's own question tool keeps the turn running until it is answered.
+          const turnId = yield* reviewerTurn(world, first, "running");
+          yield* askOwner(world, chat, "native-1", "Rename the old board too?");
+          yield* flagWaiting(chat, 1);
+          yield* scheduler.drain;
+          assert.deepEqual(cardCommands(world, chat), []);
+          yield* TestClock.adjust(Duration.millis(VIBE_PARKED_QUESTION_QUIET_MS));
+          yield* scheduler.drain;
+          const kept = "user-question:kept:native-1";
+          const steps = [
+            `user-input.requested ${kept}`,
+            "interrupt",
+            "user-input.resolved native-1",
+          ];
+          assert.deepEqual(cardCommands(world, chat), steps);
+          const interrupt = world.commands.find(
+            (command) => command.type === "thread.turn.interrupt",
+          );
+          assert.strictEqual(interrupt?.turnId, turnId);
+          assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+
+          yield* answerOwner(world, chat, "native-1");
+          yield* askAndStop(world, first, kept);
+          yield* drainSettled;
+          assert.deepEqual(cardCommands(world, chat), steps, "the card moves once");
+          const back = yield* getItem(item.itemId);
+          assert.strictEqual(back.status, "working");
+          assert.lengthOf(yield* movedOnNotes(item.itemId), 1);
+          yield* scheduler.drain;
+          const revision = lastTurnStart(world);
+          assert.strictEqual(revision.threadId, item.workerThreadId);
+          assert.include(revision.message.text, "The save button has no label (page.tsx:40).");
+
+          // Steering now means the Builder, not the chat with the old question.
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Label every button.",
+          });
+          assert.notStrictEqual(steered.threadId, chat);
+
+          const second = yield* handInAndOpenReview(world, item.itemId);
+          assert.strictEqual(second.round, 2);
+          assert.notStrictEqual(second.reviewerThreadId, chat);
+          assert.strictEqual(
+            world.shells.get(second.reviewerThreadId)?.title,
+            "Review 2: Failed with a question",
+          );
+          const prompt = lastTurnStart(world);
+          assert.strictEqual(prompt.threadId, second.reviewerThreadId);
+          assert.include(prompt.message.text, "Act as an independent reviewer");
+          assert.include(
+            prompt.message.text,
+            'Keep the locked discipline list from Round 1 ("Programming", "Accessibility")',
+          );
+          assert.notInclude(prompt.message.text, "Choose the disciplines to grade yourself");
+
+          // The old question holds nothing in round 2 and does not pass for one of its own.
+          const [question, ...others] = yield* openQuestionsOf(item.itemId);
+          assert.lengthOf(others, 0);
+          assert.strictEqual(question?.threadId, chat);
+          assert.strictEqual(question?.askedAfterReviewRound, 1);
+          yield* gradeAndSettle(world, second, failingGrades);
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.lengthOf(yield* movedOnNotes(item.itemId), 1);
+
+          // Round 3 continues in the chat round 2 opened.
+          yield* scheduler.drain;
+          const third = yield* handInAndOpenReview(world, item.itemId);
+          assert.strictEqual(third.round, 3);
+          assert.strictEqual(third.reviewerThreadId, second.reviewerThreadId);
+          assert.isNull(
+            Option.getOrThrow(yield* store.getReview(third.reviewId)).questionLeftOpenAt ?? null,
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect.each([
+      { card: "an ordinary question", requestId: "user-question:before", before: true },
+      { card: "a person-only question", requestId: "user-question:person-only:1", before: true },
+      { card: "a sign-in request", requestId: "credential-request:after", before: false },
+      { card: "an action approval", requestId: "action-approval:after", before: false },
+    ])("keeps holding a graded review for $card (asked before grading: $before)", (asked) => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Still waiting");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        if (asked.before) {
+          yield* askOwner(world, review.reviewerThreadId, asked.requestId);
+          yield* TestClock.adjust(Duration.seconds(1));
+        }
+        yield* submitGrades(review, failingGrades);
+        if (!asked.before) yield* askOwner(world, review.reviewerThreadId, asked.requestId);
+        yield* flagWaiting(review.reviewerThreadId, 1);
+        yield* reviewerTurn(world, review, "interrupted");
+        yield* drainSettled;
+        yield* TestClock.adjust(LONG_WAIT);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+        const held = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        assert.strictEqual(held.status, "running");
+        assert.isNull(held.questionLeftOpenAt ?? null);
+
+        yield* answerOwner(world, review.reviewerThreadId, asked.requestId);
+        yield* flagWaiting(review.reviewerThreadId, 0);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect.each([
+      { doing: "working with no card open", requestId: null, tool: null },
+      { doing: "working beside a card", requestId: "user-question:beside", tool: null },
+      { doing: "calling tools after its own card", requestId: "native-2", tool: "after" },
+      { doing: "running a command beside its own card", requestId: "native-3", tool: "before" },
+    ] as const)("waits for a graded Reviewer that is still $doing", ({ requestId, tool }) => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const sql = yield* SqlClient.SqlClient;
+        const item = yield* startItem(world, "Reviewer still running");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* submitGrades(review, failingGrades);
+        const turnId = yield* reviewerTurn(world, review, "running");
+        const startTool = (id: string) =>
+          Effect.gen(function* () {
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* sql`
+              INSERT INTO projection_thread_activities
+                (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at)
+              VALUES (${id}, ${review.reviewerThreadId}, ${turnId}, 'tool', 'tool.started',
+                'Tool call started', '{}', ${now})
+            `;
+          });
+        if (tool === "before") {
+          yield* startTool("tool-command");
+          yield* startTool("tool-question");
+        }
+        if (requestId !== null) {
+          yield* askOwner(world, review.reviewerThreadId, requestId);
+          yield* flagWaiting(review.reviewerThreadId, 1);
+        }
+        if (tool === "after") {
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* startTool("tool-later");
+        }
+        yield* drainSettled;
+        yield* TestClock.adjust(Duration.minutes(5));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+        assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
+        assert.lengthOf(yield* movedOnNotes(item.itemId), 0);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("leaves a provider's card alone once its answer was sent", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const sql = yield* SqlClient.SqlClient;
+        const item = yield* startItem(world, "Answer on its way");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* submitGrades(review, failingGrades);
+        yield* reviewerTurn(world, review, "running");
+        yield* askOwner(world, review.reviewerThreadId, "native-4");
+        yield* flagWaiting(review.reviewerThreadId, 1);
+        yield* sql`
+          INSERT INTO orchestration_events
+            (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+             command_id, actor_kind, payload_json, metadata_json)
+          VALUES ('answer-sent', 'thread', ${review.reviewerThreadId}, 1,
+            'thread.user-input-response-requested', ${review.createdAt}, 'answer-command', 'client',
+            ${encodeJson({ threadId: review.reviewerThreadId, requestId: "native-4", answers: {} })},
+            '{}')
+        `;
+        yield* TestClock.adjust(LONG_WAIT);
+        yield* scheduler.drain;
+        assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
 
     it.effect(
       "routes Steer to a Reviewer waiting on a question instead of abandoning its review",

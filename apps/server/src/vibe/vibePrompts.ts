@@ -663,6 +663,8 @@ export const reviewSubmissionPrompt = [
 export function vibeReviewerPrompt(input: {
   readonly item: VibeItemBrief;
   readonly workerSummary: string | null;
+  /** Round 1's disciplines, when a later round had to open a new Reviewer chat. */
+  readonly lockedDisciplines?: ReadonlyArray<string>;
   readonly reviewWorktreePath?: string | null;
   readonly reviewedCommit?: string | null;
   /** Owner steering recorded on the item, so explicit waivers survive the handoff. */
@@ -686,7 +688,8 @@ export function vibeReviewerPrompt(input: {
       ? ["", "The agent who did the work says:", input.workerSummary.trim()]
       : []),
     "",
-    `Choose the disciplines to grade yourself (typically 2–4 core disciplines). ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
+    lockedDisciplinesLine(input.lockedDisciplines) ??
+      `Choose the disciplines to grade yourself (typically 2–4 core disciplines). ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
     `Review each discipline as ${VIBE_REVIEWER_PERSONA}`,
     "",
     `Target grade: ${input.item.targetGrade} or better across every graded discipline.`,
@@ -740,6 +743,13 @@ const sanitizeDisciplineLabel = (label: string): string =>
     .trim()
     .slice(0, 80);
 
+const lockedDisciplinesLine = (labels: ReadonlyArray<string> = []): string | null => {
+  const locked = labels.map(sanitizeDisciplineLabel).filter((entry) => entry.length > 0);
+  return locked.length === 0
+    ? null
+    : `Keep the locked discipline list from Round 1 (${locked.map((entry) => JSON.stringify(entry)).join(", ")}). Do not add brand-new disciplines unless the revision introduced a completely new subsystem.`;
+};
+
 /** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm and scope locked. */
 export function vibeReviewerFollowUpPrompt(input: {
   readonly item: VibeItemBrief;
@@ -757,9 +767,7 @@ export function vibeReviewerFollowUpPrompt(input: {
   /** What Solla's typecheck at hand-in found, from `typecheckReviewLine`. */
   readonly typecheck?: string | null;
 }): string {
-  const locked = (input.lockedDisciplines ?? [])
-    .map(sanitizeDisciplineLabel)
-    .filter((entry) => entry.length > 0);
+  const locked = lockedDisciplinesLine(input.lockedDisciplines);
   const safePriorPassed = sanitizeCommitRef(input.priorPassedCommit);
   const safePreviousReviewed = sanitizeCommitRef(input.previousReviewedCommit);
   const diffRef = safePriorPassed ?? safePreviousReviewed;
@@ -790,11 +798,7 @@ export function vibeReviewerFollowUpPrompt(input: {
         ]
       : []),
     "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
-    ...(locked.length > 0
-      ? [
-          `Keep the locked discipline list from Round 1 (${locked.map((entry) => JSON.stringify(entry)).join(", ")}). Do not add brand-new disciplines unless the revision introduced a completely new subsystem.`,
-        ]
-      : []),
+    ...(locked === null ? [] : [locked]),
     input.reviewWorktreePath
       ? `Never edit, create, delete, or commit files in the Builder's worktree (${input.item.workspace.directory}) or the main checkout; changes inside your disposable review worktree (${input.reviewWorktreePath}) are discarded automatically when the review completes.`
       : `Read only. Do not edit, create, delete, or commit any file in the project. ${VIBE_TEMP_SCRATCH_RULE}`,
