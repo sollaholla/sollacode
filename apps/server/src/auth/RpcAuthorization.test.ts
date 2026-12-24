@@ -143,6 +143,7 @@ describe("RPC authorization scopes", () => {
     // Going back to the default is the same setting.
     expect(vibeBoardUpdateRequiresTerminalScope({ worktreesDir: null })).toBe(true);
     expect(vibeBoardUpdateRequiresTerminalScope({ worktreeReserveBytes: 0 })).toBe(true);
+    expect(vibeBoardUpdateRequiresTerminalScope({ useBackupWorktrees: false })).toBe(true);
   });
 
   it("gates host-execution and security-boundary serverSettings patches behind terminal:operate", () => {
@@ -177,6 +178,8 @@ describe("RPC authorization scopes", () => {
         backupWorktreesDir: "/Volumes/ExternalSSD/solla-worktrees",
       }),
     ).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ backupWorktreesEnabled: false })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ backupWorktreesBelowGb: null })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ threadModelPolicies: {} })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ archivedThreadAutoDelete: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ attachmentRetentionHours: 24 })).toBe(true);

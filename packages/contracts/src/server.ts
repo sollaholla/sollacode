@@ -688,6 +688,22 @@ export class DatabaseStorageError extends Schema.TaggedErrorClass<DatabaseStorag
   }
 }
 
+/**
+ * Whether the backup worktrees folder can take worktrees now. Never names the
+ * folder; `noAccess` answers a session that may not see or change the setting.
+ */
+export const BackupWorktreesStatus = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("noAccess") }),
+  Schema.Struct({ state: Schema.Literal("notSet") }),
+  /** `freeBytes` is `null` when the drive does not say. */
+  Schema.Struct({ state: Schema.Literal("ready"), freeBytes: Schema.NullOr(NonNegativeInt) }),
+  Schema.Struct({ state: Schema.Literal("notConnected") }),
+  /** The folder is gone, or its drive is away and this host cannot tell. */
+  Schema.Struct({ state: Schema.Literal("missing") }),
+  Schema.Struct({ state: Schema.Literal("unusable"), reason: TrimmedNonEmptyString }),
+]);
+export type BackupWorktreesStatus = typeof BackupWorktreesStatus.Type;
+
 export const HostRepairStartResult = Schema.Struct({
   projectId: ProjectId,
   threadId: ThreadId,

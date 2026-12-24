@@ -72,6 +72,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverAskChatsToCleanStorage]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverProjectStorage]: AuthTerminalOperateScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
+  // Answers `noAccess`, and never looks at the folder, without terminal access.
+  [WS_METHODS.serverGetBackupWorktreesStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.serverPreviewChatHistoryCleanup]: AuthOrchestrationReadScope,
   [WS_METHODS.serverDeleteChatHistory]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverScheduleDatabaseCompaction]: AuthOrchestrationOperateScope,
@@ -374,6 +376,8 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
     patch.observability !== undefined ||
     patch.addProjectBaseDirectory !== undefined ||
     patch.backupWorktreesDir !== undefined ||
+    patch.backupWorktreesEnabled !== undefined ||
+    patch.backupWorktreesBelowGb !== undefined ||
     patch.agentModeAnswers !== undefined ||
     patch.agentModeAutoShip !== undefined ||
     patch.startChatsInAgentMode !== undefined
@@ -402,12 +406,16 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
 
 /**
  * Choosing where a board's worktrees go lets the server create and authorize a
- * host folder, like the app-wide `backupWorktreesDir` setting.
+ * host folder, like the app-wide backup worktrees settings.
  */
 export function vibeBoardUpdateRequiresTerminalScope(
-  input: Pick<VibeBoardUpdateInput, "worktreesDir" | "worktreeReserveBytes">,
+  input: Pick<VibeBoardUpdateInput, "worktreesDir" | "worktreeReserveBytes" | "useBackupWorktrees">,
 ): boolean {
-  return input.worktreesDir !== undefined || input.worktreeReserveBytes !== undefined;
+  return (
+    input.worktreesDir !== undefined ||
+    input.worktreeReserveBytes !== undefined ||
+    input.useBackupWorktrees !== undefined
+  );
 }
 
 /**

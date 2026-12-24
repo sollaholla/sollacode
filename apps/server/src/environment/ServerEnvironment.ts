@@ -150,6 +150,7 @@ export const make = Effect.gen(function* () {
       turnStartActiveTurnGuard: true,
       databaseCompaction: true,
       chatHistoryCleanup: true,
+      backupWorktreesControls: true,
       remoteControlMediaChannel: true,
       remotePreviewFrames: true,
       remotePreviewMediaChannel: true,

@@ -727,11 +727,30 @@ export interface VibeStoreShape {
     ReadonlySet<string>,
     ProjectionRepositoryError
   >;
-  /** Every board's own worktree folder, plus the ones it used before. */
+  /**
+   * Every board's own worktree folder, plus the ones it used before and the
+   * folders remembered as an app-wide backup.
+   */
   readonly listProjectWorktreeFolders: () => Effect.Effect<
     ReadonlyArray<ProjectWorktreeFolders>,
     ProjectionRepositoryError
   >;
+  /**
+   * Records a folder as holding backup worktrees. Call it before a worktree is
+   * created there, so changing the setting can never lose track of it.
+   */
+  readonly rememberBackupWorktreesDir: (input: {
+    readonly path: string;
+    readonly addedAt: IsoDateTime;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listBackupWorktreesDirs: () => Effect.Effect<
+    ReadonlyArray<string>,
+    ProjectionRepositoryError
+  >;
+  /** Only for a folder that holds no worktree any more. */
+  readonly forgetBackupWorktreesDir: (
+    path: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Worktrees of items no agent is working on, for measuring their size. */
   readonly listParkedWorktrees: () => Effect.Effect<
     ReadonlyArray<{

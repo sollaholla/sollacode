@@ -4,7 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { NonNegativeInt, type VibeStorageCleanupResult } from "@t3tools/contracts";
+import {
+  NonNegativeInt,
+  type BackupWorktreesStatus,
+  type VibeStorageCleanupResult,
+} from "@t3tools/contracts";
 import {
   hasGitMetadataSegment,
   isForbiddenWorkspaceRootPath,
@@ -41,7 +45,8 @@ const WORKTREE_BUFFER_BYTES = GiB / 4;
 /**
  * When a backup worktrees directory is configured and primary free headroom drops
  * below this threshold (or below `2.5 * reserve`, or fails checkout budget), new
- * Vibe worktrees spill over onto the backup directory automatically.
+ * Vibe worktrees spill over onto the backup directory automatically. Applies
+ * unless the owner set a number of their own.
  */
 export const VIBE_OVERFLOW_HEADROOM_BYTES = 25 * GiB;
 
@@ -137,7 +142,7 @@ function resolveWorktreesDir(
     pathsOverlap(resolved, pathApi.resolve(options.primaryWorktreesDir), windows)
   ) {
     return refuse(
-      "This overlaps Solla's default worktrees folder. Leave the setting empty to use it.",
+      "This overlaps Solla's default worktrees folder. Choose another folder, or leave this empty.",
     );
   }
   return { ok: true, path: resolved };
@@ -295,9 +300,71 @@ async function checkMountPointPresent(
   return { ok: true };
 }
 
+/** What keeps a worktrees folder from being used. */
+export type WorktreeRootProblem =
+  | "not-mounted"
+  | "missing"
+  | "not-a-folder"
+  | "unsupported-format"
+  | "no-permission"
+  | "read-only"
+  | "full"
+  | "timed-out"
+  | "unavailable";
+
 export type WorktreeRootProbeResult =
   | { readonly usable: true; readonly path: string; readonly freeBytes: number | null }
-  | { readonly usable: false; readonly reason: string };
+  | {
+      readonly usable: false;
+      readonly reason: string;
+      readonly problem?: WorktreeRootProblem;
+    };
+
+const problemOfErrorCode = (code: unknown): WorktreeRootProblem => {
+  switch (code) {
+    case "EACCES":
+    case "EPERM":
+      return "no-permission";
+    case "EROFS":
+      return "read-only";
+    case "ENOSPC":
+    case "EDQUOT":
+      return "full";
+    case "EEXIST":
+    case "ENOTDIR":
+      return "not-a-folder";
+    default:
+      return "unavailable";
+  }
+};
+
+/** Why the backup folder can't be used, in words that never include its path. */
+export function describeBackupProblem(
+  failure: Extract<WorktreeRootProbeResult, { readonly usable: false }>,
+): string {
+  switch (failure.problem) {
+    case "not-mounted":
+      return "The drive for this folder isn't connected.";
+    case "missing":
+      return "The folder doesn't exist.";
+    case "not-a-folder":
+      return "This path is a file or leads through one. Choose a folder.";
+    case "unsupported-format":
+      return "Worktrees can't be stored in this drive's format, such as ExFAT or FAT32. Use a drive formatted as APFS, ext4 or NTFS.";
+    case "no-permission":
+      return "Solla isn't allowed to write to this folder. Check its permissions.";
+    case "read-only":
+      return "This drive can only be read. Choose a folder Solla can write to.";
+    case "full":
+      return "This drive is full.";
+    case "timed-out":
+      return "The drive didn't answer in time. Check its connection and try again.";
+    case "unavailable":
+      return "This folder can't be used right now.";
+    default:
+      return failure.reason;
+  }
+}
 
 const CAPABILITY_CACHE_TTL_MS = 60_000;
 const capabilityCache = new Map<
@@ -339,7 +406,7 @@ export const probeWorktreeRootUsable = (
 
     return yield* Effect.tryPromise(async (): Promise<WorktreeRootProbeResult> => {
       const mount = await checkMountPointPresent(directory, platform, label);
-      if (!mount.ok) return { usable: false, reason: mount.reason };
+      if (!mount.ok) return { usable: false, reason: mount.reason, problem: "not-mounted" };
 
       if (options.mustExist) {
         const present = await NodeFSP.stat(directory).then(
@@ -349,21 +416,34 @@ export const probeWorktreeRootUsable = (
             throw error;
           },
         );
-        if (!present) return { usable: false, reason: `${label} folder ${directory} is missing.` };
+        if (!present)
+          return {
+            usable: false,
+            reason: `${label} folder ${directory} is missing.`,
+            problem: "missing",
+          };
       } else {
         await NodeFSP.mkdir(directory, { recursive: true });
       }
       const canonical = await NodeFSP.realpath(directory);
       const dirStat = await NodeFSP.stat(canonical);
       if (!dirStat.isDirectory()) {
-        return { usable: false, reason: `${label} path is not a directory.` };
+        return {
+          usable: false,
+          reason: `${label} path is not a directory.`,
+          problem: "not-a-folder",
+        };
       }
 
       const cacheKey = `${label}:${canonical}:${dirStat.dev}`;
       const cached = !options.skipCache ? capabilityCache.get(cacheKey) : undefined;
       if (cached && now - cached.checkedAt < CAPABILITY_CACHE_TTL_MS) {
         if (!cached.ok) {
-          return { usable: false, reason: cached.reason ?? `${label} folder is unusable.` };
+          return {
+            usable: false,
+            reason: cached.reason ?? `${label} folder is unusable.`,
+            problem: "unsupported-format",
+          };
         }
       } else {
         const probeDir = NodePath.join(
@@ -386,7 +466,7 @@ export const probeWorktreeRootUsable = (
             } catch {
               const reason = `${label} filesystem does not support symbolic links (format as APFS, ext4, or NTFS rather than ExFAT/FAT32).`;
               capabilityCache.set(cacheKey, { ok: false, reason, checkedAt: now });
-              return { usable: false, reason };
+              return { usable: false, reason, problem: "unsupported-format" };
             }
             // Verify POSIX permission bits can actually toggle (ExFAT ignores chmod).
             await NodeFSP.chmod(targetFile, 0o600);
@@ -396,7 +476,7 @@ export const probeWorktreeRootUsable = (
             if ((nonExecMode & 0o100) !== 0 || (execMode & 0o100) === 0) {
               const reason = `${label} filesystem does not preserve POSIX executable permissions (format as APFS or ext4 rather than ExFAT/FAT32).`;
               capabilityCache.set(cacheKey, { ok: false, reason, checkedAt: now });
-              return { usable: false, reason };
+              return { usable: false, reason, problem: "unsupported-format" };
             }
           }
           capabilityCache.set(cacheKey, { ok: true, checkedAt: now });
@@ -421,6 +501,9 @@ export const probeWorktreeRootUsable = (
             underlying instanceof Error && underlying.message
               ? `${label} folder is unavailable (${underlying.message}).`
               : `${label} folder is unavailable.`,
+          problem: problemOfErrorCode(
+            underlying instanceof Error && "code" in underlying ? underlying.code : undefined,
+          ),
         });
       }),
       Effect.timeoutOrElse({
@@ -429,6 +512,7 @@ export const probeWorktreeRootUsable = (
           Effect.succeed<WorktreeRootProbeResult>({
             usable: false,
             reason: `${label} folder probe timed out.`,
+            problem: "timed-out",
           }),
       }),
     );
@@ -447,15 +531,114 @@ export const worktreesDirPresent = (directory: string, platform?: NodeJS.Platfor
     Effect.orElseSucceed(() => false),
   );
 
-/** The managed folders that can be scanned now: the default one plus those present. */
+/**
+ * The managed folders that can be scanned now: the default one plus those
+ * present, each once even when two paths lead to the same folder.
+ */
 export const presentWorktreesDirs = (dirs: ReadonlyArray<string>, platform?: NodeJS.Platform) =>
   Effect.gen(function* () {
     const [primary, ...others] = dirs;
     const present = yield* Effect.filter(others, (dir) => worktreesDirPresent(dir, platform), {
       concurrency: 4,
     });
-    return primary === undefined ? present : [primary, ...present];
+    const candidates = primary === undefined ? present : [primary, ...present];
+    if (candidates.length < 2) return candidates;
+    const real = yield* Effect.forEach(candidates, realPathOrSelf, { concurrency: 4 });
+    return candidates.filter((_, index) => real.indexOf(real[index]!) === index);
   });
+
+const realPathOrSelf = (path: string) =>
+  Effect.tryPromise(() => NodeFSP.realpath(path)).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => path),
+  );
+
+/** `path` with links resolved in the part of it that exists. */
+const realPathOfExistingPart = (path: string): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    let existing = path;
+    const rest: string[] = [];
+    for (;;) {
+      const real = yield* Effect.tryPromise(() => NodeFSP.realpath(existing)).pipe(
+        Effect.timeout(Duration.seconds(15)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (real !== null) return NodePath.join(real, ...rest);
+      const parent = NodePath.dirname(existing);
+      if (parent === existing) return path;
+      rest.unshift(NodePath.basename(existing));
+      existing = parent;
+    }
+  });
+
+/**
+ * Validates a new backup worktrees folder for saving and creates it when
+ * needed. Answers with the folder's real path, which its worktrees will carry.
+ */
+export const checkBackupWorktreesDir = (
+  raw: string,
+  options: ResolveBackupWorktreesDirOptions = {},
+): Effect.Effect<ResolvedWorktreesDir> =>
+  Effect.gen(function* () {
+    const resolved = resolveWorktreesDir(raw, options);
+    if (!resolved.ok) return resolved;
+    const primaryWorktreesDir = options.primaryWorktreesDir
+      ? yield* realPathOfExistingPart(options.primaryWorktreesDir)
+      : undefined;
+    // A link can lead into a protected folder. Look before creating anything there.
+    const real = resolveWorktreesDir(yield* realPathOfExistingPart(resolved.path), {
+      ...options,
+      ...(primaryWorktreesDir ? { primaryWorktreesDir } : {}),
+    });
+    if (!real.ok) return real;
+    const probed = yield* probeWorktreeRootUsable(real.path, {
+      skipCache: true,
+      ...(options.platform ? { platform: options.platform } : {}),
+    });
+    return probed.usable
+      ? { ok: true, path: probed.path }
+      : { ok: false, reason: describeBackupProblem(probed) };
+  });
+
+/** The configured backup folder's state right now. Never creates the folder. */
+export const readBackupWorktreesStatus = (
+  raw: string,
+  options: ResolveBackupWorktreesDirOptions = {},
+): Effect.Effect<BackupWorktreesStatus> =>
+  Effect.gen(function* () {
+    if (raw.trim() === "") return { state: "notSet" };
+    const resolved = resolveWorktreesDir(raw, options);
+    if (!resolved.ok) return { state: "unusable", reason: resolved.reason };
+    const probed = yield* probeWorktreeRootUsable(resolved.path, {
+      mustExist: true,
+      ...(options.platform ? { platform: options.platform } : {}),
+    });
+    if (probed.usable)
+      return {
+        state: "ready",
+        freeBytes: probed.freeBytes === null ? null : NonNegativeInt.make(probed.freeBytes),
+      };
+    if (probed.problem === "not-mounted") return { state: "notConnected" };
+    if (probed.problem === "missing") return { state: "missing" };
+    return { state: "unusable", reason: describeBackupProblem(probed) };
+  });
+
+/**
+ * Whether a present worktrees folder holds no Vibe checkout, of any
+ * repository. An unreadable folder may hold one.
+ */
+export const holdsNoVibeWorktree = (worktreesDir: string): Effect.Effect<boolean> =>
+  Effect.tryPromise(async () => {
+    for (const repository of await NodeFSP.readdir(worktreesDir, { withFileTypes: true })) {
+      if (!repository.isDirectory() && !repository.isSymbolicLink()) continue;
+      const names = await NodeFSP.readdir(NodePath.join(worktreesDir, repository.name));
+      if (names.some((name) => name.startsWith("vibe-"))) return false;
+    }
+    return true;
+  }).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => false),
+  );
 
 /**
  * Why a worktree cannot be created now. `space` and `folder` clear by
@@ -600,6 +783,7 @@ export const selectProjectWorktreeDestination = (input: {
  * Uses primary while primary passes budget and has comfortable headroom; spills
  * to backup when primary fails budget or falls below the overflow headroom threshold;
  * falls back gracefully to primary if backup is unplugged or unsupported.
+ * `overflowHeadroomBytes` is the owner's own threshold and replaces the built-in rule.
  */
 export const selectWorktreeDestination = (input: {
   readonly root: string;
@@ -631,14 +815,12 @@ export const selectWorktreeDestination = (input: {
     });
     const primaryFree =
       measuredPrimaryFree !== undefined ? measuredPrimaryFree : yield* readFree(primaryBucket);
-    const overflowThreshold = Math.max(
-      input.reserve * 2.5,
-      input.overflowHeadroomBytes ?? VIBE_OVERFLOW_HEADROOM_BYTES,
-    );
+    const overflowThreshold =
+      input.overflowHeadroomBytes ??
+      (input.reserve > 0 ? Math.max(input.reserve * 2.5, VIBE_OVERFLOW_HEADROOM_BYTES) : 0);
     const shouldTryBackup =
       input.backupWorktreesDir !== null &&
-      (primaryPause !== null ||
-        (input.reserve > 0 && primaryFree !== null && primaryFree < overflowThreshold));
+      (primaryPause !== null || (primaryFree !== null && primaryFree < overflowThreshold));
 
     let backupReason: string | null = null;
     if (shouldTryBackup && input.backupWorktreesDir !== null) {
@@ -672,7 +854,7 @@ export const selectWorktreeDestination = (input: {
         }
         backupReason = backupPause.message;
       } else {
-        backupReason = probed.reason;
+        backupReason = describeBackupProblem(probed);
       }
     }
 

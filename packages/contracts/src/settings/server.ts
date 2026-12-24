@@ -177,6 +177,19 @@ export const AttachmentRetentionHours = Schema.Int.check(
 );
 export type AttachmentRetentionHours = typeof AttachmentRetentionHours.Type;
 
+export const MIN_BACKUP_WORKTREES_BELOW_GB = 1;
+/** 16 TB, the most a board can ask to keep free as well. */
+export const MAX_BACKUP_WORKTREES_BELOW_GB = 16_384;
+/** What an unset `backupWorktreesBelowGb` amounts to, unless a board keeps more space free. */
+export const DEFAULT_BACKUP_WORKTREES_BELOW_GB = 25;
+export const BackupWorktreesBelowGb = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_BACKUP_WORKTREES_BELOW_GB,
+    maximum: MAX_BACKUP_WORKTREES_BELOW_GB,
+  }),
+);
+export type BackupWorktreesBelowGb = typeof BackupWorktreesBelowGb.Type;
+
 export const ObservabilitySettings = Schema.Struct({
   otlpTracesUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   otlpMetricsUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -307,6 +320,16 @@ export const ServerSettings = Schema.Struct({
    * Leave empty to use only the default worktrees directory.
    */
   backupWorktreesDir: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Off keeps `backupWorktreesDir`, but no new worktree goes there. */
+  backupWorktreesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * New worktrees use the backup folder while the default drive has less than
+   * this many GB free. `null` is the built-in rule: 25 GB, or 2.5 times the space
+   * a board keeps free when that is more. A number set here is used exactly.
+   */
+  backupWorktreesBelowGb: Schema.NullOr(BackupWorktreesBelowGb).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   automaticStorageCleanupEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -485,6 +508,8 @@ export const ServerSettingsPatch = Schema.Struct({
   passkeyApprovalRequired: Schema.optionalKey(Schema.Boolean),
   keepVibeWorktrees: Schema.optionalKey(Schema.Boolean),
   backupWorktreesDir: Schema.optionalKey(TrimmedString),
+  backupWorktreesEnabled: Schema.optionalKey(Schema.Boolean),
+  backupWorktreesBelowGb: Schema.optionalKey(Schema.NullOr(BackupWorktreesBelowGb)),
   automaticStorageCleanupEnabled: Schema.optionalKey(Schema.Boolean),
   attachmentRetentionHours: Schema.optionalKey(AttachmentRetentionHours),
   autoCompactionThresholdPercentage: Schema.optionalKey(AutoCompactionThresholdPercentage),

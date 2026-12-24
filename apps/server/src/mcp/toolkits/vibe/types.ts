@@ -666,6 +666,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: true (default) to start queued items automatically as agent slots open, or false to hold queued items until started manually via start_item.",
   }),
+  useBackupWorktrees: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For update_board: true (default) to let this board's new worktrees go to the backup worktrees folder set in Settings, or false to keep them on the default drive and wait when it is full. Worktrees that already exist stay where they are. Null leaves it unchanged. Only set this when the owner asks for it.",
+  }),
   reuseChats: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
       "For update_board: true (default, cache-friendly) to reuse 1 main Builder chat + up to 2 side chats (Reviewer & Advisor) per ticket and settle once on Done, or false to create fresh separate chats per round (busts prompt cache and increases usage).",

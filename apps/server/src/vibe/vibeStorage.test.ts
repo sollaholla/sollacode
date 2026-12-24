@@ -12,16 +12,19 @@ import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
 import {
   allManagedWorktreesDirs,
+  checkBackupWorktreesDir,
   checkProjectWorktreesDir,
   clearCheckoutSizes,
   clearWorktreeRootProbeCache,
   hasFreedSpace,
+  holdsNoVibeWorktree,
   isCheckoutOutOfSpace,
   makeCheckoutMeasure,
   makeWorktreeBudget,
   matchingWorktreesDir,
   presentWorktreesDirs,
   probeWorktreeRootUsable,
+  readBackupWorktreesStatus,
   resolveBackupWorktreesDir,
   resolveProjectWorktreesDir,
   selectProjectWorktreeDestination,
@@ -294,6 +297,157 @@ describe("vibeStorage backup worktrees", () => {
           assert.include(bothBlocked.pause.message, "symbolic links");
         }
       }),
+  );
+
+  /** Which folder a new checkout gets with `free` GiB on this computer. */
+  const destinationWith = (input: {
+    readonly free: number;
+    readonly reserve?: number;
+    readonly below?: number;
+  }) => {
+    const readFree = (directory: string) =>
+      Effect.succeed((directory.startsWith("/backup") ? 400 : input.free) * GiB);
+    const git = {
+      run: (_cwd: string, args: ReadonlyArray<string>) =>
+        Effect.succeed({
+          exitCode: 0,
+          stdout: args[0] === "rev-parse" ? `${"b".repeat(40)}\n` : "4096\n",
+          stderr: "",
+        }),
+    };
+    return selectWorktreeDestination({
+      root: "/repos/acme",
+      branch: "main",
+      primaryWorktreesDir: "/primary",
+      backupWorktreesDir: "/backup",
+      reserve: (input.reserve ?? 5) * GiB,
+      ...(input.below === undefined ? {} : { overflowHeadroomBytes: input.below * GiB }),
+      budget: makeWorktreeBudget(git, readFree),
+      readFree,
+      probe: () => Effect.succeed({ usable: true, path: "/backup", freeBytes: 400 * GiB }),
+    }).pipe(Effect.map((chosen) => (chosen.ok ? chosen.worktreesDir : chosen.pause.kind)));
+  };
+
+  it.effect("keeps the built-in rule until the owner sets a number, then uses exactly that", () =>
+    Effect.gen(function* () {
+      // Built in: below 25 GiB, or below 2.5 times a larger reserve.
+      assert.strictEqual(yield* destinationWith({ free: 26 }), "/primary");
+      assert.strictEqual(yield* destinationWith({ free: 24 }), "/backup");
+      assert.strictEqual(yield* destinationWith({ free: 40, reserve: 20 }), "/backup");
+      assert.strictEqual(yield* destinationWith({ free: 24, reserve: 0 }), "/primary");
+
+      // The owner's number is used as it is, above and below the built-in one.
+      assert.strictEqual(yield* destinationWith({ free: 99, below: 100 }), "/backup");
+      assert.strictEqual(yield* destinationWith({ free: 100, below: 100 }), "/primary");
+      assert.strictEqual(yield* destinationWith({ free: 12, below: 10 }), "/primary");
+      assert.strictEqual(yield* destinationWith({ free: 40, reserve: 20, below: 25 }), "/primary");
+      assert.strictEqual(yield* destinationWith({ free: 24, reserve: 0, below: 25 }), "/backup");
+
+      // A checkout that doesn't fit still goes to the backup.
+      assert.strictEqual(yield* destinationWith({ free: 4, below: 1 }), "/backup");
+    }),
+  );
+
+  const unplugged = "/Volumes/SollaNonexistentTestVolume-99999/solla-worktrees";
+
+  it.effect("checks a backup folder when it is saved and says why one is refused", () =>
+    Effect.gen(function* () {
+      const primaryWorktreesDir = NodePath.join(scratch, "state", "worktrees");
+      NodeFS.mkdirSync(primaryWorktreesDir, { recursive: true });
+      const options = { homeDir: "/Users/me", primaryWorktreesDir, platform: "darwin" as const };
+      const refused = (folder: string) =>
+        checkBackupWorktreesDir(folder, options).pipe(
+          Effect.map((checked) => {
+            assert.isFalse(checked.ok, folder);
+            return checked.ok ? "" : checked.reason;
+          }),
+        );
+
+      assert.include(yield* refused("backup/worktrees"), "full path");
+      assert.include(yield* refused("/Users/me/.ssh"), "protected folder");
+      assert.include(yield* refused(NodePath.join(primaryWorktreesDir, "more")), "overlaps");
+      assert.include(yield* refused(unplugged), "isn't connected");
+      assert.isFalse(NodeFS.existsSync(NodePath.dirname(unplugged)));
+
+      // A link into Solla's own worktrees is seen through before anything is created.
+      const link = NodePath.join(scratch, "link");
+      NodeFS.symlinkSync(primaryWorktreesDir, link);
+      assert.include(yield* refused(NodePath.join(link, "more")), "overlaps");
+      assert.deepStrictEqual(NodeFS.readdirSync(primaryWorktreesDir), []);
+
+      const file = NodePath.join(scratch, "notes.txt");
+      NodeFS.writeFileSync(file, "keep");
+      assert.include(yield* refused(file), "Choose a folder");
+      assert.include(yield* refused(NodePath.join(file, "inside")), "Choose a folder");
+      assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "keep");
+
+      const locked = NodePath.join(scratch, "locked");
+      NodeFS.mkdirSync(locked, { mode: 0o500 });
+      // Root may write anywhere.
+      if (process.getuid?.() !== 0)
+        assert.include(yield* refused(NodePath.join(locked, "trees")), "isn't allowed to write");
+      NodeFS.chmodSync(locked, 0o700);
+
+      // A usable one is created, and saved by its real path.
+      const drive = NodePath.join(scratch, "drive");
+      NodeFS.mkdirSync(drive);
+      NodeFS.symlinkSync(drive, NodePath.join(scratch, "shortcut"));
+      assert.deepStrictEqual(
+        yield* checkBackupWorktreesDir(NodePath.join(scratch, "shortcut", "trees"), options),
+        { ok: true, path: NodePath.join(drive, "trees") },
+      );
+      assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(drive, "trees")), []);
+    }),
+  );
+
+  it.effect("reads the backup folder's state without ever creating it", () =>
+    Effect.gen(function* () {
+      const options = { homeDir: "/Users/me", platform: "darwin" as const };
+      const folder = NodePath.join(scratch, "trees");
+      assert.deepStrictEqual(yield* readBackupWorktreesStatus(" ", options), { state: "notSet" });
+      assert.deepStrictEqual(yield* readBackupWorktreesStatus(unplugged, options), {
+        state: "notConnected",
+      });
+      assert.isFalse(NodeFS.existsSync(NodePath.dirname(unplugged)));
+      assert.deepStrictEqual(yield* readBackupWorktreesStatus(folder, options), {
+        state: "missing",
+      });
+      assert.isFalse(NodeFS.existsSync(folder));
+      const relative = yield* readBackupWorktreesStatus("trees", options);
+      assert.strictEqual(relative.state, "unusable");
+
+      NodeFS.mkdirSync(folder);
+      const ready = yield* readBackupWorktreesStatus(folder, options);
+      assert.strictEqual(ready.state, "ready");
+      if (ready.state === "ready") assert.isAbove(ready.freeBytes ?? 0, 0);
+      assert.deepStrictEqual(NodeFS.readdirSync(folder), []);
+    }),
+  );
+
+  it.effect("scans a folder reached by two paths once", () =>
+    Effect.gen(function* () {
+      const [primary, backup, link] = ["primary", "backup", "link"].map((name) =>
+        NodePath.join(scratch, name),
+      ) as [string, string, string];
+      NodeFS.mkdirSync(primary);
+      NodeFS.mkdirSync(backup);
+      NodeFS.symlinkSync(backup, link);
+      assert.deepStrictEqual(yield* presentWorktreesDirs([primary, backup, link]), [
+        primary,
+        backup,
+      ]);
+    }),
+  );
+
+  it.effect("knows when no worktree is left in a folder", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* holdsNoVibeWorktree(NodePath.join(scratch, "away")));
+      NodeFS.mkdirSync(NodePath.join(scratch, "acme", "notes"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(scratch, "readme.txt"), "");
+      assert.isTrue(yield* holdsNoVibeWorktree(scratch));
+      NodeFS.mkdirSync(NodePath.join(scratch, "acme", "vibe-fix-1a2b3c4d"));
+      assert.isFalse(yield* holdsNoVibeWorktree(scratch));
+    }),
   );
 
   it.effect("names the repository-volume setting in the pause when no backup is configured", () =>

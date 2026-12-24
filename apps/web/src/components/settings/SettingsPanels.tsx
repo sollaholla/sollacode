@@ -106,7 +106,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory
         ? ["Add project base directory"]
         : []),
-      ...(settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir
+      ...(settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir ||
+      settings.backupWorktreesEnabled !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesEnabled ||
+      settings.backupWorktreesBelowGb !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesBelowGb
         ? ["Backup worktrees folder"]
         : []),
       ...(settings.agentModeAnswers !== DEFAULT_UNIFIED_SETTINGS.agentModeAnswers
@@ -140,6 +142,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.confirmThreadDelete,
       settings.addProjectBaseDirectory,
       settings.backupWorktreesDir,
+      settings.backupWorktreesEnabled,
+      settings.backupWorktreesBelowGb,
       settings.defaultThreadEnvMode,
       settings.backgroundTurnLimits,
       settings.newWorktreesStartFromOrigin,
@@ -207,6 +211,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,
+      backupWorktreesEnabled: DEFAULT_UNIFIED_SETTINGS.backupWorktreesEnabled,
+      backupWorktreesBelowGb: DEFAULT_UNIFIED_SETTINGS.backupWorktreesBelowGb,
       agentModeAnswers: DEFAULT_UNIFIED_SETTINGS.agentModeAnswers,
       agentModeAutoShip: DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip,
       startChatsInAgentMode: DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode,

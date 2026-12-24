@@ -29,7 +29,10 @@ const ENV_ID = EnvironmentId.make("env-1");
 const PROJECT_ID = ProjectId.make("project-1");
 const GB = 1024 ** 3;
 
-type Board = Pick<VibeBoard, "worktreesDir" | "worktreeReserveBytes" | "updatedAt">;
+type Board = Pick<
+  VibeBoard,
+  "worktreesDir" | "worktreeReserveBytes" | "useBackupWorktrees" | "updatedAt"
+>;
 const makeBoard = (overrides: Partial<Board> = {}): Board => ({
   worktreesDir: null,
   worktreeReserveBytes: null,
@@ -163,6 +166,39 @@ describe("VibeWorktreeSettings", () => {
       await act(async () => view.button("Cancel").click());
       expect(view.folder().value).toBe("");
       expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("lets a board stay off the backup drive, unless it has its own folder", async () => {
+    const view = await renderSettings(makeBoard({ useBackupWorktrees: true }));
+    const choice = () => view.container.querySelector<HTMLElement>('[role="checkbox"]');
+    try {
+      expect(choice()?.getAttribute("aria-checked")).toBe("true");
+      expect(choice()?.closest("label")?.textContent).toContain("Use the backup drive");
+      const saved = makeBoard({
+        useBackupWorktrees: false,
+        updatedAt: "2026-12-20T10:01:00.000Z",
+      });
+      updateBoard.mockResolvedValueOnce(AsyncResult.success({ board: saved }));
+      await act(async () =>
+        view.container.querySelector<HTMLElement>('input[type="checkbox"]')!.click(),
+      );
+      await view.submit();
+      expect(updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, useBackupWorktrees: false },
+      });
+      expect(choice()?.getAttribute("aria-checked")).toBe("false");
+
+      await view.type(view.folder(), "/work/trees");
+      expect(choice()?.hasAttribute("data-disabled")).toBe(true);
+      expect(view.container.textContent).toContain("never uses the backup drive");
+
+      // An older server doesn't know the setting.
+      await view.render(makeBoard({ updatedAt: "2026-12-20T10:02:00.000Z" }));
+      expect(choice()).toBeNull();
     } finally {
       await view.cleanup();
     }

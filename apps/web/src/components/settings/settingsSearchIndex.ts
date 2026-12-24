@@ -202,6 +202,10 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
       keywords: ["git refresh", "health probes", "policy", "intervals", "advanced"],
     },
     {
+      title: "Backup worktrees folder",
+      keywords: ["vibe", "external drive", "ssd", "overflow", "low disk", "free space", "gb"],
+    },
+    {
       title: "Attachment retention",
       keywords: ["images", "snapshots", "voice notes", "cleanup", "hours", "storage"],
     },

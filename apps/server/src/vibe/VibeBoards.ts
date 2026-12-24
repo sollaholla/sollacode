@@ -479,6 +479,7 @@ import {
   allManagedWorktreesDirs,
   presentWorktreesDirs,
   checkProjectWorktreesDir,
+  holdsNoVibeWorktree,
   isWithinDirectory,
   matchingWorktreesDir,
   measureWorktrees,
@@ -1104,6 +1105,10 @@ export interface VibeBoardsShape {
   readonly loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
   /** The ones that can be read now: a disconnected drive is left out. */
   readonly loadExistingManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
+  /** Records a folder as holding backup worktrees. False when it could not be saved. */
+  readonly rememberBackupWorktreesDir: (path: string) => Effect.Effect<boolean>;
+  /** Records the configured backup folder, for worktrees made before folders were recorded. */
+  readonly rememberConfiguredBackupWorktreesDir: Effect.Effect<void>;
   /**
    * Registers a worktree path/branch as actively being created so concurrent
    * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
@@ -2426,6 +2431,7 @@ export const make = Effect.gen(function* () {
       ...(hostPlatform ? { platform: hostPlatform } : {}),
     }),
   });
+  /** Also while the backup is switched off: its worktrees are still there. */
   const configuredBackupWorktreesDir =
     Option.isSome(serverConfig) && Option.isSome(retentionSettings)
       ? retentionSettings.value.getSettings.pipe(
@@ -2458,6 +2464,22 @@ export const make = Effect.gen(function* () {
       : Effect.succeed([]);
   const loadExistingManagedWorktreesDirs = loadManagedWorktreesDirs.pipe(
     Effect.flatMap((dirs) => presentWorktreesDirs(dirs, hostPlatform)),
+  );
+  const rememberBackupWorktreesDir: VibeBoardsShape["rememberBackupWorktreesDir"] = (path) =>
+    Effect.gen(function* () {
+      yield* store.rememberBackupWorktreesDir({ path, addedAt: yield* nowIso });
+      return true;
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("vibe.worktree.backup_folder_unsaved", { error: error.message }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+  const rememberConfiguredBackupWorktreesDir = configuredBackupWorktreesDir.pipe(
+    Effect.flatMap((path) =>
+      path === null ? Effect.void : Effect.asVoid(rememberBackupWorktreesDir(path)),
+    ),
   );
   const defaultRetention = (board: VibeStoredBoard) =>
     board.keepWorktreeDefault != null
@@ -7208,6 +7230,9 @@ export const make = Effect.gen(function* () {
             : {}),
           ...(input.worktreeReserveBytes !== undefined
             ? { worktreeReserveBytes: input.worktreeReserveBytes || null }
+            : {}),
+          ...(input.useBackupWorktrees !== undefined
+            ? { useBackupWorktrees: input.useBackupWorktrees }
             : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           ...(nextAllowedTags !== undefined ? { allowedTags: nextAllowedTags } : {}),
@@ -12575,6 +12600,43 @@ export const make = Effect.gen(function* () {
       })),
     );
 
+  /**
+   * Drops earlier backup folders once nothing is left in them. A folder that is
+   * away keeps its record, as does one an item or chat still points into.
+   */
+  const forgetEmptyBackupWorktreesDirs = Effect.gen(function* () {
+    const remembered = yield* store.listBackupWorktreesDirs();
+    if (remembered.length === 0) return;
+    const configured = yield* configuredBackupWorktreesDir;
+    const former = remembered.filter(
+      (dir) => configured === null || pathKey(dir) !== pathKey(configured),
+    );
+    if (former.length === 0) return;
+    const [tracked, threads, deleted] = yield* Effect.all([
+      store.listAllTrackedWorktreePaths(),
+      store.listActiveThreadWorktreePaths(),
+      store.listDeletedWorktrees(),
+    ]);
+    const used = [
+      ...tracked,
+      ...threads,
+      ...deleted.flatMap((entry) => entry.worktreePath ?? []),
+      ...inFlightWorktreePathCounts.keys(),
+    ];
+    const windows = hostPlatform === "win32";
+    for (const dir of former) {
+      if (used.some((path) => isWithinDirectory(path, dir, windows))) continue;
+      if (!(yield* worktreesDirPresent(dir, hostPlatform))) continue;
+      if (yield* holdsNoVibeWorktree(dir)) yield* store.forgetBackupWorktreesDir(dir);
+    }
+  }).pipe(
+    // New checkouts are chosen, recorded and created under the same lock.
+    withWorktreeDisk,
+    Effect.catch((error) =>
+      Effect.logWarning("vibe.worktree.backup_folders_unreadable", { error: error.message }),
+    ),
+  );
+
   // Retry only recorded candidates. Never sweep unmatched directories in the background.
   let doneCursor = "";
   let recoveryChecked = false;
@@ -12750,6 +12812,7 @@ export const make = Effect.gen(function* () {
       }
 
       yield* runManagedScratchAndCacheHygiene({ includeNotes: false });
+      yield* forgetEmptyBackupWorktreesDirs;
 
       for (const projectId of touched) yield* changed(projectId);
       return [];
@@ -18722,6 +18785,8 @@ export const make = Effect.gen(function* () {
     syncQueuedSpaceWaits,
     loadManagedWorktreesDirs,
     loadExistingManagedWorktreesDirs,
+    rememberBackupWorktreesDir,
+    rememberConfiguredBackupWorktreesDir,
     autoIntake,
     steerAutoIntake,
     retryAutoIntake,

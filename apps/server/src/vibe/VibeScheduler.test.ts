@@ -17,6 +17,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitCommandError,
+  type ServerSettings,
   isVibeDeployThreadId,
   NonNegativeInt,
   VibeHostResourceName,
@@ -15323,6 +15324,8 @@ describe("VibeBoards", () => {
       readonly worktreesDir: string;
       /** Only configured with `options.backup`. */
       readonly backupWorktreesDir: string;
+      /** What the owner saves in Settings, read afresh each time. */
+      readonly settings: { -readonly [Key in keyof ServerSettings]: ServerSettings[Key] };
     }) => Effect.Effect<void, E, Layer.Success<ReturnType<typeof makeLayer>>>,
     options: { readonly backup?: boolean } = {},
   ) =>
@@ -15336,10 +15339,8 @@ describe("VibeBoards", () => {
       const backupWorktreesDir = NodePath.join(scratch, "backup-worktrees");
       makeRepository(repo);
       world.workspaceRoot = repo;
-      const settings = Layer.mock(ServerSettingsService)({
-        getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, backupWorktreesDir }),
-      });
-      return body({ world, scratch, repo, worktreesDir, backupWorktreesDir }).pipe(
+      const settings = { ...DEFAULT_SERVER_SETTINGS, backupWorktreesDir };
+      return body({ world, scratch, repo, worktreesDir, backupWorktreesDir, settings }).pipe(
         Effect.provide(
           makeLayer(world, { realGit: true, worktreesDir }).pipe(
             Layer.provideMerge(
@@ -15350,7 +15351,13 @@ describe("VibeBoards", () => {
                 baseDir: NodePath.join(scratch, "state"),
               } as never),
             ),
-            Layer.provideMerge(options.backup ? settings : Layer.empty),
+            Layer.provideMerge(
+              options.backup
+                ? Layer.mock(ServerSettingsService)({
+                    getSettings: Effect.sync(() => ({ ...settings })),
+                  })
+                : Layer.empty,
+            ),
           ),
         ),
         Effect.ensuring(
@@ -15737,6 +15744,213 @@ describe("VibeBoards", () => {
         // A Builder that starts now goes to the same folder.
         const next = yield* startItem(world, "Next Builder");
         assert.strictEqual(NodePath.dirname(next.worktreePath!), NodePath.dirname(reviewPath));
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  /** The folder a worktree of the test repository is in. */
+  const folderOf = (path: string | null | undefined) => {
+    assert.ok(path);
+    return NodePath.dirname(NodePath.dirname(path));
+  };
+
+  projectFolderTest(
+    "uses the owner's free-space number for Builder and review checkouts alike",
+    ({ world, worktreesDir, backupWorktreesDir, settings }) => {
+      const { restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        settings.backupWorktreesBelowGb = 101;
+        const first = yield* startItem(world, "Below the number");
+        assert.strictEqual(folderOf(first.worktreePath), backupWorktreesDir);
+
+        // Lowering it moves nothing. Only what is created next follows it.
+        settings.backupWorktreesBelowGb = 100;
+        const review = yield* handInAndOpenReview(world, first.itemId);
+        assert.strictEqual(
+          folderOf(world.shells.get(review.reviewerThreadId)?.worktreePath),
+          worktreesDir,
+        );
+        assert.strictEqual((yield* getItem(first.itemId)).worktreePath, first.worktreePath);
+        const second = yield* startItem(world, "Enough space");
+        assert.strictEqual(folderOf(second.worktreePath), worktreesDir);
+
+        settings.backupWorktreesBelowGb = 101;
+        const secondReview = yield* handInAndOpenReview(world, second.itemId);
+        assert.strictEqual(
+          folderOf(world.shells.get(secondReview.reviewerThreadId)?.worktreePath),
+          backupWorktreesDir,
+        );
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "leaves a worktree where it is when the backup is switched off, and still cleans it up",
+    ({ world, worktreesDir, backupWorktreesDir, settings }) => {
+      const { restore } = fakeFreeSpace(20 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "On the backup");
+        assert.ok(item.worktreePath);
+        assert.strictEqual(folderOf(item.worktreePath), backupWorktreesDir);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "changed");
+
+        settings.backupWorktreesEnabled = false;
+        assert.include(yield* boards.loadManagedWorktreesDirs, backupWorktreesDir);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual((yield* getItem(item.itemId)).worktreePath, item.worktreePath);
+        assert.strictEqual(
+          folderOf(world.shells.get(review.reviewerThreadId)?.worktreePath),
+          worktreesDir,
+        );
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        assert.isFalse(NodeFS.existsSync(item.worktreePath));
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "keeps a board that opted out on this computer's drive",
+    ({ world, worktreesDir, backupWorktreesDir }) => {
+      const { restore } = fakeFreeSpace(20 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const out = yield* boards.updateBoard({
+          projectId,
+          useBackupWorktrees: false,
+          maxConcurrentAgents: 2,
+        });
+        assert.isFalse(out.board.useBackupWorktrees);
+        const item = yield* startItem(world, "Opted out");
+        assert.strictEqual(folderOf(item.worktreePath), worktreesDir);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(
+          folderOf(world.shells.get(review.reviewerThreadId)?.worktreePath),
+          worktreesDir,
+        );
+
+        // Without the backup, a checkout that doesn't fit waits for space.
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: 30 * GIB });
+        const next = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        assert.isDefined(yield* spaceWaitOf(next.itemId));
+        assert.isFalse(NodeFS.existsSync(backupWorktreesDir));
+
+        yield* boards.updateBoard({
+          projectId,
+          useBackupWorktrees: true,
+          worktreeReserveBytes: null,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          folderOf((yield* getItem(next.itemId)).worktreePath),
+          backupWorktreesDir,
+        );
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "remembers an earlier backup folder until its last worktree is gone",
+    ({ world, scratch, backupWorktreesDir, settings }) => {
+      const { restore } = fakeFreeSpace(20 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const item = yield* startItem(world, "In the old folder");
+        assert.ok(item.worktreePath);
+        assert.strictEqual(folderOf(item.worktreePath), backupWorktreesDir);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "changed");
+
+        const next = NodePath.join(scratch, "next-backup");
+        settings.backupWorktreesDir = next;
+        const second = yield* startItem(world, "In the new folder");
+        assert.strictEqual(folderOf(second.worktreePath), next);
+        const both = [backupWorktreesDir, next];
+        assert.includeMembers([...(yield* boards.loadManagedWorktreesDirs)], both);
+        yield* boards.retireDoneWorktrees();
+        assert.sameMembers([...(yield* store.listBackupWorktreesDirs())], both);
+        assert.isTrue(NodeFS.existsSync(item.worktreePath));
+
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        assert.isFalse(NodeFS.existsSync(item.worktreePath));
+
+        // A drive that is away keeps its record until it is back.
+        const away = NodePath.join(scratch, "away");
+        NodeFS.renameSync(backupWorktreesDir, away);
+        yield* boards.retireDoneWorktrees();
+        assert.sameMembers([...(yield* store.listBackupWorktreesDirs())], both);
+        assert.isFalse(NodeFS.existsSync(backupWorktreesDir));
+
+        NodeFS.renameSync(away, backupWorktreesDir);
+        // So does one that holds a checkout nothing else knows about.
+        const unknown = NodePath.join(backupWorktreesDir, "other", "vibe-lost-1a2b3c4d");
+        NodeFS.mkdirSync(unknown, { recursive: true });
+        yield* boards.retireDoneWorktrees();
+        assert.sameMembers([...(yield* store.listBackupWorktreesDirs())], both);
+
+        NodeFS.rmdirSync(unknown);
+        yield* boards.retireDoneWorktrees();
+        assert.deepStrictEqual([...(yield* store.listBackupWorktreesDirs())], [next]);
+        assert.notInclude(yield* boards.loadManagedWorktreesDirs, backupWorktreesDir);
+        // The folder itself is the owner's, so it stays.
+        assert.isTrue(NodeFS.existsSync(backupWorktreesDir));
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "records the configured folder for worktrees from before folders were recorded",
+    ({ backupWorktreesDir, settings }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        // The drive can be away at that moment, and the backup switched off.
+        settings.backupWorktreesEnabled = false;
+        yield* boards.rememberConfiguredBackupWorktreesDir;
+        settings.backupWorktreesDir = "";
+        assert.include(yield* boards.loadManagedWorktreesDirs, backupWorktreesDir);
+        yield* boards.retireDoneWorktrees();
+        assert.include(yield* boards.loadManagedWorktreesDirs, backupWorktreesDir);
+        assert.isFalse(NodeFS.existsSync(backupWorktreesDir));
+      }),
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "waits instead of using the backup when it cannot be recorded",
+    ({ backupWorktreesDir }) => {
+      const { restore } = fakeFreeSpace(20 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`ALTER TABLE vibe_backup_worktree_folders RENAME TO away`;
+        const item = yield* boards.createItem({ projectId, title: "Unsaved", description: "" });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+        assert.isFalse(NodeFS.existsSync(NodePath.join(backupWorktreesDir, "acme")));
+
+        yield* sql`ALTER TABLE away RENAME TO vibe_backup_worktree_folders`;
+        yield* scheduler.drain;
+        assert.strictEqual(
+          folderOf((yield* getItem(item.itemId)).worktreePath),
+          backupWorktreesDir,
+        );
       }).pipe(Effect.ensuring(restore));
     },
     { backup: true },

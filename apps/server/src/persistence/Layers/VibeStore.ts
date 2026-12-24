@@ -192,6 +192,7 @@ const BoardDbRow = Schema.Struct({
   keepWorktreeDefault: Schema.NullOr(Schema.Number),
   worktreesDir: NullableString,
   worktreeReserveBytes: Schema.NullOr(NonNegativeInt),
+  useBackupWorktrees: Schema.Number,
   formerWorktreesDirs: Schema.fromJsonString(Schema.Array(Schema.String)),
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
@@ -220,6 +221,7 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   // Fast deploys belong to the per-directory deploy settings, like the drain.
   fastDeploy: false,
   keepWorktreeDefault: row.keepWorktreeDefault == null ? null : row.keepWorktreeDefault !== 0,
+  useBackupWorktrees: row.useBackupWorktrees !== 0,
   steeringThreadId: row.steeringThreadId,
   steeringStartedAt: row.steeringStartedAt,
   steeringPromptSummary: nonEmptyOrNull(row.steeringPromptSummary),
@@ -857,6 +859,7 @@ const BOARD_COLUMNS = `
   keep_worktree_default AS "keepWorktreeDefault",
   worktrees_dir AS "worktreesDir",
   worktree_reserve_bytes AS "worktreeReserveBytes",
+  use_backup_worktrees AS "useBackupWorktrees",
   former_worktrees_dirs_json AS "formerWorktreesDirs",
   tag_styles_json AS "tagStyles",
   allowed_tags_json AS "allowedTags",
@@ -1118,6 +1121,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         keep_worktree_default = ${board.keepWorktreeDefault == null ? null : Number(board.keepWorktreeDefault)},
         worktrees_dir = ${board.worktreesDir ?? null},
         worktree_reserve_bytes = ${board.worktreeReserveBytes ?? null},
+        use_backup_worktrees = ${board.useBackupWorktrees === false ? 0 : 1},
         former_worktrees_dirs_json = ${JSON.stringify(board.formerWorktreesDirs ?? [])},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
         allowed_tags_json = ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
@@ -3226,6 +3230,24 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listProjectWorktreeFolders: () =>
         readProjectWorktreeFolders(sql).pipe(
           Effect.mapError(mapStoreError("VibeStore.listProjectWorktreeFolders")),
+        ),
+      rememberBackupWorktreesDir: ({ path, addedAt }) =>
+        sql`INSERT INTO vibe_backup_worktree_folders (path, added_at) VALUES (${path}, ${addedAt})
+          ON CONFLICT(path) DO NOTHING`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.rememberBackupWorktreesDir")),
+        ),
+      listBackupWorktreesDirs: () =>
+        sql<{ readonly path: string }>`
+          SELECT path FROM vibe_backup_worktree_folders ORDER BY added_at, path
+        `.pipe(
+          Effect.map((rows) => rows.map((row) => row.path)),
+          Effect.mapError(mapStoreError("VibeStore.listBackupWorktreesDirs")),
+        ),
+      forgetBackupWorktreesDir: (path) =>
+        sql`DELETE FROM vibe_backup_worktree_folders WHERE path = ${path}`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.forgetBackupWorktreesDir")),
         ),
       listParkedWorktrees: () =>
         sql<{
