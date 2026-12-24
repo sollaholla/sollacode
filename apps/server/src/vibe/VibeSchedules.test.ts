@@ -12,6 +12,7 @@ import {
   type OrchestrationCommand,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type VibeItemCreateInput,
   type VibeItemId,
   type VibeItemSchedule,
 } from "@t3tools/contracts";
@@ -536,6 +537,139 @@ describe("Vibe scheduled and recurring tickets", () => {
         }
       }),
   );
+
+  describe("priority schedules", () => {
+    const at = (iso: string) => IsoDateTime.make(`2026-12-15T${iso}:00.000Z`);
+    const hourly = (startAt: string): VibeItemSchedule => ({
+      kind: "interval",
+      everyMinutes: 60,
+      startAt: at(startAt),
+      timezone: "UTC",
+      priority: true,
+    });
+    const create = (title: string, more: Partial<VibeItemCreateInput> = {}) =>
+      VibeBoards.pipe(
+        Effect.flatMap((boards) =>
+          boards.createItem({ projectId, title, description: "", ...more }),
+        ),
+      );
+    const stored = (itemId: VibeItemId) =>
+      VibeStore.pipe(
+        Effect.flatMap((store) => store.getItem(itemId)),
+        Effect.map(Option.getOrThrow),
+      );
+    const queuedIds = VibeBoards.pipe(
+      Effect.flatMap((boards) => boards.snapshot(projectId)),
+      Effect.map(({ items }) =>
+        items.filter((item) => item.status === "queued").map((item) => item.itemId),
+      ),
+    );
+    const systemNotes = (itemId: VibeItemId) =>
+      VibeBoards.pipe(
+        Effect.flatMap((boards) => boards.itemDetail(itemId)),
+        Effect.map(({ notes }) => notes.map((note) => note.text).join("\n")),
+      );
+
+    it.effect("cuts ahead of older, higher-priority work only once it is due", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const running = yield* create("Running item");
+        yield* scheduler.drain;
+        const high = yield* create("Older high item", { priority: "high" });
+        const audit = yield* create("Low audit", { priority: "low", schedule: hourly("11:00") });
+        const second = yield* create("Second audit", {
+          priority: "low",
+          schedule: hourly("11:00"),
+        });
+
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* queuedIds, [high.itemId, audit.itemId, second.itemId]);
+        assert.strictEqual(yield* store.nextQueuedItemId(projectId, at("10:30")), high.itemId);
+
+        // Due: ahead of ordinary work, in schedule order, and it stays put on later passes.
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* queuedIds, [audit.itemId, second.itemId, high.itemId]);
+        assert.strictEqual(yield* store.nextQueuedItemId(projectId, at("11:00")), audit.itemId);
+        const notes = yield* systemNotes(audit.itemId);
+        assert.lengthOf(notes.match(/moved to the front of the queue/gu) ?? [], 1);
+
+        // Tickets in a plain folder share its files, so the running one is never paused.
+        assert.strictEqual((yield* stored(running.itemId)).status, "working");
+
+        yield* markItemDone(running.itemId);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* stored(audit.itemId)).status, "working");
+        assert.strictEqual((yield* stored(high.itemId)).status, "queued");
+        assert.include(yield* systemNotes(audit.itemId), "started ahead of the queue");
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+
+    it.effect("keeps the flag when it re-arms, as the same ticket at the front", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const audit = yield* create("Hourly audit", { schedule: hourly("11:00") });
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* scheduler.drain;
+        yield* markItemDone(audit.itemId);
+        const running = yield* create("Running item");
+        yield* scheduler.drain;
+        const high = yield* create("High item", { priority: "high" });
+
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* queuedIds, [audit.itemId, high.itemId]);
+        assert.include(yield* systemNotes(audit.itemId), "re-queued at the front");
+        yield* markItemDone(running.itemId);
+        yield* scheduler.drain;
+        const second = yield* stored(audit.itemId);
+        assert.strictEqual(second.status, "working");
+        assert.strictEqual(second.schedule?.priority, true);
+        assert.strictEqual(second.scheduleRunCount, 2);
+        assert.lengthOf((yield* boards.snapshot(projectId)).items, 3);
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+
+    it.effect("turning it on or off never moves the next run or repeats a finished one", () =>
+      Effect.gen(function* () {
+        yield* setClockTo(T0);
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const { priority: _on, ...plain } = hourly("11:00");
+        const audit = yield* create("Hourly audit", {
+          schedule: { kind: "interval", everyMinutes: 60, timezone: "UTC" },
+        });
+        yield* TestClock.adjust(Duration.minutes(20));
+        const on = yield* boards.updateItem({
+          itemId: audit.itemId,
+          schedule: { kind: "interval", everyMinutes: 60, timezone: "UTC", priority: true },
+        });
+        assert.strictEqual(on.nextRunAt, audit.nextRunAt);
+        assert.strictEqual(on.schedule?.priority, true);
+        const off = yield* boards.updateItem({ itemId: audit.itemId, schedule: plain });
+        assert.isUndefined(off.schedule?.priority);
+
+        const once = { kind: "once" as const, runAt: at("10:30"), timezone: "UTC" };
+        const single = yield* create("One-time audit", { schedule: once });
+        yield* TestClock.adjust(Duration.minutes(10));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* stored(single.itemId)).status, "working");
+        yield* markItemDone(single.itemId);
+        const toggled = yield* boards.updateItem({
+          itemId: single.itemId,
+          schedule: { ...once, priority: true },
+        });
+        assert.isNull(toggled.nextRunAt ?? null);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* stored(single.itemId)).status, "done");
+      }).pipe(Effect.provide(makeLayer(makeWorld()))),
+    );
+  });
 
   it.effect("rejects invalid timezones and invalid cron expressions on create/update", () =>
     Effect.gen(function* () {

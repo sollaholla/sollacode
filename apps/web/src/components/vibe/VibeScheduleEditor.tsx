@@ -11,10 +11,11 @@ import {
   type VibeScheduleDraftMode,
 } from "@t3tools/client-runtime/state/vibe-schedule";
 import { getZonedDateParts, zonedWallClockToUtcMs } from "@t3tools/shared/vibeSchedule";
-import { CalendarClockIcon, ClockIcon, RepeatIcon } from "lucide-react";
+import { CalendarClockIcon, ChevronsUpIcon, ClockIcon, RepeatIcon } from "lucide-react";
 import { useId, useMemo } from "react";
 
 import { Input } from "~/components/ui/input";
+import { Switch } from "~/components/ui/switch";
 import { cn } from "~/lib/utils";
 import {
   VIBE_NATIVE_COMPACT_INPUT_CLASS,
@@ -80,6 +81,33 @@ function quickFutureDateTimeLocal(
   return ms !== null
     ? utcIsoToLocalDateTimeInput(new Date(ms).toISOString(), timezone)
     : utcIsoToLocalDateTimeInput(new Date(nowMs + 24 * 60 * 60_000).toISOString(), timezone);
+}
+
+/** Compact chip beside a schedule badge, marking a schedule whose due runs go first. */
+export function VibeSchedulePriorityBadge({
+  paused,
+  className,
+}: {
+  readonly paused: boolean;
+  readonly className?: string | undefined;
+}) {
+  return (
+    <span
+      data-slot="vibe-schedule-priority-badge"
+      title="Priority schedule: goes first when due"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 rounded-full border px-2 py-0.5 text-micro font-semibold",
+        paused
+          ? "border-border bg-muted text-muted-foreground"
+          : "border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300",
+        className,
+      )}
+    >
+      <ChevronsUpIcon className="size-2.5 shrink-0" aria-hidden="true" />
+      <span aria-hidden="true">Priority</span>
+      <span className="sr-only">Priority schedule</span>
+    </span>
+  );
 }
 
 export interface VibeScheduleEditorProps {
@@ -407,6 +435,33 @@ export function VibeScheduleEditor({
               <option key={tz} value={tz} />
             ))}
           </datalist>
+        </div>
+      ) : null}
+
+      {draft.mode !== "none" ? (
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <label
+              htmlFor={`${idPrefix}-priority`}
+              className="text-caption font-medium text-foreground"
+            >
+              Priority
+            </label>
+            <p
+              id={`${idPrefix}-priority-hint`}
+              className="text-micro leading-snug text-muted-foreground"
+            >
+              Goes first when due. If every slot is busy, Vibe pauses the lowest-priority, newest
+              ticket and resumes it later.
+            </p>
+          </div>
+          <Switch
+            id={`${idPrefix}-priority`}
+            aria-describedby={`${idPrefix}-priority-hint`}
+            checked={draft.priority}
+            disabled={disabled}
+            onCheckedChange={(priority) => onChange({ ...draft, priority })}
+          />
         </div>
       ) : null}
 

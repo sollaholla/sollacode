@@ -1229,6 +1229,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdVetoedAt') END) IS NULL",
     );
 
+    // 0 for a priority-scheduled run that has not started (`isVibePriorityRunDue`), else 1.
+    // Queries that sort by it already leave out paused schedules and runs that are not due.
+    const priorityRunRank = sql.literal(
+      "CASE WHEN started_at IS NULL AND worker_thread_id IS NULL" +
+        " AND (CASE WHEN json_valid(schedule_json) THEN json_extract(schedule_json, '$.priority') END) = 1" +
+        " THEN 0 ELSE 1 END",
+    );
+
     const nextQueuedItemRow = SqlSchema.findOneOption({
       Request: Schema.Struct({ projectId: ProjectId, nowIso: Schema.String }),
       Result: ItemDbRow,
@@ -2955,6 +2963,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
               )
             ORDER BY
+              ${priorityRunRank},
               CASE priority
                 WHEN 'blocker' THEN 0
                 WHEN 'high' THEN 1

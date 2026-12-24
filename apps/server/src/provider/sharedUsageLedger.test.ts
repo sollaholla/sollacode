@@ -15,7 +15,7 @@ import {
   type SharedUsageBudgetConfig,
   type ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { normalizeCodexTokenUsage } from "./Layers/codexAdapter/eventHelpers.ts";
 import { computeWeightedUsage, SharedUsageLedger } from "./sharedUsageLedger.ts";
@@ -522,6 +522,50 @@ describe("SharedUsageLedger", () => {
       computeWeightedUsage({ uncachedInputTokens: 200, outputTokens: 50 }),
     );
     expect(agyHost.unsupportedMetrics).toContain("providerTokenUsage");
+  });
+
+  it("saves a burst of requests once, and what is left when the server stops", () => {
+    vi.useFakeTimers();
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "shared-usage-ledger-test-"));
+    const persistPath = NodePath.join(tmpDir, "shared-usage-ledger.json");
+    try {
+      const now = 1_760_000_000_000;
+      const ledger = new SharedUsageLedger({ persistPath, nowMs: () => now });
+      const save = vi.spyOn(ledger, "saveToDisk");
+      const savedCalls = () =>
+        new SharedUsageLedger({ persistPath, nowMs: () => now }).snapshot(now).hosts[0]?.hostTotal
+          .modelCalls;
+      const request = (id: string) => {
+        const task = { chatId: ThreadId.make(`chat-${id}`), requestId: TurnId.make(`req-${id}`) };
+        ledger.recordModelCall({
+          instanceId: codexId,
+          provider: ProviderDriverKind.make("codex"),
+          nativeTurnId: id,
+          callKind: "request",
+          promptBytes: 100,
+          task,
+          atMs: now,
+        });
+        ledger.recordTaskTerminal({ instanceId: codexId, ...task, status: "completed", atMs: now });
+      };
+
+      for (let n = 0; n < 10; n += 1) request(`burst-${n}`);
+      expect(save).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2_000);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(savedCalls()).toBe(10);
+
+      request("last");
+      ledger.savePending();
+      expect(savedCalls()).toBe(11);
+      // Nothing is left to save, now or on the timer.
+      ledger.savePending();
+      vi.advanceTimersByTime(60_000);
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("enforces disabled budgets, boundary crossings, sustained hysteresis, anti-storm cooldown, restart persistence, and payload privacy", () => {

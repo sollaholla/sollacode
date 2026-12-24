@@ -2347,13 +2347,16 @@ it.effect(
     }),
 );
 
-it.effect("vibe_board passes fast modes through and keeps them out of worker hands", () =>
+it.effect("vibe_board takes fast modes and priority schedules, but not from worker chats", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project-acme");
     const boardUpdates: Array<Record<string, unknown>> = [];
     const itemUpdates: Array<Record<string, unknown>> = [];
     const itemCreates: Array<Record<string, unknown>> = [];
-    const fakeItem = { itemId: VibeItemId.make("item-fast"), title: "Rename a label" } as VibeItem;
+    const fakeItem = {
+      itemId: VibeItemId.make("item-fast"),
+      title: "Rename a label",
+    } as VibeItem;
     const callAs = (chat: string, input: Parameters<typeof handleVibeBoard>[0]) =>
       handleVibeBoard(input).pipe(
         Effect.provide(
@@ -2457,6 +2460,35 @@ it.effect("vibe_board passes fast modes through and keeps them out of worker han
     yield* callAs("vibe-item:item-1:abcd", { action: "create_item", title: "Follow-up bug" });
     assert.strictEqual(itemCreates.length, 2);
     assert.isUndefined(itemCreates[1]?.fastMode);
+
+    // A priority schedule may pause other work, so it is refused the same way.
+    const nightly = { kind: "daily", hour: 2, minute: 0, timezone: "UTC" } as const;
+    const priority = { ...nightly, priority: true };
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: priority,
+    });
+    assert.deepStrictEqual(itemCreates[2]?.schedule, priority);
+    yield* callAs("regular-chat-1", {
+      action: "update_item",
+      itemId: fakeItem.itemId,
+      schedule: priority,
+    });
+    assert.deepStrictEqual(itemUpdates[1], { itemId: fakeItem.itemId, schedule: priority });
+
+    const refusedPriority = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: priority,
+    }).pipe(Effect.flip);
+    assert.include(refusedPriority.detail, "cannot set schedule.priority");
+    yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Nightly audit",
+      schedule: nightly,
+    });
+    assert.lengthOf(itemCreates, 4);
   }),
 );
 

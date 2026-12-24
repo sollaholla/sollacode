@@ -598,7 +598,10 @@ export interface VibeStoreShape {
     ReadonlyArray<ProjectId>,
     ProjectionRepositoryError
   >;
-  /** `skip` never hides a merge-priority item: a hold keeps holding the board. */
+  /**
+   * Holds go first, then due priority-scheduled runs, then ticket priority and position.
+   * `skip` never hides a merge-priority item: a hold keeps holding the board.
+   */
   readonly nextQueuedItemId: (
     projectId: ProjectId,
     nowIso: string,

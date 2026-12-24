@@ -181,7 +181,7 @@ import { VibeItemQuestionsSection } from "./VibeItemQuestions";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
-import { VibeScheduleEditor } from "./VibeScheduleEditor";
+import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -3573,6 +3573,9 @@ export function VibeItemDetailPanel({
                         )}
                         <span>{scheduleInfo.cadenceLabel ?? "Scheduled"}</span>
                       </span>
+                      {scheduleInfo.isPriority ? (
+                        <VibeSchedulePriorityBadge paused={scheduleInfo.isPaused} />
+                      ) : null}
                       {scheduleInfo.timezone ? (
                         <span className="font-mono text-micro text-muted-foreground">
                           {scheduleInfo.timezone}

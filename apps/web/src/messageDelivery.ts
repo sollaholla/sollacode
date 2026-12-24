@@ -164,7 +164,7 @@ export function messageDeliveryLabel(
   waitingForCapacity = false,
   capacityWait?: Pick<
     ProviderMessageCapacityWait,
-    "queuePosition" | "queueTotal" | "activeCount" | "limit"
+    "queuePosition" | "queueTotal" | "activeCount" | "limit" | "savingUsage"
   > | null,
   slotHold?: SlotHold | null,
 ): string {
@@ -173,6 +173,7 @@ export function messageDeliveryLabel(
       return "Sending…";
     case "sent":
       if (waitingForCapacity) {
+        if (capacityWait?.savingUsage) return "Paused to save usage for your chats";
         if (
           capacityWait?.queuePosition != null &&
           capacityWait.queueTotal != null &&

@@ -58,6 +58,15 @@ describe("WorkingTimelineRow browser geometry", () => {
       });
     };
 
+    /** Colors fade when the theme changes. A picture taken during that looks washed out. */
+    const themeSettled = () =>
+      Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+          .map((animation) => animation.finished),
+      );
+
     try {
       for (const dark of [true, false]) {
         for (const viewportWidth of [320, 375, 720]) {
@@ -130,6 +139,7 @@ describe("WorkingTimelineRow browser geometry", () => {
           expect(row!.scrollWidth).toBeLessThanOrEqual(row!.clientWidth + 1);
 
           if (import.meta.env.VITE_CAPTURE_WORKING_ROW_SHOTS === "1") {
+            await themeSettled();
             await page.screenshot({
               path: `../../../../../.solla-cache/working-row-${viewportWidth}-${dark ? "dark" : "light"}.png`,
             });
@@ -256,6 +266,51 @@ describe("WorkingTimelineRow browser geometry", () => {
       await expect
         .poll(() => container.querySelector("[data-promote-capacity-queue-button]"))
         .toBeNull();
+
+      // Work paused to save usage is started from the same place, on one line down to a phone.
+      for (const dark of [true, false]) {
+        for (const viewportWidth of [320, 430, 720]) {
+          await mount(viewportWidth, dark, {
+            sharedModeActive: false,
+            compactWorkingStatusLabel: "Paused",
+            workingStatusLabel: "Queued (#1 of 5) · Paused to save usage for your chats",
+            deliveryCapacityWait: {
+              limit: 6,
+              queuePosition: 1,
+              queueTotal: 5,
+              activeCount: 1,
+              providerInstanceId: "claude",
+              savingUsage: true,
+            },
+            canPromoteCapacityQueue: true,
+            onPromoteCapacityQueue: onPromote,
+          });
+          await expect
+            .poll(
+              () =>
+                container.querySelector("[data-promote-capacity-queue-button]")?.textContent ?? "",
+            )
+            .toBe("Start now");
+          const pausedRow = container.querySelector<HTMLElement>("[data-working-timeline-row]")!;
+          const startButton = container.querySelector<HTMLElement>(
+            "[data-promote-capacity-queue-button]",
+          )!;
+          expect(pausedRow.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(pausedRow.scrollWidth).toBeLessThanOrEqual(pausedRow.clientWidth + 1);
+          const reason = pausedRow.querySelector<HTMLElement>("[data-working-status-label]")!;
+          expect(reason.scrollWidth).toBeLessThanOrEqual(reason.clientWidth + 1);
+          expect(startButton.getBoundingClientRect().height).toBeLessThanOrEqual(26);
+          expect(startButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+            pausedRow.getBoundingClientRect().right + 1,
+          );
+          if (import.meta.env.VITE_CAPTURE_WORKING_ROW_SHOTS === "1") {
+            await themeSettled();
+            await page.screenshot({
+              path: `../../../../../.solla-cache/paused-row-${viewportWidth}-${dark ? "dark" : "light"}.png`,
+            });
+          }
+        }
+      }
     } finally {
       document.documentElement.classList.remove("dark");
       await act(async () => root.unmount());

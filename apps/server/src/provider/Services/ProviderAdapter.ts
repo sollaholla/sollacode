@@ -158,6 +158,8 @@ export interface ProviderCapacityWaitStatus {
   readonly queueTotal: number;
   readonly activeCount: number;
   readonly providerInstanceId?: ProviderInstanceId | undefined;
+  /** No slot would help: background work waits so that people keep the usage that is left. */
+  readonly savingUsage?: boolean | undefined;
 }
 
 export interface ProviderCapacityQueuePromoteResult {

@@ -1,4 +1,5 @@
 import {
+  canPromoteCapacityWait,
   sharedAgentStatus,
   isSharedTurnActive,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
@@ -178,11 +179,7 @@ export function ChatViewTimelinePane({
   });
   const [isPromotingCapacityQueue, setIsPromotingCapacityQueue] = useState(false);
   const canPromoteCapacityQueue =
-    waitingForSlot &&
-    !timelineIsWorking &&
-    capacityWait !== null &&
-    capacityWait.queuePosition !== null &&
-    capacityWait.queuePosition > 1;
+    waitingForSlot && !timelineIsWorking && canPromoteCapacityWait(capacityWait);
   const onPromoteCapacityQueue = useCallback(() => {
     if (isPromotingCapacityQueue || !canPromoteCapacityQueue) return;
     setIsPromotingCapacityQueue(true);

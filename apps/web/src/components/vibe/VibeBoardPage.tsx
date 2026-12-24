@@ -301,7 +301,7 @@ import {
   type VibeItemSteerOutcome,
 } from "./VibeItemSteerControl";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
-import { VibeScheduleEditor } from "./VibeScheduleEditor";
+import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -1577,6 +1577,12 @@ function VibeItemCard({
             )}
             <span className="min-w-0 truncate">{scheduleInfo.badgeLabel}</span>
           </span>
+          {scheduleInfo.isPriority ? (
+            <VibeSchedulePriorityBadge
+              paused={scheduleInfo.isPaused}
+              className={VIBE_CARD_STATUS_BADGE_CLASS}
+            />
+          ) : null}
         </div>
       ) : null}
 

@@ -506,6 +506,8 @@ export const ProviderCapacityActivity = Schema.Struct({
   queueTotal: Schema.optional(Schema.NullOr(Schema.Int)),
   activeCount: Schema.optional(Schema.NullOr(Schema.Int)),
   providerInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
+  /** Background work waits so that people keep the usage that is left. */
+  savingUsage: Schema.optional(Schema.Boolean),
 });
 export type ProviderCapacityActivity = typeof ProviderCapacityActivity.Type;
 

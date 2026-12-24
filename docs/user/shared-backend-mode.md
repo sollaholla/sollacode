@@ -34,9 +34,18 @@ Turning on Shared Backend moves running chats into the shared conversation, even
 
 Turn off Shared Backend to restore each chat’s saved account, model, effort and access controls. Shared choices stay in Settings for next time.
 
+## Whose turn it is
+
+Each account runs one agent. Your own messages join it right away, even while it works on something else. Work that Solla starts by itself takes turns, one job at a time: Vibe builds, reviews, releases and deploys, agents' scheduled tasks, and automatic continues in Agent mode. A job that waits for a long build or an answer lets the next one go.
+
+This keeps the shared conversation short, which uses less of your plan, but a full Vibe board takes longer to work through on one account. To get more done at once, give Vibe roles different providers.
+
+To start a job that is further back in the line right away, choose **Move to front** in its chat.
+
 ## Follow a request
 
-- **Queued** means the provider hasn’t accepted the request. Codex can receive new messages while it works. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first.
+- **Queued** means the provider hasn’t accepted the request. The chat shows its place in line. Providers without live steering, including Kimi and Deep Code, have to finish their current turn first, also for your own messages.
+- **Paused to save usage** means Solla is keeping the rest of a usage window for your own chats. See [Saving usage for your chats](#saving-usage-for-your-chats).
 - **Received** means the provider accepted the message. **Working** and **Waiting** come from the agent for this specific request.
 - **Checking progress** means a progress check has gone unanswered for at least 30 seconds. When the provider supports reminders, Solla first checks quietly after 90 seconds of silence. If the agent replies only with Working or Waiting, Solla waits five minutes before checking again. A new written update restores the usual timing. Chats that are nearly due for a check are checked together, and Solla leaves a chat alone while the agent is running a command in its folder.
 - A final reply clears the working indicator. If the connection closes or the agent cannot identify the destination of a reply after a reminder, Solla reports the problem instead of displaying unaddressed text.
@@ -50,6 +59,14 @@ Solla remembers what each chat asked for, your latest instructions, its folder a
 If you write while the agent is finishing a reply, that reply appears but the chat stays open until your new message is answered. When a Vibe chat says its work was submitted and Solla has no record of it, Solla asks the agent to check once before the chat closes.
 
 These checks cover what Solla sends and records. The agent can still misunderstand a request or get a fact wrong, so check important results.
+
+## Saving usage for your chats
+
+When 75% of a short usage window is used, such as a five-hour session limit, Solla stops starting work by itself on that account. For longer windows, such as a weekly limit, this happens at 90%. What is left is for the messages you send. Work that is already running carries on.
+
+The paused chat says so once, and continues by itself when the window resets. For a weekly limit that can take days. To run something anyway, open its chat and choose **Start now**.
+
+This needs a provider that reports how much is used: Claude, Codex, Antigravity, Grok or Kimi. Cursor, OpenCode, Muse and Deep Code don't report it in a way Solla can use here, so with them Solla only reacts once the provider refuses work.
 
 ## When the account runs out of usage
 

@@ -2069,6 +2069,7 @@ describe("ProviderCommandReactor", () => {
                   queuePosition: 1,
                   queueTotal: 1,
                   activeCount: 1,
+                  savingUsage: true,
                 });
                 yield* options.onCapacityWait(null);
                 yield* Queue.offer(receipts, undefined);
@@ -2113,6 +2114,7 @@ describe("ProviderCommandReactor", () => {
             queuePosition: 1,
             queueTotal: 1,
             activeCount: 1,
+            savingUsage: true,
           },
           {
             messageId: "shared-user",
