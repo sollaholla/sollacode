@@ -114,6 +114,12 @@ async function readJsonLines(filePath: string) {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** Matches the adapter's own notification records, not the reader's protocol log. */
+function isNativeNotificationContaining(record: unknown, text: string): boolean {
+  const { event } = record as { readonly event?: { readonly kind?: unknown } };
+  return event?.kind === "notification" && JSON.stringify(event).includes(text);
+}
+
 const grokAdapterTestLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3code-grok-adapter-test-",
 }).pipe(
@@ -829,7 +835,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       yield* Fiber.interrupt(runtimeEventsFiber);
       yield* adapter.stopSession(threadId);
-    }),
+    }).pipe(TestClock.withLive),
   );
 
   it.effect("retains turn transcript when sendTurn is interrupted after prompt success", () =>
@@ -840,22 +846,28 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           T3_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
         }),
       );
-      const adapter = yield* makeTestAdapter(wrapperPath);
-      const trailingContentDelta = yield* Deferred.make<void>();
+      const trailingNotificationLogged = yield* Deferred.make<void>();
+      const releaseTrailingNotification = yield* Deferred.make<void>();
+      const adapter = yield* makeTestAdapter(wrapperPath, {
+        nativeEventLogger: {
+          filePath: "memory://grok-send-turn-interrupt-native-events",
+          // Holding the trailing chunk here keeps it queued for projection, so
+          // sendTurn waits in drainEvents after its prompt has succeeded.
+          write: (record: unknown) =>
+            isNativeNotificationContaining(record, '"text":"mock"')
+              ? Deferred.succeed(trailingNotificationLogged, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseTrailingNotification)),
+                )
+              : Effect.void,
+          close: () => Effect.void,
+        },
+      });
+      const messageId = MessageId.make("grok-send-turn-interrupt-message");
+      const promptSucceeded = yield* Deferred.make<void>();
       const turnCompleted = yield* Deferred.make<void>();
-      let streamedText = "";
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        event.type === "content.delta"
-          ? Effect.sync(() => {
-              streamedText += event.payload.delta;
-              return streamedText;
-            }).pipe(
-              Effect.flatMap((text) =>
-                text.includes("mock")
-                  ? Deferred.succeed(trailingContentDelta, undefined).pipe(Effect.ignore)
-                  : Effect.void,
-              ),
-            )
+        event.type === "message.delivered" && event.payload.messageId === messageId
+          ? Deferred.succeed(promptSucceeded, undefined).pipe(Effect.ignore)
           : event.type === "turn.completed"
             ? Deferred.succeed(turnCompleted, undefined).pipe(Effect.ignore)
             : Effect.void,
@@ -872,34 +884,25 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const sendTurnFiber = yield* adapter
         .sendTurn({
           threadId,
+          messageId,
           input: "interrupt after prompt",
           attachments: [],
         })
         .pipe(Effect.forkChild);
 
-      // The mock emits "hello from ", then `_x.ai/session/prompt_complete` (which
-      // settles on the next I/O turn via setImmediate), then "mock". Wait until
-      // the trailing chunk arrives and two I/O turns elapse so the fallback
-      // resolution and prompt-success ref update have both completed before
-      // interrupting sendTurn.
-      yield* Deferred.await(trailingContentDelta);
-      for (let i = 0; i < 2; i++) {
-        yield* Effect.promise(
-          () =>
-            new Promise<void>((resolve) => {
-              setImmediate(resolve);
-            }),
-        );
-      }
+      yield* Deferred.await(trailingNotificationLogged).pipe(Effect.timeout("5 seconds"));
+      yield* Deferred.await(promptSucceeded).pipe(Effect.timeout("5 seconds"));
+      assert.isUndefined(sendTurnFiber.pollUnsafe());
       yield* Fiber.interrupt(sendTurnFiber);
-      yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"), TestClock.withLive);
+      yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"));
+      yield* Deferred.succeed(releaseTrailingNotification, undefined);
       const snapshot = yield* adapter.readThread(threadId);
       assert.equal(snapshot.turns.length, 1);
       assert.equal(snapshot.turns[0]?.items.length, 1);
 
       yield* Fiber.interrupt(runtimeEventsFiber);
       yield* adapter.stopSession(threadId);
-    }),
+    }).pipe(TestClock.withLive),
   );
 
   it.effect("does not report a synthetic stop reason when xAI omits one", () =>
@@ -952,7 +955,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       yield* Fiber.interrupt(runtimeEventsFiber);
       yield* adapter.stopSession(threadId);
-    }),
+    }).pipe(TestClock.withLive),
   );
 
   it.effect("lets Stop unblock a fully silent Grok prompt and accept a follow-up turn", () =>
