@@ -1510,16 +1510,17 @@ export function vibeItemReservesAgentCapacity(
  * Its merge step stops at the hold before any Git or Release Agent work, so it
  * gives its agent slot back: counted, parked merges could fill the board and
  * the queued blocker they wait on could never start. An audit already running
- * when the hold began may briefly overlap the blocker; it ends on its own.
- * `blockerId` is the board gate's current blocker.
+ * when the hold began is a running agent, so its merge keeps the slot until the
+ * audit ends. `blockerId` is the board gate's current blocker.
  */
 export function vibeMergeParkedBehindHold(
-  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind">,
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning">,
   blockerId: VibeItemId | null,
 ): boolean {
   return (
     item.status === "merging" &&
     item.workspaceKind === "worktree" &&
+    item.releaseAuditRunning !== true &&
     blockerId !== null &&
     blockerId !== item.itemId
   );
@@ -1530,7 +1531,7 @@ export function vibeMergeParkedBehindHold(
  * items, but not merges parked behind the hold (`vibeMergeParkedBehindHold`).
  */
 export function vibeItemTakesAgentSlot(
-  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind"> &
+  item: Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning"> &
     Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
   blockerId: VibeItemId | null,
 ): boolean {
@@ -1596,20 +1597,59 @@ export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): b
 }
 
 /**
+ * Items being built, reviewed or audited for release now, leaving out `exceptId`.
+ * A failed deploy does not stop them.
+ */
+export function countVibeRunningItems(
+  items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "releaseAuditRunning">>,
+  exceptId: VibeItemId,
+): number {
+  return items.filter(
+    (item) =>
+      item.itemId !== exceptId &&
+      (item.status === "working" ||
+        item.status === "reviewing" ||
+        (item.status === "merging" && item.releaseAuditRunning === true)),
+  ).length;
+}
+
+/** What a deploy recovery's hold stops and what it leaves running. `until` ends "wait until …". */
+export function formatVibeRecoveryHoldScope(runningItems: number, until: string): string {
+  const held = `new starts and merges wait until ${until}.`;
+  if (runningItems === 0) return `N${held.slice(1)}`;
+  return runningItems === 1
+    ? `1 running item carries on; ${held}`
+    : `${runningItems} running items carry on; ${held}`;
+}
+
+/**
  * The queue-hold banner's second line: what the board's blocker is doing and,
- * when it cannot move by itself, the one thing the owner must do. `items` is
- * the board's item list, used to spot a usage-limit pause: pickup skips such a
- * board and the paused item cannot resume behind the hold, so only Escalate
- * starts the blocker.
+ * when it cannot move by itself, the one thing the owner must do. A deploy
+ * recovery also says how many items carry on beside it. `items` is the board's
+ * item list, also used to spot a usage-limit pause: pickup skips such a board,
+ * so only Escalate starts the blocker.
  */
 export function describeVibeBoardHold(input: {
-  readonly blocker: Pick<VibeItem, "status" | "deployRecovery" | "mergeResolution">;
+  readonly blocker: Pick<VibeItem, "itemId" | "status" | "deployRecovery" | "mergeResolution">;
   readonly boardStatus: "running" | "paused" | null | undefined;
   readonly autoDequeue: boolean;
-  readonly items: ReadonlyArray<Pick<VibeItem, "status" | "attention">>;
+  readonly items: ReadonlyArray<
+    Pick<VibeItem, "itemId" | "status" | "attention" | "releaseAuditRunning">
+  >;
 }): string {
   const { blocker } = input;
-  const until = blocker.deployRecovery ? "it finishes" : "it lands";
+  const state = describeVibeBlockerState(input);
+  // A paused board runs nothing, so nothing carries on beside the recovery.
+  if (!blocker.deployRecovery || input.boardStatus === "paused") return state;
+  const cannotRun =
+    blocker.deployRecovery.capacityHold === true || blocker.deployRecovery.targetBranch === null;
+  const running = countVibeRunningItems(input.items, blocker.itemId);
+  return `${state} ${formatVibeRecoveryHoldScope(running, cannotRun ? "you do" : "it finishes")}`;
+}
+
+function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold>[0]): string {
+  const { blocker } = input;
+  const isRecovery = blocker.deployRecovery != null;
   // Neither of these can be retried or escalated, whatever their lane.
   if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.capacityHold) {
     return "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.";
@@ -1633,11 +1673,17 @@ export function describeVibeBoardHold(input: {
       ) {
         return "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now.";
       }
-      return `It starts as soon as an agent slot frees up. Other board work waits until ${until}.`;
+      return isRecovery
+        ? "It takes the next free agent slot."
+        : "It starts as soon as an agent slot frees up. Other board work waits until it lands.";
     case "waiting-resource":
-      return `It is waiting for a host resource. Other board work waits until ${until}.`;
+      return isRecovery
+        ? "It is waiting for a host resource."
+        : "It is waiting for a host resource. Other board work waits until it lands.";
     default:
-      return `It is running now. Other board work waits until ${until}.`;
+      return isRecovery
+        ? "It is running now."
+        : "It is running now. Other board work waits until it lands.";
   }
 }
 
@@ -1661,6 +1707,22 @@ export function vibeCanActivate(
   itemId?: VibeItemId,
 ): boolean {
   return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
+}
+
+/**
+ * Whether a paused item may resume by itself. A failed deploy leaves running
+ * work alone, so an item that kept its agent slot through a pause carries on
+ * behind a deploy recovery. Left waiting, such items could fill every slot and
+ * the recovery they wait for could never start. A priority merge still holds them.
+ */
+export function vibeCanResume(
+  gate: Parameters<typeof vibeCanActivate>[0] & { readonly blockerIsDeployRecovery: boolean },
+  item: Parameters<typeof vibeItemReservesAgentCapacity>[0] & Pick<VibeItem, "itemId">,
+): boolean {
+  return (
+    vibeCanActivate(gate, item.itemId) ||
+    (!gate.pendingInterrupts && gate.blockerIsDeployRecovery && vibeItemReservesAgentCapacity(item))
+  );
 }
 
 export interface VibeActivationBlockerInfo {

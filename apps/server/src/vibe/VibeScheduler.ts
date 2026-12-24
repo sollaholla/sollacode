@@ -38,6 +38,7 @@ import {
   isVibeReviewThreadId,
   isVibeDeployThreadId,
   isVibeSteerThreadId,
+  isVibeReleaseThreadId,
   isVibeThreadId,
   type ChatAttachment,
   type ModelSelection,
@@ -108,6 +109,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  vibeCanResume,
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
@@ -239,6 +241,7 @@ import {
   vibeItemTargetBranch,
   vibeReviewIsNext,
   vibeThreadHasActiveTurn,
+  VIBE_PROMPT_START_STALL_MS,
   providerHasThreadWork,
   syncSharedWorkerActivity,
   type VibeProjectContext,
@@ -470,8 +473,6 @@ function silenceRestartFailure(ms: number, role: "builder" | "reviewer"): string
   const minutes = Math.max(1, Math.round(ms / 60_000));
   return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. Solla tried to restart it, but the ${role} did not resume.`;
 }
-/** Retry only a dispatch with no provider turn or durable delivery owner. */
-export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
 export const VIBE_MAX_PROMPT_RETRIES = 2;
 /** Automatic restarts of a Release Agent audit if its chat is archived or deleted mid-audit. */
@@ -760,6 +761,19 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
     default:
       return false;
   }
+}
+
+/**
+ * The Release Agent chat whose turn this event ends. A merge held behind a blocker
+ * gives its agent slot back then, which saves nothing on the item, so open boards
+ * have to be told to count again.
+ */
+export function endedReleaseAuditThread(event: OrchestrationEvent): ThreadId | null {
+  return (event.type === "thread.session-set" || event.type === "thread.turn-diff-completed") &&
+    isVibeReleaseThreadId(event.payload.threadId) &&
+    shouldWakeVibeSchedulerForEvent(event)
+    ? event.payload.threadId
+    : null;
 }
 
 /** Why queued cards wait while the computer is short of memory. Holds no reading, so the cards stay still. */
@@ -1605,7 +1619,7 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (gate.pendingInterrupts || !vibeCanActivate(gate, item.itemId)) {
+            if (!vibeCanResume(gate, current.value)) {
               return null;
             }
           }
@@ -7702,10 +7716,13 @@ export const make = Effect.gen(function* () {
       // Cancel merge does not wait for this step. Rechecking right before each
       // landing keeps a cancelled merge from moving the target branch; a cancel
       // that arrives after this check is recorded as landed by `finalizeLanded`.
-      const stillMerging = store.getItem(item.itemId).pipe(
-        Effect.map((latest) => Option.isSome(latest) && latest.value.status === "merging"),
-        Effect.orElseSucceed(() => false),
-      );
+      // A deploy can also fail while this step runs: the item then stays in
+      // merging, and the next pass parks it behind the recovery.
+      const stillMerging = Effect.gen(function* () {
+        const latest = Option.getOrNull(yield* store.getItem(item.itemId));
+        if (latest?.status !== "merging") return false;
+        return vibeCanActivate(yield* boards.activationGate(item.projectId), item.itemId);
+      }).pipe(Effect.orElseSucceed(() => false));
       const finalizeLanded = (
         commit: string,
         options?: { readonly noChanges?: boolean; readonly previousCommit?: string | undefined },
@@ -10107,20 +10124,36 @@ export const make = Effect.gen(function* () {
           item.releaseThreadId !== null &&
           (yield* isThreadActivelyWorking(item.releaseThreadId))
         ) {
-          const saved = yield* patchItem(item, (latest, now) =>
-            canAutoRecoverActiveNeedsYou(latest) &&
-            latest.releaseThreadId === item.releaseThreadId &&
-            latest.attention?.at === item.attention?.at
-              ? {
-                  ...latest,
-                  status: "merging",
-                  attention: null,
-                  workerActivityState: "running",
-                  lastWorkerActivityAt: now,
-                  consecutiveInterruptCount: NonNegativeInt.make(0),
-                  updatedAt: now,
-                }
-              : null,
+          const saved = yield* patchItem(
+            item,
+            (latest, now) =>
+              canAutoRecoverActiveNeedsYou(latest) &&
+              latest.releaseThreadId === item.releaseThreadId &&
+              latest.attention?.at === item.attention?.at
+                ? {
+                    ...latest,
+                    status: "merging",
+                    attention: null,
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: NonNegativeInt.make(0),
+                    updatedAt: now,
+                  }
+                : null,
+            // The shared Release Agent chat may be working on another item's check. Two
+            // merging items on one chat would let that verdict land on the wrong one.
+            (latest) =>
+              store.listProjectItemsByStatus(latest.projectId, ["merging"]).pipe(
+                Effect.map(
+                  (merging) =>
+                    !merging.some(
+                      (other) =>
+                        other.itemId !== latest.itemId &&
+                        other.releaseThreadId === latest.releaseThreadId,
+                    ),
+                ),
+                Effect.orElseSucceed(() => false),
+              ),
           );
           if (saved !== null) {
             reconciledActiveIds.add(item.itemId);
@@ -10183,7 +10216,7 @@ export const make = Effect.gen(function* () {
       if (gate.pendingInterrupts) continue;
       if (board.status === "running" && board.autoDequeue !== false) {
         for (const item of items) {
-          if (!reconciledActiveIds.has(item.itemId) && vibeCanActivate(gate, item.itemId)) {
+          if (!reconciledActiveIds.has(item.itemId) && vibeCanResume(gate, item)) {
             yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
             yield* retryInterruptedBuilder(item).pipe(Effect.ignoreCause({ log: true }));
           }
@@ -10198,7 +10231,7 @@ export const make = Effect.gen(function* () {
           // A vetoed hold is parked until the owner escalates or reinstates it.
           !vibeItemHoldVetoed(item) &&
           // Ordinary low-disk cards can return to the queue behind an exclusive blocker.
-          (vibeCanActivate(gate, item.itemId) ||
+          (vibeCanResume(gate, item) ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;
@@ -12282,6 +12315,15 @@ export const make = Effect.gen(function* () {
             yield* boards.wake;
           }
         });
+      const refreshAfterReleaseAudit = (event: OrchestrationEvent) =>
+        Effect.gen(function* () {
+          const threadId = endedReleaseAuditThread(event);
+          if (threadId === null) return;
+          const item = Option.getOrNull(
+            yield* store.getItemByReleaseThread(threadId).pipe(Effect.orElseSucceed(Option.none)),
+          );
+          if (item?.status === "merging") yield* boards.changed(item.projectId);
+        });
       yield* Effect.forkScoped(
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
@@ -12301,6 +12343,7 @@ export const make = Effect.gen(function* () {
                     })
                   : Effect.void,
               ),
+              Effect.andThen(refreshAfterReleaseAudit(event)),
               Effect.andThen(shouldWakeVibeSchedulerForEvent(event) ? boards.wake : Effect.void),
             ),
           ),

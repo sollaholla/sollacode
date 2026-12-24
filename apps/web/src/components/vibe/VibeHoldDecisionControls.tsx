@@ -78,6 +78,8 @@ function decisionConsequence(
   decision: VibeHoldDecision,
   item: VibeItem,
   vetoed: boolean,
+  /** Escalate has to pause a running item the owner picks. */
+  swaps: boolean,
 ): ReadonlyArray<string> {
   const title = `“${item.title}”`;
   const capacityHold = item.deployRecovery?.capacityHold === true;
@@ -125,26 +127,30 @@ function decisionConsequence(
           : item.status === "needs-you"
             ? ["It retries from where it stopped."]
             : []),
+        swaps
+          ? "Only the item you pick is paused; other running items carry on. New starts and merges wait until it finishes."
+          : "Running items carry on; new starts and merges wait until it finishes.",
         ...(vetoed ? ["This lifts your veto: the hold is back in force until it lands."] : []),
       ];
     case "cancel":
       return capacityHold
         ? [
-            `Removes ${title} from the board, so it no longer holds other work.`,
+            `Removes ${title} from the board, so new starts and merges can go ahead. Running items carry on.`,
             "The failed deploys stay in Release History for you to retry or acknowledge.",
           ]
         : [
             `${title} stops being a deploy recovery and no longer holds the board. It becomes an ordinary item at the end of the queue.`,
+            "New starts and merges can go ahead, and running items carry on.",
             "Its worktree, chat and review history are kept. The failed deploy stays in Release History; delete the item afterwards if you do not want it to run.",
           ];
     case "veto":
       return [
-        `Other items can start, accept and ship while ${title} stays on the board, marked Hold vetoed.`,
+        `Other items can start, accept and ship while ${title} stays on the board, marked Hold vetoed. Running items carry on.`,
         "Nothing starts it automatically until you escalate or reinstate it. A newer failure of this deploy brings the hold back.",
       ];
     case "reinstate":
       return [
-        `${title} holds the board again: new work waits until it is resolved.`,
+        `${title} holds the board again: new starts and merges wait until it is resolved.`,
         "Items already running carry on.",
       ];
   }
@@ -307,7 +313,9 @@ export function VibeHoldDecisionControls({
                       : "Reinstate this hold?"}
               </DialogTitle>
               <DialogDescription className="text-xs leading-relaxed">
-                {decisionConsequence(confirming, item, vetoed).join(" ")}
+                {decisionConsequence(confirming, item, vetoed, needsSwap && !swapUnavailable).join(
+                  " ",
+                )}
               </DialogDescription>
             </DialogHeader>
             {needsSwap || error ? (

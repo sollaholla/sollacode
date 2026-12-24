@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  countVibeRunningItems,
   deriveVibeItemTags,
   vibeCheckLabel,
   buildLatestActiveDeployByScope,
@@ -80,6 +81,7 @@ import {
   vibeItemTakesAgentSlot,
   vibeMergeParkedBehindHold,
   describeVibeBoardHold,
+  vibeCanResume,
   formatVibeHeldMergeWait,
   isVibeUsageLimitedAttention,
   vibeReleaseDeployScopeKey,
@@ -219,6 +221,11 @@ describe("vibe columns", () => {
     // Running work behind the hold still holds its slot.
     expect(vibeItemTakesAgentSlot({ ...merging, status: "working" }, blockerId)).toBe(true);
     expect(vibeItemTakesAgentSlot({ ...merging, status: "queued" }, blockerId)).toBe(false);
+    // An audit that was already running is a running agent until it ends.
+    const auditing = { ...merging, releaseAuditRunning: true };
+    expect(vibeMergeParkedBehindHold(auditing, blockerId)).toBe(false);
+    expect(vibeItemTakesAgentSlot(auditing, blockerId)).toBe(true);
+    expect(countVibeRunningItems([merging, auditing], blockerId)).toBe(1);
   });
 
   it("says what a board's blocker is doing and what the owner must do when it cannot move", () => {
@@ -239,11 +246,11 @@ describe("vibe columns", () => {
       manual: false,
     };
     const hold = (
-      blocker: Parameters<typeof describeVibeBoardHold>[0]["blocker"],
+      blocker: Omit<Parameters<typeof describeVibeBoardHold>[0]["blocker"], "itemId">,
       options: Partial<Parameters<typeof describeVibeBoardHold>[0]> = {},
     ) =>
       describeVibeBoardHold({
-        blocker,
+        blocker: { ...blocker, itemId: VibeItemId.make("blocker") },
         boardStatus: "running",
         autoDequeue: true,
         items: [],
@@ -254,13 +261,14 @@ describe("vibe columns", () => {
       "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
     );
     expect(hold({ status: "queued", mergeResolution: null, deployRecovery })).toBe(
-      "It starts as soon as an agent slot frees up. Other board work waits until it finishes.",
+      "It takes the next free agent slot. New starts and merges wait until it finishes.",
     );
     expect(hold(queued, { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",
     );
     expect(hold(queued, { autoDequeue: false })).toBe("Start the blocker manually to continue.");
     const usagePause = {
+      itemId: VibeItemId.make("usage-paused"),
       status: "needs-you" as const,
       attention: { kind: "usage-limit" as const, message: "Builder paused on a usage limit.", at },
     };
@@ -285,18 +293,18 @@ describe("vibe columns", () => {
       "It stopped before landing and still holds the board. Open it to retry, or decide on the hold.",
     );
     expect(hold({ status: "needs-you", mergeResolution: null, deployRecovery })).toBe(
-      "It stopped and needs you. Open it to see why and retry, or decide on the hold.",
+      "It stopped and needs you. Open it to see why and retry, or decide on the hold. New starts and merges wait until it finishes.",
     );
     // Recoveries that cannot be retried or escalated say what does work.
     expect(
       hold({ status: "needs-you", deployRecovery: { ...deployRecovery, capacityHold: true } }),
     ).toBe(
-      "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.",
+      "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete. New starts and merges wait until you do.",
     );
     expect(
       hold({ status: "queued", deployRecovery: { ...deployRecovery, targetBranch: null } }),
     ).toBe(
-      "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.",
+      "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold. New starts and merges wait until you do.",
     );
     expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "needs-you" })).toBe(
       'waiting for priority item "Fix auth race", which stopped and needs you. Open it to retry, or decide on its hold',
@@ -306,6 +314,92 @@ describe("vibe columns", () => {
     );
     expect(isVibeUsageLimitedAttention(usagePause.attention)).toBe(true);
     expect(isVibeUsageLimitedAttention(null)).toBe(false);
+  });
+
+  it("says how many items carry on beside a deploy recovery, and nothing of the kind for a priority merge", () => {
+    const blockerId = VibeItemId.make("blocker");
+    const deployRecovery = {
+      releaseId: VibeReleaseId.make("release-1"),
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-06-01T12:00:00.000Z",
+      manual: false,
+    };
+    const entry = (id: string, status: VibeItem["status"]) => ({
+      itemId: VibeItemId.make(id),
+      status,
+      attention: null,
+    });
+    const idle = [entry("queued", "queued"), entry("parked", "merging"), entry("shipped", "done")];
+    const hold = (
+      status: VibeItem["status"],
+      running: ReadonlyArray<ReturnType<typeof entry>>,
+      options: Partial<Parameters<typeof describeVibeBoardHold>[0]> = {},
+    ) =>
+      describeVibeBoardHold({
+        blocker: { itemId: blockerId, status, deployRecovery, mergeResolution: null },
+        boardStatus: "running",
+        autoDequeue: true,
+        items: [entry("blocker", status), ...idle, ...running],
+        ...options,
+      });
+    const building = entry("building", "working");
+    const reviewing = entry("reviewing", "reviewing");
+
+    expect(hold("queued", [building, reviewing])).toBe(
+      "It takes the next free agent slot. 2 running items carry on; new starts and merges wait until it finishes.",
+    );
+    // The recovery itself is not one of the items that carry on.
+    expect(hold("working", [building])).toBe(
+      "It is running now. 1 running item carries on; new starts and merges wait until it finishes.",
+    );
+    expect(hold("working", [])).toBe(
+      "It is running now. New starts and merges wait until it finishes.",
+    );
+    expect(hold("queued", [building], { autoDequeue: false })).toBe(
+      "Start the blocker manually to continue. 1 running item carries on; new starts and merges wait until it finishes.",
+    );
+    expect(hold("queued", [], { boardStatus: "paused" })).toBe(
+      "The board is paused. Resume it to start the blocker.",
+    );
+    expect(
+      describeVibeBoardHold({
+        blocker: { itemId: blockerId, status: "working", mergeResolution: null },
+        boardStatus: "running",
+        autoDequeue: true,
+        items: [building],
+      }),
+    ).toBe("It is running now. Other board work waits until it lands.");
+  });
+
+  it("lets a paused item that kept its slot resume behind a deploy recovery only", () => {
+    const blockerId = VibeItemId.make("blocker");
+    const gate = { blockerId, pendingInterrupts: false, blockerIsDeployRecovery: true };
+    const paused = {
+      itemId: VibeItemId.make("paused"),
+      status: "needs-you" as const,
+      workspaceKind: "worktree" as const,
+      attention: {
+        kind: "turn-failed" as const,
+        message: "Provider error",
+        at: "2026-06-01T12:00:00.000Z",
+      },
+    };
+    expect(vibeCanResume(gate, paused)).toBe(true);
+    expect(vibeCanResume({ ...gate, blockerIsDeployRecovery: false }, paused)).toBe(false);
+    expect(vibeCanResume({ ...gate, pendingInterrupts: true }, paused)).toBe(false);
+    // Queued work and a pause that gave its slot back are new starts.
+    expect(vibeCanResume(gate, { ...paused, status: "queued", attention: null })).toBe(false);
+    expect(
+      vibeCanResume(gate, {
+        ...paused,
+        attention: { ...paused.attention, kind: "reviewer-edit-cancelled" },
+      }),
+    ).toBe(false);
+    expect(vibeCanResume(gate, { ...paused, itemId: blockerId, status: "queued" })).toBe(true);
+    expect(
+      vibeCanResume({ ...gate, blockerId: null, blockerIsDeployRecovery: false }, paused),
+    ).toBe(true);
   });
 
   it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {

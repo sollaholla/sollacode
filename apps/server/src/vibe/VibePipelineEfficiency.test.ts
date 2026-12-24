@@ -42,6 +42,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
 import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
+  endedReleaseAuditThread,
   shouldWakeVibeSchedulerForEvent,
   VIBE_SETTLE_STABLE_MS,
   VibeScheduler,
@@ -345,6 +346,17 @@ describe("Vibe pipeline efficiency optimizations", () => {
     );
     assert.isFalse(
       shouldWakeVibeSchedulerForEvent(makeSessionEvent(ThreadId.make("ordinary-chat"), "ready")),
+    );
+
+    // Only the end of a Release Agent turn tells open boards to count agents again.
+    const releaseChat = ThreadId.make("vibe-release:project-1");
+    assert.strictEqual(
+      endedReleaseAuditThread(makeSessionEvent(releaseChat, "ready")),
+      releaseChat,
+    );
+    assert.isNull(endedReleaseAuditThread(makeSessionEvent(releaseChat, "running")));
+    assert.isNull(
+      endedReleaseAuditThread(makeSessionEvent(ThreadId.make("vibe-item:1:a"), "ready")),
     );
 
     assert.isTrue(

@@ -293,7 +293,10 @@ import {
   vibeHoldStaleToken,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
+  countVibeRunningItems,
+  formatVibeRecoveryHoldScope,
   vibeCanActivate,
+  vibeCanResume,
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
@@ -1613,6 +1616,9 @@ export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity
   }
   return { at };
 });
+
+/** How long a prompt with no delivery record yet counts as on its way to the provider. */
+export const VIBE_PROMPT_START_STALL_MS = 120_000;
 
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
@@ -4408,6 +4414,56 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
+  /**
+   * Whether a merging item's Release Agent is running, or its prompt is on the way
+   * to one. The board's hold stops the merge step but not an audit already sent,
+   * so that audit keeps its agent slot until it ends.
+   */
+  const releaseAuditRunning = Effect.fn("VibeBoards.releaseAuditRunning")(function* (
+    item: VibeItemRecord,
+  ) {
+    if (item.status !== "merging" || item.releaseThreadId === null) return false;
+    const threadId = item.releaseThreadId;
+    const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+    if (shell === null || shell.archivedAt !== null) return false;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      vibeThreadHasActiveTurn(shell) ||
+      hasActiveSharedBuilder(threadId) ||
+      liveBackgroundTasks(shell, now) !== null
+    ) {
+      return true;
+    }
+    // A decision proves the prompt arrived, so only the chat itself matters after one.
+    if (item.releasePromptMessageId === null || item.releaseDecision !== null) return false;
+    const prompt = Option.getOrNull(
+      yield* store.getPromptTurn({ threadId, messageId: item.releasePromptMessageId }),
+    );
+    if (prompt === null) {
+      const sentAt = Date.parse(item.releasePromptDispatchedAt ?? "");
+      return now - sentAt < VIBE_PROMPT_START_STALL_MS;
+    }
+    return (
+      prompt.turnId === null &&
+      prompt.state !== "completed" &&
+      prompt.state !== "cancelled" &&
+      prompt.state !== "blocked-authentication"
+    );
+  });
+
+  /**
+   * Whether a model change may restart a paused item now. A usage-limit pause also
+   * stops the recovery it waits for from starting, so the hold does not keep it. An
+   * item stopped by a failed turn retries in its own slot, and would lose it here.
+   */
+  const canReviveAfterModelChange = (
+    gate: Parameters<typeof vibeCanResume>[0],
+    item: VibeItemRecord,
+  ) =>
+    item.attention?.kind === "usage-limit"
+      ? vibeCanResume(gate, item)
+      : vibeCanActivate(gate, item.itemId);
+
   const listSlotHolders = Effect.gen(function* () {
     const blockers = new Map<ProjectId, VibeItemId | null>();
     const blockerOf = (projectId: ProjectId) =>
@@ -4422,7 +4478,10 @@ export const make = Effect.gen(function* () {
     for (const item of yield* store.listCapacityItems()) {
       // Only merges can be parked, so other rows skip the gate read.
       const blockerId = item.status === "merging" ? yield* blockerOf(item.projectId) : null;
-      if (vibeItemTakesAgentSlot(item, blockerId)) holders.push(item);
+      const auditing = blockerId !== null && (yield* releaseAuditRunning(item));
+      if (vibeItemTakesAgentSlot({ ...item, releaseAuditRunning: auditing }, blockerId)) {
+        holders.push(item);
+      }
     }
     return holders;
   });
@@ -6502,6 +6561,12 @@ export const make = Effect.gen(function* () {
       if (autoRecoveredStatusById.size > 0) {
         yield* wake;
       }
+      const auditingIds = new Set<VibeItemId>();
+      for (const item of items) {
+        if (yield* releaseAuditRunning(item).pipe(Effect.orElseSucceed(() => false))) {
+          auditingIds.add(item.itemId);
+        }
+      }
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -6535,6 +6600,9 @@ export const make = Effect.gen(function* () {
                 }
               : {}),
             ...liveCheckoutFields(item),
+            ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
+              ? { releaseAuditRunning: true }
+              : {}),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -7715,7 +7783,7 @@ export const make = Effect.gen(function* () {
           for (const item of items) {
             if (
               item.status !== "needs-you" ||
-              !vibeCanActivate(gate, item.itemId) ||
+              !canReviveAfterModelChange(gate, item) ||
               item.deployRecovery?.manual === true ||
               vibeItemHoldVetoed(item) ||
               item.attention === null ||
@@ -8508,7 +8576,7 @@ export const make = Effect.gen(function* () {
         ) {
           const board = yield* ensureBoard(item.projectId);
           const gate = yield* activationGate(item.projectId);
-          if (board.status === "running" && vibeCanActivate(gate, item.itemId)) {
+          if (board.status === "running" && canReviveAfterModelChange(gate, item)) {
             const isReleasePause =
               item.attention.message.startsWith("Release ") && item.releaseApprovedAt != null;
             const isReviewerPause =
@@ -10778,7 +10846,11 @@ export const make = Effect.gen(function* () {
       )
     )
       return false;
-    return yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree").pipe(
+    // The caller already checked the board's hold; a running deploy recovery must not
+    // stop an item that kept its own slot.
+    return yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree", {
+      ignoreMergePriority: true,
+    }).pipe(
       Effect.as(true),
       Effect.catchTag("VibeInvalidRequestError", () => Effect.succeed(false)),
     );
@@ -11648,7 +11720,11 @@ export const make = Effect.gen(function* () {
             started.status === "working"
               ? startedKind === "merge-resolution"
                 ? "its merge resolution started now."
-                : "the recovery started now."
+                : `the recovery started now. ${
+                    input.replaceItemId !== undefined
+                      ? "Only the item you picked was paused"
+                      : "Running items carry on"
+                  }; new starts and merges wait until it finishes.`
               : started.status === "reviewing"
                 ? "its review resumed now."
                 : started.status === "merging"
@@ -11685,8 +11761,12 @@ export const make = Effect.gen(function* () {
               item: next,
               detail:
                 input.decision === "veto"
-                  ? `Vetoed the hold on "${item.title}". Other board work can continue while it stays visible.`
-                  : `Reinstated the hold on "${item.title}". New work waits behind it again.`,
+                  ? kind === "deploy-recovery"
+                    ? `Vetoed the hold on "${item.title}". New starts and merges can go ahead while it stays visible, and running items carry on.`
+                    : `Vetoed the hold on "${item.title}". Other board work can continue while it stays visible.`
+                  : kind === "deploy-recovery"
+                    ? `Reinstated the hold on "${item.title}". New starts and merges wait behind it again; running items carry on.`
+                    : `Reinstated the hold on "${item.title}". New work waits behind it again.`,
             };
           }
           if (item.deployRecovery?.capacityHold) {
@@ -11694,7 +11774,7 @@ export const make = Effect.gen(function* () {
             return {
               kind: "deleted" as const,
               deleted,
-              detail: `Removed the capacity hold "${item.title}". The failed deploys stay in Release History.`,
+              detail: `Removed the capacity hold "${item.title}". New starts and merges can go ahead, and running items carry on. The failed deploys stay in Release History.`,
             };
           }
           const next = cancelledHold(
@@ -11727,7 +11807,7 @@ export const make = Effect.gen(function* () {
             item: next,
             detail:
               kind === "deploy-recovery"
-                ? `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue; the failed deploy stays in Release History.`
+                ? `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue; new starts and merges can go ahead, and running items carry on. The failed deploy stays in Release History.`
                 : heldBoard
                   ? `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue and no longer holds the board.`
                   : `Sent "${item.title}" back to a normal build round at the end of the queue.`,
@@ -17485,17 +17565,16 @@ export const make = Effect.gen(function* () {
       (prior?.deployRecovery?.manual === true && prior.mergePriority === true);
     const continueCurrentWork =
       prior !== undefined && !manual && vibeItemHoldsAgentSlot(prior.status);
-    const paused = blocksBoard
-      ? yield* pauseActiveItems(release.projectId, now, {
-          ...(continueCurrentWork ? { except: itemId } : {}),
-          resumeNote: `Paused after the deploy for ${releaseLabel} failed; resuming work now.`,
-          activity: `Paused automatically after the deploy for ${releaseLabel} failed. The deploy resolution is prioritized.`,
-        })
-      : prior !== undefined && (prior.status === "working" || prior.status === "reviewing")
+    // Other running items carry on; the hold only stops new starts and merges. A recovery
+    // that needs the owner now stops its own run, since it moves to Needs you below.
+    const paused =
+      !continueCurrentWork &&
+      prior !== undefined &&
+      (prior.status === "working" || prior.status === "reviewing")
         ? yield* pauseActiveItems(release.projectId, now, {
             only: itemId,
-            resumeNote: `Paused after the deploy for ${releaseLabel} failed with a host or configuration issue.`,
-            activity: `Paused automatically after the deploy for ${releaseLabel} failed with a non-code issue.`,
+            resumeNote: `Paused after the deploy for ${releaseLabel} failed${nonCodeFailure ? " with a host or configuration issue" : ""}.`,
+            activity: `Paused automatically after the deploy for ${releaseLabel} failed${nonCodeFailure ? " with a non-code issue" : ""}.`,
           })
         : {
             count: 0,
@@ -17654,7 +17733,7 @@ export const make = Effect.gen(function* () {
       ...(carriedBrief ? [carriedBrief] : []),
       overflow
         ? blocksBoard
-          ? "Review the unresolved releases in Release History. A successful retry clears that release. Cancel blocker removes this hold and leaves the failures open, Abandon deploy & delete removes it and records them as abandoned, and Veto hold lets other work continue meanwhile."
+          ? "Review the unresolved releases in Release History. A successful retry clears that release. Cancel blocker removes this hold and leaves the failures open, Abandon deploy & delete removes it and records them as abandoned, and Veto hold lets new work start and merge meanwhile."
           : "Review the unresolved releases in Release History. A successful retry clears that release. To give up on the remaining failures, use Abandon deploy & delete on this alert; other board work continues uninterrupted."
         : [
             release.deployThreadId
@@ -17768,7 +17847,7 @@ export const make = Effect.gen(function* () {
               kind: "turn-failed" as const,
               message: overflow
                 ? blocksBoard
-                  ? "Handle the failures from Release History, then Cancel blocker or Abandon deploy & delete. Veto hold lets other work continue meanwhile."
+                  ? "Handle the failures from Release History, then Cancel blocker or Abandon deploy & delete. Veto hold lets new work start and merge meanwhile."
                   : "Handle the failures from Release History, then Abandon deploy & delete this alert. Other board work continues uninterrupted."
                 : recoveryOnly
                   ? "A release containing only recovery work failed to deploy. Inspect Release History and choose whether to retry recovery."
@@ -17816,12 +17895,21 @@ export const make = Effect.gen(function* () {
       secondaryDuplicates.length > 0
         ? ` Retired ${secondaryDuplicates.length} duplicate queued recovery ${secondaryDuplicates.length === 1 ? "card" : "cards"}.`
         : "";
-    const pauseSummary =
-      paused.count === 0
-        ? ""
-        : blocksBoard
-          ? ` Paused ${paused.count} active ${paused.count === 1 ? "item" : "items"}.`
-          : " Paused this item's active run.";
+    const itemsNow = yield* Effect.forEach(allItems, (entry) =>
+      releaseAuditRunning(entry).pipe(
+        // The count is for a note, so a failed read must not lose the deploy's result.
+        Effect.orElseSucceed(() => false),
+        Effect.map((auditing) => ({ ...entry, releaseAuditRunning: auditing })),
+      ),
+    );
+    const pauseSummary = `${paused.count === 0 ? "" : " Paused this item's active run."}${
+      blocksBoard
+        ? ` ${formatVibeRecoveryHoldScope(
+            countVibeRunningItems(itemsNow, next.itemId),
+            next.deployRecovery?.capacityHold ? "you decide on this hold" : "it finishes",
+          )}`
+        : ""
+    }`;
     yield* writeNote({
       item: next,
       kind: "system",
