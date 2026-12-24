@@ -3206,6 +3206,35 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
           ],
           offered: ["task"],
         },
+        ...(["startup-resume", "authentication-resume"] as const).flatMap((kind) => [
+          {
+            name: `a texting nudge lets a waiting ${kind} go first`,
+            rows: [
+              {
+                obligationId: "nudge",
+                sourceTurnId: TurnId.make("turn-start:texting-enabled:a:1"),
+              },
+              { obligationId: "resume", kind },
+            ],
+            offered: ["resume"],
+          },
+          {
+            name: `a texting nudge goes once the ${kind} is over`,
+            rows: [
+              {
+                obligationId: "nudge",
+                sourceTurnId: TurnId.make("turn-start:texting-disabled:a:1"),
+              },
+              { obligationId: "resume", kind, state: "cancelled" as const },
+            ],
+            offered: ["nudge"],
+          },
+        ]),
+        {
+          name: "a person's message does not wait for a resume",
+          rows: [{ obligationId: "typed-1" }, { obligationId: "resume", kind: "startup-resume" }],
+          offered: ["typed-1"],
+        },
         ...(
           [
             { state: "sleeping", nextAttemptAt: later },

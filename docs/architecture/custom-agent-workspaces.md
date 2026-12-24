@@ -97,8 +97,29 @@ environment because the selected connection already determines its authority bou
     carries `senderThreadId` (the agent's own chat) and
     `senderThreadTitle: "<name> · Messages"`. That keeps it from approving a
     waiting plan and makes tasks its turn adds wait for the user.
-  - Neither uses `inputOrigin: "agent-loop"`: that marks app housekeeping,
+  - Neither text uses `inputOrigin: "agent-loop"`: that marks app housekeeping,
     which does not steer a running turn and is skipped by carry-over recovery.
+  - Turning texting on or off nudges a running agent at once (`textingNudge.ts`).
+    `setAgent` sends it when `enabled` flips; for an agent on another computer,
+    `remoteMessagesRoute.ts` there sends it when a `sync` registers a route where
+    none was active, and when a `revoke` removes one. It goes out after the
+    transaction commits, because the engine writes on the same connection.
+    - Message ids start with `texting-enabled:` or `texting-disabled:`, which
+      clients fold into chips. A local id ends in a new UUID for each flip. A
+      remote one ends in the route id, so repeated registrations are
+      deduplicated by command id.
+    - It is `agent-loop` housekeeping with no sender. It never replaces or stops
+      a running turn: a provider that can't take it mid-turn gets it afterwards.
+      It is not newer intent either: a message, retry or resume already waiting
+      keeps its place, and lookups for a later request skip it
+      (`notTextingNudge.ts`). The scheduler also holds it back while a turn that
+      a restart or sign-out cut off is still waiting to resume.
+      Its own turn carries on an Agent-mode loop it overtook
+      (`textingNudgeInterruptedAgentLoop`) but never starts one, or restarts one
+      the person stopped.
+    - A stopped agent, or a failed send, falls back to the notice added to the
+      agent's next turn (`messagesPermissionNotices.ts`), which also covers edits
+      that leave texting on. A stopped agent on another computer gets neither.
   - Agents answer through the `agent_workspace` actions `send_text` and
     `read_texts`, which refuse anyone not authorized and anyone set to listen
     only.

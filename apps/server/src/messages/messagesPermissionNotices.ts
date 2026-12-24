@@ -7,6 +7,10 @@
  * against the pre-edit baseline if several toggles are clicked before the next
  * turn, and consumed once when that turn is sent to the provider.
  *
+ * Turning Messages on or off for a running agent is told at once instead, as a
+ * chat message (see textingNudge.ts). A notice covers that change only when the
+ * agent is stopped or the message couldn't be sent.
+ *
  * @module messages/messagesPermissionNotices
  */
 import type { ThreadId, VmAgentMessagesContact, VmAgentMessagesSettings } from "@t3tools/contracts";

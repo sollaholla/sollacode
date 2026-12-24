@@ -83,7 +83,10 @@ import {
   startupResumeSourceTurnId,
 } from "../agentModeContinuation.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  isTextingNudgeMessageId,
+} from "@t3tools/shared/automaticMessages";
 import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
 
@@ -1056,7 +1059,8 @@ export const countContinuationsSinceUserIntent = (
         !isBrowserTabCleanupMessageId(message.id) &&
         !isProjectStorageCleanupMessageId(message.id) &&
         !isProjectCheckMessageId(message.id) &&
-        !isResponseRequestNudgeMessageId(message.id),
+        !isResponseRequestNudgeMessageId(message.id) &&
+        !isTextingNudgeMessageId(message.id),
     ).length;
 };
 

@@ -1,3 +1,4 @@
+import { MessageId } from "@t3tools/contracts";
 import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { SHARED_BACKEND_UPDATE } from "@t3tools/shared/settingsPrompt";
@@ -33,6 +34,19 @@ describe("readSharedMessage", () => {
         role: "reply",
         text: input,
       });
+    },
+  );
+
+  it.each(["texting-enabled:agent-1:flip-1", "texting-disabled:agent-1:flip-2"])(
+    "keeps the goal when texting is toggled (%s)",
+    (messageId) => {
+      const input = "The user changed texting (Messages) for you.";
+      assert.equal(
+        readSharedMessage({ input, messageText: input, messageId: MessageId.make(messageId) }).role,
+        "reply",
+      );
+      // Only the id says so: the same words from a person are a request.
+      assert.equal(readSharedMessage({ input, messageText: input }).role, "goal");
     },
   );
 

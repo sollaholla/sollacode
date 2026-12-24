@@ -136,6 +136,7 @@ const vibeGeometryTestProject = {
       "src/components/chat/ModelPickerContent.browser.tsx",
       "src/components/chat/WorkingTimelineRow.browser.tsx",
       "src/components/chat/SlotWaitTimelineRow.browser.tsx",
+      "src/components/chat/TextingNudgeChip.browser.tsx",
       "src/components/chat/VibeComposerLock.browser.tsx",
       ...(process.env.VIBE_CODEX_TRACE ? ["src/components/chat/VibeResume.browser.tsx"] : []),
     ],

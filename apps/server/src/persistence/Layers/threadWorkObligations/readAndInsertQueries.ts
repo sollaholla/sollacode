@@ -17,6 +17,7 @@ import {
   ThreadWorkQueueSummary,
   WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../Services/ThreadWorkObligations.ts";
+import { notTextingNudge } from "../../notTextingNudge.ts";
 import {
   GetByIdInput,
   ReturnedId,
@@ -129,6 +130,19 @@ export const schedulableWorkQuery = (
                 'waiting-approval',
                 'waiting-user-input'
               )
+          )
+          -- A texting nudge yields to a cut-off turn still waiting to resume.
+          -- Its own turn would become the newest one, and the resume of the
+          -- older turn would then be dropped as superseded.
+          AND (
+            ${notTextingNudge(sql, sql`substr(candidate.source_turn_id, length('turn-start:') + 1)`)}
+            OR NOT EXISTS (
+              SELECT 1
+              FROM thread_work_obligations AS active
+              WHERE active.thread_id = candidate.thread_id
+                AND active.kind IN ('startup-resume', 'authentication-resume')
+                AND active.state = 'pending'
+            )
           )
         ) AS ranked
         ) AS scheduled

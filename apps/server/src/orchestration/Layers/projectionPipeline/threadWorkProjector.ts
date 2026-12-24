@@ -1,4 +1,4 @@
-import { type ThreadId, type TurnId } from "@t3tools/contracts";
+import { MessageId, type ThreadId, TurnId } from "@t3tools/contracts";
 import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,7 +10,10 @@ import {
   browserTabCleanupSourceTurnId,
   isBrowserTabCleanupMessageId,
 } from "@t3tools/shared/browserTabCleanup";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  isTextingNudgeMessageId,
+} from "@t3tools/shared/automaticMessages";
 import {
   extractResponseApprovalPrompt,
   hasResponseWaitingOnPerson,
@@ -19,10 +22,12 @@ import {
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 
 import { toPersistenceSqlError } from "../../../persistence/Errors.ts";
+import { notTextingNudge } from "../../../persistence/notTextingNudge.ts";
 import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
+import type { ProjectionThreadMessage } from "../../../persistence/Services/ProjectionThreadMessages.ts";
 import {
   activeTurnWorkSourceId,
   agentLoopSignedOffSinceUserIntent,
@@ -125,6 +130,69 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
             ),
           );
       }
+    },
+  );
+
+  /**
+   * Whether an agent loop was still going when a texting nudge took the
+   * thread's next turn. The nudge stands in for the continuation it overtook,
+   * so its turn carries that loop on, but it must not start one: not after the
+   * person pressed Stop, not while a reply waits on the person, and not after
+   * an ordinary turn. Judged by the newest turn that was not itself a nudge.
+   */
+  const textingNudgeInterruptedAgentLoop = Effect.fn("textingNudgeInterruptedAgentLoop")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly turnId: TurnId;
+      readonly messages: ReadonlyArray<ProjectionThreadMessage>;
+    }) {
+      const [before] = yield* sql<{
+        readonly turnId: string;
+        readonly state: string;
+        readonly pendingMessageId: string | null;
+      }>`
+        SELECT turn_id AS "turnId", state, pending_message_id AS "pendingMessageId"
+        FROM projection_turns
+        WHERE thread_id = ${input.threadId}
+          AND turn_id IS NOT NULL
+          AND row_id < (
+            SELECT nudge.row_id FROM projection_turns AS nudge
+            WHERE nudge.thread_id = ${input.threadId} AND nudge.turn_id = ${input.turnId}
+          )
+          AND ${notTextingNudge(sql, sql`COALESCE(pending_message_id, '')`)}
+        ORDER BY row_id DESC
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          toPersistenceSqlError("ProjectionPipeline.textingNudgeInterruptedAgentLoop:query"),
+        ),
+      );
+      if (before === undefined || before.state === "interrupted") return false;
+      const turnId = TurnId.make(before.turnId);
+      const lastReply = input.messages.findLast(
+        (message) => message.role === "assistant" && message.turnId === turnId,
+      );
+      if (
+        lastReply !== undefined &&
+        (hasResponseWaitingOnPerson(lastReply.text) ||
+          extractResponseApprovalPrompt(lastReply.text) !== null)
+      ) {
+        return false;
+      }
+      const source = yield* resolveTurnCausalSource({
+        threadId: input.threadId,
+        turnId,
+        pendingMessageId:
+          before.pendingMessageId === null ? null : MessageId.make(before.pendingMessageId),
+      });
+      if (source === null) return false;
+      const causality = yield* getTurnStartCausality({
+        threadId: input.threadId,
+        messageId: source.sourceMessageId,
+        turnId,
+        lineageTurnIds: source.lineageTurnIds,
+      });
+      return causality?.interactionMode === "agent";
     },
   );
 
@@ -251,6 +319,16 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         return;
       }
       if (isResponseRequestNudgeMessageId(String(sourceMessage.messageId))) {
+        return;
+      }
+      if (
+        isTextingNudgeMessageId(String(sourceMessage.messageId)) &&
+        !(yield* textingNudgeInterruptedAgentLoop({
+          threadId: input.threadId,
+          turnId: turn.value.turnId,
+          messages,
+        }))
+      ) {
         return;
       }
       if (
@@ -436,9 +514,11 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         // messages: those deliver FIFO once the thread frees up, exactly as
         // the "Sent" indicator promised. Cancelling them here meant every
         // follow-up send silently destroyed the one before it.
+        // Housekeeping is not newer intent, so it supersedes nothing.
         if (
           !isProjectStorageCleanupMessageId(event.payload.messageId) &&
-          !isResponseRequestNudgeMessageId(event.payload.messageId)
+          !isResponseRequestNudgeMessageId(event.payload.messageId) &&
+          !isTextingNudgeMessageId(event.payload.messageId)
         ) {
           yield* threadWorkObligationRepository.cancelByThread({
             threadId: event.payload.threadId,

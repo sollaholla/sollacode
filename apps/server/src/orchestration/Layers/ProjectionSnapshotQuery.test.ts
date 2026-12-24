@@ -4105,6 +4105,43 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.isFalse(beforeRealUser.value.hasLaterRealUserTurn);
       }
 
+      // Being told its texting was turned on or off gives the agent nothing new to do.
+      for (const [index, change] of ["texting-enabled", "texting-disabled"].entries()) {
+        const nudgeId = `${change}:agent-1:flip-1`;
+        const createdAt = "2026-08-25T23:33:30.000Z";
+        yield* sql`
+          INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, input_origin,
+            is_streaming, created_at, updated_at
+          ) VALUES (
+            ${nudgeId}, ${threadId}, NULL, 'user', 'The user changed texting for you.',
+            'agent-loop', 0, ${createdAt}, ${createdAt}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, command_id, causation_event_id, correlation_id,
+            actor_kind, payload_json, metadata_json
+          ) VALUES (
+            ${`event-turn-start-${change}`}, 'thread', ${threadId}, ${101 + index},
+            'thread.turn-start-requested', ${createdAt},
+            NULL, NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId,
+              messageId: nudgeId,
+              runtimeMode: "full-access",
+              createdAt,
+            })},
+            '{}'
+          )
+        `;
+      }
+      const afterNudges = Option.getOrThrow(
+        yield* getThreadTurnStartContext(threadId, sourceMessageId),
+      );
+      assert.isFalse(afterNudges.hasLaterRealUserTurn);
+
       const laterUserMessageId = MessageId.make("vm-task:later-scheduled-user-intent");
       yield* sql`
         INSERT INTO projection_thread_messages (

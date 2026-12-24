@@ -1613,6 +1613,22 @@ describe("MessagesTimeline", () => {
   });
 
   it.each([
+    ["texting-enabled:agent-1:flip-1", "Texting enabled", "lucide-message-circle"],
+    ["texting-disabled:agent-1:flip-2", "Texting disabled", "lucide-message-circle-off"],
+  ])("collapses the %s nudge into a chip with its own icon", (id, label, icon) => {
+    const entry = buildUserTimelineEntry("The user changed texting (Messages) for you.");
+    entry.message.id = MessageId.make(id);
+    const markup = renderToStaticMarkup(
+      <MessagesTimeline {...buildProps()} timelineEntries={[entry]} />,
+    );
+
+    expect(markup).toContain(label);
+    expect(markup).toMatch(new RegExp(`${icon}[ "]`));
+    expect(markup).toContain('aria-expanded="false"');
+    expect(markup).not.toContain("The user changed texting");
+  });
+
+  it.each([
     ["contextual resume prompt", RESUME_PROMPT],
     ["legacy resume prompt", "resume"],
   ])("collapses the %s into an inline fast-forward chip", (_name, prompt) => {

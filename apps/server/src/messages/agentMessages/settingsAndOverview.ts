@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import type {
   MessagesOverview,
   VmAgentId,
@@ -9,7 +12,15 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { contactHandleKeys, isNoteToSelfChat, normalizeHandle } from "../messagesLogic.ts";
-import { recordMessagesPermissionChange } from "../messagesPermissionNotices.ts";
+import {
+  clearMessagesPermissionNotice,
+  recordMessagesPermissionChange,
+} from "../messagesPermissionNotices.ts";
+import {
+  dispatchTextingNudge,
+  findTextingNudgeTarget,
+  localTextingNudgeText,
+} from "../textingNudge.ts";
 import type { AgentMessagesRuntime } from "./runtime.ts";
 import {
   cleanContacts,
@@ -29,6 +40,8 @@ export function makeSettingsAndOverview(
     host,
     sql,
     agents,
+    projection,
+    engine,
     agentContacts,
     settingsById,
     settingsWrites,
@@ -259,7 +272,19 @@ export function makeSettingsAndOverview(
             updated_at = excluded.updated_at
         `.pipe(Effect.mapError(() => fail("Couldn't save the Messages settings.")));
         settingsById.set(vmAgentId, next);
-        if (agent.threadId !== null) {
+        const flipped = (previous?.enabled ?? false) !== next.enabled;
+        const nudgeTarget = flipped ? yield* findTextingNudgeTarget(projection, agent) : null;
+        // Cleared before the nudge goes out, or the turn it starts could carry
+        // the same news a second time.
+        if (nudgeTarget !== null) clearMessagesPermissionNotice(nudgeTarget.threadId);
+        const nudged =
+          nudgeTarget !== null &&
+          (yield* dispatchTextingNudge(engine, nudgeTarget, {
+            enabled: next.enabled,
+            id: `${vmAgentId}:${NodeCrypto.randomUUID()}`,
+            text: localTextingNudgeText(next, nudgeTarget.interactionMode),
+          }));
+        if (!nudged && agent.threadId !== null) {
           recordMessagesPermissionChange(agent.threadId, previous, next);
         }
         return yield* overview;

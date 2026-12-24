@@ -2,7 +2,10 @@ import { followBackgroundTurnLimits } from "./providerCommandReactor/backgroundT
 import { followSharedBackend } from "./providerCommandReactor/sharedBackendHandoff.ts";
 import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  isProjectStorageCleanupMessageId,
+  isTextingNudgeMessageId,
+} from "@t3tools/shared/automaticMessages";
 import {
   MessageId,
   type OrchestrationEvent,
@@ -166,7 +169,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           sourceMessageId !== undefined &&
           (isBrowserTabCleanupMessageId(sourceMessageId) ||
             isProjectCheckMessageId(sourceMessageId) ||
-            isResponseRequestNudgeMessageId(sourceMessageId))
+            isResponseRequestNudgeMessageId(sourceMessageId) ||
+            isTextingNudgeMessageId(sourceMessageId))
         ) {
           return;
         }
