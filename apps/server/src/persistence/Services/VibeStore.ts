@@ -423,8 +423,12 @@ export interface VibeActiveDeploySummary {
   readonly deployable: boolean;
 }
 
+/** A version in use: a release's own, or the one an item landed under. */
 export interface VibeReleaseVersionRow {
-  readonly releaseId: VibeReleaseId;
+  /** Null when the version is read from a landed item. */
+  readonly releaseId: VibeReleaseId | null;
+  /** The landed item, or null when the version is read from a release. */
+  readonly itemId: VibeItemId | null;
   readonly workspaceRoot: string | null;
   readonly baseBranch: string | null;
   readonly releaseVersion: string;
@@ -1309,7 +1313,12 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
-  /** All shipped or shipping releases for a project that carry a non-empty `releaseVersion`, newest first. */
+  /**
+   * Every version in use in a project, newest first: those of its shipped and shipping
+   * releases, and those of its landed items. A repair or merge that holds the board can
+   * land without a release, so its version is only on the item. An item that landed in a
+   * release is listed beside it, usually with the same version.
+   */
   readonly listReleaseVersions: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseVersionRow>, ProjectionRepositoryError>;

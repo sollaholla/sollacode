@@ -1437,7 +1437,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     });
 
     const ReleaseVersionDbRow = Schema.Struct({
-      releaseId: VibeReleaseId,
+      releaseId: Schema.NullOr(VibeReleaseId),
+      itemId: Schema.NullOr(VibeItemId),
       workspaceRoot: Schema.NullOr(Schema.String),
       baseBranch: Schema.NullOr(Schema.String),
       releaseVersion: Schema.String,
@@ -1594,27 +1595,45 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       Request: ProjectId,
       Result: ReleaseVersionDbRow,
       execute: (projectId) => sql`
-      SELECT
-        release_id AS "releaseId",
-        workspace_root AS "workspaceRoot",
-        base_branch AS "baseBranch",
-        release_version AS "releaseVersion",
-        status,
-        created_at AS "createdAt",
-        shipped_at AS "shippedAt"
-      FROM vibe_releases
-      WHERE project_id = ${projectId}
-        AND status IN ('shipped', 'shipping', 'changes-requested')
-        AND release_version IS NOT NULL
-        AND TRIM(release_version) != ''
+      SELECT * FROM (
+        SELECT
+          release_id AS "releaseId",
+          NULL AS "itemId",
+          workspace_root AS "workspaceRoot",
+          base_branch AS "baseBranch",
+          release_version AS "releaseVersion",
+          status,
+          created_at AS "createdAt",
+          shipped_at AS "shippedAt"
+        FROM vibe_releases
+        WHERE project_id = ${projectId}
+          AND status IN ('shipped', 'shipping', 'changes-requested')
+          AND release_version IS NOT NULL
+          AND TRIM(release_version) != ''
+        UNION ALL
+        SELECT
+          NULL,
+          item_id,
+          repository_root,
+          base_branch,
+          release_version,
+          'shipped',
+          created_at,
+          COALESCE(completed_at, updated_at)
+        FROM vibe_items
+        WHERE project_id = ${projectId}
+          AND merged_commit IS NOT NULL
+          AND release_version IS NOT NULL
+          AND TRIM(release_version) != ''
+      )
       ORDER BY
-        julianday(COALESCE(shipped_at, created_at)) DESC,
-        CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
-          THEN COALESCE(shipped_at, created_at)
+        julianday(COALESCE("shippedAt", "createdAt")) DESC,
+        CASE WHEN julianday(COALESCE("shippedAt", "createdAt")) IS NULL
+          THEN COALESCE("shippedAt", "createdAt")
         END DESC,
-        julianday(created_at) DESC,
-        CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
-        release_id DESC
+        julianday("createdAt") DESC,
+        CASE WHEN julianday("createdAt") IS NULL THEN "createdAt" END DESC,
+        COALESCE("releaseId", "itemId") DESC
     `,
     });
 
@@ -4744,6 +4763,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 if (releaseVersion === null) return null;
                 return {
                   releaseId: row.releaseId,
+                  itemId: row.itemId,
                   workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
                   baseBranch: nonEmptyOrNull(row.baseBranch),
                   releaseVersion,
