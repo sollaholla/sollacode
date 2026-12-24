@@ -643,7 +643,7 @@ Give an absolute executable path followed by individual arguments. Review the co
 
 ## When the computer is low on memory
 
-Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. The waiting cards say so, and they start automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. An item you start by hand starts anyway.
+Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: higher priority first, then queue order. The other cards are waiting their turn. Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. An item you start by hand starts anyway.
 
 A running job can still use up the memory by itself. If a board has a **Memory** resource, builders are told to reserve it before they start programs that use several gigabytes.
 

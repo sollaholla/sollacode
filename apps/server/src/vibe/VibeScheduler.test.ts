@@ -11150,6 +11150,71 @@ describe("VibeScheduler in a git project", () => {
     );
   });
 
+  it.effect("shows the short of memory wait only on the cards that would start next", () => {
+    const world = newWorld();
+    return withRepository(
+      world,
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const setAgentCount = (maxConcurrentAgents: number) =>
+          boards.updateBoard({ projectId, maxConcurrentAgents });
+        const waitingTitles = Effect.map(boards.snapshot(projectId), ({ items }) =>
+          items
+            .filter((item) => item.spaceWait?.message.includes("low on memory"))
+            .map((item) => item.title)
+            .toSorted(),
+        );
+        yield* setAgentCount(3);
+        world.hostMemory = { freePercent: 5, lowPercent: 25 };
+        yield* startItem(world, "Running item");
+        const a = yield* queueItem("A");
+        const b = yield* queueItem("B");
+        const c = yield* queueItem("C");
+        const urgent = yield* boards.createItem({
+          projectId,
+          title: "Urgent",
+          description: "",
+          priority: "high",
+        });
+
+        // Two slots are free. Priority goes first, then queue order, as at pickup.
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, ["A", "Urgent"]);
+
+        yield* boards.moveItem({ itemId: b.itemId, beforeItemId: a.itemId });
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, ["B", "Urgent"]);
+
+        // While an item holds the board, nothing else can start in the free slots.
+        const holder = yield* getItem(c.itemId);
+        yield* boards.store.saveItem({ ...holder, mergePriority: true });
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, ["C"]);
+        yield* boards.store.saveItem(holder);
+
+        yield* setAgentCount(2);
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, ["Urgent"]);
+
+        // A full board waits for a slot, not for memory.
+        yield* setAgentCount(1);
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, []);
+
+        yield* setAgentCount(2);
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* waitingTitles, ["Urgent"]);
+
+        world.hostMemory = { freePercent: 60, lowPercent: 25 };
+        yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(urgent.itemId)).status, "working");
+        assert.deepStrictEqual(yield* waitingTitles, []);
+      }),
+    );
+  });
+
   it.effect("works in its own worktree and merges back into the base branch", () => {
     const world = newWorld();
     const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-scheduler-"));

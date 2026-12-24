@@ -126,6 +126,7 @@ import {
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
+  vibeItemPriorityRank,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -9286,13 +9287,25 @@ export const make = Effect.gen(function* () {
             }
           }
           if (holdForMemory) {
-            // On a full board the cards wait for a slot first, so memory is not the reason yet.
+            // Only the cards the free slots would go to wait for memory. The rest, and every
+            // card on a full board, wait their turn.
             const capacity =
               context?.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
-            const full = runningProjects.filter((id) => id === projectId).length >= capacity;
+            const freeSlots = Math.min(
+              capacity - runningProjects.filter((id) => id === projectId).length,
+              VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - runningProjects.length,
+            );
+            const { blockerId } = yield* boards.activationGate(projectId);
+            // Same order as `VibeStore.nextQueuedItemId`: `startable` is already in queue order.
+            const next = startable
+              .filter((item) => blockerId === null || item.itemId === blockerId)
+              .toSorted(
+                (a, b) => vibeItemPriorityRank(a.priority) - vibeItemPriorityRank(b.priority),
+              )
+              .slice(0, Math.max(0, freeSlots));
             yield* boards.syncQueuedSpaceWaits(
               projectId,
-              new Map(full ? [] : startable.map((item) => [item.itemId, MEMORY_WAIT])),
+              new Map(next.map((item) => [item.itemId, MEMORY_WAIT])),
             );
             continue;
           }
