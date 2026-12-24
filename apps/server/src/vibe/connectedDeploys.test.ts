@@ -193,6 +193,7 @@ describe("asking a connected computer about its Vibe work", () => {
       });
       expect(unknown.sent).toHaveLength(0);
       const off = yield* asking(() => json({ entries: [] }), { sharing: false });
+      expect(yield* off.service.list).toEqual([]);
       expect(yield* off.service.check(studio, request)).toEqual({ kind: "offline" });
       expect(off.sent).toHaveLength(0);
     }),
@@ -303,8 +304,10 @@ describe("the route another computer asks", () => {
       const { service } = yield* asking(({ body: sent, headers }) =>
         Effect.promise(() => {
           if (sent._tag !== "Uint8Array") throw new Error("expected a JSON body");
+          // The client's own headers, so the route sees what it would really get.
           return post(new TextDecoder().decode(sent.body), {
-            authorization: headers.authorization ?? "",
+            ...headers,
+            "content-type": sent.contentType,
           });
         }),
       );

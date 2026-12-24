@@ -543,10 +543,10 @@ describe("vibeRestartPendingPrompt", () => {
       until: "2026-12-14T12:30:00.000Z",
       running: ['background task "Build release"'],
       role: "Builder",
-      computer: "Studio Mac",
+      computer: 'Studio "Mac"',
     });
     expect(elsewhere).toContain(
-      'A deploy of "Acme" on Studio Mac, which also installs on this computer, is scheduled to start by',
+      'A deploy of "Acme" on "Studio \\"Mac\\"", which also installs on this computer, is scheduled to start by',
     );
     expect(expired).not.toMatch(/Solla\s+(?:is\s+)?restart|restarts?\s+Solla/i);
   });

@@ -24486,7 +24486,7 @@ describe("VibeScheduler pre-install drain", () => {
           const pending = turns()[0]!;
           assert.include(
             pending.message.text,
-            'A deploy of "Acme" on Studio Mac, which also installs on this computer, is scheduled to start by 2026-01-01T00:20:00.000Z',
+            'A deploy of "Acme" on "Studio Mac", which also installs on this computer, is scheduled to start by 2026-01-01T00:20:00.000Z',
           );
           yield* scheduler.answerConnectedDeploy(request);
           yield* scheduler.drain;
@@ -24512,7 +24512,7 @@ describe("VibeScheduler pre-install drain", () => {
             entry.text.includes("pre-install drain ran out"),
           );
           assert.lengthOf(notes, 1);
-          assert.include(notes[0]!.text, "v1.0.0 on Studio Mac, which also installs here,");
+          assert.include(notes[0]!.text, '"v1.0.0" on "Studio Mac", which also installs here,');
           assert.lengthOf(leftover.turns(), 0);
         }),
       ),

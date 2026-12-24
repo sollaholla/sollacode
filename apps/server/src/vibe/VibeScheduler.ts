@@ -323,6 +323,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
+  quotedName,
   vibeRestartPendingPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
@@ -11061,7 +11062,10 @@ export const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const holding = entries.filter(holdsDrain);
-    const origin = connected ? ` on ${connected.computer}, which also installs here,` : "";
+    const label = connected ? quotedName(deploy.label) : deploy.label;
+    const origin = connected
+      ? ` on ${quotedName(connected.computer)}, which also installs here,`
+      : "";
     for (const itemId of new Set(holding.map((entry) => entry.itemId))) {
       const item = Option.getOrNull(yield* store.getItem(itemId));
       if (!item) continue;
@@ -11073,7 +11077,7 @@ export const make = Effect.gen(function* () {
           item,
           kind: "system",
           text: clip(
-            `The deploy of ${deploy.label}${origin} started after the ${deploy.minutes}-minute pre-install drain ran out. Still running when the deploy started: ${lines.join("; ")}. If the deploy interrupted them, check their results and rerun what is missing.`,
+            `The deploy of ${label}${origin} started after the ${deploy.minutes}-minute pre-install drain ran out. Still running when the deploy started: ${lines.join("; ")}. If the deploy interrupted them, check their results and rerun what is missing.`,
             VIBE_NOTE_MAX_LENGTH,
           ),
           ...(connected

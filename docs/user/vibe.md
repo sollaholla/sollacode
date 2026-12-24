@@ -490,7 +490,7 @@ When a deploy fails under either queue, its recovery item lists the older releas
 
 ## Wait for running Vibe work before installing
 
-If a deploy can disrupt active work on the same computer—for example, by restarting shared services, databases, or local runtimes—you can tell Vibe to wait for running Vibe jobs before starting the deploy. By default deploys start at once. Every deploy still records what Vibe work was running when it started, and the Deploy Agent's prompt carries that list. Vibe does not pause that work when the wait is off, and **History** shows no note about it. **History** adds a note only when a deploy waited, or when the running work could not be read.
+If a deploy can disrupt active work on the same computer, or on [other computers it also installs on](#when-the-deploy-also-installs-on-other-computers)—for example, by restarting shared services, databases, or local runtimes—you can tell Vibe to wait for running Vibe jobs before starting the deploy. By default deploys start at once. Every deploy still records what Vibe work was running when it started, and the Deploy Agent's prompt carries that list. Vibe does not pause that work when the wait is off, and **History** shows no note about it. **History** adds a note only when a deploy waited, or when the running work could not be read.
 
 The list covers Builder, Advisor and Reviewer chats of active items on that computer, including items waiting in **Needs you**:
 
@@ -508,7 +508,7 @@ If the running work cannot be read, the deploy starts at once and records the li
 
 ### When the deploy also installs on other computers
 
-A deploy script can restart Solla on more than the computer that runs it. The computers connected to that one are listed under **Also installs on** in **Release → Deploy**. Tick each one this directory's deploy also restarts, up to eight. This tells Vibe where to look for running work; it does not change where your script installs. The list is hidden when no other computer is connected, or when **Share connected computers** is off. With none ticked, nothing changes.
+A deploy script can restart Solla on more than the computer that runs it. The computers connected to that one are listed under **Also installs on** in **Release → Deploy**. Tick each one this directory's deploy also restarts, up to eight. This tells Vibe where to look for running work; it does not change where your script installs. With none ticked, nothing changes. When no other computer is connected, or **Share connected computers** is off, the list shows only computers you already ticked, and is hidden if there are none.
 
 The **Pre-install wait** then covers running Vibe work on every ticked computer, with the same rules and one shared deadline:
 

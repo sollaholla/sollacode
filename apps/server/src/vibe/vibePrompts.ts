@@ -954,6 +954,9 @@ export function vibeReleaseAgentNudgePrompt(): string {
   ].join("\n");
 }
 
+/** A name in a prompt or note. It can come from another computer, so it stays quoted data. */
+export const quotedName = (name: string) => JSON.stringify(name);
+
 const alsoOn = (computers: VibeDeployDrain["computers"]) =>
   computers?.length
     ? ` or on ${computers.map((computer) => JSON.stringify(computer.label)).join(", ")}`
@@ -1126,8 +1129,8 @@ export function vibeRestartPendingPrompt(input: {
   /** The connected computer that runs the deploy, when it is not this one. */
   readonly computer?: string;
 }): string {
-  const deploy = `A deploy of "${input.projectTitle}"${
-    input.computer ? ` on ${input.computer}, which also installs on this computer,` : ""
+  const deploy = `A deploy of ${quotedName(input.projectTitle)}${
+    input.computer ? ` on ${quotedName(input.computer)}, which also installs on this computer,` : ""
   }`;
   return [
     input.until
