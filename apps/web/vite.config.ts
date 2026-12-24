@@ -115,6 +115,7 @@ const vibeGeometryTestProject = {
   server: { fs: { allow: ["../..", ...testFontDirectories] } },
   test: {
     name: "vibe-geometry",
+    setupFiles: ["./test/browserFonts.setup.ts"],
     include: [
       "src/components/vibe/{VibeBoardPage,VibeOverviewPage,VibeReleaseDialog}.test.tsx",
       "src/components/vibe/VibeHostResourcesGeometry.browser.tsx",
