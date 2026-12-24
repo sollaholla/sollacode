@@ -291,6 +291,33 @@ describe("the route another computer asks", () => {
     );
   });
 
+  it("understands the question the other half of the link asks", async () => {
+    await withRoute(
+      () => Effect.succeed([entry]),
+      async (post) => {
+        const answer = await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const { service } = yield* asking(({ body: sent, headers }) =>
+                Effect.promise(() => {
+                  if (sent._tag !== "Uint8Array") throw new Error("expected a JSON body");
+                  return post(new TextDecoder().decode(sent.body), {
+                    authorization: headers.authorization ?? "",
+                  });
+                }),
+              );
+              return yield* service.check(studio, request);
+            }),
+          ),
+        );
+        expect(answer).toEqual({
+          kind: "running",
+          entries: [{ ...entry, environmentId: studio }],
+        });
+      },
+    );
+  });
+
   it("refuses strangers, read-only sessions and bad requests before reading any work", async () => {
     const answer = () => Effect.die(new Error("must not be asked"));
     await withRoute(answer, async (post) => {

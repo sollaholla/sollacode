@@ -3235,7 +3235,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           ]);
           expect(boxes().map((box) => box.getAttribute("aria-checked"))).toEqual(["false", "true"]);
           expect(document.body.textContent).toContain(
-            "on this computer and the ones chosen below to finish",
+            "on this computer and the ones ticked under Also installs on to finish",
           );
           const saved = (deployAlsoInstallsOn: ReadonlyArray<string>) => ({
             environmentId: ENV_ID,
@@ -3252,6 +3252,107 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           expect(fixture.noopCommand).toHaveBeenLastCalledWith(saved([]));
         },
       );
+    });
+
+    defineTest.skipIf(!inBrowser)("fits every width in both themes", async () => {
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const long = {
+        environmentId: "env-long" as EnvironmentId,
+        label: "Rendering workstation in the back room beside the paint booth",
+      };
+      const entry = (label: string, environmentId?: EnvironmentId) => ({
+        threadId: "vibe-item:render:a" as ThreadId,
+        role: "Builder" as const,
+        projectId: PROJECT_ID,
+        itemId: "render" as VibeItemId,
+        itemTitle: "Bake lighting for the harbor scene",
+        kind: "background-task" as const,
+        label,
+        startedAt: "2026-12-14T02:10:00.000Z",
+        ...(environmentId ? { environmentId } : {}),
+      });
+      const waiting: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "held-elsewhere" as VibeReleaseId,
+        releaseVersion: "v2.1.0",
+        deployStatus: "queued",
+        deployError: null,
+        deploySummary: null,
+        deployDrain: {
+          state: "waiting",
+          minutes: 30,
+          startedAt: "2026-12-14T02:27:00.000Z",
+          until: "2026-12-14T02:57:00.000Z",
+          notifiedThreadIds: [],
+          computers: [studio, { ...long, unavailable: true }],
+          entries: [
+            entry("Unity batch build of the Windows player"),
+            entry("Light bake", studio.environmentId),
+          ],
+        },
+      };
+      try {
+        await show(
+          {
+            connectedComputers: [studio, garage],
+            deployAlsoInstallsOn: [studio, long],
+            preInstallDrainMinutes: 30,
+            recentReleases: [waiting],
+          },
+          async () => {
+            for (const dark of [false, true]) {
+              document.documentElement.classList.toggle("dark", dark);
+              for (const width of [320, 390, 1280]) {
+                await act(async () => page.viewport(width, 900));
+                const collapsed = document.querySelector<HTMLButtonElement>(
+                  '[data-slot="deploy-settings"] > button[aria-expanded="false"]',
+                );
+                if (collapsed) await act(async () => collapsed.click());
+                const choices = group()!;
+                const note = document.querySelector(
+                  "[aria-label='Running Vibe work']",
+                )!.parentElement!;
+                for (const block of [choices, note]) {
+                  expect(block.scrollWidth).toBeLessThanOrEqual(block.clientWidth);
+                }
+                expect(boxes()).toHaveLength(3);
+                choices.scrollIntoView({ block: "center" });
+                for (const box of boxes()) {
+                  const { x, top, bottom, width: size, height } = box.getBoundingClientRect();
+                  expect(height).toBeLessThanOrEqual(18);
+                  // A tap near either edge reaches this box, not its neighbour's tap area.
+                  for (const y of [top + 1, bottom - 1]) {
+                    expect(
+                      document.elementFromPoint(x + size / 2, y)?.closest('[role="checkbox"]'),
+                    ).toBe(box);
+                  }
+                }
+                const shots = import.meta.env.VITE_DEPLOY_COMPUTERS_SHOTS;
+                if (shots) {
+                  await Promise.allSettled(
+                    document
+                      .getAnimations()
+                      .filter((animation) => animation instanceof CSSTransition)
+                      .map((animation) => animation.finished),
+                  );
+                  for (const [name, block] of [
+                    ["choices", choices],
+                    ["note", note],
+                  ] as const) {
+                    block.scrollIntoView({ block: "center" });
+                    await page.screenshot({
+                      path: `${shots}/${name}-${width}-${dark ? "dark" : "light"}.png`,
+                    });
+                  }
+                }
+              }
+            }
+          },
+        );
+      } finally {
+        document.documentElement.classList.remove("dark");
+      }
     });
 
     defineTest("shows nothing with no connected computer or an older server", async () => {

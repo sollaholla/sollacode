@@ -2790,7 +2790,7 @@ export function VibeReleaseDialog({
                           className="text-[11px] leading-relaxed text-muted-foreground"
                         >
                           {drainMinutes > 0
-                            ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer${alsoInstallsOn.length > 0 ? " and the ones chosen below" : ""} to finish. Their chats are told to finish or park. 0 starts deploys at once.`
+                            ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer${alsoInstallsOn.length > 0 ? " and the ones ticked under Also installs on" : ""} to finish. Their chats are told to finish or park. 0 starts deploys at once.`
                             : `Off: deploys start at once. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for running Vibe work first.`}
                         </p>
                       </form>
@@ -2817,7 +2817,9 @@ export function VibeReleaseDialog({
                                 key={computer.environmentId}
                                 className="flex w-fit max-w-full min-w-0 items-center gap-2 text-xs text-foreground has-data-disabled:text-muted-foreground"
                               >
+                                {/* Rows sit close together: a taller tap area would cover the next box. */}
                                 <Checkbox
+                                  className="max-md:after:-inset-y-0.5 pointer-coarse:after:-inset-y-0.5"
                                   checked={chosen}
                                   disabled={
                                     busy ||
