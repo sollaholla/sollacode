@@ -96,7 +96,13 @@ import {
   type UsageReport,
 } from "../sharedUsageHold.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
-import { paceBackgroundWork, type UsagePacing, usagePacingNotice } from "../sharedUsagePacing.ts";
+import {
+  addUsageReport,
+  paceBackgroundWork,
+  type UsagePacing,
+  usagePacingNotice,
+  type UsageReadings,
+} from "../sharedUsagePacing.ts";
 import {
   encodeSharedMessage,
   isSharedCursor,
@@ -350,6 +356,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let testingUsage = false;
   /** The newest rate-limit report that says something about the account's limits. */
   let usageReport: UsageReport | undefined;
+  const usageReadings: UsageReadings = new Map();
   /** What each chat asked that no reply has acknowledged, for the prompt that ends a hold. */
   const unanswered = new Map<ThreadId, SharedUnansweredMessage[]>();
   const hostTurnDefaults = (turnOptions?: {
@@ -690,7 +697,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         state === "completed" ? "completed" : state === "interrupted" ? "interrupted" : "failed",
       atMs: finishNowMs,
     });
-    usageLedger.saveToDisk();
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
     yield* emit({
@@ -828,7 +834,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         provider,
         atMs: yield* Clock.currentTimeMillis,
       });
-      usageLedger.saveToDisk();
+      usageLedger.saveSoon();
       clearSharedHost(previous.id);
       yield* native.stopSession(previous.id).pipe(Effect.ignore);
     }
@@ -1452,10 +1458,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
 
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
+    // Someone may have signed in with another account, whose usage is its own.
+    if (event.type === "account.updated") usageReadings.clear();
     if (event.type === "account.rate-limits.updated") {
       const raw = event.payload.rateLimits;
       if (saysWhichLimit(provider, raw)) {
         usageReport = { raw, at: yield* Clock.currentTimeMillis };
+        addUsageReport(usageReadings, provider, usageReport);
         if (waiting.some((ticket) => ticket.paced)) notifyWaiters();
       }
       return;
@@ -1928,7 +1937,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             ? paceBackgroundWork({
                 driver: provider,
                 account,
-                report: usageReport,
+                readings: usageReadings,
                 model: input.modelSelection?.model ?? host?.selection?.model,
                 nowMs,
               })

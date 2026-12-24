@@ -45,25 +45,35 @@ export function backgroundLimitPercent(window: ProviderUsageWindow, nowMs: numbe
     : PROVIDER_USAGE_NEAR_LIMIT_PERCENT;
 }
 
-/** Each window's newest reading, from the stored account usage and the last live report. */
-function newestWindows(
-  driver: string,
-  account: ServerProvider | undefined,
-  report: UsageReport | undefined,
-): ReadonlyArray<{ readonly window: ProviderUsageWindow; readonly at: number }> {
-  const storedAt = epochMilliseconds(account?.accountUsageReportedAt) ?? 0;
-  const newest = new Map<string, { window: ProviderUsageWindow; at: number }>();
-  const add = (windows: ReadonlyArray<ProviderUsageWindow>, at: number) => {
-    for (const window of windows) {
-      if (window.usedPercent === null) continue;
-      const known = newest.get(window.key);
-      if (!known || at >= known.at) newest.set(window.key, { window, at });
-    }
-  };
-  if (account) add(snapshotWindows(account), storedAt);
-  if (report) add(reportWindows(driver, report), report.at);
-  return [...newest.values()];
+interface UsageReading {
+  readonly window: ProviderUsageWindow;
+  readonly at: number;
 }
+
+/**
+ * The newest reading of each usage window. A live report often covers one window only, so the
+ * last report alone would forget that another window is nearly spent.
+ */
+export type UsageReadings = Map<string, UsageReading>;
+
+export function addUsageReport(readings: UsageReadings, driver: string, report: UsageReport): void {
+  addReadings(readings, reportWindows(driver, report), report.at);
+}
+
+function addReadings(
+  readings: UsageReadings,
+  windows: ReadonlyArray<ProviderUsageWindow>,
+  at: number,
+) {
+  for (const window of windows) {
+    if (window.usedPercent === null) continue;
+    const known = readings.get(window.key);
+    if (!known || at >= known.at) readings.set(window.key, { window, at });
+  }
+}
+
+/** Limits on extra spending. The plan's own windows decide when background work waits. */
+const isSpendingCap = (window: ProviderUsageWindow) => window.key === "on-demand";
 
 /**
  * The window that background work has to wait for, or null when it may start. An account
@@ -72,17 +82,23 @@ function newestWindows(
  */
 export function paceBackgroundWork(input: {
   readonly driver: string;
+  /** The stored status, which can be old while no client is open. */
   readonly account: ServerProvider | undefined;
-  readonly report: UsageReport | undefined;
+  readonly readings: UsageReadings;
   readonly model: string | undefined;
   readonly nowMs: number;
 }): UsagePacing | null {
-  const { driver, account, report, model, nowMs } = input;
+  const { driver, account, model, nowMs } = input;
   if (SESSION_SCOPED_DRIVERS.has(driver)) return null;
+  const readings: UsageReadings = new Map(input.readings);
+  if (account) {
+    const reportedAt = epochMilliseconds(account.accountUsageReportedAt) ?? 0;
+    addReadings(readings, snapshotWindows(account), reportedAt);
+  }
   let longest: UsagePacing | null = null;
-  for (const { window, at } of newestWindows(driver, account, report)) {
+  for (const { window, at } of readings.values()) {
+    if (isSpendingCap(window) || !isBlockingWindowForModel(driver, window, model)) continue;
     if (driver === "codex" && isRetiredCodexFiveHourWindow(window)) continue;
-    if (!isBlockingWindowForModel(driver, window, model)) continue;
     if ((window.usedPercent ?? 0) < backgroundLimitPercent(window, nowMs)) continue;
     // Usage only falls when its window resets, so an old reading still counts until then.
     // Without a reset time nothing would ever end the pause, so only a fresh one counts.
