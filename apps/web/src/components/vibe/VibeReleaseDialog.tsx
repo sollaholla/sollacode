@@ -2812,7 +2812,7 @@ export function VibeReleaseDialog({
                         >
                           <span
                             id={deployComputersLabelId}
-                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}
                           >
                             Also installs on
                           </span>
@@ -2857,7 +2857,7 @@ export function VibeReleaseDialog({
                           })}
                           <p
                             id={deployComputersHelpId}
-                            className="text-[11px] leading-relaxed text-muted-foreground"
+                            className="text-caption leading-relaxed text-muted-foreground"
                           >
                             {drainMinutes > 0
                               ? "Choose the connected computers this deploy also restarts. The pre-install wait covers running Vibe work there too, and tells its chats. This does not change where the deploy installs."
