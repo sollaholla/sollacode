@@ -763,6 +763,7 @@ function makeSnapshot(overrides: {
   readonly maxConcurrentAgents?: number;
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
+  readonly autoDequeueResumesAt?: string | null;
   readonly builder?: ModelSelection;
   readonly reviewer?: ModelSelection;
   readonly releaseApproval?: "auto" | "manual";
@@ -805,6 +806,9 @@ function makeSnapshot(overrides: {
       deployPrompt: overrides.deployPrompt ?? null,
       deployModelSelection: null,
       autoDequeue: overrides.autoDequeue ?? true,
+      ...(overrides.autoDequeueResumesAt !== undefined
+        ? { autoDequeueResumesAt: overrides.autoDequeueResumesAt }
+        : {}),
       keepWorktreeDefault: null,
       reuseChats: overrides.reuseChats ?? true,
       fastMode: overrides.fastMode ?? false,
@@ -12790,6 +12794,7 @@ describe("VibeBoardPage", () => {
         '[data-testid="vibe-item-clear-merge-wait-item-wait-1"]',
       );
       expect(resumeBtn).not.toBeNull();
+      expect(resumeBtn?.textContent).toBe("Resume without it");
       await act(async () => resumeBtn!.click());
 
       expect(fixture.clearMergeWait).toHaveBeenCalledWith({
@@ -12800,6 +12805,290 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  describe("a wait that needs someone", () => {
+    const waiting: VibeItem = {
+      ...makeItem("waiter", "waiting-merge"),
+      title: "Build dashboard card",
+      mergeWait: {
+        targetItemId: "target" as VibeItemId,
+        targetItemTitle: "Add shared schema",
+        reason: "Needs the new fields",
+        state: "waiting",
+        resolution: null,
+        requestedAt: "2026-12-10T10:00:00.000Z",
+        readyAt: null,
+      },
+    };
+    const target: VibeItem = { ...makeItem("target", "queued"), title: "Add shared schema" };
+    const open = async (snapshot: Parameters<typeof makeSnapshot>[0]) => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot(snapshot));
+      fixture.startItem.mockClear();
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const board = renderBoard(container);
+      await board.render();
+      const find = <T extends HTMLElement = HTMLElement>(testId: string) =>
+        container.querySelector<T>(`[data-testid="${testId}"]`);
+      return {
+        container,
+        badge: (id = "waiter") => find(`vibe-item-stuck-wait-${id}`),
+        unblock: (id = "waiter") => find<HTMLButtonElement>(`vibe-item-unblock-${id}`),
+        find,
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+
+    it("names the queued ticket on Manual and starts it from the waiting card", async () => {
+      const board = await open({ autoDequeue: false, items: [waiting, target] });
+      try {
+        expect(board.badge()?.textContent).toBe("Waiting on Add shared schema · Needs Start");
+        expect(board.badge()?.title).toBe(
+          "Waiting on Add shared schema, which is queued and needs Start. Needs the new fields",
+        );
+        const start = board.unblock()!;
+        expect(start.textContent).toBe("Start Add shared schema");
+        expect(start.getAttribute("aria-label")).toBe(
+          "Start Add shared schema, which Build dashboard card is waiting on",
+        );
+        const resume = board.find("vibe-item-clear-merge-wait-waiter");
+        expect(resume?.textContent).toBe("Resume without it");
+        expect(resume?.title).toContain('without the work from "Add shared schema"');
+        await act(async () => start.click());
+        expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "target" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps the ordinary wording on Auto-dequeue", async () => {
+      const board = await open({ autoDequeue: true, items: [waiting, target] });
+      try {
+        expect(board.badge()).toBeNull();
+        expect(board.unblock()).toBeNull();
+        expect(board.find("vibe-item-merge-wait-waiter")?.textContent).toBe(
+          "Waiting on Add shared schema to merge",
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("opens the ticket instead when the slots are full", async () => {
+      const board = await open({
+        autoDequeue: false,
+        items: [waiting, target, makeItem("active", "working")],
+      });
+      try {
+        const button = board.unblock()!;
+        expect(button.textContent).toBe("Open Add shared schema");
+        await act(async () => button.click());
+        expect(fixture.startItem).not.toHaveBeenCalled();
+        expect(board.container.querySelector('[aria-label="Item details"]')?.textContent).toBe(
+          "Add shared schema",
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("names the blocker on a parked merge and on the ticket waiting for it", async () => {
+      const board = await open({
+        autoDequeue: false,
+        usesWorktrees: true,
+        items: [
+          waiting,
+          { ...target, status: "merging", workspaceKind: "worktree" },
+          { ...makeItem("blocker", "queued"), title: "Fix login redirect", mergePriority: true },
+        ],
+      });
+      try {
+        expect(board.badge()?.textContent).toBe("Held up by Fix login redirect · Needs Start");
+        expect(board.badge("target")?.textContent).toBe(
+          "Waiting to merge behind Fix login redirect · Needs Start",
+        );
+        await act(async () => board.unblock("target")!.click());
+        expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "blocker" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps a stuck card, its actions and the time control readable from desktop to 320px",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const targetId = "stuck-target" as VibeItemId;
+      const title = "Add the shared schema every dashboard card reads its numbers from";
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          autoDequeue: false,
+          autoDequeueResumesAt: "2099-12-25T09:00:00.000Z",
+          items: [
+            {
+              ...makeItem("stuck-waiter", "waiting-merge"),
+              title: "Build the dashboard card",
+              mergeWait: {
+                targetItemId: targetId,
+                targetItemTitle: title,
+                reason: null,
+                state: "waiting",
+                resolution: null,
+                requestedAt: "2026-12-10T10:00:00.000Z",
+                readyAt: null,
+              },
+            },
+            { ...makeItem(targetId, "queued"), title },
+          ],
+        }),
+      );
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      const find = (testId: string) =>
+        container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
+      const lane = (label: string) =>
+        [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) =>
+          tab.textContent?.startsWith(label),
+        )!;
+      const within = (inner: Element, outer: { left: number; right: number }) => {
+        const box = inner.getBoundingClientRect();
+        expect(box.width).toBeGreaterThan(0);
+        expect(box.left).toBeGreaterThanOrEqual(outer.left - 1);
+        expect(box.right).toBeLessThanOrEqual(outer.right + 1);
+      };
+      try {
+        for (const width of [1280, 430, 390, 320]) {
+          await act(async () => page.viewport(width, 760));
+          await board.render();
+          if (width < 768) await act(async () => lane("In progress").click());
+          const card = document.getElementById("vibe-item-card-stuck-waiter")!.parentElement!;
+          const bounds = card.getBoundingClientRect();
+          const badge = find("vibe-item-stuck-wait-stuck-waiter");
+          within(badge, bounds);
+          // The title gives way first, so what is needed is always whole.
+          const need = badge.lastElementChild as HTMLElement;
+          expect(need.textContent).toContain("Needs Start");
+          within(need, badge.getBoundingClientRect());
+          within(find("vibe-item-unblock-stuck-waiter"), bounds);
+          within(find("vibe-item-clear-merge-wait-stuck-waiter"), bounds);
+
+          if (width < 768) await act(async () => lane("Queue").click());
+          const timer = find("vibe-auto-dequeue-timer");
+          within(timer, { left: 0, right: width });
+          expect(timer.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+          await act(async () => timer.click());
+          await vi.waitFor(() =>
+            within(document.querySelector('[data-slot="popover-popup"]')!, {
+              left: 0,
+              right: width,
+            }),
+          );
+          await act(async () => timer.click());
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull(),
+          );
+        }
+      } finally {
+        await board.unmount();
+        container.remove();
+      }
+    },
+    20_000,
+  );
+
+  describe("the time that ends Manual dequeue", () => {
+    const withTimer = async (
+      autoDequeueResumesAt: string | null | undefined,
+      run: (trigger: () => HTMLButtonElement | null, container: HTMLElement) => Promise<void>,
+      autoDequeue = false,
+    ) => {
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          autoDequeue,
+          ...(autoDequeueResumesAt !== undefined ? { autoDequeueResumesAt } : {}),
+        }),
+      );
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const board = renderBoard(container);
+      try {
+        await board.render();
+        await run(
+          () =>
+            container.querySelector<HTMLButtonElement>('[data-testid="vibe-auto-dequeue-timer"]'),
+          container,
+        );
+      } finally {
+        await board.unmount();
+        container.remove();
+      }
+    };
+    const popup = () => document.querySelector<HTMLElement>('[data-slot="popover-popup"]');
+    const press = (label: string) =>
+      act(async () => {
+        const button = [...popup()!.querySelectorAll("button")].find((entry) =>
+          entry.textContent?.startsWith(label),
+        );
+        if (!button) throw new Error(`Missing "${label}"`);
+        button.click();
+      });
+
+    it("is offered only on Manual, and only by servers that can keep it", async () => {
+      await withTimer(null, async (trigger) => expect(trigger()).toBeNull(), true);
+      await withTimer(undefined, async (trigger) => expect(trigger()).toBeNull());
+      await withTimer(null, async (trigger) => expect(trigger()?.textContent).toBe("Set end time"));
+    });
+
+    it("saves a preset, and stays open with the reason when that fails", async () => {
+      await withTimer(null, async (trigger) => {
+        await act(async () => trigger()!.click());
+        fixture.updateBoard.mockResolvedValueOnce({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("Choose a time in the future to turn Auto-dequeue back on.")),
+        } as never);
+        await press("In 1 hour");
+        expect(popup()?.querySelector('[role="alert"]')?.textContent).toContain("in the future");
+
+        await press("Set");
+        expect(popup()?.querySelector('[role="alert"]')?.textContent).toBe(
+          "Pick a date and time first.",
+        );
+
+        fixture.updateBoard.mockClear();
+        await press("Tomorrow");
+        expect(fixture.updateBoard).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, autoDequeueResumesAt: expect.any(String) },
+        });
+        await vi.waitFor(() => expect(trigger()?.getAttribute("aria-expanded")).toBe("false"));
+      });
+    });
+
+    it("shows the saved time and clears it", async () => {
+      await withTimer("2099-01-05T09:00:00.000Z", async (trigger) => {
+        expect(trigger()?.textContent).toMatch(/^Until Jan \d, /u);
+        await act(async () => trigger()!.click());
+        await press("Clear time");
+        expect(fixture.updateBoard).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, autoDequeueResumesAt: null },
+        });
+      });
+    });
   });
 
   it("decodes and renders a board snapshot with an unrecognized future item status in In progress without crashing", async () => {

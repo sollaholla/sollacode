@@ -42,6 +42,29 @@ export function useRowsByItem<T extends { readonly itemId: VibeItemId }>(
   return groups;
 }
 
+/** Keeps the previous value of every entry that did not change, for maps of small values. */
+export function keepEqualEntries<K, V>(
+  next: ReadonlyMap<K, V>,
+  previous?: ReadonlyMap<K, V>,
+): ReadonlyMap<K, V> {
+  const kept = new Map<K, V>();
+  for (const [key, value] of next) {
+    const before = previous?.get(key);
+    kept.set(key, before !== undefined && Equal.equals(before, value) ? before : value);
+  }
+  return kept;
+}
+
+/** {@link keepEqualEntries} across renders. */
+export function useSameEntriesWhileEqual<K, V>(next: ReadonlyMap<K, V>): ReadonlyMap<K, V> {
+  const previousRef = useRef<ReadonlyMap<K, V>>(undefined);
+  const entries = keepEqualEntries(next, previousRef.current);
+  useIsomorphicLayoutEffect(() => {
+    previousRef.current = entries;
+  });
+  return entries;
+}
+
 /** Hands back the previous value while the new one has the same contents. For small values only. */
 export function useSameWhileEqual<T>(value: T): T {
   const previousRef = useRef(value);

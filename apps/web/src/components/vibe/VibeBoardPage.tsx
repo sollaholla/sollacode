@@ -90,6 +90,7 @@ import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   describeVibeBoardHold,
+  findVibeStuckWaits,
   formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
@@ -283,6 +284,15 @@ import {
   type VibeBoardSteerOutcome,
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
+import { useAutoDequeueResumeLabel, VibeAutoDequeueTimer } from "./VibeAutoDequeueTimer";
+import {
+  VibeStuckBadge,
+  vibeUnblockLabel,
+  VibeUnblockButton,
+  VibeUnblockIcon,
+  type VibeStuckCardWait,
+  type VibeUnblockHandler,
+} from "./VibeStuckWait";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
@@ -399,7 +409,12 @@ import {
   formatWorkerActivityPresentation,
   isStalledEscalation,
 } from "./vibeWorkerActivity";
-import { SteppedCards, useRowsByItem, useSameWhileEqual } from "./vibeCardLists";
+import {
+  SteppedCards,
+  useRowsByItem,
+  useSameEntriesWhileEqual,
+  useSameWhileEqual,
+} from "./vibeCardLists";
 import {
   readRememberedMobileColumn,
   writeRememberedMobileColumn,
@@ -1237,6 +1252,8 @@ function VibeItemCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  stuckWait,
+  onUnblock,
   onRetry,
   retryPending,
   onSteer,
@@ -1271,6 +1288,9 @@ function VibeItemCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  /** Set while nothing on the board will end this item's wait by itself. */
+  readonly stuckWait?: VibeStuckCardWait | undefined;
+  readonly onUnblock?: VibeUnblockHandler | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
@@ -1326,9 +1346,18 @@ function VibeItemCard({
   );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
+  const canUnblock = Boolean(onUnblock && stuckWait && vibeUnblockLabel(item, stuckWait) !== null);
   const hasQuickAction =
     !isOverlay &&
-    Boolean(hasSwapMenu || onRetry || onStart || onClearMergeWait || onStop || steer.eligible);
+    Boolean(
+      hasSwapMenu ||
+      onRetry ||
+      onStart ||
+      onClearMergeWait ||
+      canUnblock ||
+      onStop ||
+      steer.eligible,
+    );
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
   const hasModelChip = !isOverlay && Boolean(roleModelConfig);
@@ -1346,6 +1375,8 @@ function VibeItemCard({
           >
             Cancelled
           </span>
+        ) : stuckWait ? (
+          <VibeStuckBadge item={item} stuck={stuckWait} />
         ) : item.status === "waiting-resource" ? (
           <span
             data-testid={`vibe-item-resource-wait-${item.itemId}`}
@@ -1923,26 +1954,40 @@ function VibeItemCard({
                 </Button>
               ) : null}
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
+              {onUnblock && stuckWait ? (
+                <VibeUnblockButton
+                  item={item}
+                  stuck={stuckWait}
+                  onUnblock={onUnblock}
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "max-w-[min(100%,14rem)] border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+                  )}
+                />
+              ) : null}
               {onClearMergeWait ? (
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
                   data-testid={`vibe-item-clear-merge-wait-${item.itemId}`}
-                  aria-label={`Clear merge wait and resume ${item.title}`}
+                  aria-label={`Resume without it: ${item.title}`}
                   disabled={clearMergeWaitDisabled}
-                  title="Clear merge wait and resume on the next free slot"
+                  title={`Go on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot`}
                   className={cn(
                     VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-                    "shrink-0 border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200",
+                    "shrink-0",
+                    canUnblock
+                      ? "border-border/80 bg-background/80 text-muted-foreground hover:text-foreground"
+                      : "border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200",
                   )}
                   onClick={(event) => {
                     event.stopPropagation();
                     onClearMergeWait();
                   }}
                 >
-                  <PlayIcon className="size-2.5" aria-hidden="true" />
-                  Resume
+                  {canUnblock ? null : <PlayIcon className="size-2.5" aria-hidden="true" />}
+                  Resume without it
                 </Button>
               ) : null}
               {hasSwapMenu ? (
@@ -2062,6 +2107,7 @@ interface VibeCardActions {
     ...args: Parameters<VibeItemSteerHandler>
   ) => ReturnType<VibeItemSteerHandler>;
   readonly retry: (item: VibeItem) => void;
+  readonly unblock: VibeUnblockHandler;
 }
 
 interface VibeListCardProps {
@@ -2093,6 +2139,7 @@ const BoardListCard = memo(function BoardListCard({
   readonly canRetry?: boolean;
   readonly retryPending?: boolean;
   readonly mergeHoldTooltip?: string | null;
+  readonly stuckWait?: VibeStuckCardWait | undefined;
 }) {
   const { item, recentReleases } = card;
   return (
@@ -2103,6 +2150,7 @@ const BoardListCard = memo(function BoardListCard({
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
       onSteer={canSteer ? (...args) => actions.steer(item, ...args) : undefined}
       onRetry={canRetry ? () => actions.retry(item) : undefined}
+      onUnblock={actions.unblock}
     />
   );
 });
@@ -2277,6 +2325,8 @@ function DraggableActiveCard({
   stopTooltip,
   onClearMergeWait,
   clearMergeWaitDisabled,
+  stuckWait,
+  onUnblock,
   onRetry,
   retryPending,
   onSteer,
@@ -2300,6 +2350,9 @@ function DraggableActiveCard({
   readonly stopTooltip?: string | undefined;
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
+  /** Set while nothing on the board will end this item's wait by itself. */
+  readonly stuckWait?: VibeStuckCardWait | undefined;
+  readonly onUnblock?: VibeUnblockHandler | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retryPending?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
@@ -2346,6 +2399,8 @@ function DraggableActiveCard({
         stopTooltip={stopTooltip}
         onClearMergeWait={onClearMergeWait}
         clearMergeWaitDisabled={clearMergeWaitDisabled}
+        stuckWait={stuckWait}
+        onUnblock={onUnblock}
         onRetry={onRetry}
         retryPending={retryPending}
         onSteer={onSteer}
@@ -4790,6 +4845,9 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
+  const autoDequeueResumeLabel = useAutoDequeueResumeLabel(
+    autoDequeue ? null : board?.autoDequeueResumesAt,
+  );
   const deployConfigured = hasVibeDeployConfig({
     deployWorkflowFiles: board?.deployWorkflowFiles,
     deployPrompt: board?.deployPrompt,
@@ -5001,7 +5059,7 @@ export function VibeBoardPage({
       toastManager.add({
         type: "success",
         title: `Cleared merge wait on "${item.title}"`,
-        description: "Resuming on the next free slot ahead of queued items.",
+        description: `It goes on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot.`,
       });
     } finally {
       markItemPending(item.itemId, false);
@@ -5232,6 +5290,46 @@ export function VibeBoardPage({
       markItemPending(item.itemId, false);
     }
   };
+  const foundStuckWaits = useMemo(
+    () =>
+      findVibeStuckWaits({
+        items: snapshot?.items ?? [],
+        boardStatus: board?.status,
+        autoDequeue,
+        nowMs: scheduleClockMs,
+      }),
+    [autoDequeue, board?.status, scheduleClockMs, snapshot?.items],
+  );
+  const stuckWaits = useSameEntriesWhileEqual<VibeItemId, VibeStuckCardWait>(
+    new Map(
+      [...foundStuckWaits].map(([itemId, stuck]) => {
+        const target = snapshot?.items.find((item) => item.itemId === stuck.itemId);
+        const startable =
+          stuck.action === "start" &&
+          target !== undefined &&
+          !heldByBlocker(target) &&
+          !slotsFullFor(target);
+        return [itemId, { ...stuck, startable, pending: pendingItemIds.has(stuck.itemId) }];
+      }),
+    ),
+  );
+  /** Starts the ticket others are stuck on, or opens it when it cannot simply be started. */
+  const handleUnblock: VibeUnblockHandler = (stuck, trigger) => {
+    const target = snapshot?.items.find((item) => item.itemId === stuck.itemId);
+    if (!target) return;
+    if (stuck.startable) void handleStartQueuedItem(target);
+    else openItem(target.itemId, trigger);
+  };
+  const handleSaveAutoDequeueTime = async (
+    autoDequeueResumesAt: string | null,
+  ): Promise<string | null> => {
+    const result = await updateBoard({ environmentId, input: { projectId, autoDequeueResumesAt } });
+    if (result._tag !== "Failure") return null;
+    const failure = squashAtomCommandFailure(result);
+    return failure instanceof Error && failure.message.trim().length > 0
+      ? failure.message
+      : "Could not save the time.";
+  };
   const handleSteerItem = useCallback(
     async (
       item: VibeItem,
@@ -5335,6 +5433,7 @@ export function VibeBoardPage({
     },
     steer: handleSteerItem,
     retry: (item) => void handleRetryItem(item),
+    unblock: handleUnblock,
   });
   // One object for the life of the board, so passing it to a card never makes the card redraw.
   const cardActions = useMemo<VibeCardActions>(
@@ -5346,6 +5445,7 @@ export function VibeBoardPage({
       move: (...args) => latestCardActions.current.move(...args),
       steer: (...args) => latestCardActions.current.steer(...args),
       retry: (...args) => latestCardActions.current.retry(...args),
+      unblock: (...args) => latestCardActions.current.unblock(...args),
     }),
     [latestCardActions],
   );
@@ -6492,6 +6592,11 @@ export function VibeBoardPage({
                             {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
                           </span>
                         </button>
+                        {autoDequeueResumeLabel ? (
+                          <p className="px-0.5 text-caption text-muted-foreground">
+                            Auto-dequeue turns back on {autoDequeueResumeLabel}.
+                          </p>
+                        ) : null}
                         <button
                           type="button"
                           aria-label="Models and board settings"
@@ -7821,6 +7926,17 @@ export function VibeBoardPage({
                                 : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
                             </TooltipPopup>
                           </Tooltip>
+                          {/* Older servers never send the field, and could not keep a time. */}
+                          {!autoDequeue && board?.autoDequeueResumesAt !== undefined ? (
+                            <VibeAutoDequeueTimer
+                              resumesAt={board.autoDequeueResumesAt}
+                              onSave={handleSaveAutoDequeueTime}
+                              className={cn(
+                                VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                              )}
+                            />
+                          ) : null}
                           <Tooltip>
                             <TooltipTrigger
                               render={
@@ -8135,6 +8251,8 @@ export function VibeBoardPage({
                       const acceptEligible = canAcceptBoardItem(item);
                       const canClearWait =
                         item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
+                      const stuckWait = stuckWaits.get(item.itemId);
+                      const unblockLabel = stuckWait ? vibeUnblockLabel(item, stuckWait) : null;
                       return (
                         <DraggableActiveCard
                           key={item.itemId}
@@ -8157,6 +8275,8 @@ export function VibeBoardPage({
                             canClearWait ? () => void handleClearMergeWait(item) : undefined
                           }
                           clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
+                          stuckWait={stuckWait}
+                          onUnblock={cardActions.unblock}
                           onStop={
                             hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
                           }
@@ -8175,11 +8295,22 @@ export function VibeBoardPage({
                           roleModelConfig={itemRoleModelConfig}
                           scheduleNowMs={scheduleClockMs}
                           mobileActions={[
+                            ...(stuckWait && unblockLabel
+                              ? [
+                                  {
+                                    id: "unblock",
+                                    label: unblockLabel,
+                                    icon: <VibeUnblockIcon stuck={stuckWait} className="size-4" />,
+                                    disabled: stuckWait.pending,
+                                    onSelect: () => handleUnblock(stuckWait),
+                                  },
+                                ]
+                              : []),
                             ...(canClearWait
                               ? [
                                   {
                                     id: "clear-merge-wait",
-                                    label: "Clear merge wait & resume",
+                                    label: "Resume without it",
                                     icon: <PlayIcon className="size-4" />,
                                     disabled: pendingItemIds.has(item.itemId),
                                     onSelect: () => void handleClearMergeWait(item),
@@ -8669,6 +8800,7 @@ export function VibeBoardPage({
                               ? namedHoldMessage
                               : null
                           }
+                          stuckWait={stuckWaits.get(item.itemId)}
                           scheduleNowMs={scheduleClockMs}
                         />
                       )}
@@ -8836,6 +8968,8 @@ export function VibeBoardPage({
               : undefined
           }
           activationHold={heldByBlocker(selectedItem) ? namedHoldMessage : null}
+          stuckWait={stuckWaits.get(selectedItem.itemId)}
+          onUnblock={handleUnblock}
           acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}

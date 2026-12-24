@@ -37,6 +37,7 @@ import {
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  describeVibeStuckWait,
   formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibeResourceEstimate,
@@ -178,6 +179,11 @@ import {
   type VibeItemSteerOutcome,
 } from "./VibeItemSteerControl";
 import { VibeItemQuestionsSection } from "./VibeItemQuestions";
+import {
+  VibeUnblockButton,
+  type VibeStuckCardWait,
+  type VibeUnblockHandler,
+} from "./VibeStuckWait";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
@@ -871,6 +877,8 @@ export function VibeItemDetailPanel({
   onKeepWorktreeChange,
   savingRetention,
   activationHold,
+  stuckWait,
+  onUnblock,
   acceptHold,
   releaseApproval = "auto",
   targetBranch,
@@ -906,6 +914,9 @@ export function VibeItemDetailPanel({
   readonly onKeepWorktreeChange?: ((keep: boolean) => void) | undefined;
   readonly savingRetention?: boolean;
   readonly activationHold?: string | null;
+  /** Set while nothing on the board will end this item's wait by itself. */
+  readonly stuckWait?: VibeStuckCardWait | undefined;
+  readonly onUnblock?: VibeUnblockHandler | undefined;
   readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
@@ -1854,7 +1865,7 @@ export function VibeItemDetailPanel({
         toastManager.add({
           type: "success",
           title: `Cleared merge wait on "${item.title}"`,
-          description: "Resuming on the next free slot ahead of queued items.",
+          description: `It goes on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot.`,
         });
       } finally {
         setSaving(false);
@@ -2770,7 +2781,29 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          {stuckWait && item.status !== "waiting-merge" ? (
+            <section
+              aria-label="Held up by another item"
+              data-testid="vibe-detail-stuck-wait"
+              className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3"
+            >
+              <p className="wrap-anywhere text-xs font-medium leading-relaxed text-foreground">
+                {describeVibeStuckWait(item, stuckWait)}
+              </p>
+              {onUnblock ? (
+                <VibeUnblockButton
+                  item={item}
+                  stuck={stuckWait}
+                  onUnblock={onUnblock}
+                  disabled={saving}
+                  className={detailActionPrimarySkyClass}
+                />
+              ) : null}
+            </section>
+          ) : null}
+
           {activationHold &&
+          !(stuckWait && item.status === "merging") &&
           (canStartNow ||
             canAcceptAsIs ||
             item.status === "merging" ||
@@ -3027,10 +3060,12 @@ export function VibeItemDetailPanel({
                   aria-hidden="true"
                 />
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-xs font-medium text-foreground">
-                    {item.mergeWait.state === "ready"
-                      ? formatVibeMergeWaitLabel(item.mergeWait)
-                      : `Waiting on "${item.mergeWait.targetItemTitle}" to merge`}
+                  <p className="wrap-anywhere text-xs font-medium leading-relaxed text-foreground">
+                    {stuckWait
+                      ? describeVibeStuckWait(item, stuckWait)
+                      : item.mergeWait.state === "ready"
+                        ? formatVibeMergeWaitLabel(item.mergeWait)
+                        : `Waiting on "${item.mergeWait.targetItemTitle}" to merge`}
                   </p>
                   {item.mergeWait.reason ? (
                     <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
@@ -3039,13 +3074,26 @@ export function VibeItemDetailPanel({
                   ) : null}
                   <p className="text-caption leading-relaxed text-muted-foreground">
                     {item.mergeWait.state === "ready"
-                      ? "This item's wait is cleared and it will resume ahead of queued items as soon as a concurrency slot is free."
-                      : "Concurrency slot is freed so other items (including the dependency) can run. This item resumes automatically once the dependency lands."}
+                      ? stuckWait
+                        ? "After that, this item resumes ahead of queued items as soon as a slot is free."
+                        : "This item's wait is cleared and it will resume ahead of queued items as soon as a concurrency slot is free."
+                      : stuckWait
+                        ? `This item resumes by itself once "${item.mergeWait.targetItemTitle}" lands. It uses no agent slot until then.`
+                        : "Concurrency slot is freed so other items (including the dependency) can run. This item resumes automatically once the dependency lands."}
                   </p>
                 </div>
               </div>
-              {item.mergeWait.state !== "ready" ? (
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 empty:hidden">
+                {stuckWait && onUnblock ? (
+                  <VibeUnblockButton
+                    item={item}
+                    stuck={stuckWait}
+                    onUnblock={onUnblock}
+                    disabled={saving}
+                    className={detailActionPrimarySkyClass}
+                  />
+                ) : null}
+                {item.mergeWait.state !== "ready" ? (
                   <Button
                     type="button"
                     size="xs"
@@ -3055,13 +3103,15 @@ export function VibeItemDetailPanel({
                     className={detailActionNeutralClass}
                     onClick={() => void handleClearMergeWait()}
                   >
-                    <PlayIcon
-                      className="size-3 text-amber-700 dark:text-amber-300"
-                      aria-hidden="true"
-                    />
-                    Clear wait &amp; resume
+                    Resume without it
                   </Button>
-                </div>
+                ) : null}
+              </div>
+              {item.mergeWait.state !== "ready" ? (
+                <p className="wrap-anywhere text-caption leading-relaxed text-muted-foreground">
+                  Resume without it ends the wait: this item goes on without the work from
+                  {` "${item.mergeWait.targetItemTitle}"`}.
+                </p>
               ) : null}
             </section>
           ) : null}

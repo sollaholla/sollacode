@@ -2,7 +2,7 @@ import type { VibeItemId } from "@t3tools/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupRowsByItem, SteppedCards } from "./vibeCardLists";
+import { groupRowsByItem, keepEqualEntries, SteppedCards } from "./vibeCardLists";
 
 const row = (id: string, itemId: string) => ({ id, itemId: itemId as VibeItemId });
 
@@ -20,6 +20,27 @@ describe("groupRowsByItem", () => {
     expect(edited.get("b" as VibeItemId)).toBe(before.get("b" as VibeItemId));
 
     expect(groupRowsByItem([b1], before).has("a" as VibeItemId)).toBe(false);
+  });
+});
+
+describe("keepEqualEntries", () => {
+  it("keeps equal values as they were, and takes changed, new and removed ones", () => {
+    const before = new Map([
+      ["a", { title: "Add login", pending: false }],
+      ["b", { title: "Fix header", pending: false }],
+      ["c", { title: "Old", pending: false }],
+    ]);
+    const kept = keepEqualEntries(
+      new Map([
+        ["a", { title: "Add login", pending: false }],
+        ["b", { title: "Fix header", pending: true }],
+        ["d", { title: "New", pending: false }],
+      ]),
+      before,
+    );
+    expect(kept.get("a")).toBe(before.get("a"));
+    expect(kept.get("b")).toEqual({ title: "Fix header", pending: true });
+    expect([...kept.keys()]).toEqual(["a", "b", "d"]);
   });
 });
 

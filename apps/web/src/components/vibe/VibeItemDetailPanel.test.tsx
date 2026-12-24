@@ -269,6 +269,8 @@ async function renderPanel({
   capacityLabel,
   swappableActiveItems,
   addSlotOffer,
+  stuckWait,
+  onUnblock,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -296,6 +298,8 @@ async function renderPanel({
     typeof VibeItemDetailPanel
   >["swappableActiveItems"];
   readonly addSlotOffer?: ComponentProps<typeof VibeItemDetailPanel>["addSlotOffer"];
+  readonly stuckWait?: ComponentProps<typeof VibeItemDetailPanel>["stuckWait"];
+  readonly onUnblock?: ComponentProps<typeof VibeItemDetailPanel>["onUnblock"];
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
@@ -337,6 +341,8 @@ async function renderPanel({
             capacityLabel={capacityLabel}
             swappableActiveItems={swappableActiveItems}
             addSlotOffer={addSlotOffer}
+            stuckWait={stuckWait}
+            onUnblock={onUnblock}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4429,7 +4435,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
-  it("displays waiting-merge details with target title, reason, and owner Clear wait & resume override", async () => {
+  it("displays waiting-merge details with target title, reason, and the owner's Resume without it", async () => {
     fixture.clearMergeWait.mockClear();
     const panel = await renderPanel({
       item: makeItem({
@@ -4465,6 +4471,70 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       });
     } finally {
       await panel.unmount();
+    }
+  });
+
+  it("says which ticket a wait needs, offers it, and says what Resume without it gives up", async () => {
+    const stuckWait = {
+      itemId: "item-dep-1" as VibeItemId,
+      title: "Add shared schema",
+      reason: "needs-start",
+      action: "start",
+      startable: true,
+      pending: false,
+    } as const;
+    const onUnblock = vi.fn();
+    const waiting = await renderPanel({
+      item: makeItem({
+        status: "waiting-merge",
+        mergeWait: {
+          targetItemId: stuckWait.itemId,
+          targetItemTitle: stuckWait.title,
+          reason: null,
+          state: "waiting",
+          resolution: null,
+          requestedAt: "2026-12-10T10:00:00.000Z",
+          readyAt: null,
+        },
+      }),
+      stuckWait,
+      onUnblock,
+    });
+    try {
+      const section = waiting.container.querySelector<HTMLElement>(
+        '[data-testid="vibe-detail-merge-wait"]',
+      )!;
+      expect(section.textContent).toContain(
+        "Waiting on Add shared schema, which is queued and needs Start.",
+      );
+      expect(section.textContent).toContain(
+        'this item goes on without the work from "Add shared schema"',
+      );
+      const start = section.querySelector("button")!;
+      expect(start.textContent).toBe("Start Add shared schema");
+      await act(async () => start.click());
+      expect(onUnblock).toHaveBeenCalledExactlyOnceWith(stuckWait, start);
+    } finally {
+      await waiting.unmount();
+    }
+
+    const parked = await renderPanel({
+      item: makeItem({ status: "merging", workspaceKind: "worktree" }),
+      activationHold: "The ordinary hold text",
+      stuckWait: { ...stuckWait, startable: false },
+      onUnblock,
+    });
+    try {
+      const section = parked.container.querySelector<HTMLElement>(
+        '[data-testid="vibe-detail-stuck-wait"]',
+      )!;
+      expect(section.textContent).toContain(
+        "Waiting to merge, held up by Add shared schema, which is queued and needs Start.",
+      );
+      expect(section.querySelector("button")?.textContent).toBe("Open Add shared schema");
+      expect(parked.container.textContent).not.toContain("The ordinary hold text");
+    } finally {
+      await parked.unmount();
     }
   });
 
