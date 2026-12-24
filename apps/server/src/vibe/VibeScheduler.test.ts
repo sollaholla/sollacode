@@ -9490,6 +9490,19 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
     yield* settleTurn(world, { threadId: sharedChat, messageId, state });
   });
 
+  /** Runs the blocker's check while `waiting`, which used the same chat before, needs the owner. */
+  const runCheckBeside = Effect.fn("test.runCheckBeside")(function* (
+    world: World,
+    blockerId: VibeItemId,
+    waiting: VibeItemRecord,
+  ) {
+    const { releasePromptMessageId } = yield* getItem(blockerId);
+    assert.ok(releasePromptMessageId);
+    yield* setCheckTurn(world, releasePromptMessageId, "running");
+    yield* drainSettled;
+    assert.deepStrictEqual(yield* getItem(waiting.itemId), waiting);
+  });
+
   /** Approves the check now in the shared chat for `itemId`, and lands it. */
   const landChecked = Effect.fn("test.landChecked")(function* (
     world: World,
@@ -9502,11 +9515,7 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
     assert.ok(checked.releasePromptMessageId);
     yield* approve(summary);
     assert.strictEqual((yield* getItem(itemId)).releaseSummary, summary);
-    yield* settleTurn(world, {
-      threadId: sharedChat,
-      messageId: checked.releasePromptMessageId,
-      state: "completed",
-    });
+    yield* setCheckTurn(world, checked.releasePromptMessageId, "completed");
     yield* drainSettled;
     yield* drainSettled;
     const landed = yield* getItem(itemId);
@@ -9667,7 +9676,7 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
             const repair = yield* failDeploy(deploy);
             yield* passItem(world, repair);
             assert.lengthOf(releasePrompts(world), 2);
-            if (!answered) assert.deepStrictEqual(yield* getItem(held.itemId), paused);
+            if (!answered) yield* runCheckBeside(world, repair, paused);
             yield* landChecked(world, repair, "The repair is ready.");
 
             if (!answered) {
@@ -9686,6 +9695,24 @@ describe("VibeScheduler shared Release Agent chat behind a board hold", () => {
         ),
     );
   }
+
+  it.effect("does not resume a stopped merge on the repair's check in the same chat", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const held = yield* startCheckedItem(world);
+        yield* setCheckTurn(world, held.messageId, "interrupted");
+        yield* drainSettled;
+        const stopped = yield* getItem(held.itemId);
+        assert.strictEqual(stopped.attention?.kind, "stopped");
+        assert.strictEqual(stopped.releaseThreadId, sharedChat);
+        const repair = yield* failDeploy(yield* launchTestDeploy("v1.0.0"));
+        yield* passItem(world, repair);
+        yield* runCheckBeside(world, repair, stopped);
+        yield* landChecked(world, repair, "The repair is ready.");
+        assert.isNull((yield* getItem(held.itemId)).releaseSummary);
+      }),
+    ),
+  );
 
   it.effect("gives a priority merge the shared chat too", () =>
     deployRecoveryFixture((world) =>
