@@ -214,6 +214,16 @@ Items that an earlier version parked under **Needs you** with a question move ba
 - **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
 - **Active Auto-route visibility**: In-flight **Auto-route** intake chats appear at the top of the **Queue** column with live routing status, a direct **Open chat** link to jump into the triage thread, and a **Cancel** action to interrupt the request cleanly. Cards clear automatically once routing finishes or is cancelled, without affecting regular queue ordering or counts. A request you cancel is never reported as failed. One that ends on its own without creating or matching an item still shows **Auto-route failed** with **Retry**. Once every waiting request is done, the Auto-route chat moves to the archive so it doesn't stay in your sidebar. It stays put while it is still working or is waiting for your answer or approval. **Open chat** on a failed card still opens it from the archive.
 
+### Ending Manual dequeue at a set time
+
+With **Manual dequeue** on, nothing in **Queue** starts until you press **Start**. If you only want that for a while, select **Until…** beside the **Manual dequeue** toggle and choose when Auto-dequeue comes back: in an hour, this evening, tomorrow, next week, or a date and time of your own. The board then shows the time, for example **Until tomorrow 9:00 AM**, and the phone's **Board menu** shows it too.
+
+- When the time comes, the board returns to **Auto-dequeue** once and starts picking up queued items straight away.
+- The time is saved with the board, so it survives restarts. If Solla was closed at that moment, Auto-dequeue comes back the next time it starts.
+- Select the time again to change it, or choose **Clear time and stay on Manual**. Switching to **Auto-dequeue** yourself clears it as well.
+- A paused board stays paused. Only the dequeue setting changes, so items start once you resume the board.
+- Agents can set, change or clear it with `vibe_board` (`action: "update_board"`, `autoDequeueResumesAt` as a future ISO time, or `null` to clear). It is refused while Auto-dequeue is on, unless the same call also sets `autoDequeue: false`.
+
 ### Pausing a board
 
 **Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. Finished, staged and **Needs you** items stay where they are.
@@ -705,7 +715,22 @@ When an active Builder discovers that its work depends on another in-flight or q
 - **On dependency merge**: As soon as the waited-on item lands on the target branch, Solla marks the waiting item ready to resume and schedules it **ahead of normal queued items** on the next free concurrency slot. The Builder automatically receives a resume prompt with the merged item's title, target branch, and commit SHA so it can merge the target branch into its worktree and continue.
 - **On deletion or cancellation**: If the waited-on item is deleted or cancelled without merging, Solla does not leave the waiting item stranded silently—it clears the wait, records a note on the card, and wakes the waiting item on the next free slot with context explaining that the dependency was deleted or cancelled so work can recover.
 
-**Board visibility & owner override.** Waiting cards stay visible in **In progress** with a **Waiting on `<target item>` to merge** badge, and the item detail panel displays the dependency and reason. Select **Resume** on the card, **Clear wait & resume** in item details, or call `vibe_board` (`action: "clear_merge_wait"`) to manually override the wait and resume the item ahead of queued work without waiting for the dependency to merge. You can also drag a waiting card back to **Queue** to park it there instead.
+**Board visibility.** Waiting cards stay visible in **In progress** with a **Waiting on `<target item>` to merge** badge, and the item detail panel displays the dependency and reason. As long as the other item can start and land by itself, there is nothing for you to do.
+
+**When the wait needs you.** Sometimes the other item will not move on its own. The card then says which item needs you and why, such as **Waiting on Add shared schema · Needs Start**, and the detail panel spells it out: "Waiting on Add shared schema, which is queued and needs Start." This happens when that item:
+
+- is queued on a board with **Manual dequeue**
+- has a paused schedule
+- stopped under **Needs you**, or is waiting for you to approve its release
+- is a board blocker whose hold was vetoed or needs your decision
+- is paused on a usage limit
+- cannot start because the board is paused
+
+Vibe follows the whole chain. If the other item is ready to merge but is itself held behind a queued priority item, the card names that priority item, because it is the one to start. An item held up while merging says the same.
+
+- **Start `<item>`** starts the named item in the usual way, with the same choice of what to pause when all slots are busy. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, the button is **Open `<item>`** and takes you to it. The waiting item then resumes by itself once the other one lands.
+- **Resume without it** ends the wait: the item goes ahead of queued work without the other item's changes. Agents managing the board can do the same with `vibe_board` (`action: "clear_merge_wait"`).
+- Dragging a waiting card back to **Queue** parks it there instead.
 
 ## Scheduled and recurring tickets
 
