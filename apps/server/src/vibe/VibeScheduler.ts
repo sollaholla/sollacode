@@ -102,6 +102,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  vibeCanResume,
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
@@ -1577,7 +1578,7 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (gate.pendingInterrupts || !vibeCanActivate(gate, item.itemId)) {
+            if (!vibeCanResume(gate, current.value)) {
               return null;
             }
           }
@@ -7486,10 +7487,13 @@ export const make = Effect.gen(function* () {
       // Cancel merge does not wait for this step. Rechecking right before each
       // landing keeps a cancelled merge from moving the target branch; a cancel
       // that arrives after this check is recorded as landed by `finalizeLanded`.
-      const stillMerging = store.getItem(item.itemId).pipe(
-        Effect.map((latest) => Option.isSome(latest) && latest.value.status === "merging"),
-        Effect.orElseSucceed(() => false),
-      );
+      // A deploy can also fail while this step runs: the item then stays in
+      // merging, and the next pass parks it behind the recovery.
+      const stillMerging = Effect.gen(function* () {
+        const latest = Option.getOrNull(yield* store.getItem(item.itemId));
+        if (latest?.status !== "merging") return false;
+        return vibeCanActivate(yield* boards.activationGate(item.projectId), item.itemId);
+      }).pipe(Effect.orElseSucceed(() => false));
       const finalizeLanded = (
         commit: string,
         options?: { readonly noChanges?: boolean; readonly previousCommit?: string | undefined },
@@ -9957,7 +9961,7 @@ export const make = Effect.gen(function* () {
       if (gate.pendingInterrupts) continue;
       if (board.status === "running" && board.autoDequeue !== false) {
         for (const item of items) {
-          if (!reconciledActiveIds.has(item.itemId) && vibeCanActivate(gate, item.itemId)) {
+          if (!reconciledActiveIds.has(item.itemId) && vibeCanResume(gate, item)) {
             yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
             yield* retryInterruptedBuilder(item).pipe(Effect.ignoreCause({ log: true }));
           }
@@ -9972,7 +9976,7 @@ export const make = Effect.gen(function* () {
           // A vetoed hold is parked until the owner escalates or reinstates it.
           !vibeItemHoldVetoed(item) &&
           // Ordinary low-disk cards can return to the queue behind an exclusive blocker.
-          (vibeCanActivate(gate, item.itemId) ||
+          (vibeCanResume(gate, item) ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;

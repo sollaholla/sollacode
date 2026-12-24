@@ -5185,7 +5185,64 @@ describe("VibeBoardPage", () => {
       expect(holdRegions[0]?.textContent).toContain("Queue held for Fix staging deploy");
       expect(holdRegions[0]?.textContent).not.toContain("Priority merge blocker");
       expect(holdRegions[0]?.textContent).toContain(
-        "It is running now. Other board work waits until it finishes.",
+        "It is running now. New starts and merges wait until it finishes.",
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("says what carries on beside a stopped recovery, and Escalate reuses the slot it kept", async () => {
+    const recovery: VibeItem = {
+      ...makeItem("stopped-recovery", "needs-you"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      attention: { kind: "turn-failed", message: "Provider error", at: "2026-12-10T11:30:00.000Z" },
+      deployRecovery: {
+        releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "release/stable",
+        deployThreadId: null,
+        failedAt: "2026-12-10T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    const escalate = async () => {
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-queue-hold-actions"] [data-testid="vibe-hold-escalate-stopped-recovery"]',
+          )!
+          .click(),
+      );
+      return document.querySelector('[role="dialog"]')?.textContent;
+    };
+    try {
+      // Two slots: one running item, and the one the stopped recovery kept.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, items: [recovery, makeItem("building", "working")] }),
+      );
+      await render();
+      expect(
+        container.querySelector('[role="status"][aria-label="Queue hold"]')?.textContent,
+      ).toContain("1 running item carries on; new starts and merges wait until it finishes.");
+      const freeSlot = await escalate();
+      expect(freeSlot).toContain("Running items carry on");
+      expect(freeSlot).not.toContain("All agent slots are busy");
+
+      // Two other items running fill both slots, so one has to be picked.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          items: [recovery, makeItem("building", "working"), makeItem("in-review", "reviewing")],
+        }),
+      );
+      await render();
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        "All agent slots are busy",
       );
     } finally {
       await unmount();

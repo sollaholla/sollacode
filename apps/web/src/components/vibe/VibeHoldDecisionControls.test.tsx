@@ -125,7 +125,7 @@ describe("VibeHoldDecisionControls", () => {
     // Keyboard users land inside the confirmation, not behind it.
     expect(dialog()?.contains(document.activeElement)).toBe(true);
     expect(dialog()?.textContent).toContain(
-      "Other items can start, accept and ship while “Resolve failed deploy for v2.3.0” stays on the board",
+      "Other items can start, accept and ship while “Resolve failed deploy for v2.3.0” stays on the board, marked Hold vetoed. Running items carry on.",
     );
 
     const confirm = document.querySelector<HTMLButtonElement>('[data-testid="vibe-hold-confirm"]')!;
@@ -160,7 +160,9 @@ describe("VibeHoldDecisionControls", () => {
 
     await click(button("Cancel blocker"));
     expect(dialog()?.textContent).toContain("Cancel this blocker?");
-    expect(dialog()?.textContent).toContain("ordinary item at the end of the queue");
+    expect(dialog()?.textContent).toContain(
+      "ordinary item at the end of the queue. New starts and merges can go ahead, and running items carry on.",
+    );
     await click(document.querySelector<HTMLElement>('[data-testid="vibe-hold-confirm"]')!);
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(
       "A newer deploy failure updated this hold. Review it first.",
@@ -191,7 +193,9 @@ describe("VibeHoldDecisionControls", () => {
       value: { item: null, detail: "Reinstated the hold." },
     });
     await click(button("Reinstate hold"));
-    expect(dialog()?.textContent).toContain("holds the board again");
+    expect(dialog()?.textContent).toContain(
+      "holds the board again: new starts and merges wait until it is resolved. Items already running carry on.",
+    );
     await click(document.querySelector<HTMLElement>('[data-testid="vibe-hold-confirm"]')!);
     expect(fixture.decideHold.mock.calls[0]?.[0].input.decision).toBe("reinstate");
     await unmount();
@@ -215,6 +219,9 @@ describe("VibeHoldDecisionControls", () => {
 
     await click(button("Escalate"));
     expect(dialog()?.textContent).toContain("gets more review rounds");
+    expect(dialog()?.textContent).toContain(
+      "Only the item you pick is paused; other running items carry on. New starts and merges wait until it finishes.",
+    );
     const confirm = document.querySelector<HTMLElement>('[data-testid="vibe-hold-confirm"]')!;
     await click(confirm);
     expect(fixture.decideHold).not.toHaveBeenCalled();
@@ -230,6 +237,16 @@ describe("VibeHoldDecisionControls", () => {
       expectedFailedAt: failedAt,
       replaceItemId: "item-busy",
     });
+    await unmount();
+  });
+
+  it("says running items carry on when Escalate finds a free slot", async () => {
+    const { unmount } = await render({ item: recoveryItem(), variant: "banner" });
+    await click(button("Escalate"));
+    expect(dialog()?.textContent).toContain(
+      "Running items carry on; new starts and merges wait until it finishes.",
+    );
+    expect(dialog()?.textContent).not.toContain("Pause one");
     await unmount();
   });
 

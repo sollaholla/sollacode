@@ -4588,6 +4588,14 @@ export function VibeBoardPage({
     [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
   );
   const slotsFull = activeAgents >= effectiveCapacity;
+  // A stopped item counts its own slot. Starting it again reuses that slot, so the server
+  // leaves it out of the count, and so must anything that offers to start that item.
+  const slotsFullFor = (item: VibeItem) =>
+    slotsFull &&
+    countActiveVibeAgentsFromItems(
+      (snapshot?.items ?? []).filter((entry) => entry.itemId !== item.itemId),
+      blocker?.itemId ?? null,
+    ) >= effectiveCapacity;
   const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
   const addSlotOffer = useSameWhileEqual(
     useMemo(
@@ -7501,7 +7509,7 @@ export function VibeBoardPage({
                           environmentId={environmentId}
                           item={blocker}
                           variant="banner"
-                          slotsFull={slotsFull}
+                          slotsFull={slotsFullFor(blocker)}
                           swappableActiveItems={swappableActiveItems}
                           buttonClassName={cn(
                             "bg-background/80 text-xs",
@@ -8888,7 +8896,7 @@ export function VibeBoardPage({
           activeMergeCount={shippingItemsCount}
           activeDeployCount={activeDeployCount}
           autoDequeue={autoDequeue}
-          slotsFull={slotsFull}
+          slotsFull={slotsFullFor(selectedItem)}
           capacityLabel={capacityLabel}
           addSlotOffer={addSlotOffer}
           swappableActiveItems={swappableActiveItems}

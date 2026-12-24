@@ -77,12 +77,12 @@ export const holdDecisionNote = (
   }
   switch (decision) {
     case "veto":
-      return `${actor} vetoed this deploy-recovery hold. Other board work may start, accept and ship while it stays here; Reinstate restores the hold.`;
+      return `${actor} vetoed this deploy-recovery hold. New items may start, accept and ship while it stays here, and running items carry on; Reinstate restores the hold.`;
     case "reinstate":
-      return `${actor} reinstated this deploy-recovery hold. New work waits behind it again.`;
+      return `${actor} reinstated this deploy-recovery hold. New starts and merges wait behind it again; running items carry on.`;
     case "escalate":
-      return `${actor} escalated this deploy recovery to start now.`;
+      return `${actor} escalated this deploy recovery to start now. New starts and merges still wait until it finishes.`;
     case "cancel":
-      return `${actor} cancelled this deploy-recovery hold. It is now an ordinary item; the failed deploy stays in Release History.`;
+      return `${actor} cancelled this deploy-recovery hold. It is now an ordinary item, and new starts and merges can go ahead; the failed deploy stays in Release History.`;
   }
 };
