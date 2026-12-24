@@ -1971,7 +1971,7 @@ function VibeItemCard({
                   size="xs"
                   variant="outline"
                   data-testid={`vibe-item-clear-merge-wait-${item.itemId}`}
-                  aria-label={`Resume without it: ${item.title}`}
+                  aria-label={`Resume without it: ${item.title} goes on without ${item.mergeWait?.targetItemTitle ?? "the other ticket"}`}
                   disabled={clearMergeWaitDisabled}
                   title={`Go on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot`}
                   className={cn(

@@ -12857,6 +12857,9 @@ describe("VibeBoardPage", () => {
         );
         const resume = board.find("vibe-item-clear-merge-wait-waiter");
         expect(resume?.textContent).toBe("Resume without it");
+        expect(resume?.getAttribute("aria-label")).toBe(
+          "Resume without it: Build dashboard card goes on without Add shared schema",
+        );
         expect(resume?.title).toContain('without the work from "Add shared schema"');
         await act(async () => start.click());
         expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith({
