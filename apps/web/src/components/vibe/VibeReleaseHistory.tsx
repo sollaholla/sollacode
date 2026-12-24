@@ -800,6 +800,56 @@ const DRAIN_ENTRIES_SHOWN = 8;
 const holdingCount = (drain: VibeDeployDrain) =>
   drain.entries.filter((entry) => entry.leftover !== true).length;
 
+const DEPLOYING_COMPUTER = "the deploying computer";
+
+/**
+ * Names the computer an entry runs on, or null for a deploy that installs only
+ * on the computer that runs it: there is then nothing to tell apart.
+ */
+const drainEntryComputer = (drain: VibeDeployDrain, entry: VibeDeployDrain["entries"][number]) => {
+  if (!drain.computers?.length) return null;
+  if (entry.environmentId === undefined) return DEPLOYING_COMPUTER;
+  return (
+    drain.computers.find((computer) => computer.environmentId === entry.environmentId)?.label ??
+    "a connected computer"
+  );
+};
+
+const nameList = new Intl.ListFormat("en", { type: "conjunction" });
+
+/** " on Studio PC", or "" when the deploy installs on one computer only. */
+const holdingComputers = (drain: VibeDeployDrain) => {
+  const names = new Set(
+    drain.entries.flatMap((entry) =>
+      entry.leftover === true ? [] : (drainEntryComputer(drain, entry) ?? []),
+    ),
+  );
+  return names.size === 0 ? "" : ` on ${nameList.format(names)}`;
+};
+
+const unavailableComputers = (drain: VibeDeployDrain) =>
+  (drain.computers ?? []).filter((computer) => computer.unavailable === true);
+
+/**
+ * Says which chosen computers did not answer, or null when all did. One that
+ * stopped answering during the wait keeps the last jobs it listed.
+ */
+const unavailableNote = (drain: VibeDeployDrain) => {
+  const listed = new Set(drain.entries.map((entry) => entry.environmentId));
+  const [stale, unread] = [true, false].map((hasEntries) =>
+    unavailableComputers(drain)
+      .filter((computer) => listed.has(computer.environmentId) === hasEntries)
+      .map((computer) => computer.label),
+  ) as [string[], string[]];
+  const sentences = [
+    unread.length > 0 ? `Running Vibe work on ${nameList.format(unread)} could not be read.` : null,
+    stale.length > 0
+      ? `${nameList.format(stale)} stopped answering, so the jobs listed there may be out of date.`
+      : null,
+  ].filter((sentence) => sentence !== null);
+  return sentences.length > 0 ? sentences.join(" ") : null;
+};
+
 /**
  * The drain note's opening sentences, or null when it would say nothing the
  * owner can act on. A waiting headline has no full stop: its deadline follows.
@@ -807,10 +857,13 @@ const holdingCount = (drain: VibeDeployDrain) =>
  */
 const drainHeadline = (drain: VibeDeployDrain) => {
   const count = holdingCount(drain);
-  const jobs = `${count} running Vibe ${count === 1 ? "job" : "jobs"}`;
+  const where = holdingComputers(drain);
   switch (drain.state) {
     case "waiting":
-      return `Waiting for ${jobs} before deploying (up to ${drain.minutes} min)`;
+      if (count === 0 && unavailableComputers(drain).length > 0) {
+        return `Waiting to hear from ${nameList.format(unavailableComputers(drain).map((computer) => computer.label))} before deploying`;
+      }
+      return `Waiting for ${count} running Vibe ${count === 1 ? "job" : "jobs"}${where} before deploying (up to ${drain.minutes} min)`;
     case "cleared":
       // Every waiting pass records the chats it told, and a deploy that found
       // nothing running never waited, so there is nothing to report.
@@ -820,7 +873,7 @@ const drainHeadline = (drain: VibeDeployDrain) => {
     case "bound":
       // A wait only runs out on running work; an old record may list leftovers alone.
       return count > 0
-        ? `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running.`
+        ? `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running${where}.`
         : `Started after the ${drain.minutes}-min wait ran out.`;
     case "off":
       // The owner chose not to wait, so there is nothing to report.
@@ -838,7 +891,7 @@ const drainProcessLabel = (item: VibeDeployDrain["entries"][number]) =>
 function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number]>) {
   const seen = new Map<string, number>();
   return entries.map((item) => {
-    const base = `${item.threadId}:${item.kind}:${item.pid ?? item.label}`;
+    const base = `${item.environmentId ?? ""}:${item.threadId}:${item.kind}:${item.pid ?? item.label}`;
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     return { item, key: count === 0 ? base : `${base}#${count}` };
@@ -854,7 +907,9 @@ function DeployDrainDetails({
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const headline = drainHeadline(drain);
-  if (headline === null) return null;
+  const hearing = drain.state === "waiting" && holdingCount(drain) === 0;
+  const unavailable = hearing ? null : unavailableNote(drain);
+  if (headline === null && unavailable === null) return null;
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
   const hidden = drain.entries.length - shown.length;
   // Only a wait that ran out on running work is a warning.
@@ -869,7 +924,7 @@ function DeployDrainDetails({
       )}
     >
       <p>
-        {headline}
+        {headline === null ? null : <RedactedInlineText text={headline} />}
         {drain.state === "waiting" ? (
           <>
             {drain.until ? (
@@ -881,12 +936,19 @@ function DeployDrainDetails({
             .
           </>
         ) : null}
+        {unavailable === null ? null : (
+          <>
+            {headline === null ? null : " "}
+            <RedactedInlineText text={unavailable} />
+          </>
+        )}
       </p>
       {shown.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
           {drainEntryKeys(shown).map(({ item, key }) => (
             <li key={key} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-              {onOpenThread ? (
+              {/* A chat on another computer is not in this board's environment. */}
+              {onOpenThread && item.environmentId === undefined ? (
                 <button
                   type="button"
                   onClick={() => onOpenThread(item.threadId)}
@@ -917,6 +979,12 @@ function DeployDrainDetails({
                     <RedactedInlineText text={item.label} />
                   </>
                 )}
+                {drain.computers?.length ? (
+                  <>
+                    {" on "}
+                    <RedactedInlineText text={drainEntryComputer(drain, item) ?? ""} />
+                  </>
+                ) : null}
                 {item.startedAt ? (
                   <>
                     {" · since "}

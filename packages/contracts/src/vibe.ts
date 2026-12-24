@@ -4,6 +4,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
 import {
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
@@ -15,6 +16,7 @@ import {
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./orchestration/model.ts";
 import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
+import { RelayedEnvironment } from "./relayedEnvironments.ts";
 
 // ---------------------------------------------------------------------------
 // Vibe: a project's agentic kanban board.
@@ -497,6 +499,24 @@ export const VibePreInstallDrainMinutes = Schema.Int.check(
 );
 /** Most entries a restart-impact list or drain record carries. */
 export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
+/** Most connected computers one deploy directory can also install on. */
+export const VIBE_MAX_DEPLOY_COMPUTERS = 8;
+export const VIBE_DEPLOY_COMPUTER_LABEL_MAX_LENGTH = 80;
+/** A connected computer's id, bounded because it is saved with every deploy. */
+export const VibeDeployComputerId = EnvironmentId.check(Schema.isMaxLength(128));
+
+/**
+ * A connected computer a deploy directory's deploy also installs on. The label
+ * is the one it had when it was chosen, so it can be named while disconnected.
+ */
+export const VibeDeployComputer = Schema.Struct({
+  environmentId: VibeDeployComputerId,
+  label: Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_COMPUTER_LABEL_MAX_LENGTH)),
+});
+export type VibeDeployComputer = typeof VibeDeployComputer.Type;
+export const VibeDeployComputers = Schema.Array(VibeDeployComputer).check(
+  Schema.isMaxLength(VIBE_MAX_DEPLOY_COMPUTERS),
+);
 
 /**
  * Running Vibe work tracked for pre-install drain: a background task the
@@ -517,6 +537,8 @@ export const VibeRestartImpactEntry = Schema.Struct({
   pid: Schema.optionalKey(Schema.Int),
   startedAt: Schema.NullOr(IsoDateTime),
   leftover: Schema.optionalKey(Schema.Literal(true)),
+  /** The connected computer the work runs on. Absent for the computer that runs the deploy. */
+  environmentId: Schema.optionalKey(VibeDeployComputerId),
 });
 export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
 
@@ -528,6 +550,10 @@ export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
  * `entries` is what was still running while waiting or when the deploy started.
  * Leftover entries are listed there too but never hold the wait, so a
  * `cleared` drain can still list possibly orphaned processes.
+ *
+ * `computers` names the connected computers the deploy also installs on, and
+ * is absent when none were chosen or the wait was off. `unavailable` marks one
+ * whose work could not be read: entries kept for it are the last ones it sent.
  */
 export const VibeDeployDrain = Schema.Struct({
   state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),
@@ -539,6 +565,14 @@ export const VibeDeployDrain = Schema.Struct({
   ),
   notifiedThreadIds: Schema.Array(ThreadId).check(
     Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+  computers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...VibeDeployComputer.fields,
+        unavailable: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_COMPUTERS)),
   ),
 });
 export type VibeDeployDrain = typeof VibeDeployDrain.Type;
@@ -748,6 +782,8 @@ export const VibeBoard = Schema.Struct({
   preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
+  /** Connected computers this directory's deploy also installs on; the pre-install wait covers them. */
+  deployAlsoInstallsOn: Schema.optionalKey(VibeDeployComputers),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
   deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
   /** Repo-relative workflow files the Deploy Agent reads and executes in order. */
@@ -1941,6 +1977,10 @@ export const VibeBoardUpdateInput = Schema.Struct({
   deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
   autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
   preInstallDrainMinutes: Schema.optional(VibePreInstallDrainMinutes),
+  /** Ids only: the server names each computer. An empty list clears the choice. */
+  deployAlsoInstallsOn: Schema.optionalKey(
+    Schema.Array(VibeDeployComputerId).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_COMPUTERS)),
+  ),
   deployMode: Schema.optional(VibeDeployMode),
   deployWorkflowFiles: Schema.optional(
     Schema.Array(VibeDeployWorkflowFile).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES)),
@@ -2464,6 +2504,10 @@ export const VibeReleasePreviewResult = Schema.Struct({
   preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
+  /** Connected computers the deploy also installs on. Absent on older servers. */
+  deployAlsoInstallsOn: Schema.optionalKey(VibeDeployComputers),
+  /** Computers connected to this one right now, to choose from. Absent on older servers. */
+  connectedComputers: Schema.optionalKey(Schema.Array(RelayedEnvironment)),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
   deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
   deployWorkflowFiles: Schema.Array(VibeDeployWorkflowFile).pipe(

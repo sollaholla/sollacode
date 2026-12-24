@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   NonNegativeInt,
   VibeDisciplineGrade,
   VibeHostResourceName,
@@ -449,6 +450,45 @@ describe("vibeDeployAgentPrompt", () => {
     expect(prompt).not.toMatch(/restarts?\s+Solla|Solla\s+restarts?/i);
   });
 
+  it("names the connected computers a deploy also installs on, and the ones it could not read", () => {
+    const deploy = {
+      projectTitle: "Acme",
+      workspaceRoot: "/Users/me/acme",
+      releaseId: "rel-128",
+      releaseVersion: null,
+      targetBranch: "main",
+      itemTitles: ["Ship widget"],
+      landedCommits: ["abcdef1234567890"],
+      workflowFiles: [],
+      customPrompt: null,
+    };
+    const computers = [
+      { environmentId: EnvironmentId.make("env-studio"), label: "Studio PC" },
+      {
+        environmentId: EnvironmentId.make("env-garage"),
+        label: "Garage PC",
+        unavailable: true as const,
+      },
+    ];
+    const prompt = vibeDeployAgentPrompt({
+      ...deploy,
+      computers,
+      restartImpact: ['Builder chat of "Ship widget" on Studio PC: background task tests'],
+    });
+    expect(prompt).toContain(
+      'running on this computer or on "Studio PC", "Garage PC" when the deploy started:',
+    );
+    expect(prompt).toContain('- Running Vibe work on "Garage PC" could not be read');
+    expect(prompt).not.toContain('work on "Studio PC" could not be read');
+    // Never claims that a computer it could not read was idle.
+    expect(vibeDeployAgentPrompt({ ...deploy, computers })).toContain(
+      '- No Vibe background tasks or detached worker processes were running on this computer or on "Studio PC".',
+    );
+    expect(vibeDeployAgentPrompt(deploy)).toContain(
+      "- No Vibe background tasks or detached worker processes were running on this computer.",
+    );
+  });
+
   it("guides pinned-commit deploys to use a commit-pinning option or clean detached worktree when HEAD advances", () => {
     const sha = "a".repeat(40);
     const prompt = vibeDeployAgentPrompt({
@@ -497,6 +537,17 @@ describe("vibeRestartPendingPrompt", () => {
     );
     expect(expired).toContain("rerun what is missing");
     expect(expired).not.toContain("durable verification job");
+
+    const elsewhere = vibeRestartPendingPrompt({
+      projectTitle: "Acme",
+      until: "2026-12-14T12:30:00.000Z",
+      running: ['background task "Build release"'],
+      role: "Builder",
+      computer: "Studio Mac",
+    });
+    expect(elsewhere).toContain(
+      'A deploy of "Acme" on Studio Mac, which also installs on this computer, is scheduled to start by',
+    );
     expect(expired).not.toMatch(/Solla\s+(?:is\s+)?restart|restarts?\s+Solla/i);
   });
 });

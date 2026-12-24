@@ -713,6 +713,10 @@ it.effect(
                   deployQueuePolicy: input.deployQueuePolicy ?? "every",
                   autoDeploySettleMinutes: input.autoDeploySettleMinutes ?? 0,
                   preInstallDrainMinutes: input.preInstallDrainMinutes ?? 0,
+                  deployAlsoInstallsOn: (input.deployAlsoInstallsOn ?? []).map((environmentId) => ({
+                    environmentId,
+                    label: "Studio PC",
+                  })),
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
                   deployPrompt: input.deployPrompt ?? null,
@@ -839,6 +843,7 @@ it.effect(
         deployQueuePolicy: "newest",
         autoDeploySettleMinutes: 0,
         preInstallDrainMinutes: 45,
+        deployAlsoInstallsOn: [EnvironmentId.make("env-studio")],
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
         builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
@@ -854,6 +859,9 @@ it.effect(
       assert.include(updated.detail, "deployQueuePolicy=newest");
       assert.strictEqual(updated.board?.board.preInstallDrainMinutes, 45);
       assert.include(updated.detail, "preInstallDrainMinutes=45");
+      assert.include(updated.detail, "deployAlsoInstallsOn=[Studio PC]");
+      assert.deepInclude(updates[1] as object, { deployAlsoInstallsOn: ["env-studio"] });
+      assert.notProperty(updates[0], "deployAlsoInstallsOn");
       assert.include(updates[1] as object, { gitRepoPath: "./app" });
       const cleared = yield* handleVibeBoard({
         action: "update_board",

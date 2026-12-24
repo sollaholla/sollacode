@@ -219,6 +219,7 @@ export const VibeWorkspaceSettings = Schema.Struct({
   deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
   autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   preInstallDrainMinutes: VibeBoard.fields.preInstallDrainMinutes,
+  deployAlsoInstallsOn: VibeBoard.fields.deployAlsoInstallsOn,
   deployMode: VibeBoard.fields.deployMode,
   deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
   deployPrompt: VibeBoard.fields.deployPrompt,
@@ -1360,13 +1361,13 @@ export interface VibeStoreShape {
     liveTaskThreadIds?: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
   /**
-   * The waiting drain of another project on this host whose bound is still
-   * ahead, latest bound first. A restart for any deploy ends its work too.
+   * The waiting drains of other projects on this host whose bound is still
+   * ahead, latest bound first. A restart for any deploy ends their work too.
    */
-  readonly otherWaitingDeployDrain: (
+  readonly otherWaitingDeployDrains: (
     projectId: ProjectId,
     now: string,
-  ) => Effect.Effect<Option.Option<VibeDeployDrain>, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<VibeDeployDrain>, ProjectionRepositoryError>;
   readonly clearDeployDrain: (
     projectId: ProjectId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

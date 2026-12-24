@@ -182,7 +182,11 @@ import {
   VibeDeployedCommit,
   VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
   VIBE_MERGE_RESOLUTION_MAX_FILES,
+  type EnvironmentId,
+  type RelayedEnvironment,
+  type VibeDeployComputer,
 } from "@t3tools/contracts";
+import { deployComputerLabel, VibeConnectedComputers } from "./connectedDeploys.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import {
@@ -1222,14 +1226,18 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeQueuedDeployOrder, VibeError>;
 
   /**
-   * The live pre-install drain bound, in minutes, of a deploy workspace.
-   * Read on every pass so the owner can shorten or end a wait in progress.
+   * The live pre-install wait of a deploy workspace: its bound in minutes and
+   * the connected computers it also covers. Read on every pass so the owner
+   * can change or end a wait in progress.
    */
-  readonly preInstallDrainMinutes: (
+  readonly preInstallWait: (
     board: VibeStoredBoard,
     context: VibeProjectContext,
     workspaceRoot: string,
-  ) => Effect.Effect<number, VibeError>;
+  ) => Effect.Effect<
+    { readonly minutes: number; readonly alsoInstallsOn: ReadonlyArray<VibeDeployComputer> },
+    VibeError
+  >;
 
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
@@ -2479,6 +2487,7 @@ export const make = Effect.gen(function* () {
   const providerService = yield* Effect.serviceOption(ProviderService);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
+  const connectedComputers = yield* Effect.serviceOption(VibeConnectedComputers);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
   /** Validation rules shared by every configurable worktree folder on this host. */
   const worktreesDirOptions = Option.match(serverConfig, {
@@ -5605,14 +5614,42 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  const preInstallDrainMinutes: VibeBoardsShape["preInstallDrainMinutes"] = (
-    board,
-    context,
-    workspaceRoot,
-  ) =>
+  const preInstallWait: VibeBoardsShape["preInstallWait"] = (board, context, workspaceRoot) =>
     workspaceSettings(board, context, workspaceRoot).pipe(
-      Effect.map((settings) => settings.preInstallDrainMinutes),
+      Effect.map((settings) => ({
+        minutes: settings.preInstallDrainMinutes,
+        alsoInstallsOn: settings.deployAlsoInstallsOn ?? [],
+      })),
     );
+
+  const listConnectedComputers = Option.match(connectedComputers, {
+    onNone: () => Effect.succeed<ReadonlyArray<RelayedEnvironment>>([]),
+    onSome: (service) => service.list,
+  });
+
+  /**
+   * The computers an owner chose by id, with the names to save. One that is
+   * not connected now keeps its saved name, and can only be kept or removed.
+   */
+  const chosenDeployComputers = Effect.fn("VibeBoards.chosenDeployComputers")(function* (
+    ids: ReadonlyArray<EnvironmentId>,
+    saved: ReadonlyArray<VibeDeployComputer>,
+  ) {
+    const connected = yield* listConnectedComputers;
+    const chosen: VibeDeployComputer[] = [];
+    for (const environmentId of new Set(ids)) {
+      const current = connected.find((entry) => entry.environmentId === environmentId);
+      const known = saved.find((entry) => entry.environmentId === environmentId);
+      if (current) chosen.push({ environmentId, label: deployComputerLabel(current.label) });
+      else if (known) chosen.push(known);
+      else
+        return yield* new VibeInvalidRequestError({
+          detail:
+            "That computer is not connected to this one. Connect it in Settings › Connections, then choose it again.",
+        });
+    }
+    return chosen;
+  });
 
   // Pairs already proven not covered, so a deferred release is not re-checked with Git on
   // every drain. Keyed by the carrier's exact tips; bounded by clearing when full.
@@ -7477,6 +7514,7 @@ export const make = Effect.gen(function* () {
           input.deployQueuePolicy !== undefined ||
           input.autoDeploySettleMinutes !== undefined ||
           input.preInstallDrainMinutes !== undefined ||
+          input.deployAlsoInstallsOn !== undefined ||
           input.deployMode !== undefined ||
           nextDeployWorkflowFiles !== undefined ||
           nextDeployPrompt !== undefined ||
@@ -7507,8 +7545,9 @@ export const make = Effect.gen(function* () {
                 );
           if (estimates && !estimates.ok)
             return yield* new VibeInvalidRequestError({ detail: estimates.detail });
+          const savedDeploySettings = yield* getSettings(context.deployWorkspaceRoot);
           settings.set(context.deployWorkspaceRoot, {
-            ...(yield* getSettings(context.deployWorkspaceRoot)),
+            ...savedDeploySettings,
             ...(deployIdentity !== undefined ? { deployIdentity } : {}),
             ...(estimates ? { deployRequiredResources: estimates.resources } : {}),
             ...(input.deployQueuePolicy !== undefined
@@ -7519,6 +7558,14 @@ export const make = Effect.gen(function* () {
               : {}),
             ...(input.preInstallDrainMinutes !== undefined
               ? { preInstallDrainMinutes: input.preInstallDrainMinutes }
+              : {}),
+            ...(input.deployAlsoInstallsOn !== undefined
+              ? {
+                  deployAlsoInstallsOn: yield* chosenDeployComputers(
+                    input.deployAlsoInstallsOn,
+                    savedDeploySettings.deployAlsoInstallsOn ?? [],
+                  ),
+                }
               : {}),
             ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
             ...(nextDeployWorkflowFiles !== undefined
@@ -15629,6 +15676,8 @@ export const make = Effect.gen(function* () {
         deployQueuePolicy: board.deployQueuePolicy,
         autoDeploySettleMinutes: board.autoDeploySettleMinutes,
         preInstallDrainMinutes: board.preInstallDrainMinutes,
+        deployAlsoInstallsOn: board.deployAlsoInstallsOn ?? [],
+        connectedComputers: yield* listConnectedComputers,
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],
         deployPrompt: board.deployPrompt ?? null,
         deployModelSelection: board.deployModelSelection ?? null,
@@ -19167,7 +19216,7 @@ export const make = Effect.gen(function* () {
     carryCandidates,
     loadDeployQueue,
     queuedDeployOrder,
-    preInstallDrainMinutes,
+    preInstallWait,
     reportProgress,
     submitWork,
     ciReceipts,

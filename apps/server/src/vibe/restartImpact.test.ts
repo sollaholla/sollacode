@@ -4,6 +4,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, it } from "@effect/vitest";
+import {
+  ProjectId,
+  ThreadId,
+  VIBE_MAX_RESTART_IMPACT_ENTRIES,
+  VibeItemId,
+  type VibeRestartImpactEntry,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -16,6 +23,7 @@ import {
   collectRestartImpact,
   describeRestartImpactEntry,
   jobBirthIso,
+  mergeRestartImpact,
   RESTART_IMPACT_FILE,
   writeRestartImpactFile,
 } from "./restartImpact.ts";
@@ -35,6 +43,50 @@ it("reads Windows and Darwin job births and rejects anything else", () => {
   for (const value of ["", "abc", "boot-id:12345", "1.2", "99999999999999999999", "-1.0"]) {
     assert.isNull(jobBirthIso(value), value);
   }
+});
+
+it("merges the lists of several computers, real work before possibly orphaned processes", () => {
+  const entry = (label: string, leftover = false): VibeRestartImpactEntry => ({
+    threadId: ThreadId.make(`vibe-item:${label}:a`),
+    role: "Builder",
+    projectId: ProjectId.make("acme"),
+    itemId: VibeItemId.make(label),
+    itemTitle: "Bake lighting",
+    kind: "process",
+    label,
+    startedAt: null,
+    ...(leftover ? { leftover: true } : {}),
+  });
+  const labels = (entries: ReadonlyArray<VibeRestartImpactEntry>) =>
+    entries.map(({ label }) => label);
+  assert.deepStrictEqual(
+    labels(mergeRestartImpact([entry("daemon", true), entry("a")], [entry("b")])),
+    ["a", "b", "daemon"],
+  );
+  const many = (prefix: string, count: number, leftover = false) =>
+    Array.from({ length: count }, (_, index) => entry(`${prefix}${index}`, leftover));
+  const full = mergeRestartImpact(many("old", 60, true), many("real", 60));
+  assert.lengthOf(full, VIBE_MAX_RESTART_IMPACT_ENTRIES);
+  assert.lengthOf(
+    full.filter((item) => item.leftover),
+    VIBE_MAX_RESTART_IMPACT_ENTRIES - 60,
+  );
+  // A drain record's column holds 65,536 characters, notified chat ids included.
+  const wide = mergeRestartImpact(
+    many("wide", 64).map((item) => ({ ...item, itemTitle: "\u0001".repeat(160) })),
+  );
+  assert.isAbove(wide.length, 0);
+  assert.isBelow(
+    encodeJson({ entries: wide, notifiedThreadIds: wide.map((item) => item.threadId) }).length,
+    65_536,
+  );
+  assert.strictEqual(
+    describeRestartImpactEntry(entry("Unity.exe (7001)"), NOW, "Studio PC"),
+    describeRestartImpactEntry(entry("Unity.exe (7001)"), NOW).replace(
+      '"Bake lighting"',
+      '"Bake lighting" on Studio PC',
+    ),
+  );
 });
 
 it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {

@@ -3174,6 +3174,175 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     },
   );
 
+  describe("connected computers a deploy also installs on", () => {
+    const studio = { environmentId: "env-studio" as EnvironmentId, label: "Studio PC" };
+    const garage = { environmentId: "env-garage" as EnvironmentId, label: "Garage PC" };
+    const show = async (
+      preview: Partial<VibeReleasePreviewResult>,
+      use: (container: HTMLElement) => Promise<void>,
+    ) => {
+      fixture.previewResult = AsyncResult.success({ ...makePreview(""), ...preview });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+                deployPrompt="Run deploy verification."
+                recentReleases={preview.recentReleases}
+                onOpenThread={() => {}}
+              />
+            </TooltipProvider>,
+          ),
+        );
+        const toggle = document.querySelector<HTMLButtonElement>(
+          '[data-slot="deploy-settings"] > button[aria-expanded="false"]',
+        );
+        if (toggle) await act(async () => toggle.click());
+        await use(document.body);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    };
+    const group = () =>
+      document.querySelector<HTMLElement>('[role="group"][aria-labelledby$="-deploy-computers"]');
+    const boxes = () => [...(group()?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? [])];
+
+    defineTest("offers connected computers and saves the choice", async () => {
+      fixture.noopCommand.mockClear();
+      await show(
+        {
+          connectedComputers: [studio],
+          deployAlsoInstallsOn: [garage],
+          preInstallDrainMinutes: 30,
+        },
+        async () => {
+          expect(group()?.textContent).toContain("Also installs on");
+          expect(boxes().map((box) => box.closest("label")?.textContent)).toEqual([
+            "Studio PC",
+            "Garage PC (not connected)",
+          ]);
+          expect(boxes().map((box) => box.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+          expect(document.body.textContent).toContain(
+            "on this computer and the ones chosen below to finish",
+          );
+          const saved = (deployAlsoInstallsOn: ReadonlyArray<string>) => ({
+            environmentId: ENV_ID,
+            input: {
+              projectId: PROJECT_ID,
+              expectedWorkspaceRoot: "/Users/me/acme",
+              deployAlsoInstallsOn,
+            },
+          });
+          await act(async () => boxes()[0]!.click());
+          expect(fixture.noopCommand).toHaveBeenLastCalledWith(saved(["env-garage", "env-studio"]));
+          // One that is not connected can still be removed.
+          await act(async () => boxes()[1]!.click());
+          expect(fixture.noopCommand).toHaveBeenLastCalledWith(saved([]));
+        },
+      );
+    });
+
+    defineTest("shows nothing with no connected computer or an older server", async () => {
+      for (const preview of [{ connectedComputers: [], deployAlsoInstallsOn: [] }, {}]) {
+        await show(preview, async () => {
+          expect(document.querySelector('input[id$="-drain-minutes"]')).not.toBeNull();
+          expect(group()).toBeNull();
+          expect(document.body.textContent).not.toContain("Also installs on");
+        });
+      }
+    });
+
+    defineTest("names the computer each job is on, and the ones that did not answer", async () => {
+      const job = (label: string, environmentId?: EnvironmentId) => ({
+        threadId: "vibe-item:render:a" as ThreadId,
+        role: "Builder" as const,
+        projectId: PROJECT_ID,
+        itemId: "render" as VibeItemId,
+        itemTitle: "Bake lighting",
+        kind: "background-task" as const,
+        label,
+        startedAt: "2026-12-14T02:10:00.000Z",
+        ...(environmentId ? { environmentId } : {}),
+      });
+      type Drain = NonNullable<VibeReleaseHistoryEntry["deployDrain"]>;
+      const cases: ReadonlyArray<
+        readonly [Pick<Drain, "state" | "entries" | "computers">, ReadonlyArray<string>]
+      > = [
+        [
+          {
+            state: "waiting",
+            entries: [job("light bake", studio.environmentId)],
+            computers: [studio],
+          },
+          [
+            "Waiting for 1 running Vibe job on Studio PC before deploying (up to 30 min), until ",
+            "background task light bake on Studio PC",
+          ],
+        ],
+        [
+          {
+            state: "bound",
+            entries: [job("tests"), job("tests", studio.environmentId)],
+            computers: [{ ...studio, unavailable: true }],
+          },
+          [
+            "ran out with 2 Vibe jobs still running on the deploying computer and Studio PC.",
+            "Studio PC stopped answering, so the jobs listed there may be out of date.",
+            "background task tests on the deploying computer",
+          ],
+        ],
+        [
+          { state: "waiting", entries: [], computers: [{ ...studio, unavailable: true }, garage] },
+          ["Waiting to hear from Studio PC before deploying, until "],
+        ],
+        [
+          { state: "cleared", entries: [], computers: [{ ...studio, unavailable: true }] },
+          ["Running Vibe work on Studio PC could not be read."],
+        ],
+        [
+          { state: "waiting", entries: [job("tests")] },
+          ["Waiting for 1 running Vibe job before deploying (up to 30 min)"],
+        ],
+      ];
+      for (const [drain, texts] of cases) {
+        const release: VibeReleaseHistoryEntry = {
+          ...FAILED_RELEASE,
+          deployStatus: drain.state === "waiting" ? "queued" : "running",
+          deployError: null,
+          deploySummary: null,
+          deployDrain: {
+            minutes: 30,
+            startedAt: "2026-12-14T02:27:00.000Z",
+            until: "2026-12-14T02:57:00.000Z",
+            notifiedThreadIds: [],
+            ...drain,
+          },
+        };
+        await show({ recentReleases: [release] }, async () => {
+          for (const text of texts) expect(document.body.textContent).toContain(text);
+          const list = document.querySelector("[aria-label='Running Vibe work']");
+          // Only a chat on this board's own computer can be opened from here.
+          expect(list?.querySelectorAll("button").length ?? 0).toBe(
+            drain.entries.filter((entry) => entry.environmentId === undefined).length,
+          );
+          if (!drain.computers) expect(list?.textContent).not.toContain("deploying computer");
+        });
+      }
+    });
+  });
+
   defineTest("does not count possibly orphaned processes as running Vibe work", async () => {
     const leftover = {
       threadId: "vibe-review:build:r1" as ThreadId,

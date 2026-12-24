@@ -506,6 +506,20 @@ To give that work time, set **Pre-install wait (minutes)** in **Release → Depl
 
 If the running work cannot be read, the deploy starts at once and records the list as unavailable. **History** shows **Waiting for N running Vibe jobs** with the deadline while a deploy is held; N and the other History counts leave out possibly orphaned processes. The wait runs from when the first deploy started waiting: deploys queued meanwhile, and app restarts, never extend it. With **Newest only**, all of them deploy once, as the newest release. Shortening the wait or setting it to 0 applies to a wait in progress. Vibe never waits on, stops or looks up a process by name; it reads the process IDs it already tracks.
 
+### When the deploy also installs on other computers
+
+A deploy script can restart Solla on more than the computer that runs it. The computers connected to that one are listed under **Also installs on** in **Release → Deploy**. Tick each one this directory's deploy also restarts, up to eight. This tells Vibe where to look for running work; it does not change where your script installs. The list is hidden when no other computer is connected, or when **Share connected computers** is off. With none ticked, nothing changes.
+
+The **Pre-install wait** then covers running Vibe work on every ticked computer, with the same rules and one shared deadline:
+
+- The deploy is held while listed work runs on any of them. Possibly orphaned processes there never hold it either.
+- Each affected chat on the other computer is told once that a deploy is pending, with its deadline. It is told again, and its item gets a note, if the deploy starts while its work is still running.
+- **History** and the waiting text name the computer each job is on. Open a chat on another computer from that computer.
+- Setting the wait to 0 starts the deploy without waiting further, as it does for local work. While the wait is 0, the other computers are not asked and their chats are not told.
+- If another project's deploy is waiting for work on a computer both deploys install on, this deploy waits for it too, up to that deadline.
+
+A computer that cannot be reached never blocks a deploy for good. If it has not answered at all, Vibe gives it two minutes. If it stops answering during the wait, Vibe keeps the last work it listed until it answers again or the wait runs out. A computer with an older Solla version, or one that refuses the request, does not hold the deploy. In each case **History** says that its work could not be read or may be out of date. A ticked computer that is no longer connected stays in the list as **not connected**, so you can untick it.
+
 Processes started by a worker chat end with that chat's session job, detached or not. On Windows every Vibe chat runs inside a named job object, and stopping that job ends every member, including detached and orphaned descendants. A detached process may survive an app restart and then end when its item pauses, moves on or is deleted. Do not rely on it. Long jobs that must survive an app restart belong in a [durable verification job](#keep-a-verification-job-running-during-updates), which runs under its own supervisor outside Solla and is never on this list, or in the project's own supervisor outside Solla.
 
 ## Clear a failed deploy alert
