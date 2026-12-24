@@ -233,12 +233,8 @@ describe("text and ids from another computer", () => {
 });
 
 describe("the route another computer asks", () => {
-  const withRoute = async (
-    answer: VibeSchedulerShape["answerConnectedDeploy"],
-    use: (
-      post: (body: string, headers?: Record<string, string>) => Promise<Response>,
-    ) => Promise<void>,
-  ) => {
+  type Post = (body: string, headers?: Record<string, string>) => Promise<Response>;
+  const openRoute = (answer: VibeSchedulerShape["answerConnectedDeploy"]) => {
     const app = HttpRouter.toWebHandler(
       connectedDeployRouteLayer.pipe(
         HttpRouter.provideRequest(
@@ -262,18 +258,25 @@ describe("the route another computer asks", () => {
       ),
       { disableLogger: true },
     );
-    try {
-      await use((body, headers = { authorization: "Bearer test" }) =>
-        app.handler(
-          new Request(`http://studio.test${CONNECTED_DEPLOY_PATH}`, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...headers },
-            body,
-          }),
-        ),
+    const post: Post = (body, headers = { authorization: "Bearer test" }) =>
+      app.handler(
+        new Request(`http://studio.test${CONNECTED_DEPLOY_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body,
+        }),
       );
+    return { post, dispose: () => app.dispose() };
+  };
+  const withRoute = async (
+    answer: VibeSchedulerShape["answerConnectedDeploy"],
+    use: (post: Post) => Promise<void>,
+  ) => {
+    const { post, dispose } = openRoute(answer);
+    try {
+      await use(post);
     } finally {
-      await app.dispose();
+      await dispose();
     }
   };
   const body = JSON.stringify({ ...request, computer: "Studio Mac" });
@@ -291,32 +294,26 @@ describe("the route another computer asks", () => {
     );
   });
 
-  it("understands the question the other half of the link asks", async () => {
-    await withRoute(
-      () => Effect.succeed([entry]),
-      async (post) => {
-        const answer = await Effect.runPromise(
-          Effect.scoped(
-            Effect.gen(function* () {
-              const { service } = yield* asking(({ body: sent, headers }) =>
-                Effect.promise(() => {
-                  if (sent._tag !== "Uint8Array") throw new Error("expected a JSON body");
-                  return post(new TextDecoder().decode(sent.body), {
-                    authorization: headers.authorization ?? "",
-                  });
-                }),
-              );
-              return yield* service.check(studio, request);
-            }),
-          ),
-        );
-        expect(answer).toEqual({
-          kind: "running",
-          entries: [{ ...entry, environmentId: studio }],
-        });
-      },
-    );
-  });
+  it.effect("understands the question the other half of the link asks", () =>
+    Effect.gen(function* () {
+      const { post } = yield* Effect.acquireRelease(
+        Effect.sync(() => openRoute(() => Effect.succeed([entry]))),
+        ({ dispose }) => Effect.promise(dispose),
+      );
+      const { service } = yield* asking(({ body: sent, headers }) =>
+        Effect.promise(() => {
+          if (sent._tag !== "Uint8Array") throw new Error("expected a JSON body");
+          return post(new TextDecoder().decode(sent.body), {
+            authorization: headers.authorization ?? "",
+          });
+        }),
+      );
+      expect(yield* service.check(studio, request)).toEqual({
+        kind: "running",
+        entries: [{ ...entry, environmentId: studio }],
+      });
+    }),
+  );
 
   it("refuses strangers, read-only sessions and bad requests before reading any work", async () => {
     const answer = () => Effect.die(new Error("must not be asked"));
