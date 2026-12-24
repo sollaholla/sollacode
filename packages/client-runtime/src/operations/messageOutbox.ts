@@ -126,6 +126,8 @@ export const updateOutboxMessage = Effect.fn("MessageOutbox.update")(function* (
       Effect.gen(function* () {
         const entry = yield* find;
         if (!entry || entry.command.type !== "thread.turn.start" || entry.accepted) {
+          // Whoever asked was still showing it as waiting: have them look again.
+          notifyDeferredThreadCommands(target.environmentId);
           return { _tag: "AlreadySent" } as const satisfies OutboxMessageUpdate;
         }
         if (entry.sent && !entry.error) {
@@ -141,12 +143,12 @@ export const updateOutboxMessage = Effect.fn("MessageOutbox.update")(function* (
     );
   }
   const entry = yield* find;
-  if (
-    entry?.command.type === "thread.turn.start" &&
-    input.action === "acknowledge" &&
-    entry.accepted
-  ) {
-    yield* store.remove(target.environmentId, input.commandId);
+  if (input.action === "acknowledge") {
+    // The chat holds the message, so it arrived whether or not its answer did.
+    // One that still has a waiting card to resolve stays until that is done.
+    if (entry?.command.type === "thread.turn.start" && (entry.accepted || !entry.afterReply))
+      yield* store.remove(target.environmentId, input.commandId);
+    // Also when it is already gone: the caller still had it on screen.
     notifyDeferredThreadCommands(target.environmentId);
     return { _tag: "Done" } as const satisfies OutboxMessageUpdate;
   }

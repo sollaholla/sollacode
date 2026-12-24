@@ -20,4 +20,4 @@ Before a passing review counts, and again before its work merges, Vibe reads the
 
 An item that already held the board, such as a priority merge, still holds it while it waits. You can retry it or decide on its hold as usual.
 
-On Windows, Solla's server runs at a higher priority than the agents, builds and tests it starts, so they are less likely to starve it. Windows may show the server as **Above normal** and its jobs as **Below normal** in Task Manager.
+On Windows, Solla's server runs at a higher priority than the agents, builds and tests it starts, so they are less likely to starve it. Windows may show the server as **Above normal** and its jobs as **Below normal** in Task Manager. On a Mac or Linux, agents and the builds and tests they start run at a lower priority than the server, for the same reason.

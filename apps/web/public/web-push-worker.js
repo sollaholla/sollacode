@@ -1,8 +1,11 @@
 // Push notifications, plus an offline screen for when the computer running
-// Solla Code can't be reached. The app itself is never cached here: every page
-// load, script and asset still comes from the network with the server's own
-// cache headers, so releases and chunk recovery work exactly as before. The
-// worker only steps in when a top-level page load fails outright.
+// Solla Code can't be reached, plus a lasting copy of the app's own files.
+//
+// Page loads always come from the network, so a release shows up as before.
+// The scripts, styles and fonts they name are kept here once downloaded: their
+// names change with their content, so a saved copy is never out of date. The
+// browser's own cache drops them when a load is cut short or space is tight,
+// which made a phone on a weak signal download everything again each time.
 
 // Bump the version after editing offline.html so installed apps fetch it again.
 const OFFLINE_CACHE = "solla-offline-v2";
@@ -16,6 +19,53 @@ const NAVIGATION_TIMEOUT_MS = 12000;
 // is down (restarting for an update, say). Solla's own server never sends these
 // for a page. offline.html uses the same list to decide it can reload.
 const UNREACHABLE_STATUSES = new Set([502, 504]);
+
+const ASSET_CACHE = "solla-assets-v1";
+// One load uses about 150 files, so this holds a few releases.
+const MAX_SAVED_ASSETS = 500;
+const ASSET_PATH = /^\/assets\/[^/]+\.(?:js|css|woff2)$/;
+
+function isAsset(request) {
+  if (request.method !== "GET" || request.mode === "navigate") return false;
+  const url = new URL(request.url);
+  return url.origin === self.location.origin && url.search === "" && ASSET_PATH.test(url.pathname);
+}
+
+async function openAssetCache() {
+  try {
+    return await caches.open(ASSET_CACHE);
+  } catch {
+    return null;
+  }
+}
+
+// The saved copy, or the network's, which is saved once it arrived whole. A
+// failure to read or save never gets in the way of the file itself.
+async function savedOrFetchedAsset(event) {
+  const { request } = event;
+  const cache = await openAssetCache();
+  const saved = await cache?.match(request, { ignoreVary: true }).catch(() => undefined);
+  if (saved) return saved;
+  const response = await fetch(request);
+  const lasting = response.headers.get("cache-control")?.includes("immutable") === true;
+  if (cache && lasting && response.status === 200 && response.type === "basic") {
+    event.waitUntil(cache.put(request, response.clone()).catch(() => undefined));
+  }
+  return response;
+}
+
+// Drops the files saved longest ago, which older releases used.
+async function trimSavedAssets() {
+  const cache = await openAssetCache();
+  if (!cache) return;
+  try {
+    const saved = await cache.keys();
+    for (const request of saved.slice(0, Math.max(0, saved.length - MAX_SAVED_ASSETS)))
+      await cache.delete(request);
+  } catch {
+    /* Storage unavailable: nothing to trim. */
+  }
+}
 
 function offlineScreen() {
   return caches.match(OFFLINE_PAGE, { cacheName: OFFLINE_CACHE }).catch(() => undefined);
@@ -77,6 +127,7 @@ async function pageOrOfflineScreen(event) {
   if (response && !UNREACHABLE_STATUSES.has(response.status)) {
     // Re-save the screen if storage was cleared since install.
     event.waitUntil(offlineScreen().then((saved) => (saved ? undefined : saveOfflineScreen())));
+    event.waitUntil(trimSavedAssets());
     return response;
   }
   const saved = await offlineScreen();
@@ -87,9 +138,13 @@ async function pageOrOfflineScreen(event) {
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
-  // Only full page loads of this app. Frames (artifacts, file views) are also
-  // navigations but must keep their own error, and everything else (scripts,
-  // API calls, the socket) goes straight to the network untouched.
+  if (isAsset(request)) {
+    event.respondWith(savedOrFetchedAsset(event));
+    return;
+  }
+  // Otherwise only full page loads of this app. Frames (artifacts, file views)
+  // are also navigations but must keep their own error, and everything else
+  // (API calls, media, the socket) goes straight to the network untouched.
   if (request.method !== "GET" || request.mode !== "navigate") return;
   if (request.destination !== "document") return;
   if (new URL(request.url).origin !== self.location.origin) return;

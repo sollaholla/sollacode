@@ -80,11 +80,13 @@ it("releases an accepted send once the server stores its message in any state", 
   expect(acknowledgeableSendCommandIds([held], new Set(["held-user-message:3"]))).toEqual([
     "queue:held-user-message:3",
   ]);
-  // Not stored yet, or never accepted: the echo is still the only copy.
+  // Not stored yet: the echo is still the only copy.
   expect(acknowledgeableSendCommandIds([held], new Set())).toEqual([]);
-  expect(acknowledgeableSendCommandIds([{ ...entry, accepted: false }], new Set(["1"]))).toEqual(
-    [],
-  );
+  expect(acknowledgeableSendCommandIds([{ ...entry, accepted: true }], new Set())).toEqual([]);
+  // Stored, though the answer was lost on a weak connection: it did arrive.
+  expect(acknowledgeableSendCommandIds([{ ...entry, sent: true }], new Set(["1"]))).toEqual([
+    "send:1",
+  ]);
   expect(acknowledgeableSendCommandIds([{ ...entry, accepted: true }], new Set(["1"]))).toEqual([
     "send:1",
   ]);

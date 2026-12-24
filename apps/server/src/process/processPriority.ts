@@ -7,14 +7,14 @@ import { windowsJobHost } from "../vibe/processHost.ts";
 import { powershell } from "../vibe/windowsJobs.ts";
 
 /**
- * On Windows a server that shares a priority class with the builds and tests
- * it starts can be starved by them: its timers fire late and its own checks
- * time out. The server therefore runs above normal and its jobs below normal.
- * Other systems schedule fairly enough that priorities stay untouched.
+ * A server that shares a priority with the agents, builds and tests it starts
+ * can be starved by them: pages load slowly, timers fire late and its own
+ * checks time out. Its jobs therefore run below normal. On Windows the server
+ * also runs above normal; other systems allow that only to an administrator.
  */
 export interface PriorityHost {
   readonly windows: boolean;
-  /** `pid` 0 is this process. Throws when Windows refuses. */
+  /** `pid` 0 is this process. Throws when the system refuses. */
   readonly setPriority: (pid: number, priority: number) => void;
   readonly warn: (message: string) => void;
 }
@@ -36,7 +36,7 @@ const trySetPriority = (host: PriorityHost, pid: number, priority: number, what:
     host.setPriority(pid, priority);
   } catch (cause) {
     host.warn(
-      `Could not set the Windows priority of ${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `Could not set the priority of ${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
 };
@@ -59,7 +59,7 @@ export function lowerJobPriority(
   pid: number | undefined,
   host: PriorityHost = nativePriorityHost,
 ): void {
-  if (!host.windows || pid === undefined || pid <= 0 || launch.command === powershell) return;
+  if (pid === undefined || pid <= 0 || launch.command === powershell) return;
   trySetPriority(host, pid, NodeOS.constants.priority.PRIORITY_BELOW_NORMAL, `process ${pid}`);
 }
 

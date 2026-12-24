@@ -76,9 +76,12 @@ function startPage(
     readonly observesDownloads?: boolean;
     readonly stylesheetLoaded?: boolean;
     readonly styleRetriedAt?: number;
+    readonly href?: string;
   } = {},
 ) {
-  let downloadFinished = () => {};
+  let downloadFinished = (_name: string) => {};
+  // What the computer says when the page asks whether it is there.
+  let answer: () => Promise<{ status: number }> = async () => ({ status: 200 });
   const storage = new Map<string, string>();
   if (input.storedAttempts !== undefined) storage.set(RETRY_STORAGE_KEY, input.storedAttempts);
   if (input.styleRetriedAt !== undefined)
@@ -89,23 +92,27 @@ function startPage(
     ),
   );
   const replaced: string[] = [];
-  const windowListeners = new Map<string, () => void>();
+  const windowListeners = new Map<string, (event?: unknown) => void>();
   const documentListeners = new Map<string, () => void>();
   const fakeWindow: {
     setTimeout: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>;
     setInterval: (handler: () => void, ms: number) => ReturnType<typeof setInterval>;
-    addEventListener: (type: string, listener: () => void) => void;
+    clearTimeout: (timer: ReturnType<typeof setTimeout>) => void;
+    fetch: (path: string) => Promise<{ status: number }>;
+    addEventListener: (type: string, listener: (event?: unknown) => void) => void;
     sessionStorage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
     location: { href: string; replace: (url: string) => void; reload: () => void };
     history: { state: null; replaceState: () => void };
-    PerformanceObserver?: new (callback: () => void) => { observe: () => void };
+    PerformanceObserver?: new (
+      callback: (list: { getEntries: () => Array<{ name: string }> }) => void,
+    ) => { observe: () => void };
     __sollaSplash?: SplashController;
   } = {
     ...(input.observesDownloads
       ? {
           PerformanceObserver: class {
-            constructor(callback: () => void) {
-              downloadFinished = callback;
+            constructor(callback: (list: { getEntries: () => Array<{ name: string }> }) => void) {
+              downloadFinished = (name) => callback({ getEntries: () => [{ name }] });
             }
             observe() {}
           },
@@ -113,6 +120,8 @@ function startPage(
       : {}),
     setTimeout: (handler, ms) => setTimeout(handler, ms),
     setInterval: (handler, ms) => setInterval(handler, ms),
+    clearTimeout: (timer) => clearTimeout(timer),
+    fetch: () => answer(),
     addEventListener: (type, listener) => void windowListeners.set(type, listener),
     sessionStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -120,7 +129,7 @@ function startPage(
       removeItem: (key) => void storage.delete(key),
     },
     location: {
-      href: "https://host.example.ts.net/thread",
+      href: input.href ?? "https://host.example.ts.net/thread",
       replace: (url) => replaced.push(url),
       reload: () => replaced.push("reload"),
     },
@@ -148,7 +157,15 @@ function startPage(
     status: () => elements.get("boot-shell-status")!.textContent,
     progress: () => elements.get("boot-shell-progress-fill")!.style.width,
     retryButton: () => card.children.find((child) => child.id === "boot-shell-retry"),
-    downloadFinished: () => downloadFinished(),
+    downloadFinished: (name = "https://host.example.ts.net/assets/app.js") =>
+      downloadFinished(name),
+    scriptFailed: () => windowListeners.get("error")?.({ target: { tagName: "SCRIPT" } }),
+    computerIs: (status: number | "gone") => {
+      answer = async () => {
+        if (status === "gone") throw new TypeError("Load failed");
+        return { status };
+      };
+    },
     goOnline: () => windowListeners.get("online")?.(),
     hide: () => {
       fakeDocument.visibilityState = "hidden";
@@ -193,29 +210,64 @@ describe("startup splash", () => {
     expect(page.status()).toBe("Loading your workspace…");
   });
 
-  it("reloads once when the app's code never ran, recording where it stopped", () => {
+  it("reloads when nothing arrives for half a minute, recording where it stopped", async () => {
     const page = startPage();
-    vi.advanceTimersByTime(8_000);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(page.replaced).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(page.replaced).toHaveLength(1);
     const url = new URL(page.replaced[0]!);
     expect(url.searchParams.get("solla_boot_retry")).not.toBeNull();
     expect(url.searchParams.get("solla_boot_stage")).toBe("loading");
-    expect(page.storage.get(RETRY_STORAGE_KEY)).toBe("attempted");
+    expect(page.storage.get(RETRY_STORAGE_KEY)).toBe("1");
   });
 
-  it("waits out a slow download that keeps arriving, and reloads once it stalls", () => {
-    // A phone on 3G needs well over eight seconds for the app's code; reloading
-    // at a fixed deadline threw away a load that was still making progress.
+  it("lets a load on a weak signal finish instead of starting it over", async () => {
+    // 2026-12-23, on 5G: the app's files needed about 13 seconds and arrived
+    // together at the end. Reloading after 8 seconds, then every 15, meant the
+    // page loaded some 25 times in 18 minutes and never opened.
+    for (const storedAttempts of [undefined, "attempted", "1", "7"]) {
+      const page = startPage({
+        observesDownloads: true,
+        ...(storedAttempts === undefined ? {} : { storedAttempts }),
+      });
+      await vi.advanceTimersByTimeAsync(13_000);
+      page.downloadFinished();
+      await vi.advanceTimersByTimeAsync(13_000);
+      page.splash.setStage("signing-in");
+      page.goOnline();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(page.replaced).toHaveLength(0);
+    }
+  });
+
+  it("waits longer after each reload that didn't help", async () => {
+    for (const [storedAttempts, patience] of [
+      ["1", 60_000],
+      ["2", 120_000],
+      ["9", 120_000],
+    ] as const) {
+      const page = startPage({ storedAttempts });
+      await vi.advanceTimersByTimeAsync(patience - 1);
+      expect(page.replaced).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page.replaced).toHaveLength(1);
+      expect(page.storage.get(RETRY_STORAGE_KEY)).toBe(String(Number(storedAttempts) + 1));
+    }
+  });
+
+  it("waits out a slow download that keeps arriving, and reloads once it stalls", async () => {
     const page = startPage({ observesDownloads: true });
-    for (let second = 1; second <= 40; second += 1) {
-      vi.advanceTimersByTime(1_000);
-      if (second % 5 === 0) page.downloadFinished();
+    for (let second = 1; second <= 100; second += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (second % 25 === 0) page.downloadFinished();
     }
     expect(page.replaced).toHaveLength(0);
-    expect(page.retryButton()).toBeUndefined();
 
-    vi.advanceTimersByTime(8_000);
+    // The page's own question to the computer is not the app arriving.
+    page.downloadFinished("https://host.example.ts.net/.well-known/t3/environment");
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(page.replaced).toHaveLength(1);
     expect(new URL(page.replaced[0]!).searchParams.get("solla_boot_stage")).toBe("loading");
   });
@@ -259,13 +311,48 @@ describe("startup splash", () => {
     expect(retry.disabled).toBe(false);
   });
 
-  it("says loading failed after its one automatic reload", () => {
-    const page = startPage({ storedAttempts: "attempted" });
-    vi.advanceTimersByTime(8_000);
-
-    expect(page.replaced).toHaveLength(0);
-    expect(page.status()).toBe("Solla Code did not finish loading.");
+  it("keeps the page while the computer doesn't answer, and reloads once it does", async () => {
+    const page = startPage();
+    page.computerIs("gone");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(page.status()).toBe("Loading Solla Code…");
+    page.computerIs(502);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(page.status()).toBe("Can’t reach your computer. Trying again…");
     expect(page.retryButton()).toBeDefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.replaced).toHaveLength(0);
+
+    page.computerIs(200);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(page.replaced).toHaveLength(1);
+  });
+
+  it("reloads soon after a script failed outright, slower each time", async () => {
+    for (const [storedAttempts, wait] of [
+      [undefined, 1_000],
+      ["1", 5_000],
+      ["2", 15_000],
+    ] as const) {
+      const page = startPage({
+        observesDownloads: true,
+        ...(storedAttempts === undefined ? {} : { storedAttempts }),
+      });
+      page.scriptFailed();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      // Other files still arriving can't stand in for the one that failed.
+      page.downloadFinished();
+      expect(page.replaced).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page.replaced).toHaveLength(1);
+    }
+  });
+
+  it("is quicker to give up on local files, which never travel over a network", async () => {
+    const page = startPage({ href: "solla://app/thread" });
+    page.computerIs("gone");
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(page.replaced).toHaveLength(1);
   });
 
   it("reloads a page whose stylesheet failed to arrive, then keeps trying slowly", () => {
@@ -280,19 +367,18 @@ describe("startup splash", () => {
     expect(reloads()).toBe(1);
   });
 
-  it("keeps retrying on its own after that, while the page is on screen", () => {
-    // Usually the computer restarting for an update, which passes in seconds.
-    const page = startPage({ storedAttempts: "attempted" });
-    vi.advanceTimersByTime(8_000);
-    expect(page.replaced).toHaveLength(0);
-
-    vi.advanceTimersByTime(15_000);
-    expect(page.replaced).toHaveLength(1);
+  it("gives a quiet load a moment when the signal returns, and leaves a hidden page alone", async () => {
+    const page = startPage({ storedAttempts: "2" });
+    await vi.advanceTimersByTimeAsync(20_000);
     page.goOnline();
-    expect(page.replaced).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(page.replaced).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.replaced).toHaveLength(1);
 
-    page.hide();
-    vi.advanceTimersByTime(15_000);
-    expect(page.replaced).toHaveLength(2);
+    const hidden = startPage();
+    hidden.hide();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(hidden.replaced).toHaveLength(0);
   });
 });

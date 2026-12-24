@@ -115,6 +115,35 @@ export const makeProviderCommandReactorBase = () =>
       lookup: () => Effect.succeed(true),
     });
     const deliveryStateWaiters = new Map<string, Set<Deferred.Deferred<void>>>();
+    /**
+     * Runs `use` with an effect that completes at the thread's next event.
+     * Events that land while `use` is still working count too, so nothing
+     * between its reads and its wait is missed.
+     */
+    const withNextThreadEvent = <A, E, R>(
+      threadId: ThreadId,
+      use: (nextEvent: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, R> => {
+      const key = String(threadId);
+      return Effect.acquireUseRelease(
+        Deferred.make<void>().pipe(
+          Effect.tap((waiter) =>
+            Effect.sync(() => {
+              const waiters = deliveryStateWaiters.get(key) ?? new Set<Deferred.Deferred<void>>();
+              waiters.add(waiter);
+              deliveryStateWaiters.set(key, waiters);
+            }),
+          ),
+        ),
+        (waiter) => use(Deferred.await(waiter)),
+        (waiter) =>
+          Effect.sync(() => {
+            const waiters = deliveryStateWaiters.get(key);
+            waiters?.delete(waiter);
+            if (waiters?.size === 0) deliveryStateWaiters.delete(key);
+          }),
+      );
+    };
     const wakeDeliveryStateWaiters = Effect.fn("wakeDeliveryStateWaiters")(function* (
       threadId: ThreadId,
     ) {
@@ -828,25 +857,11 @@ export const makeProviderCommandReactorBase = () =>
       });
       while (true) {
         if (yield* deliveryIsDurable) return;
-        const waiter = yield* Deferred.make<void>();
-        const key = String(input.threadId);
-        yield* Effect.sync(() => {
-          const waiters = deliveryStateWaiters.get(key) ?? new Set<Deferred.Deferred<void>>();
-          waiters.add(waiter);
-          deliveryStateWaiters.set(key, waiters);
-        });
-        yield* Effect.gen(function* () {
-          // Register before re-reading so an event can neither land between
-          // the snapshot check and subscription nor strand this waiter.
-          if (yield* deliveryIsDurable) return;
-          yield* Deferred.await(waiter);
-        }).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              const waiters = deliveryStateWaiters.get(key);
-              waiters?.delete(waiter);
-              if (waiters?.size === 0) deliveryStateWaiters.delete(key);
-            }),
+        yield* withNextThreadEvent(input.threadId, (nextEvent) =>
+          // Registered before this re-read, so an event can neither land
+          // between the check and the wait nor strand it.
+          deliveryIsDurable.pipe(
+            Effect.flatMap((delivered) => (delivered ? Effect.void : nextEvent)),
           ),
         );
       }
@@ -911,6 +926,7 @@ export const makeProviderCommandReactorBase = () =>
       serverEventId,
       handledTurnStartKeys,
       deliveryStateWaiters,
+      withNextThreadEvent,
       wakeDeliveryStateWaiters,
       hasHandledTurnStartRecently,
       threadModelSelections,

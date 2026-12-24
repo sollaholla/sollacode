@@ -51,6 +51,14 @@ import type {
   ProviderCommandReactorLiveOptions,
 } from "./reactorContext.ts";
 
+/** Fastest a turn wait re-reads its thread, so a streaming reply costs few reads. */
+const TURN_WAIT_MIN_INTERVAL = Duration.millis(250);
+/**
+ * Slowest it re-reads one. The thread's events wake the wait; this covers a
+ * change that reached the projection without one, and the silence watchdog.
+ */
+const TURN_WAIT_MAX_INTERVAL = Duration.seconds(1);
+
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 /**
@@ -79,6 +87,7 @@ export function makeRecoverySupervision(
     setThreadSession,
     setThreadSessionErrorOnTurnStartFailure,
     resolveThread,
+    withNextThreadEvent,
     stopProviderSession,
   } = ctx;
 
@@ -509,6 +518,16 @@ export function makeRecoverySupervision(
     },
   );
 
+  /** Until the thread's next event, within the turn wait's bounds. */
+  const waitForThreadChange = (threadId: ThreadId) =>
+    withNextThreadEvent(threadId, (nextEvent) =>
+      Effect.sleep(TURN_WAIT_MIN_INTERVAL).pipe(
+        Effect.andThen(nextEvent),
+        Effect.timeoutOption(TURN_WAIT_MAX_INTERVAL),
+        Effect.asVoid,
+      ),
+    );
+
   const waitForProviderTurnTerminal = Effect.fn("waitForProviderTurnTerminal")(function* (input: {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;
@@ -547,8 +566,8 @@ export function makeRecoverySupervision(
       // A successor turn can start before the obligation supervising the
       // original observes its completion. Once that happens
       // `shell.latestTurn` points at the successor forever. Read the exact
-      // awaited row only on that uncommon mismatch path; the normal 100ms
-      // poll remains a single lightweight shell query.
+      // awaited row only on that uncommon mismatch path; the normal check
+      // remains a single lightweight shell query.
       const awaitedTurn =
         latestTurn?.turnId === input.turnId
           ? latestTurn
@@ -558,7 +577,7 @@ export function makeRecoverySupervision(
       if (awaitedTurn !== undefined) {
         if (awaitedTurn.state === "completed") {
           if (input.requireTurnOutput === true) {
-            // Runs once, when the turn settles — not on every 100ms poll.
+            // Runs once, when the turn settles — not on every check.
             const settledThread = yield* resolveThread(input.threadId);
             if (settledThread && !providerTurnProducedOutput(settledThread, input.turnId)) {
               return yield* retryFailureWork(
@@ -705,7 +724,7 @@ export function makeRecoverySupervision(
         // Keep the silence clock from accruing across the wait, so an
         // answer at minute 30 does not land on an already-doomed turn.
         lastShellChangeAtMs = nowMs;
-        yield* Effect.sleep(Duration.millis(100));
+        yield* waitForThreadChange(input.threadId);
         continue;
       }
       const midTurn =
@@ -721,7 +740,7 @@ export function makeRecoverySupervision(
         // to "ready"/"idle" with no active turn, while this turn never reached
         // a terminal latestTurn, matches none of the exits above: not an error,
         // not stopped/interrupted. Gating the watchdog on "running" left that
-        // state spinning here at 10Hz forever while the claim heartbeat renewed
+        // state waiting here forever while the claim heartbeat renewed
         // the lease, and — because the scheduler admits one active obligation
         // per thread — every later send on the thread starved in "pending" with
         // no error anywhere. Every terminal status already returns earlier, so
@@ -760,7 +779,7 @@ export function makeRecoverySupervision(
         }
       }
 
-      yield* Effect.sleep(Duration.millis(100));
+      yield* waitForThreadChange(input.threadId);
     }
   });
 

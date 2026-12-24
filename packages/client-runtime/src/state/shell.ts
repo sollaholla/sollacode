@@ -12,6 +12,7 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -27,7 +28,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import { subscribeDynamic } from "../rpc/client.ts";
-import { ShellSnapshotLoader } from "./shellSnapshotHttp.ts";
+import { DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS, ShellSnapshotLoader } from "./shellSnapshotHttp.ts";
 import { applyShellPendingWorkItem, applyShellStreamEvent } from "./shellReducer.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
@@ -51,6 +52,15 @@ function shellStatusForSnapshot(
 ): EnvironmentShellStatus {
   return Option.isSome(snapshot) ? "cached" : "empty";
 }
+
+/** How long an attempt to load the chat list may take before a new one replaces it. */
+const SYNCHRONIZATION_DEADLINE = Duration.seconds(15);
+/**
+ * An attempt that ran out of time is followed by one with twice as long, up to
+ * this many times the usual. On a slow link or a busy computer, equal attempts
+ * would each be cancelled at the same point and the list would never load.
+ */
+const MAX_SYNC_PATIENCE = 4;
 
 const SHELL_SYNCHRONIZATION_ERROR_MESSAGE = "Could not synchronize environment data.";
 
@@ -84,7 +94,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // permanent synchronizing state.
   const synchronizedGeneration = yield* Ref.make(Option.none<number>());
   const resubscribeRequests = yield* Queue.sliding<void>(1);
-  const subscriptionAttempts = yield* Queue.sliding<void>(1);
+  /** Carries each attempt's patience. */
+  const subscriptionAttempts = yield* Queue.sliding<number>(1);
+  const syncPatience = yield* Ref.make(1);
   const persistence = yield* Queue.sliding<OrchestrationShellSnapshot>(1);
 
   const persist = Effect.fn("EnvironmentShellState.persist")(function* (
@@ -125,6 +137,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     Effect.flatMap((connectionState) =>
       Ref.set(synchronizedGeneration, Option.some(connectionState.generation)),
     ),
+    Effect.andThen(Ref.set(syncPatience, 1)),
   );
   const setConnectionSynchronizing = (connectionState: SupervisorConnectionState) =>
     Ref.get(synchronizedGeneration).pipe(
@@ -301,7 +314,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   });
 
   yield* Stream.fromQueue(subscriptionAttempts).pipe(
-    Stream.debounce("15 seconds"),
+    // Only the newest attempt is timed, each with its own patience.
+    Stream.switchMap((patience) =>
+      Stream.fromEffect(Effect.sleep(Duration.times(SYNCHRONIZATION_DEADLINE, patience))),
+    ),
     Stream.runForEach(
       Effect.fn("EnvironmentShellState.checkSynchronization")(function* () {
         const current = yield* SubscriptionRef.get(state);
@@ -373,7 +389,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         yield* Ref.set(synchronizedGeneration, Option.none());
         yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
         yield* setSynchronizing;
-        yield* Queue.offer(subscriptionAttempts, undefined);
+        const patience = yield* Ref.getAndUpdate(syncPatience, (current) =>
+          Math.min(current * 2, MAX_SYNC_PATIENCE),
+        );
+        yield* Queue.offer(subscriptionAttempts, patience);
 
         const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
           Effect.flatMap(
@@ -391,7 +410,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           Effect.map(Option.flatten),
         );
         const httpSnapshot = Option.isSome(prepared)
-          ? yield* snapshotLoader.load(prepared.value)
+          ? yield* snapshotLoader.load(prepared.value, DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS * patience)
           : Option.none();
         if (Option.isSome(httpSnapshot)) {
           yield* applyItem({ kind: "snapshot", snapshot: httpSnapshot.value });

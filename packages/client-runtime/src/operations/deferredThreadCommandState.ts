@@ -5,11 +5,14 @@ import type {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import {
   DeferredThreadCommandStore,
   type DeferredThreadCommandEntry,
 } from "../platform/persistence.ts";
+
+const LIST_RETRY_INTERVAL = "2 seconds";
 
 const listeners = new Set<(environmentId: EnvironmentId) => void>();
 const threads = new Map<EnvironmentId, Map<string, OrchestrationThreadShell>>();
@@ -45,7 +48,15 @@ export function deferredThreadCommandChanges(environmentId: EnvironmentId) {
     ).pipe(Effect.asVoid),
   ).pipe(
     Stream.mapEffect(() =>
-      Effect.flatMap(DeferredThreadCommandStore, (store) => store.list(environmentId)),
+      Effect.flatMap(DeferredThreadCommandStore, (store) => store.list(environmentId)).pipe(
+        // A phone can refuse a read of its storage for a moment, such as just
+        // after it wakes. Ending the stream there froze the outbox, and stopped
+        // delivery, until the page was reloaded.
+        Effect.tapError((cause) =>
+          Effect.logWarning("Could not read saved messages; trying again.", { cause }),
+        ),
+        Effect.retry(Schedule.spaced(LIST_RETRY_INTERVAL)),
+      ),
     ),
   );
 }

@@ -12,8 +12,9 @@ import { executeEnvironmentHttpRequest, makeEnvironmentHttpApiClient } from "../
 import { buildEnvironmentAuthHeaders, withEnvironmentCredentials } from "./environmentHttpAuth.ts";
 
 // Bounded so a pathologically slow endpoint cannot block the (cheaper) socket
-// fallback for long. The cached shell renders while this runs.
-const DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS = 6_000;
+// fallback for long. The cached shell renders while this runs. A caller whose
+// last attempt did not finish passes a longer one.
+export const DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS = 6_000;
 
 /**
  * Load the environment shell snapshot (projects + thread shells) over HTTP
@@ -48,6 +49,7 @@ export class ShellSnapshotLoader extends Context.Service<
   {
     readonly load: (
       prepared: PreparedConnection,
+      timeoutMs?: number,
     ) => Effect.Effect<Option.Option<OrchestrationShellSnapshot>>;
   }
 >()("@t3tools/client-runtime/state/shellSnapshotHttp/ShellSnapshotLoader") {}
@@ -61,8 +63,11 @@ export const shellSnapshotLoaderLayer: Layer.Layer<
   Effect.gen(function* () {
     const httpClient = yield* HttpClient.HttpClient;
     return ShellSnapshotLoader.of({
-      load: (prepared: PreparedConnection) =>
-        fetchEnvironmentShellSnapshot({ prepared }).pipe(
+      load: (prepared: PreparedConnection, timeoutMs?: number) =>
+        fetchEnvironmentShellSnapshot({
+          prepared,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        }).pipe(
           Effect.map(Option.some<OrchestrationShellSnapshot>),
           Effect.provideService(HttpClient.HttpClient, httpClient),
           Effect.catchCause((cause) =>
