@@ -274,6 +274,16 @@ describe("the pages of a get_board reply", () => {
     assert.include(read(snapshotOf([])).detail, "The board has no items yet.");
   });
 
+  it("skips a row too long for any page instead of stopping there", () => {
+    const huge = item("huge", { title: "x".repeat(VIBE_BOARD_REPLY_MAX_BYTES), position: 1 });
+    const snapshot = snapshotOf([huge, item("next", { position: 2 })]);
+    const reply = read(snapshot);
+    assert.deepStrictEqual(ids(reply), []);
+    assert.include(reply.detail, "Item 1 of 2 is too long to list");
+    assert.strictEqual(reply.board.nextOffset, 1);
+    assert.deepStrictEqual(ids(read(snapshot, { offset: 1 })), ["next"]);
+  });
+
   it("treats a blank query as none", () => {
     assert.deepStrictEqual(read(board, { query: "  ", offset: null }), read(board));
   });
@@ -397,7 +407,7 @@ describe("what a row says an item is waiting on", () => {
   });
 });
 
-describe("the other actions that return a board", () => {
+describe("the vibe_board actions that return a board", () => {
   const holders = Array.from({ length: 3 }, (_, index) => lease(index, "held"));
   const queue = Array.from({ length: 22 }, (_, index) => lease(index + 3, "waiting"));
   const snapshot = snapshotOf([item("item-1"), finished(1)], {
@@ -421,6 +431,7 @@ describe("the other actions that return a board", () => {
     Layer.mock(VibeBoards)({
       store: {} as VibeBoardsShape["store"],
       git: {} as VibeBoardsShape["git"],
+      snapshot: () => Effect.succeed(snapshot),
       updateBoard: () => Effect.succeed(snapshot),
       renameTag: () => Effect.succeed(snapshot),
       revokeResourceLease: () => Effect.succeed(snapshot),
@@ -431,6 +442,22 @@ describe("the other actions that return a board", () => {
     { action: "rename_tag", fromTag: "visuals", toTag: "ui" },
     { action: "revoke_resource_lease", leaseId: "lease-0" },
   ].map((input) => decodeInput(input));
+
+  it.effect("get_board passes on the caller's query and offset", () =>
+    Effect.gen(function* () {
+      const list = (input: object) =>
+        handleVibeBoard(decodeInput({ action: "get_board", ...input })).pipe(
+          Effect.provide(layer),
+          Effect.map((result: VibeBoardToolResult) =>
+            result.board?.items?.map((row) => row.itemId),
+          ),
+        );
+      assert.deepStrictEqual(yield* list({}), ["item-1", "done-1"]);
+      assert.deepStrictEqual(yield* list({ query: "DONE" }), ["done-1"]);
+      assert.deepStrictEqual(yield* list({ offset: 1 }), ["done-1"]);
+      assert.deepStrictEqual(yield* list({ query: null, offset: null }), ["item-1", "done-1"]);
+    }),
+  );
 
   for (const input of inputs)
     it.effect(`${input.action} returns the settings, counts and leases without the items`, () =>

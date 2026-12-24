@@ -59,14 +59,16 @@ function shorten(text: string): string {
 }
 
 /** Cuts a long setting and says so, so nobody saves the cut text back as the setting. */
-function cutSetting(text: string, maxBytes: number): string {
+function cutSetting(
+  text: string,
+  maxBytes: number,
+  whole = "read it all with preview_release",
+): string {
   const kept = clipBytes(text, maxBytes);
   return kept === text
     ? text
-    : `${kept}… [cut, ${text.length - kept.length} more characters; read it all with preview_release]`;
+    : `${kept}… [cut, ${text.length - kept.length} more characters; ${whole}]`;
 }
-
-const cutPath = (path: string) => cutSetting(path, PATH_MAX_BYTES);
 
 function takeWhileFits<T>(entries: ReadonlyArray<T>, maxBytes: number): ReadonlyArray<T> {
   let used = 0;
@@ -142,9 +144,19 @@ function boardSettings(board: VibeBoardSnapshot["board"]): VibeBoardSettings {
     settings;
   return {
     ...settings,
-    ...(gitRepoPath ? { gitRepoPath: cutPath(gitRepoPath) } : {}),
-    ...(deployWorkspacePath ? { deployWorkspacePath: cutPath(deployWorkspacePath) } : {}),
-    ...(worktreesDir ? { worktreesDir: cutPath(worktreesDir) } : {}),
+    ...(gitRepoPath ? { gitRepoPath: cutSetting(gitRepoPath, PATH_MAX_BYTES) } : {}),
+    ...(deployWorkspacePath
+      ? { deployWorkspacePath: cutSetting(deployWorkspacePath, PATH_MAX_BYTES) }
+      : {}),
+    ...(worktreesDir
+      ? {
+          worktreesDir: cutSetting(
+            worktreesDir,
+            PATH_MAX_BYTES,
+            "it is in the board's settings in Solla",
+          ),
+        }
+      : {}),
     ...(deployPrompt ? { deployPrompt: cutSetting(deployPrompt, DEPLOY_PROMPT_MAX_BYTES) } : {}),
     ...(deployWorkflowFiles
       ? {
@@ -196,7 +208,9 @@ function describePage(input: {
   if (total === 0)
     return searched ? "No title has all of those words; try fewer." : "The board has no items yet.";
   const kind = searched ? "matching items" : "items, open first and then finished, newest first";
-  if (shown === 0) return `offset ${offset} is past the end of the ${total} ${kind}.`;
+  if (offset >= total) return `offset ${offset} is past the end of the ${total} ${kind}.`;
+  if (shown === 0)
+    return `Item ${offset + 1} of ${total} is too long to list; pass offset=${offset + 1} to skip it.`;
   const more =
     offset + shown < total
       ? ` For more, pass offset=${offset + shown}, or query to search every title.`
@@ -247,13 +261,14 @@ export function vibeBoardOverviewReply(input: {
     items: ReadonlyArray<VibeBoardToolRow>,
     page: { readonly offset: number; readonly shown: number; readonly total: number },
   ) => {
-    const nextOffset = page.offset + page.shown;
+    // A row too long for any page is skipped, so paging always moves on.
+    const nextOffset = page.offset + Math.max(page.shown, 1);
     return {
       detail: `${summary} ${describePage({ ...page, searched })}`,
       board: {
         ...settings,
         items,
-        ...(page.shown > 0 && nextOffset < page.total ? { nextOffset } : {}),
+        ...(nextOffset < page.total ? { nextOffset } : {}),
       },
     };
   };
