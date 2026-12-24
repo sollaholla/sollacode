@@ -140,7 +140,7 @@ export function StorageSummary({
           { label: "Disk free", bytes: freeBytes },
         ].map(({ label, bytes }) => (
           <div key={label} className="min-w-0 px-2 first:pl-0 last:pr-0 sm:px-5">
-            <dt className="text-caption text-muted-foreground sm:text-xs">{label}</dt>
+            <dt className="text-caption text-muted-foreground">{label}</dt>
             <dd
               className={cn(
                 "mt-0.5 text-sm font-semibold tabular-nums tracking-tight sm:text-lg",
