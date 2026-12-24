@@ -347,11 +347,12 @@ it.effect(
         );
         assert.strictEqual(detail.itemDetail?.item.itemId, itemId);
         const hidden = roleThreadId.startsWith("vibe-review:");
-        for (const result of [board, detail])
-          assert.strictEqual(
-            (yield* encodeResult(result)).includes("The builder claims success"),
-            !hidden,
-          );
+        // The board list carries no summaries or notes, whoever reads it.
+        assert.notInclude(yield* encodeResult(board), "The builder claims success");
+        assert.strictEqual(
+          (yield* encodeResult(detail)).includes("The builder claims success"),
+          !hidden,
+        );
 
         const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
           Effect.provide(layer),
@@ -2249,8 +2250,10 @@ it.effect(
       assert.strictEqual(created.item?.nextRunAt, "2026-12-16T09:00:00.000Z");
 
       const board = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
-      assert.strictEqual(board.board?.items[0]?.schedule?.kind, "daily");
-      assert.strictEqual(board.board?.items[0]?.nextRunAt, "2026-12-16T09:00:00.000Z");
+      assert.strictEqual(
+        board.board?.items?.[0]?.waitingOn,
+        "Its scheduled run at 2026-12-16T09:00:00.000Z",
+      );
 
       const paused = yield* handleVibeBoard({
         action: "update_item",
@@ -2315,6 +2318,7 @@ it.effect("vibe_board passes fast modes through and keeps them out of worker han
                       fastDeploy: input.fastDeploy ?? false,
                       useBackupWorktrees: input.useBackupWorktrees ?? true,
                     },
+                    items: [],
                     baseBranch: "main",
                   } as never;
                 }),

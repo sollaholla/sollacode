@@ -38,6 +38,15 @@ Tap a column tab to see its items, or tap a card to open the full item. Long bra
 
 For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.
 
+### Reading a board from a chat
+
+An agent reads a board with the `vibe_board` tool. `get_board` returns a short overview, never more than 32 KB however big the board is:
+
+- the board's settings and how many items are open and finished;
+- one short row per item: its ID, title, status, type, priority, tags, position and what it is waiting on.
+
+Open items come first, then the 20 that finished most recently. When there are more, the reply says how many and gives a `nextOffset` to pass as `offset` for the next page. To check for a duplicate, pass a few title words as `query`: it searches open and finished items alike. `get_item_detail` has one item's brief, reviews and notes.
+
 ## Starting with a new project
 
 When you open a board with permission to run work, enable pickup or queue a task, Vibe prepares Git in the project folder. If the folder has no repository, Vibe creates one locally. If it has no first commit yet, Vibe takes an initial snapshot on the configured branch. Nothing is pushed. Opening the dashboard or viewing a board with read-only access leaves Git alone.
@@ -686,7 +695,7 @@ When an active Builder discovers that its work depends on another in-flight or q
 
 **Worker MCP tool (`vibe_merge_wait`).** Builders have a narrow `vibe_merge_wait` MCP tool with three actions (`wait`, `status`, and `clear`):
 
-- **Declare a wait (`action: "wait"`)**: Pass the sibling item's `itemId` (from `vibe_board` `action: "get_board"`) and an optional short `reason`. Solla validates that the target exists on the same board, is not the caller itself, is not already cancelled, and does not create a direct or transitive dependency cycle (`A -> B -> ... -> A`).
+- **Declare a wait (`action: "wait"`)**: Pass the sibling item's `itemId` (from `vibe_board` `action: "get_board"`, with `query` to search titles) and an optional short `reason`. Solla validates that the target exists on the same board, is not the caller itself, is not already cancelled, and does not create a direct or transitive dependency cycle (`A -> B -> ... -> A`).
   - If the target item has **already merged** (is already Done), Solla does not park the caller; it returns `status: "already_merged"` with the merged commit and branch so the Builder can merge the target branch into its worktree and continue immediately.
   - Otherwise, the waiting item transitions to `waiting-merge`, **releases its board concurrency slot** (and any held host resource leases) so other items—including the dependency itself—can start and merge, and the Builder ends its turn cleanly with `AGENT_STOP`.
 - **Inspect or clear (`action: "status"` / `action: "clear"`)**: A Builder can check its current wait status or clear its own wait if it no longer needs to wait.
@@ -728,4 +737,4 @@ Fast mode trades empirical verification for speed on quick or low-risk work. It 
   - Each review round keeps the mode it started with, so its instructions and its gate always agree. Changing a ticket's mode mid-review applies from the next round and to the Builder's next prompt; the ticket notes record each change.
 - **Fast audit (board)**: In **Release**, under **Release Agent**, **Fast audit** has the Release Agent read the candidate merge statically instead of running targeted tests. Conflicts, regressions and unresolved review findings still block the merge.
 - **Fast deploy (per deploy directory)**: In the deploy settings, **Fast deploy** has the Deploy Agent run only the build, package, install and publish steps, skipping optional test suites, smoke tests, visual checks and extended post-deploy verification even where the workflow lists them. It still deploys the exact pinned commit and reports the real outcome of every step it ran. The setting is captured when a deploy is approved, like the other deploy settings, and the auto-deploy delay and pre-install wait are unchanged.
-- **Automation (`vibe_board`)**: `update_board` accepts `fastMode`, `fastRelease` and `fastDeploy` (`true`/`false`; `null` leaves a setting unchanged). `create_item` and `update_item` accept `fastMode` (`true`/`false`, or `null` to inherit the board). `get_board` and `get_item_detail` report the settings. Vibe Builder chats cannot set `fastMode` on the follow-up items they file, and Reviewer, Advisor, Release and Deploy chats cannot change any of them.
+- **Automation (`vibe_board`)**: `update_board` accepts `fastMode`, `fastRelease` and `fastDeploy` (`true`/`false`; `null` leaves a setting unchanged). `create_item` and `update_item` accept `fastMode` (`true`/`false`, or `null` to inherit the board). `get_board` reports the board's settings and `get_item_detail` an item's own choice. Vibe Builder chats cannot set `fastMode` on the follow-up items they file, and Reviewer, Advisor, Release and Deploy chats cannot change any of them.

@@ -90,7 +90,7 @@ const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
   "Report each meaningful step with `vibe_report_progress`.",
-  'If another board item must merge first, do NOT ask the user. Check vibe_board get_board then vibe_merge_wait (action: "wait", itemId, reason). On waiting end immediately with AGENT_STOP.',
+  'If another item must merge first, do NOT ask the user. Search vibe_board get_board (query), then vibe_merge_wait (action: "wait", itemId, reason). On waiting end immediately with AGENT_STOP.',
   STANDARD_SUBMIT_LINE,
   `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool, ask once and wait without submitting. The owner's answer decides: never ask them to type a phrase, press Steer or open another surface. Word a waiver option with the criterion ID and no condition (${cardWaiverWording()}). Mark your preferred option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice. Agent mode may choose these except locations, data, credentials, external actions or owner decisions.`,
 ];
@@ -1206,7 +1206,7 @@ export function vibeAutoIntakePrompt(input: {
           : ["- (No open items on this board.)"]),
         ...(input.openItemsTruncatedCount && input.openItemsTruncatedCount > 0
           ? [
-              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` only if you need to inspect them).`,
+              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` with \`query\` or \`offset\` only if you need to inspect them).`,
             ]
           : []),
       ]
@@ -1227,8 +1227,8 @@ export function vibeAutoIntakePrompt(input: {
     "",
     "Your job is to triage and route this request cleanly — do NOT implement the code yourself:",
     hasPreloadedBoard
-      ? '1. The current open Vibe board items are preloaded above — route directly without calling `vibe_board` `get_board` unless you need full item descriptions, Done history, or truncated items. Call `workspace_consult` with `action: "list_threads"` only if the request likely belongs to an active non-Vibe chat.'
-      : '1. Call `vibe_board` with `action: "get_board"` to inspect existing queued, in-progress, in-review, and needs-you items, and call `workspace_consult` with `action: "list_threads"` if needed to see active project threads.',
+      ? '1. The current open Vibe board items are preloaded above — route directly without calling `vibe_board` `get_board` unless you need finished or truncated items (pass `query` to search titles). `get_item_detail` has one item\'s full description. Call `workspace_consult` with `action: "list_threads"` only if the request likely belongs to an active non-Vibe chat.'
+      : '1. Call `vibe_board` with `action: "get_board"` to list open and recently finished items (pass `query` to search every title; `get_item_detail` has an item\'s description and `workerThreadId`), and call `workspace_consult` with `action: "list_threads"` if needed to see active project threads.',
     "2. If an existing Vibe item or active thread already covers this exact issue or area:",
     '   - Update that Vibe item via `vibe_board` (`action: "update_item"`, passing `attachmentIds` to attach the user\'s media, updated tags/priority, and/or updated brief if queued).',
     '   - If the relevant work is actively running in a thread, notify that thread via `workspace_consult` (`action: "ask"`, `waitMs: 0`) with the new details so the active agent incorporates it right away.',
@@ -1285,7 +1285,7 @@ export function vibeBoardSteerPrompt(input: {
           : ["- (No open items on this board.)"]),
         ...(input.openItemsTruncatedCount && input.openItemsTruncatedCount > 0
           ? [
-              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` to inspect the full board).`,
+              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` with \`query\` or \`offset\` to find them).`,
             ]
           : []),
       ]
@@ -1306,6 +1306,7 @@ export function vibeBoardSteerPrompt(input: {
     "",
     "Instructions:",
     "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
+    "- `get_board` lists short rows, with only the latest finished items: pass `query` to search every title or `offset` for more.",
     "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
     '- When writing or editing briefs, scope acceptance criteria to what each item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,

@@ -25,9 +25,10 @@ import {
   VIBE_MERGE_WAIT_REASON_MAX_LENGTH,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
-  VibeBoardSnapshot,
+  VibeBoard,
   VibeGitRepoPath,
   VibeBoardStatus,
+  VibeSchedulerStall,
   VibeDeployMode,
   VibeDeployQueuePolicy,
   VibeAutoDeploySettleMinutes,
@@ -73,6 +74,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
+import * as Struct from "effect/Struct";
 import { graphicsSources, reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
 
 import { ProviderUsageSummary } from "../workspace/types.ts";
@@ -363,7 +365,7 @@ export const VibeMergeWaitInput = Schema.Struct({
   }),
   itemId: Schema.optionalKey(VibeItemId).annotate({
     description:
-      "Required for action='wait': the Vibe item ID on this same board whose merge you are waiting on (inspect sibling items with vibe_board action='get_board').",
+      "Required for action='wait': the Vibe item ID on this same board whose merge you are waiting on (find it with vibe_board action='get_board' and query).",
   }),
   reason: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH)).annotate({
@@ -454,7 +456,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+      "Operation on the Vibe board. Read: get_board (settings plus one short row per item: open items, then the latest finished ones; pass query to search titles or offset for more), get_item_detail (one item in full: brief, notes, reviews, chats), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -473,6 +475,16 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
     description: "Target release id for deploy_release or acknowledge_deploy_failure.",
+  }),
+  query: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH))),
+  ).annotate({
+    description:
+      "For get_board: list only items whose title has all of these words, in any order or case, open and finished alike. Use it to check for duplicates before create_item.",
+  }),
+  offset: Schema.optional(Schema.NullOr(NonNegativeInt)).annotate({
+    description:
+      "For get_board: skip this many items. Pass nextOffset from the previous reply, with the same query, to get the next page.",
   }),
   before: Schema.optionalKey(VibeReleaseHistoryCursor).annotate({
     description: "For release_history: pass the next cursor from the previous page.",
@@ -574,7 +586,8 @@ export const VibeBoardToolInput = Schema.Struct({
     description: `For update_board: opt-in named heavy host resources for device-wide scheduling (each { name, mode?: 'percentage' | 'count', capacity }; percentage resources cap at 90% device-wide, count resources allow 1-32 slots; CPU/GPU/Memory default to percentage; up to ${VIBE_MAX_HOST_RESOURCES} resources). Pass [] to disable.`,
   }),
   leaseId: Schema.optional(Schema.NullOr(VibeResourceLeaseId)).annotate({
-    description: "For revoke_resource_lease: active or waiting host resource lease id to revoke.",
+    description:
+      "For revoke_resource_lease: active or waiting host resource lease id to revoke, from resourceLeases in get_board.",
   }),
   attachmentIds: Schema.optional(
     Schema.NullOr(Schema.Array(NonBlank(128)).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS))),
@@ -785,11 +798,64 @@ export const VibeVerificationConfigReport = Schema.Struct({
   notChecked: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
+/** The board's settings. Very long ones are cut and say so. */
+export const VibeBoardSettings = VibeBoard.mapFields(Struct.omit(["tagStyles"]));
+export type VibeBoardSettings = typeof VibeBoardSettings.Type;
+
+/** One item in a `get_board` list. Its brief, reviews and notes are in `get_item_detail`. */
+export const VibeBoardToolRow = Schema.Struct({
+  ...Struct.pick(VibeItem.fields, [
+    "itemId",
+    "title",
+    "status",
+    "itemType",
+    "priority",
+    "tags",
+    "position",
+  ]),
+  /** What holds an open item, in one short line. Absent when nothing does. */
+  waitingOn: Schema.optionalKey(Schema.String),
+});
+export type VibeBoardToolRow = typeof VibeBoardToolRow.Type;
+
+/** A board as chats read it: short enough to show whole, unlike `VibeBoardSnapshot`. */
+export const VibeBoardToolBoard = Schema.Struct({
+  board: VibeBoardSettings,
+  usesWorktrees: Schema.Boolean,
+  baseBranch: Schema.NullOr(Schema.String),
+  openCount: NonNegativeInt,
+  finishedCount: NonNegativeInt,
+  /** The priority item every other start on this board waits for. */
+  heldBy: Schema.optionalKey(Schema.Struct({ itemId: VibeItemId, title: Schema.String })),
+  failedDeployCount: Schema.optionalKey(NonNegativeInt),
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
+  keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
+  /** Leases held, then waited for, on this board's host resources, for `revoke_resource_lease`. */
+  resourceLeases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        leaseId: VibeResourceLeaseId,
+        resource: VibeHostResourceName,
+        state: VibeResourceLeaseState,
+        itemId: Schema.NullOr(VibeItemId),
+      }),
+    ),
+  ),
+  /** Every lease, including those past the end of `resourceLeases`. */
+  resourceLeaseCount: Schema.optionalKey(NonNegativeInt),
+  /** `get_board` only. */
+  items: Schema.optionalKey(Schema.Array(VibeBoardToolRow)),
+  /** Pass as `offset` for the next page. Absent on the last one. */
+  nextOffset: Schema.optionalKey(NonNegativeInt),
+});
+export type VibeBoardToolBoard = typeof VibeBoardToolBoard.Type;
+
 export const VibeBoardToolResult = Schema.Struct({
   action: VibeBoardToolAction,
   durableJobs: Schema.optionalKey(DurableJobSnapshot),
   detail: Schema.String,
-  board: Schema.optional(VibeBoardSnapshot),
+  board: Schema.optional(VibeBoardToolBoard),
   overview: Schema.optional(VibeOverview),
   item: Schema.optional(VibeItem),
   itemDetail: Schema.optional(VibeItemDetailResult),

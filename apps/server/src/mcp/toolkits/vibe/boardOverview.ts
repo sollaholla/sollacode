@@ -1,0 +1,281 @@
+import type {
+  VibeBoardSnapshot,
+  VibeItem,
+  VibeItemQuestion,
+  VibeKnownItemStatus,
+} from "@t3tools/contracts";
+import {
+  formatVibeMergeWaitLabel,
+  formatVibeResourceWaitLabel,
+  vibeActivationBlocker,
+} from "@t3tools/shared/vibe";
+import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
+
+import type { VibeBoardSettings, VibeBoardToolBoard, VibeBoardToolRow } from "./types.ts";
+
+/**
+ * Largest `get_board` reply, in UTF-8 bytes of JSON. Codex cuts a tool result at
+ * 10,000 tokens (about 40 KB), so this stays under what every provider shows whole.
+ */
+export const VIBE_BOARD_REPLY_MAX_BYTES = 32 * 1024;
+/** Finished items on the first page; `offset` and `query` reach the rest. */
+export const VIBE_BOARD_RECENT_FINISHED = 20;
+export const VIBE_BOARD_MAX_LEASES = 20;
+
+/** Room kept for item rows when a board has very long settings. A row is at most about 3 KB. */
+const ROWS_RESERVE_BYTES = 4 * 1024;
+const WAITING_ON_MAX_BYTES = 200;
+const DEPLOY_PROMPT_MAX_BYTES = 300;
+const WORKFLOW_FILE_MAX_BYTES = 256;
+const PATH_MAX_BYTES = 1024;
+
+/** Active work first, then what waits on someone, then the queue. */
+const OPEN_STATUS_ORDER: ReadonlyArray<string> = [
+  "working",
+  "reviewing",
+  "waiting-resource",
+  "waiting-merge",
+  "merging",
+  "ready-to-release",
+  "needs-you",
+  "queued",
+] satisfies ReadonlyArray<VibeKnownItemStatus>;
+
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+/** The longest start of `text` within `maxBytes`, never splitting a character. */
+function clipBytes(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= maxBytes) return text;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+  return bytes.toString("utf8", 0, end);
+}
+
+function shorten(text: string): string {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const kept = clipBytes(line, WAITING_ON_MAX_BYTES);
+  return kept === line ? line : `${kept.trimEnd()}…`;
+}
+
+/** Cuts a long setting and says so, so nobody saves the cut text back as the setting. */
+function cutSetting(text: string, maxBytes: number): string {
+  const kept = clipBytes(text, maxBytes);
+  return kept === text
+    ? text
+    : `${kept}… [cut, ${text.length - kept.length} more characters; read it all with preview_release]`;
+}
+
+const cutPath = (path: string) => cutSetting(path, PATH_MAX_BYTES);
+
+function takeWhileFits<T>(entries: ReadonlyArray<T>, maxBytes: number): ReadonlyArray<T> {
+  let used = 0;
+  const end = entries.findIndex((entry) => {
+    used += jsonBytes(entry) + 1;
+    return used > maxBytes;
+  });
+  return end === -1 ? entries : entries.slice(0, end);
+}
+
+function describeQuestion(question: VibeItemQuestion): string {
+  return question.waitingOn === "owner"
+    ? `The owner's answer to the ${question.role}'s question`
+    : `An automatic answer to the ${question.role}'s question`;
+}
+
+/** What an open item is waiting on, in one short line; `undefined` when nothing holds it. */
+export function describeVibeItemWait(item: VibeItem, nowMs: number): string | undefined {
+  if (item.status === "done") return undefined;
+  // A question asked after grading no longer holds the item.
+  const questions = (item.openQuestions ?? []).filter(
+    (question) => question.askedAfterReviewRound === undefined,
+  );
+  const question = questions.find((entry) => entry.waitingOn === "owner") ?? questions[0];
+  if (question) return describeQuestion(question);
+  switch (item.status) {
+    case "needs-you":
+      return item.attention
+        ? shorten(`${item.attention.kind}: ${item.attention.message}`)
+        : "The owner";
+    case "waiting-resource":
+      return shorten(formatVibeResourceWaitLabel(item.resourceWait));
+    case "waiting-merge": {
+      const label = shorten(formatVibeMergeWaitLabel(item.mergeWait));
+      return item.mergeWait ? `${label} (${item.mergeWait.targetItemId})` : label;
+    }
+    case "ready-to-release":
+      return item.releaseApprovedAt ? "Its release to start" : "Release approval";
+  }
+  if (item.spaceWait) return shorten(item.spaceWait.message);
+  if (isVibeItemHeldBySchedule(item, nowMs))
+    return isVibeItemSchedulePaused(item)
+      ? "Its schedule, which is paused"
+      : `Its scheduled run at ${item.nextRunAt}`;
+  return undefined;
+}
+
+/** Named field by field, so a new item field never reaches the reply by accident. */
+function boardRow(item: VibeItem, nowMs: number): VibeBoardToolRow {
+  const waitingOn = describeVibeItemWait(item, nowMs);
+  return {
+    itemId: item.itemId,
+    title: item.title,
+    status: item.status,
+    ...(item.itemType ? { itemType: item.itemType } : {}),
+    ...(item.priority ? { priority: item.priority } : {}),
+    ...(item.tags?.length ? { tags: item.tags } : {}),
+    position: item.position,
+    ...(waitingOn ? { waitingOn } : {}),
+  };
+}
+
+const finishedAt = (item: VibeItem) => Date.parse(item.completedAt ?? item.updatedAt);
+const statusRank = (item: VibeItem) => {
+  const rank = OPEN_STATUS_ORDER.indexOf(item.status);
+  // A status from a newer build is open work this one can't place.
+  return rank === -1 ? OPEN_STATUS_ORDER.length : rank;
+};
+
+function boardSettings(board: VibeBoardSnapshot["board"]): VibeBoardSettings {
+  const { tagStyles: _tagStyles, ...settings } = board;
+  const { gitRepoPath, deployWorkspacePath, worktreesDir, deployPrompt, deployWorkflowFiles } =
+    settings;
+  return {
+    ...settings,
+    ...(gitRepoPath ? { gitRepoPath: cutPath(gitRepoPath) } : {}),
+    ...(deployWorkspacePath ? { deployWorkspacePath: cutPath(deployWorkspacePath) } : {}),
+    ...(worktreesDir ? { worktreesDir: cutPath(worktreesDir) } : {}),
+    ...(deployPrompt ? { deployPrompt: cutSetting(deployPrompt, DEPLOY_PROMPT_MAX_BYTES) } : {}),
+    ...(deployWorkflowFiles
+      ? {
+          deployWorkflowFiles: deployWorkflowFiles.map((file) =>
+            cutSetting(file, WORKFLOW_FILE_MAX_BYTES),
+          ),
+        }
+      : {}),
+  };
+}
+
+/** The board's settings and counts, without its items: what the board-changing actions return. */
+export function vibeBoardSettingsReply(snapshot: VibeBoardSnapshot): VibeBoardToolBoard {
+  const finishedCount = snapshot.items.filter((item) => item.status === "done").length;
+  const holder = vibeActivationBlocker(snapshot.items);
+  const resources = snapshot.hostResources ?? [];
+  const leases = [
+    ...resources.flatMap((resource) => resource.holders),
+    ...resources.flatMap((resource) => resource.queue),
+  ].map(({ leaseId, resource, state, itemId }) => ({ leaseId, resource, state, itemId }));
+  const reply = {
+    board: boardSettings(snapshot.board),
+    usesWorktrees: snapshot.usesWorktrees,
+    baseBranch: snapshot.baseBranch,
+    openCount: snapshot.items.length - finishedCount,
+    finishedCount,
+    ...(holder ? { heldBy: { itemId: holder.itemId, title: holder.title } } : {}),
+    ...(snapshot.failedDeployCount ? { failedDeployCount: snapshot.failedDeployCount } : {}),
+    ...(snapshot.activeDeployCount ? { activeDeployCount: snapshot.activeDeployCount } : {}),
+    ...(snapshot.keptWorktreeCount ? { keptWorktreeCount: snapshot.keptWorktreeCount } : {}),
+    ...(snapshot.schedulerStall ? { schedulerStall: snapshot.schedulerStall } : {}),
+  };
+  return leases.length === 0
+    ? reply
+    : {
+        ...reply,
+        resourceLeases: leases.slice(0, VIBE_BOARD_MAX_LEASES),
+        resourceLeaseCount: leases.length,
+      };
+}
+
+function describePage(input: {
+  readonly offset: number;
+  readonly shown: number;
+  readonly total: number;
+  readonly searched: boolean;
+}): string {
+  const { offset, shown, total, searched } = input;
+  if (total === 0)
+    return searched ? "No title has all of those words; try fewer." : "The board has no items yet.";
+  const kind = searched ? "matching items" : "items, open first and then finished, newest first";
+  if (shown === 0) return `offset ${offset} is past the end of the ${total} ${kind}.`;
+  const more =
+    offset + shown < total
+      ? ` For more, pass offset=${offset + shown}, or query to search every title.`
+      : "";
+  return `Showing ${offset + 1}-${offset + shown} of ${total} ${kind}.${more} Use get_item_detail for an item's brief, reviews and notes.`;
+}
+
+/**
+ * The `get_board` reply: settings plus one short row per item, open items first
+ * and then finished ones, newest first. The first page holds every open item and
+ * the latest finished ones; with `query` or `offset` it holds as many rows as fit
+ * in `VIBE_BOARD_REPLY_MAX_BYTES`. `nextOffset` is present while rows remain.
+ */
+export function vibeBoardOverviewReply(input: {
+  readonly snapshot: VibeBoardSnapshot;
+  /** Opening sentence of `detail`; the page is described after it. */
+  readonly summary: string;
+  readonly query?: string | null | undefined;
+  readonly offset?: number | null | undefined;
+  readonly nowMs: number;
+}): { readonly detail: string; readonly board: VibeBoardToolBoard } {
+  const { snapshot, summary, nowMs } = input;
+  const words = (input.query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+  const searched = words.length > 0;
+  const offset = input.offset ?? 0;
+
+  const matches = snapshot.items.filter((item) => {
+    const title = item.title.toLowerCase();
+    return words.every((word) => title.includes(word));
+  });
+  const open = matches
+    .filter((item) => item.status !== "done")
+    .toSorted(
+      (left, right) => statusRank(left) - statusRank(right) || left.position - right.position,
+    );
+  const finished = matches
+    .filter((item) => item.status === "done")
+    .toSorted((left, right) => finishedAt(right) - finishedAt(left));
+  const ordered = [...open, ...finished];
+  const total = ordered.length;
+  const firstPage = input.offset == null && !searched;
+  const candidates = ordered
+    .slice(offset, firstPage ? open.length + VIBE_BOARD_RECENT_FINISHED : undefined)
+    .map((item) => boardRow(item, nowMs));
+
+  const reply = (
+    settings: VibeBoardToolBoard,
+    items: ReadonlyArray<VibeBoardToolRow>,
+    page: { readonly offset: number; readonly shown: number; readonly total: number },
+  ) => {
+    const nextOffset = page.offset + page.shown;
+    return {
+      detail: `${summary} ${describePage({ ...page, searched })}`,
+      board: {
+        ...settings,
+        items,
+        ...(page.shown > 0 && nextOffset < page.total ? { nextOffset } : {}),
+      },
+    };
+  };
+  // Everything but the rows, with page numbers at least as long as the real ones.
+  const roomFor = (settings: VibeBoardToolBoard) =>
+    VIBE_BOARD_REPLY_MAX_BYTES -
+    jsonBytes({
+      action: "get_board",
+      ...reply(settings, [], { offset: total, shown: total, total: total * 10 + 10 }),
+    });
+
+  const settings = vibeBoardSettingsReply(snapshot);
+  const leases = settings.resourceLeases;
+  const fitted = leases
+    ? {
+        ...settings,
+        resourceLeases: takeWhileFits(
+          leases,
+          roomFor({ ...settings, resourceLeases: [] }) - ROWS_RESERVE_BYTES,
+        ),
+      }
+    : settings;
+  const rows = takeWhileFits(candidates, roomFor(fitted));
+  return reply(fitted, rows, { offset, shown: rows.length, total });
+}

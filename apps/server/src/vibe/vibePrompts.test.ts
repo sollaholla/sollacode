@@ -175,7 +175,7 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
       }),
       vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
     ]) {
-      expect(prompt).toContain("vibe_merge_wait");
+      expect(prompt).toContain("get_board (query), then vibe_merge_wait");
       expect(prompt).toContain("do NOT ask the user");
       expect(prompt).toContain("AGENT_STOP");
     }
@@ -608,6 +608,8 @@ describe("vibeAutoIntakePrompt & vibeBoardSteerPrompt", () => {
     expect(prompt).toContain("[worker: vibe-item:item-1:abc]");
     expect(prompt).toContain("and 3 more open items");
     expect(prompt).toContain("route directly without calling `vibe_board` `get_board`");
+    // get_board has no descriptions, so the prompt sends the agent elsewhere for them.
+    expect(prompt).toContain("`get_item_detail` has one item's full description");
   });
 
   it("constructs a board-level steering prompt with directive, preloaded items, allowed tags, and AGENT_STOP", () => {

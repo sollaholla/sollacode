@@ -33,6 +33,7 @@ import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { submitWorkWaitSeconds } from "../../toolWaits.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
+import { vibeBoardOverviewReply, vibeBoardSettingsReply } from "./boardOverview.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
 import {
   type CiLookup,
@@ -647,23 +648,8 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "get_board": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const snapshot = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
-      // Reviewers get claims from the inspection handshake, never an incidental board read.
-      const own = isVibeReviewThreadId(threadId) ? vibeItemIdForThread(threadId) : null;
-      const board = own
-        ? {
-            ...snapshot,
-            items: snapshot.items.map((item) =>
-              item.itemId === own ? { ...item, submittedSummary: null } : item,
-            ),
-            notes: snapshot.notes.filter(
-              (note) =>
-                note.itemId !== own ||
-                (note.kind === "system" && !note.text.startsWith("Builder summary:")),
-            ),
-          }
-        : snapshot;
-      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
-      const deviceResourceNames = (board.board.hostResources ?? []).map((entry) => {
+      const allowedTags = resolveVibeAllowedTags(snapshot.board.allowedTags);
+      const deviceResourceNames = (snapshot.board.hostResources ?? []).map((entry) => {
         const mode = vibeHostResourceEffectiveMode(entry);
         return mode === "percentage"
           ? `${entry.name}(${vibeHostResourceBudgetCap(entry)}% cap)`
@@ -671,14 +657,17 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? `${entry.name}(${entry.capacity} slots)`
             : `${entry.name}(1 slot)`;
       });
-      const hardwareText = board.deviceHardware
-        ? `, deviceHardware=${formatVibeDeviceHardwareSummary(board.deviceHardware)}`
+      const hardwareText = snapshot.deviceHardware
+        ? `, deviceHardware=${formatVibeDeviceHardwareSummary(snapshot.deviceHardware)}`
         : "";
-      return {
-        action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]${deviceResourceNames.length > 0 ? `, deviceResources=[${deviceResourceNames.join(", ")}]` : ""}${hardwareText}).`,
-        board,
-      };
+      const overview = vibeBoardOverviewReply({
+        snapshot,
+        summary: `Loaded Vibe board (${snapshot.board.status}, ${snapshot.items.length} ${snapshot.items.length === 1 ? "item" : "items"}, releaseApproval=${snapshot.board.releaseApproval}, fastMode=${snapshot.board.fastMode ? "on" : "off"}, fastRelease=${snapshot.board.fastRelease ? "on" : "off"}, fastDeploy=${snapshot.board.fastDeploy ? "on" : "off"}, allowedTags=[${allowedTags.join(", ")}]${deviceResourceNames.length > 0 ? `, deviceResources=[${deviceResourceNames.join(", ")}]` : ""}${hardwareText}).`,
+        query: input.query,
+        offset: input.offset,
+        nowMs: yield* Clock.currentTimeMillis,
+      });
+      return { action: input.action, detail: overview.detail, board: overview.board };
     }
     case "durable_jobs": {
       if (
@@ -1294,7 +1283,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, useBackupWorktrees=${board.board.useBackupWorktrees === false ? "off" : "on"}, fastMode=${board.board.fastMode ? "on" : "off"}, fastRelease=${board.board.fastRelease ? "on" : "off"}, fastDeploy=${board.board.fastDeploy ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, deployAlsoInstallsOn=[${(board.board.deployAlsoInstallsOn ?? []).map((computer) => computer.label).join(", ")}], allowedTags=[${allowedTags.join(", ")}]).`,
-        board,
+        board: vibeBoardSettingsReply(board),
       };
     }
     case "preview_release": {
@@ -1434,7 +1423,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: `Updated tag "${fromTag}" -> "${canonicalToTag}".`,
-        board,
+        board: vibeBoardSettingsReply(board),
       };
     }
     case "revoke_resource_lease": {
@@ -1451,7 +1440,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: `Revoked host resource lease ${input.leaseId}.`,
-        board,
+        board: vibeBoardSettingsReply(board),
       };
     }
     case "clear_merge_wait": {
