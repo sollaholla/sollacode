@@ -9988,6 +9988,100 @@ describe("ProviderCommandReactor", () => {
     expect(handoff.currentRequest).toBe(RESUME_PROMPT);
   });
 
+  effectIt.effect("resumes a turn a restart cut off before it mentions a texting change", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-1");
+      const codex = ProviderInstanceId.make("codex");
+      const cutOffTurnId = asTurnId("turn-cut-off");
+      const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+      const harness = yield* Effect.promise(() => createHarness());
+      yield* harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-cut-off-start"),
+        threadId,
+        message: {
+          messageId: asMessageId("message-cut-off"),
+          role: "user",
+          text: "Fix the export page",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(0),
+      });
+      yield* Effect.promise(() => waitFor(() => harness.sendTurn.mock.calls.length === 1));
+      yield* harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-cut-off-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: codex,
+          runtimeMode: "approval-required",
+          activeTurnId: cutOffTurnId,
+          lastError: null,
+          updatedAt: at(1),
+        },
+        createdAt: at(1),
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.session.stop",
+        commandId: CommandId.make("cmd-cut-off-stop"),
+        threadId,
+        createdAt: at(2),
+      });
+      yield* Effect.promise(() =>
+        waitFor(async () => {
+          const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+          return thread?.session?.status === "stopped" && thread.latestTurn?.state === "incomplete";
+        }),
+      );
+      yield* Effect.promise(() => harness.drain());
+      harness.sendTurn.mockClear();
+
+      // What the restart queues, still unclaimed when the nudge joins it.
+      const resumeKey = { threadId, sourceTurnId: cutOffTurnId, kind: "startup-resume" as const };
+      yield* harness.threadWorkObligations.insert({
+        ...resumeKey,
+        obligationId: threadWorkObligationId(resumeKey),
+        state: "pending",
+        providerInstanceId: codex,
+        attempt: 0,
+        nextAttemptAt: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        blockedReason: null,
+        createdAt: at(3),
+        updatedAt: at(3),
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("texting-disabled:agent-1:flip-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("texting-disabled:agent-1:flip-1"),
+          role: "user",
+          text: "The user turned off texting (Messages) for you.",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: at(4),
+      });
+      yield* harness.threadWorkScheduler.wake();
+
+      yield* Effect.promise(() => waitFor(() => harness.sendTurn.mock.calls.length > 0));
+      expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({
+        messageId: startupAutoResumeIds({ threadId, incompleteTurnId: cutOffTurnId }).messageId,
+      });
+      const resume = yield* Effect.promise(() => harness.obligationByKey(resumeKey));
+      expect(resume?.state).not.toBe("cancelled");
+    }),
+  );
+
   for (const [scenario, description] of [
     ["builder", "dispatches an eligible durable startup resume and retries a silent builder"],
     ["reviewer", "recovers a reviewer watchdog interruption after a startup resume"],

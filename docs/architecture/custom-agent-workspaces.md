@@ -112,7 +112,8 @@ environment because the selected connection already determines its authority bou
       a running turn: a provider that can't take it mid-turn gets it afterwards.
       It is not newer intent either: a message, retry or resume already waiting
       keeps its place, and lookups for a later request skip it
-      (`notTextingNudge.ts`).
+      (`notTextingNudge.ts`). The scheduler also holds it back while a turn that
+      a restart or sign-out cut off is still waiting to resume.
       Its own turn carries on an Agent-mode loop it overtook
       (`textingNudgeInterruptedAgentLoop`) but never starts one, or restarts one
       the person stopped.
