@@ -1,3 +1,5 @@
+import "@fontsource-variable/inter/index.css";
+import "@fontsource-variable/jetbrains-mono/index.css";
 import "../../index.css";
 
 import {
@@ -16,7 +18,7 @@ import {
 import { CpuIcon } from "lucide-react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { beforeAll, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { EMPTY_USAGE } from "../../orchestrator/usageTracking";
@@ -82,6 +84,14 @@ function lineCount(element: Element): number {
   range.selectNodeContents(element);
   return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
 }
+
+// Text only has its real width in the app's own fonts, which main.tsx loads and a test page doesn't.
+beforeAll(async () => {
+  for (const family of ["Inter Variable", "JetBrains Mono Variable"]) {
+    // An undeclared font gives no faces here, while `document.fonts.check` would still say true.
+    expect(await document.fonts.load(`11px "${family}"`), family).not.toHaveLength(0);
+  }
+});
 
 it.each([320, 360, 375, 390, 412, 430, 1280])(
   "keeps usage labels and table headings whole on one line at %ipx",
