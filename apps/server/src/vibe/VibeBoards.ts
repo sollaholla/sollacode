@@ -17682,6 +17682,8 @@ export const make = Effect.gen(function* () {
         : "";
     const itemsNow = yield* Effect.forEach(allItems, (entry) =>
       releaseAuditRunning(entry).pipe(
+        // The count is for a note, so a failed read must not lose the deploy's result.
+        Effect.orElseSucceed(() => false),
         Effect.map((auditing) => ({ ...entry, releaseAuditRunning: auditing })),
       ),
     );

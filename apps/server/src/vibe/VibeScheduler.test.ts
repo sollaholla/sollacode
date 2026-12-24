@@ -27581,11 +27581,21 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           assert.strictEqual(counts?.merging, 1);
           assert.strictEqual(counts?.working, 1);
 
-          // The audit ends without a verdict. Its slot goes to the repair, and its merge waits.
+          // Approving does not end the turn, so the slot stays taken until the chat stops.
+          yield* boards.submitReleaseDecision({
+            threadId: releaseThreadId,
+            verdict: "approve",
+            summary: "Ready to land.",
+          });
+          yield* passes;
+          assert.strictEqual((yield* getItem(repair.itemId)).status, "queued");
+          assert.sameMembers(yield* agents, [building.itemId, audited.itemId]);
+
+          // The chat stops. Its slot goes to the repair, and the approved merge still waits.
           yield* settleTurn(world, {
             threadId: releaseThreadId,
             messageId: auditing.releasePromptMessageId,
-            state: "completed",
+            state: "interrupted",
           });
           yield* passes;
           const fixing = yield* getItem(repair.itemId);
@@ -27606,16 +27616,21 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           assert.strictEqual((yield* getItem(audited.itemId)).status, "merging");
           assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
 
-          // The repair lands first. Only then does the waiting audit pick up again.
+          // The repair lands first, and the approved merge lands on top of it.
           NodeFS.writeFileSync(NodePath.join(fixing.worktreePath, "deploy-fix.txt"), "Fixed\n");
           const fixReview = yield* inspectionRepairReview(world, repair.itemId);
           yield* gradeAndSettle(world, fixReview, passingGrades);
           yield* passes;
           const landed = yield* getItem(repair.itemId);
           assert.strictEqual(landed.status, "done");
-          assert.strictEqual(git(repo, "rev-parse", "main"), landed.mergedCommit);
-          assert.strictEqual((yield* getItem(audited.itemId)).status, "merging");
-          assert.sameMembers(yield* agents, [building.itemId, audited.itemId]);
+          assert.ok(landed.mergedCommit);
+          yield* passes;
+          const merged = yield* getItem(audited.itemId);
+          assert.strictEqual(merged.status, "done");
+          assert.ok(merged.mergedCommit);
+          assert.strictEqual(git(repo, "rev-parse", "main"), merged.mergedCommit);
+          git(repo, "merge-base", "--is-ancestor", landed.mergedCommit, merged.mergedCommit);
+          assert.strictEqual((yield* getItem(building.itemId)).status, "working");
         }),
       ),
   );
