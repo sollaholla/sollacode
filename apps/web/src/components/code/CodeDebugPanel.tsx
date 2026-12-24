@@ -127,7 +127,7 @@ export function CodeDebugSidebar({
       <div className="flex shrink-0 flex-col gap-2 border-b border-border p-2.5">
         {!isRunning ? (
           <>
-            <div className="flex items-center gap-1 text-[11px]">
+            <div className="flex items-center gap-1 text-caption">
               <button
                 type="button"
                 aria-pressed={!attachMode}
@@ -207,7 +207,7 @@ export function CodeDebugSidebar({
                     aria-label="Debug runtime"
                     className={cn(
                       "shrink-0 rounded-md border border-border bg-card px-1.5 text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
-                      compactMobile ? "h-9 w-24 text-base" : "h-7 w-20 text-[11px]",
+                      compactMobile ? "h-9 w-24 text-base" : "h-7 w-20 text-caption",
                     )}
                   >
                     <option value="node">Node</option>
@@ -221,7 +221,7 @@ export function CodeDebugSidebar({
                     aria-label="Script path to debug"
                     className={cn(
                       "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
-                      compactMobile ? "h-9 text-base" : "h-7 text-[11px]",
+                      compactMobile ? "h-9 text-base" : "h-7 text-caption",
                     )}
                   />
                 </div>
@@ -383,7 +383,7 @@ export function CodeDebugSidebar({
           </div>
         )}
         {session?.status === "error" && session.errorMessage ? (
-          <div className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+          <div className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-caption text-destructive">
             {session.errorMessage}
           </div>
         ) : null}
@@ -405,13 +405,13 @@ export function CodeDebugSidebar({
             )}
             <span>Call Stack</span>
             {session && session.callFrames.length > 0 ? (
-              <span className="ml-auto font-mono text-[10px]">{session.callFrames.length}</span>
+              <span className="ml-auto font-mono text-micro">{session.callFrames.length}</span>
             ) : null}
           </button>
           {callStackOpen ? (
             <div className="pb-1.5">
               {!session || session.callFrames.length === 0 ? (
-                <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
+                <div className="px-3 py-1.5 text-caption text-muted-foreground">
                   {isRunning ? "Running…" : "Not paused."}
                 </div>
               ) : (
@@ -426,7 +426,7 @@ export function CodeDebugSidebar({
                       }
                     }}
                     className={cn(
-                      "flex min-h-6 w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex min-h-6 w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       frame.relativePath
                         ? "text-foreground hover:bg-accent/60"
                         : "cursor-default text-muted-foreground",
@@ -435,7 +435,7 @@ export function CodeDebugSidebar({
                   >
                     <span className="min-w-0 flex-1 truncate">{frame.name}</span>
                     {frame.relativePath ? (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 text-micro text-muted-foreground">
                         {basename(frame.relativePath)}:{frame.line}
                       </span>
                     ) : null}
@@ -464,22 +464,22 @@ export function CodeDebugSidebar({
           {variablesOpen ? (
             <div className="pb-1.5">
               {!session || session.scopes.length === 0 ? (
-                <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
+                <div className="px-3 py-1.5 text-caption text-muted-foreground">
                   Pause execution to inspect local variables.
                 </div>
               ) : (
                 session.scopes.map((scope) => (
                   <div key={scope.name} className="px-2.5 py-1">
-                    <div className="mb-0.5 text-[10px] font-semibold text-muted-foreground uppercase">
+                    <div className="mb-0.5 text-micro font-semibold text-muted-foreground uppercase">
                       {scope.name}
                     </div>
                     {scope.variables.length === 0 ? (
-                      <div className="pl-2 text-[11px] text-muted-foreground">(empty)</div>
+                      <div className="pl-2 text-caption text-muted-foreground">(empty)</div>
                     ) : (
                       scope.variables.map((v) => (
                         <div
                           key={`${scope.name}:${v.name}`}
-                          className="flex items-baseline gap-1.5 py-0.5 pl-2 font-mono text-[11px]"
+                          className="flex items-baseline gap-1.5 py-0.5 pl-2 font-mono text-caption"
                         >
                           <span className="shrink-0 text-sky-700 dark:text-sky-400">{v.name}:</span>
                           <span className="min-w-0 flex-1 truncate text-foreground" title={v.value}>
@@ -510,7 +510,7 @@ export function CodeDebugSidebar({
                 <ChevronRight className="size-3" />
               )}
               <span>Breakpoints</span>
-              <span className="ml-1 font-mono text-[10px]">{breakpoints.length}</span>
+              <span className="ml-1 font-mono text-micro">{breakpoints.length}</span>
             </button>
             {breakpoints.length > 0 ? (
               <Button
@@ -528,7 +528,7 @@ export function CodeDebugSidebar({
           {breakpointsOpen ? (
             <div className="pb-2">
               {breakpoints.length === 0 ? (
-                <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
+                <div className="px-3 py-1.5 text-caption text-muted-foreground">
                   Click the left editor gutter to toggle breakpoints. Right-click to add a
                   condition.
                 </div>
@@ -561,11 +561,11 @@ export function CodeDebugSidebar({
                       onClick={() => onJumpToLocation(bp.relativePath, bp.line)}
                       className="flex min-h-6 min-w-0 flex-1 flex-col justify-center rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <span className="truncate font-mono text-[11px] text-foreground">
+                      <span className="truncate font-mono text-caption text-foreground">
                         {basename(bp.relativePath)}:{bp.line}
                       </span>
                       {bp.condition ? (
-                        <span className="truncate font-mono text-[10px] text-amber-800 dark:text-amber-400">
+                        <span className="truncate font-mono text-micro text-amber-800 dark:text-amber-400">
                           if ({bp.condition})
                         </span>
                       ) : null}

@@ -158,7 +158,7 @@ export function VibeManageTagsDialog({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-foreground">Allowed tags</span>
-              <span className="text-[11px] tabular-nums text-muted-foreground">
+              <span className="text-caption tabular-nums text-muted-foreground">
                 {draftTags.length} / {VIBE_MAX_ALLOWED_TAGS}
               </span>
             </div>
@@ -167,7 +167,7 @@ export function VibeManageTagsDialog({
                 <span
                   key={tag}
                   className={cn(
-                    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-caption font-medium",
                     resolveCustomTagPresentation(tag, tagStyles).badgeClassName,
                   )}
                 >
@@ -237,7 +237,7 @@ export function VibeManageTagsDialog({
                   <div className="text-xs font-medium text-foreground">
                     Legacy tags on existing items ({legacyTags.length})
                   </div>
-                  <p className="text-[11px] leading-snug text-muted-foreground">
+                  <p className="text-caption leading-snug text-muted-foreground">
                     Still displayed and filterable. Allow tags you want to keep, or edit and rename
                     them directly.
                   </p>
@@ -252,7 +252,7 @@ export function VibeManageTagsDialog({
                     <span
                       key={entry.lower}
                       className={cn(
-                        "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-[11px] font-medium",
+                        "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-caption font-medium",
                         resolveCustomTagPresentation(entry.display, tagStyles).badgeClassName,
                       )}
                       title={
@@ -262,7 +262,7 @@ export function VibeManageTagsDialog({
                       }
                     >
                       <span className="min-w-0 truncate">{entry.display}</span>
-                      <span className="shrink-0 rounded-full bg-background/55 px-1 text-[10px] font-semibold tabular-nums">
+                      <span className="shrink-0 rounded-full bg-background/55 px-1 text-micro font-semibold tabular-nums">
                         {entry.count}
                       </span>
                       {canPromote ? (
@@ -270,7 +270,7 @@ export function VibeManageTagsDialog({
                           type="button"
                           aria-label={`Allow legacy tag ${entry.display}`}
                           onClick={() => addDraftAllowedTag(entry.display)}
-                          className="inline-flex shrink-0 items-center rounded-full bg-background/70 px-1.5 text-[10px] font-semibold text-foreground transition-colors hover:bg-background"
+                          className="inline-flex shrink-0 items-center rounded-full bg-background/70 px-1.5 text-micro font-semibold text-foreground transition-colors hover:bg-background"
                         >
                           + Allow
                         </button>

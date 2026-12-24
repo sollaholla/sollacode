@@ -70,7 +70,7 @@ export function ComposerPendingElementContextChip({
                   type="button"
                   data-open-element-source={resolvedSource.relativePath}
                   aria-label={`Open ${resolvedSource.relativePath}${sourceLine ? `:${sourceLine}` : ""}`}
-                  className="cursor-pointer select-none text-[10px] font-normal leading-tight text-muted-foreground/90 underline-offset-2 hover:text-foreground hover:underline"
+                  className="cursor-pointer select-none text-micro font-normal leading-tight text-muted-foreground/90 underline-offset-2 hover:text-foreground hover:underline"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -80,7 +80,7 @@ export function ComposerPendingElementContextChip({
                   {sourceLabel}
                 </button>
               ) : (
-                <span className="select-none text-[10px] font-normal leading-tight text-muted-foreground/85">
+                <span className="select-none text-micro font-normal leading-tight text-muted-foreground/85">
                   {sourceLabel}
                 </span>
               )

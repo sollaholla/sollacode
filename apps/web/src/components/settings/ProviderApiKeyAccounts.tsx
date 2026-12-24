@@ -149,7 +149,7 @@ export function ProviderApiKeyAccountsView(props: {
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="break-words font-medium text-sm">{account.name}</span>
                   {account.id === activeId ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-medium text-[11px] text-primary">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-medium text-caption text-primary">
                       <CheckIcon className="size-3" />
                       Active
                     </span>

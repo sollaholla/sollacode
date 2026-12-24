@@ -180,7 +180,7 @@ function UnifiedDiffView({
   }
   return (
     <div className="overflow-hidden rounded-xl border border-border/75 bg-background/90">
-      <div className="max-h-80 overflow-auto font-mono text-[11px] leading-[1.45]">
+      <div className="max-h-80 overflow-auto font-mono text-caption leading-[1.45]">
         {lines.map((entry) => {
           const line = entry.text;
           const isHeader =
@@ -209,7 +209,7 @@ function UnifiedDiffView({
         })}
       </div>
       {truncated ? (
-        <div className="border-t border-border/70 bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+        <div className="border-t border-border/70 bg-muted/40 px-3 py-1.5 text-caption text-muted-foreground">
           Diff output truncated for performance. Open the item branch to inspect the full patch.
         </div>
       ) : null}
@@ -294,24 +294,24 @@ function ReleaseItemCard({
 
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {item.lowestGrade ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-micro font-semibold text-emerald-700 dark:text-emerald-300">
                   <ShieldCheckIcon className="size-2.5" />
                   {item.lowestGrade}
                 </span>
               ) : null}
               {!selectable ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-micro font-medium text-sky-700 dark:text-sky-300">
                   {isResolvingConflict
                     ? "Auto-resolving conflict & re-verifying…"
                     : `Merging into ${redactSensitiveTextInline(item.baseBranch ?? "base")}…`}
                 </span>
               ) : item.mergeStatus === "clean" ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-micro font-medium text-emerald-700 dark:text-emerald-300">
                   <CheckCircle2Icon className="size-2.5" />
                   Clean merge
                 </span>
               ) : item.mergeStatus === "conflict" ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300">
                   <AlertTriangleIcon className="size-2.5" />
                   Auto-conflict resolution needed
                 </span>
@@ -319,11 +319,11 @@ function ReleaseItemCard({
             </div>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
             {item.priority ? (
               <span
                 className={cn(
-                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-micro font-semibold leading-none",
                   resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                 )}
               >
@@ -333,7 +333,7 @@ function ReleaseItemCard({
             {item.itemType ? (
               <span
                 className={cn(
-                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-micro font-semibold leading-none",
                   resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                 )}
               >
@@ -344,7 +344,7 @@ function ReleaseItemCard({
               <span
                 key={tag}
                 className={cn(
-                  "inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                  "inline-flex rounded-full border px-1.5 py-0.5 text-micro font-medium leading-none",
                   vibeCustomTagClassName(tag, tagStyles),
                 )}
               >
@@ -354,7 +354,7 @@ function ReleaseItemCard({
             {item.branch ? (
               <span
                 title={redactSensitiveTextInline(item.branch)}
-                className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]"
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-micro"
               >
                 <GitBranchIcon className="size-2.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 truncate">
@@ -403,7 +403,7 @@ function ReleaseItemCard({
                       <RedactedInlineText text={item.baseBranch ?? ""} />
                     </code>
                   </div>
-                  <p className="mt-0.5 text-[11px] opacity-90">
+                  <p className="mt-0.5 text-caption opacity-90">
                     When shipped, Solla will automatically hand the conflict back to the Builder to
                     merge, resolve, test, re-review, and finish landing without manual git work.
                   </p>
@@ -412,7 +412,7 @@ function ReleaseItemCard({
                       {item.conflictFiles.map((filePath) => (
                         <span
                           key={filePath}
-                          className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px]"
+                          className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-micro"
                         >
                           {filePath}
                         </span>
@@ -424,7 +424,7 @@ function ReleaseItemCard({
 
               {item.reviewSummary ? (
                 <div className="min-w-0 rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className="mb-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                     Reviewer verdict
                   </div>
                   <div
@@ -446,7 +446,7 @@ function ReleaseItemCard({
 
               {item.commits.length > 0 ? (
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                     <GitCommitHorizontalIcon className="size-3" />
                     Commits ({item.commits.length})
                   </div>
@@ -456,7 +456,7 @@ function ReleaseItemCard({
                         key={commit.hash}
                         className="flex items-baseline gap-2 text-xs leading-snug"
                       >
-                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                        <span className="shrink-0 font-mono text-micro text-muted-foreground">
                           {commit.shortHash}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-foreground/90">
@@ -471,7 +471,7 @@ function ReleaseItemCard({
               {item.files.length > 0 ? (
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                       <FileDiffIcon className="size-3" />
                       Changed files ({item.files.length})
                     </span>
@@ -479,7 +479,7 @@ function ReleaseItemCard({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 px-2 text-[11px]"
+                      className="h-6 px-2 text-caption"
                       onClick={() => setShowDiff((prev) => !prev)}
                     >
                       {showDiff ? "Hide diff" : "View diff"}
@@ -496,17 +496,17 @@ function ReleaseItemCard({
                           <div className="flex min-w-0 items-center gap-2">
                             <span
                               className={cn(
-                                "inline-flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold",
+                                "inline-flex size-4 shrink-0 items-center justify-center rounded font-mono text-micro font-semibold",
                                 badge.className,
                               )}
                             >
                               {badge.code}
                             </span>
-                            <span className="truncate font-mono text-[11px] text-foreground/90">
+                            <span className="truncate font-mono text-caption text-foreground/90">
                               {file.path}
                             </span>
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                          <div className="flex shrink-0 items-center gap-1.5 font-mono text-micro tabular-nums">
                             {file.additions > 0 ? (
                               <span className="text-emerald-700 dark:text-emerald-400">
                                 +{file.additions}
@@ -632,7 +632,7 @@ function TabModeChip({
       data-mode={mode}
       title={label}
       className={cn(
-        "inline-flex h-4 shrink-0 items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-semibold leading-none md:px-1.5",
+        "inline-flex h-4 shrink-0 items-center justify-center gap-0.5 rounded-full px-1 text-micro font-semibold leading-none md:px-1.5",
         mode === "auto"
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
           : mode === "auto-inactive"
@@ -669,7 +669,7 @@ function TabCountChip({
       data-slot="tab-count-chip"
       title={title}
       className={cn(
-        "inline-flex h-4 shrink-0 items-center justify-center gap-0.5 rounded-full text-[10px] font-semibold leading-none tabular-nums",
+        "inline-flex h-4 shrink-0 items-center justify-center gap-0.5 rounded-full text-micro font-semibold leading-none tabular-nums",
         icon ? "px-1" : "px-1.5",
         tone === "emerald"
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
@@ -720,7 +720,7 @@ function AutomationModeControl({
 }) {
   return (
     <fieldset className="flex min-w-0 flex-col gap-1.5 border-0 p-0">
-      <legend className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <legend className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
         {legend}
       </legend>
       <div
@@ -735,7 +735,7 @@ function AutomationModeControl({
           title={autoTitle}
           onClick={() => onChange("auto")}
           className={cn(
-            "inline-flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-7",
+            "inline-flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-7",
             value === "auto"
               ? autoInactive
                 ? "bg-amber-500/15 text-amber-700 shadow-xs dark:text-amber-300"
@@ -755,7 +755,7 @@ function AutomationModeControl({
           title={manualTitle}
           onClick={() => onChange("manual")}
           className={cn(
-            "inline-flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-7",
+            "inline-flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-7",
             value === "manual"
               ? "bg-background text-foreground shadow-xs"
               : "text-muted-foreground hover:text-foreground",
@@ -765,7 +765,7 @@ function AutomationModeControl({
           <span className="truncate">{manualLabel}</span>
         </button>
       </div>
-      <p className="text-[11px] leading-relaxed text-muted-foreground">{description}</p>
+      <p className="text-caption leading-relaxed text-muted-foreground">{description}</p>
     </fieldset>
   );
 }
@@ -783,7 +783,7 @@ function TabSectionHeading({
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <h3
         className={cn(
-          "text-[11px] font-semibold uppercase tracking-wider",
+          "text-caption font-semibold uppercase tracking-wider",
           tone === "emerald"
             ? "text-emerald-700 dark:text-emerald-300"
             : tone === "sky"
@@ -821,7 +821,7 @@ function TabEmptyState({
       </div>
       <div className="text-xs font-semibold text-foreground">{title}</div>
       {description ? (
-        <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mx-auto mt-1 max-w-md text-caption leading-relaxed text-muted-foreground">
           {description}
         </p>
       ) : null}
@@ -2175,7 +2175,7 @@ export function VibeReleaseDialog({
                 variant="outline"
                 size="xs"
                 disabled={busy}
-                className="h-7 shrink-0 rounded-lg px-2 text-[11px] font-medium sm:h-8 sm:px-2.5"
+                className="h-7 shrink-0 rounded-lg px-2 text-caption font-medium sm:h-8 sm:px-2.5"
                 onClick={() => refreshPreview()}
               >
                 <RefreshCwIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -2458,11 +2458,11 @@ export function VibeReleaseDialog({
                         <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
                       <span>Deploy settings</span>
-                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                      <span className="truncate text-caption font-normal text-muted-foreground">
                         · {effectiveDeployMode === "auto" ? "Auto-deploy" : "Manual"}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                    <span className="shrink-0 text-caption text-muted-foreground">
                       {mobileDeploySettingsExpanded ? "Hide" : "Configure"}
                     </span>
                   </button>
@@ -2504,7 +2504,7 @@ export function VibeReleaseDialog({
 
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                             {environmentSettings?.chatMode === "shared-backend"
                               ? "Deploy Agent provider"
                               : "Deploy Agent model"}
@@ -2514,7 +2514,7 @@ export function VibeReleaseDialog({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleSaveDeployModel(null)}
-                              className="rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               Reset to Release model
                             </button>
@@ -2619,7 +2619,7 @@ export function VibeReleaseDialog({
                             Matches Release Agent model
                           </div>
                         )}
-                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        <p className="text-caption leading-relaxed text-muted-foreground">
                           Saved for this deployment directory.
                         </p>
                         <VibeRequiredResourcesSelector
@@ -2639,7 +2639,7 @@ export function VibeReleaseDialog({
                       </div>
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <label className="flex flex-col gap-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                             Deploy queue
                           </span>
                           <select
@@ -2657,7 +2657,7 @@ export function VibeReleaseDialog({
                             <option value="newest">Newest only</option>
                           </select>
                         </label>
-                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        <p className="text-caption leading-relaxed text-muted-foreground">
                           {queuePolicy === "newest"
                             ? "Only the newest release waits in line. Pins the Git commit at dispatch; if a deploy fails, uncovered older releases need approval."
                             : "Only the newest release waits in line. A newer queued release retires older queued ones; earlier releases stay deployable until a newer deploy succeeds."}
@@ -2682,7 +2682,7 @@ export function VibeReleaseDialog({
                           }}
                         >
                           <label
-                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                             htmlFor={settleInputId}
                           >
                             Auto-deploy delay (minutes)
@@ -2711,7 +2711,7 @@ export function VibeReleaseDialog({
                               Save delay
                             </Button>
                           </div>
-                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          <p className="text-caption leading-relaxed text-muted-foreground">
                             Wait 0–240 minutes after shipping for newer releases. Set to 0 or use
                             Deploy now to start a waiting deploy immediately.
                           </p>
@@ -2733,7 +2733,7 @@ export function VibeReleaseDialog({
                         }}
                       >
                         <label
-                          className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                           htmlFor={drainInputId}
                         >
                           Pre-install wait (minutes)
@@ -2765,7 +2765,7 @@ export function VibeReleaseDialog({
                         </div>
                         <p
                           id={drainHelpId}
-                          className="text-[11px] leading-relaxed text-muted-foreground"
+                          className="text-caption leading-relaxed text-muted-foreground"
                         >
                           {drainMinutes > 0
                             ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 starts deploys at once.`
@@ -2776,7 +2776,7 @@ export function VibeReleaseDialog({
                         <div className="flex items-center justify-between gap-2">
                           <span
                             id={fastDeployLabelId}
-                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                           >
                             Fast deploy
                           </span>
@@ -2789,7 +2789,7 @@ export function VibeReleaseDialog({
                             disabled={busy || !deployRoot}
                             onClick={() => void saveDeploySettings({ fastDeploy: !fastDeploy })}
                             className={cn(
-                              "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                              "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-micro font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
                               fastDeploy
                                 ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                                 : "border-border bg-muted text-muted-foreground",
@@ -2803,7 +2803,7 @@ export function VibeReleaseDialog({
                         </div>
                         <p
                           id={fastDeployHelpId}
-                          className="text-[11px] leading-relaxed text-muted-foreground"
+                          className="text-caption leading-relaxed text-muted-foreground"
                         >
                           {fastDeploy
                             ? "The Deploy Agent runs only build, install and publish steps and skips optional tests, smoke checks and extended verification. It still deploys the exact commit."
@@ -2818,11 +2818,11 @@ export function VibeReleaseDialog({
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                           <label
                             htmlFor={workflowInputId}
-                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                           >
                             Workflow file(s)
                           </label>
-                          <span className="text-[10px] text-muted-foreground">
+                          <span className="text-micro text-muted-foreground">
                             Workspace-relative paths executed in order
                           </span>
                         </div>
@@ -2863,7 +2863,7 @@ export function VibeReleaseDialog({
                           <p
                             id={workflowErrorId}
                             role="alert"
-                            className="text-[11px] text-rose-600 dark:text-rose-400"
+                            className="text-caption text-rose-600 dark:text-rose-400"
                           >
                             {workflowFileError}
                           </p>
@@ -2873,10 +2873,10 @@ export function VibeReleaseDialog({
                             {draftWorkflowFiles.map((filePath, index) => (
                               <li
                                 key={filePath}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-background/70 px-2 py-1 font-mono text-[11px] text-foreground"
+                                className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-background/70 px-2 py-1 font-mono text-caption text-foreground"
                               >
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-muted/80 font-sans text-[10px] font-semibold tabular-nums text-muted-foreground">
+                                  <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-muted/80 font-sans text-micro font-semibold tabular-nums text-muted-foreground">
                                     {index + 1}
                                   </span>
                                   <FileCode2Icon
@@ -2930,7 +2930,7 @@ export function VibeReleaseDialog({
                       <div className="flex flex-col gap-1.5">
                         <label
                           htmlFor={deployPromptId}
-                          className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                         >
                           Custom deploy prompt
                         </label>
@@ -2949,7 +2949,7 @@ export function VibeReleaseDialog({
                         effectiveDeployMode === "auto" ? (
                           clearDeployRoot && sameVibeWorkspacePath(clearDeployRoot, deployRoot) ? (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                              <span className="text-caption font-medium text-rose-700 dark:text-rose-300">
                                 Clear all deploy settings?
                               </span>
                               <Button
@@ -2985,7 +2985,7 @@ export function VibeReleaseDialog({
                             </Button>
                           )
                         ) : (
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="text-caption text-muted-foreground">
                             Add at least one workflow file or custom prompt to enable deployment.
                           </span>
                         )}
@@ -3027,7 +3027,7 @@ export function VibeReleaseDialog({
                   title="Recent deployments and releases"
                   aside={
                     !deployConfigured ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-caption text-muted-foreground">
                         Save deploy instructions above to trigger deploys
                       </span>
                     ) : undefined
@@ -3153,7 +3153,7 @@ export function VibeReleaseDialog({
                           {overlappingFiles.length === 1 ? "file overlaps" : "files overlap"} across
                           staged branches
                         </div>
-                        <p className="mt-0.5 text-[11px] opacity-90">
+                        <p className="mt-0.5 text-caption opacity-90">
                           Branches merge sequentially into{" "}
                           <code className="font-mono">
                             <RedactedInlineText text={preview.baseBranch ?? ""} />
@@ -3198,10 +3198,10 @@ export function VibeReleaseDialog({
                         tone="emerald"
                         aside={
                           <>
-                            <span className="text-[11px] tabular-nums text-muted-foreground">
+                            <span className="text-caption tabular-nums text-muted-foreground">
                               {preview.totalFiles} {preview.totalFiles === 1 ? "file" : "files"}
                             </span>
-                            <span className="flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums">
+                            <span className="flex items-center gap-1 font-mono text-caption font-semibold tabular-nums">
                               <span className="text-emerald-700 dark:text-emerald-400">
                                 +{preview.totalAdditions}
                               </span>
@@ -3212,7 +3212,7 @@ export function VibeReleaseDialog({
                             {stagedItems.length > 1 ? (
                               <button
                                 type="button"
-                                className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                                className="text-caption font-medium text-muted-foreground hover:text-foreground"
                                 onClick={() => {
                                   if (selectedIds.size === stagedItems.length) {
                                     setSelectedIds(new Set());
@@ -3294,14 +3294,14 @@ export function VibeReleaseDialog({
                           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         )}
                         <span>Release settings</span>
-                        <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        <span className="truncate text-caption font-normal text-muted-foreground">
                           · {effectiveApproval === "auto" ? "Auto-merge" : "Manual"}
                           {effectiveTargetBranch
                             ? ` · ${redactSensitiveTextInline(effectiveTargetBranch)}`
                             : ""}
                         </span>
                       </span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                      <span className="shrink-0 text-caption text-muted-foreground">
                         {mobileReleaseSettingsExpanded ? "Hide" : "Configure"}
                       </span>
                     </button>
@@ -3337,7 +3337,7 @@ export function VibeReleaseDialog({
                         {/* Release Agent model + audit toggle */}
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                               Release Agent
                             </span>
                             <button
@@ -3349,7 +3349,7 @@ export function VibeReleaseDialog({
                                 void handleToggleReleaseReview(!effectiveAutoReleaseReview)
                               }
                               className={cn(
-                                "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                "inline-flex h-5 items-center rounded-full border px-2 text-micro font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                 effectiveAutoReleaseReview
                                   ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                                   : "border-border bg-muted text-muted-foreground",
@@ -3462,7 +3462,7 @@ export function VibeReleaseDialog({
                                 : "Direct git merge (skips Release Agent audit)"}
                             </div>
                           )}
-                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          <p className="text-caption leading-relaxed text-muted-foreground">
                             {effectiveAutoReleaseReview
                               ? "Audits merges, checks conflicts, and assigns the release version."
                               : "Merges directly into the target branch without an extra audit pass."}
@@ -3472,7 +3472,7 @@ export function VibeReleaseDialog({
                               <div className="flex items-center justify-between gap-2">
                                 <span
                                   id={fastReleaseLabelId}
-                                  className="text-[11px] font-medium text-foreground"
+                                  className="text-caption font-medium text-foreground"
                                 >
                                   Fast audit
                                 </span>
@@ -3487,7 +3487,7 @@ export function VibeReleaseDialog({
                                     void handleToggleFastRelease(!effectiveFastRelease)
                                   }
                                   className={cn(
-                                    "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    "inline-flex h-5 items-center gap-0.5 rounded-full border px-2 text-micro font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     effectiveFastRelease
                                       ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                                       : "border-border bg-muted text-muted-foreground",
@@ -3501,7 +3501,7 @@ export function VibeReleaseDialog({
                               </div>
                               <p
                                 id={fastReleaseHelpId}
-                                className="text-[11px] leading-relaxed text-muted-foreground"
+                                className="text-caption leading-relaxed text-muted-foreground"
                               >
                                 {effectiveFastRelease
                                   ? "The Release Agent reads the merge statically and runs no tests. Conflicts and regressions still block."
@@ -3513,7 +3513,7 @@ export function VibeReleaseDialog({
 
                         {/* Target merge branch selector */}
                         <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                             Merge target branch
                           </span>
                           {customBranchMode ? (
@@ -3594,7 +3594,7 @@ export function VibeReleaseDialog({
                                   </span>
                                   {effectiveTargetBranch &&
                                   !availableBranches.includes(effectiveTargetBranch) ? (
-                                    <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                                    <span className="rounded bg-primary/15 px-1 text-micro text-primary">
                                       new
                                     </span>
                                   ) : null}
@@ -3626,7 +3626,7 @@ export function VibeReleaseDialog({
                         <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
                           <label
                             htmlFor={versionInputId}
-                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            className="text-micro font-semibold uppercase tracking-wider text-muted-foreground"
                           >
                             Version:
                           </label>
@@ -3676,7 +3676,7 @@ export function VibeReleaseDialog({
         </DialogPanel>
 
         <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 max-sm:px-4 max-sm:py-3 sm:justify-between">
-          <span className="min-w-0 text-[11px] text-muted-foreground">
+          <span className="min-w-0 text-caption text-muted-foreground">
             {tab === "deploy"
               ? !deployConfigured
                 ? "Deploy instructions not configured"

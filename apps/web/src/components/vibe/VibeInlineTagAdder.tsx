@@ -302,7 +302,7 @@ export function VibeInlineTagAdder({
         onClick={openEditor}
         className={cn(
           "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-dashed border-muted-foreground/40 bg-background/50 px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:bg-accent/60 hover:text-foreground focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-          pillSize === "sm" ? "text-[11px]/4" : "text-[10px]/4",
+          pillSize === "sm" ? "text-caption/4" : "text-micro/4",
         )}
       >
         <PlusIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />

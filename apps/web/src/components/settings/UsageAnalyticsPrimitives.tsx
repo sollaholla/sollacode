@@ -155,7 +155,7 @@ export function MacStyleUsageBar({
   return (
     <div className="space-y-3" onPointerLeave={() => setActiveKey(null)}>
       <div className="flex items-baseline justify-between gap-4">
-        <h3 className="text-[13px] font-medium text-foreground">{title}</h3>
+        <h3 className="text-body font-medium text-foreground">{title}</h3>
         <span className="text-xs font-medium text-muted-foreground tabular-nums">{totalLabel}</span>
       </div>
 
@@ -201,7 +201,7 @@ export function MacStyleUsageBar({
 
       {/* Segmented horizontal bar */}
       {items.length === 0 ? (
-        <div className="flex h-5 items-center rounded-[6px] border border-[var(--line)] bg-[var(--surface-hover)] px-2.5 text-[11px] text-muted-foreground">
+        <div className="flex h-5 items-center rounded-[6px] border border-[var(--line)] bg-[var(--surface-hover)] px-2.5 text-caption text-muted-foreground">
           {emptyLabel}
         </div>
       ) : (
@@ -311,7 +311,7 @@ export function SelectedProviderChip({
   onClear?: () => void;
 }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-surface-row px-2 py-0.5 text-[11px] font-medium text-foreground">
+    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-surface-row px-2 py-0.5 text-caption font-medium text-foreground">
       <span>{providerDisplayLabel(undefined, provider)}</span>
       {onClear ? (
         <button

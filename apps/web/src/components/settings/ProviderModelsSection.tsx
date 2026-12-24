@@ -263,11 +263,11 @@ export function ProviderModelsSection({
                     </PopoverTrigger>
                     <PopoverPopup side="top" tooltipStyle className="max-w-56">
                       <div className="space-y-1">
-                        <code className="block text-[11px] text-foreground">{model.slug}</code>
+                        <code className="block text-caption text-foreground">{model.slug}</code>
                         {capLabels.length > 0 ? (
                           <div className="flex flex-wrap gap-x-2 gap-y-0.5">
                             {capLabels.map((label) => (
-                              <span key={label} className="text-[10px] text-muted-foreground">
+                              <span key={label} className="text-micro text-muted-foreground">
                                 {label}
                               </span>
                             ))}
@@ -277,11 +277,9 @@ export function ProviderModelsSection({
                     </PopoverPopup>
                   </Popover>
                 ) : null}
-                {isHidden ? (
-                  <span className="text-[10px] text-muted-foreground">hidden</span>
-                ) : null}
+                {isHidden ? <span className="text-micro text-muted-foreground">hidden</span> : null}
                 {model.isCustom ? (
-                  <span className="text-[10px] text-muted-foreground">custom</span>
+                  <span className="text-micro text-muted-foreground">custom</span>
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-5">

@@ -198,7 +198,7 @@ function WhenExpressionNodeEditor({
           aria-label={`Negate ${condition.identifier}`}
           variant="outline"
           size="xs"
-          className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
+          className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-caption pointer-coarse:h-11"
         >
           Not
         </Toggle>
@@ -239,7 +239,7 @@ function WhenExpressionNodeEditor({
             aria-label="Negate group"
             variant="outline"
             size="xs"
-            className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
+            className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-caption pointer-coarse:h-11"
           >
             Not
           </Toggle>
@@ -525,7 +525,7 @@ export function WhenExpressionBuilder({
           ) : null}
         </div>
         {parseError ? (
-          <div className="flex items-center gap-1.5 text-[11px] text-destructive">
+          <div className="flex items-center gap-1.5 text-caption text-destructive">
             <CircleXIcon className="size-3.5" />
             {parseError}
           </div>

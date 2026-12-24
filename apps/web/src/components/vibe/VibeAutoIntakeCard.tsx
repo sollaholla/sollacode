@@ -207,7 +207,7 @@ export function VibeAutoIntakeCard({
           <span
             role="status"
             className={cn(
-              "inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium",
+              "inline-flex h-5 shrink-0 items-center gap-1 text-micro leading-none font-medium",
               stopping ? "text-muted-foreground" : "text-sky-700/90 dark:text-sky-300/90",
             )}
           >
@@ -219,7 +219,7 @@ export function VibeAutoIntakeCard({
         </div>
         <div
           title={displayTitle}
-          className="line-clamp-2 min-w-0 wrap-anywhere text-[13px] font-medium leading-snug text-foreground"
+          className="line-clamp-2 min-w-0 wrap-anywhere text-body font-medium leading-snug text-foreground"
         >
           {displayTitle}
         </div>
@@ -455,14 +455,14 @@ export function VibeQueuedAutoIntakeCard({
           </span>
           <span
             role="status"
-            className="inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium text-muted-foreground"
+            className="inline-flex h-5 shrink-0 items-center gap-1 text-micro leading-none font-medium text-muted-foreground"
           >
             <span>{cancelling ? "Cancelling…" : "Queued"}</span>
           </span>
         </div>
         <div
           title={displayTitle}
-          className="line-clamp-2 min-w-0 wrap-anywhere text-[13px] font-medium leading-snug text-foreground"
+          className="line-clamp-2 min-w-0 wrap-anywhere text-body font-medium leading-snug text-foreground"
         >
           {displayTitle}
         </div>
@@ -584,7 +584,7 @@ export function VibeFailedAutoIntakeCard({
             <span>Auto-route failed</span>
           </span>
           {run.attachments.length > 0 ? (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-1.5 text-[10px] leading-none font-medium text-muted-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-1.5 text-micro leading-none font-medium text-muted-foreground">
               <PaperclipIcon className="size-2.5 shrink-0" aria-hidden="true" />
               <span>
                 {run.attachments.length}{" "}
@@ -595,7 +595,7 @@ export function VibeFailedAutoIntakeCard({
         </div>
         <div
           title={displayTitle}
-          className="line-clamp-2 min-w-0 wrap-anywhere text-[13px] font-medium leading-snug text-foreground"
+          className="line-clamp-2 min-w-0 wrap-anywhere text-body font-medium leading-snug text-foreground"
         >
           {displayTitle}
         </div>
@@ -603,7 +603,7 @@ export function VibeFailedAutoIntakeCard({
           <VibeCollapsibleText text={reasonText} expandLabel="Show full error" />
         </div>
         {chatFallbackNote ? (
-          <p className="text-[11px] leading-snug text-muted-foreground">{chatFallbackNote}</p>
+          <p className="text-caption leading-snug text-muted-foreground">{chatFallbackNote}</p>
         ) : null}
       </div>
 

@@ -171,7 +171,7 @@ function Step(props: {
       <span
         aria-hidden
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
+          "flex size-7 shrink-0 items-center justify-center rounded-full text-body font-semibold",
           props.done
             ? "bg-[var(--gold-tint-strong)] text-amber-800 dark:text-[var(--gold-500)]"
             : "border border-[var(--gold-line)] text-foreground",
@@ -184,7 +184,7 @@ function Step(props: {
           {props.title}
           <span className="sr-only">{props.done ? " (done)" : ""}</span>
         </p>
-        <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{props.detail}</p>
+        <p className="mt-0.5 text-body leading-relaxed text-muted-foreground">{props.detail}</p>
       </div>
       {props.action ? <div className="flex shrink-0 sm:justify-end">{props.action}</div> : null}
     </li>

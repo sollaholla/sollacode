@@ -148,7 +148,7 @@ export function VibeScheduleEditor({
               aria-pressed={active}
               onClick={() => onChange({ ...draft, mode: option.mode })}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
                 active
                   ? "border-indigo-500/45 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
                   : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -171,7 +171,7 @@ export function VibeScheduleEditor({
           <div className="flex flex-col gap-1">
             <label
               htmlFor={`${idPrefix}-once-dt`}
-              className="text-[11px] font-medium text-foreground"
+              className="text-caption font-medium text-foreground"
             >
               Start date &amp; time
             </label>
@@ -185,7 +185,7 @@ export function VibeScheduleEditor({
             />
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">Quick:</span>
+            <span className="text-micro text-muted-foreground">Quick:</span>
             {(
               [
                 { id: "1h", label: "+1 hour" },
@@ -203,7 +203,7 @@ export function VibeScheduleEditor({
                     onceDateTimeLocal: quickFutureDateTimeLocal(nowMs, draft.timezone, preset.id),
                   })
                 }
-                className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-indigo-500/45 hover:text-foreground"
+                className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:border-indigo-500/45 hover:text-foreground"
               >
                 {preset.label}
               </button>
@@ -217,7 +217,7 @@ export function VibeScheduleEditor({
           <div className="flex flex-wrap items-center gap-1.5">
             <label
               htmlFor={`${idPrefix}-interval-mins`}
-              className="text-[11px] font-medium text-foreground"
+              className="text-caption font-medium text-foreground"
             >
               Every
             </label>
@@ -234,7 +234,7 @@ export function VibeScheduleEditor({
               inputClassName={VIBE_NUMERIC_INPUT_INNER_CLASS}
               onChange={(event) => onChange({ ...draft, everyMinutes: event.target.value })}
             />
-            <span className="text-[11px] text-muted-foreground">minutes</span>
+            <span className="text-caption text-muted-foreground">minutes</span>
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {VIBE_SCHEDULE_INTERVAL_PRESETS.map((preset) => {
@@ -247,7 +247,7 @@ export function VibeScheduleEditor({
                   aria-pressed={active}
                   onClick={() => onChange({ ...draft, everyMinutes: String(preset.minutes) })}
                   className={cn(
-                    "rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                    "rounded-full border px-2 py-0.5 text-micro font-medium transition-colors",
                     active
                       ? "border-indigo-500/45 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
                       : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground",
@@ -261,7 +261,7 @@ export function VibeScheduleEditor({
           <div className="flex flex-col gap-1">
             <label
               htmlFor={`${idPrefix}-interval-start`}
-              className="text-[11px] text-muted-foreground"
+              className="text-caption text-muted-foreground"
             >
               First run (optional — leave blank to start after one interval)
             </label>
@@ -281,7 +281,7 @@ export function VibeScheduleEditor({
         <div className="flex flex-wrap items-center gap-2">
           <label
             htmlFor={`${idPrefix}-daily-time`}
-            className="text-[11px] font-medium text-foreground"
+            className="text-caption font-medium text-foreground"
           >
             Time of day
           </label>
@@ -299,7 +299,7 @@ export function VibeScheduleEditor({
       {draft.mode === "weekly" ? (
         <div className="flex flex-col gap-2">
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-foreground">Days of week</span>
+            <span className="text-caption font-medium text-foreground">Days of week</span>
             <div
               role="group"
               aria-label="Days of week"
@@ -315,7 +315,7 @@ export function VibeScheduleEditor({
                     aria-pressed={selected}
                     onClick={() => toggleWeekday(option.value)}
                     className={cn(
-                      "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "rounded-md border px-2 py-0.5 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       selected
                         ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
                         : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground",
@@ -330,7 +330,7 @@ export function VibeScheduleEditor({
           <div className="flex flex-wrap items-center gap-2">
             <label
               htmlFor={`${idPrefix}-weekly-time`}
-              className="text-[11px] font-medium text-foreground"
+              className="text-caption font-medium text-foreground"
             >
               Time of day
             </label>
@@ -351,7 +351,7 @@ export function VibeScheduleEditor({
           <div className="flex flex-col gap-1">
             <label
               htmlFor={`${idPrefix}-cron-expr`}
-              className="text-[11px] font-medium text-foreground"
+              className="text-caption font-medium text-foreground"
             >
               Cron expression (min hour dom mon dow)
             </label>
@@ -368,14 +368,14 @@ export function VibeScheduleEditor({
             />
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">Presets:</span>
+            <span className="text-micro text-muted-foreground">Presets:</span>
             {CRON_PRESETS.map((preset) => (
               <button
                 key={preset.expr}
                 type="button"
                 disabled={disabled}
                 onClick={() => onChange({ ...draft, cronExpression: preset.expr })}
-                className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-indigo-500/45 hover:text-foreground"
+                className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:border-indigo-500/45 hover:text-foreground"
               >
                 {preset.label}
               </button>
@@ -389,7 +389,7 @@ export function VibeScheduleEditor({
         <div className="flex flex-wrap items-center gap-2">
           <label
             htmlFor={`${idPrefix}-tz`}
-            className="text-[11px] font-medium text-muted-foreground"
+            className="text-caption font-medium text-muted-foreground"
           >
             Timezone
           </label>
@@ -400,7 +400,7 @@ export function VibeScheduleEditor({
             value={draft.timezone}
             onChange={(event) => onChange({ ...draft, timezone: event.target.value })}
             aria-label="Schedule timezone"
-            className="h-7 min-w-44 flex-1 rounded-md border border-input bg-background px-2 font-mono text-[11px] text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            className="h-7 min-w-44 flex-1 rounded-md border border-input bg-background px-2 font-mono text-caption text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           />
           <datalist id={`${idPrefix}-tz-list`}>
             {timezoneOptions.map((tz) => (
@@ -415,7 +415,7 @@ export function VibeScheduleEditor({
         validation.ok ? (
           <div
             data-slot="vibe-schedule-preview"
-            className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border border-indigo-500/25 bg-indigo-500/[0.06] px-2.5 py-1.5 text-[11px] text-indigo-800 dark:text-indigo-200"
+            className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border border-indigo-500/25 bg-indigo-500/[0.06] px-2.5 py-1.5 text-caption text-indigo-800 dark:text-indigo-200"
           >
             <CalendarClockIcon className="size-3 shrink-0" aria-hidden="true" />
             {draft.enabled ? (
@@ -428,13 +428,13 @@ export function VibeScheduleEditor({
               <span>Schedule paused — will not auto-start until resumed.</span>
             )}
             {draft.mode !== "once" ? (
-              <span className="text-[10px] opacity-80">
+              <span className="text-micro opacity-80">
                 Re-arms in place (no duplicate queue items)
               </span>
             ) : null}
           </div>
         ) : (
-          <p role="alert" className="text-[11px] font-medium text-destructive">
+          <p role="alert" className="text-caption font-medium text-destructive">
             {validation.error}
           </p>
         )

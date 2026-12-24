@@ -144,7 +144,7 @@ export function ThreadArtifactBulkDeleteDialog(props: {
                           <span className="block truncate text-xs font-medium">
                             {artifact.title}
                           </span>
-                          <span className="block truncate text-[10px] text-muted-foreground">
+                          <span className="block truncate text-micro text-muted-foreground">
                             {artifact.currentRevision === 0
                               ? "Work in progress"
                               : artifact.pendingRequest?.kind === "revise"

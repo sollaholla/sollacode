@@ -354,7 +354,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                   value={label}
                   onChange={(event) => setLabel(event.target.value)}
                 />
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-caption text-muted-foreground">
                   Shown in the provider list. Optional.
                 </span>
               </label>
@@ -375,12 +375,12 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                   <span
                     id={instanceIdErrorId}
                     role="alert"
-                    className="text-[11px] text-destructive"
+                    className="text-caption text-destructive"
                   >
                     {instanceIdError}
                   </span>
                 ) : (
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-caption text-muted-foreground">
                     Routing key used by threads and sessions. Letters, digits, '-', or '_'.
                   </span>
                 )}
@@ -429,7 +429,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                     </Button>
                   ) : null}
                 </div>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-caption text-muted-foreground">
                   Optional marker shown in the picker.
                 </span>
               </div>

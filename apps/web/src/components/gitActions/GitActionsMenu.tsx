@@ -169,17 +169,17 @@ export function GitActionsMenuPopup({
                 )}
               </span>
               {aheadCount > 0 ? (
-                <span className="shrink-0 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+                <span className="shrink-0 text-caption font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
                   ↑{aheadCount}
                 </span>
               ) : null}
               {behindCount > 0 ? (
-                <span className="shrink-0 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+                <span className="shrink-0 text-caption font-medium tabular-nums text-amber-700 dark:text-amber-400">
                   ↓{behindCount}
                 </span>
               ) : null}
             </div>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-caption text-muted-foreground">
               {gitStatus.hasWorkingTreeChanges
                 ? changedFileCount > 0
                   ? `${changedFileCount} changed ${changedFileCount === 1 ? "file" : "files"}`

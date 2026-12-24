@@ -248,7 +248,7 @@ function itemSummary({
       return (
         <span>
           {item.label} is not authenticated on this server. Sign in or configure credentials using
-          the <code className="rounded bg-muted px-1 py-px text-[11px]">{item.executable}</code>{" "}
+          the <code className="rounded bg-muted px-1 py-px text-caption">{item.executable}</code>{" "}
           tool on the server host to enable change request features.
         </span>
       );
@@ -302,7 +302,7 @@ export function DiscoveryItemRow({
                 </Badge>
               ) : null}
             </div>
-            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-[13px] leading-[1.45] text-muted-foreground">
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-body leading-[1.45] text-muted-foreground">
               {itemSummary({ item, auth, authAccount })}
             </p>
           </div>

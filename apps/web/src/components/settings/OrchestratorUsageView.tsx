@@ -100,7 +100,7 @@ function UsageTable({
       <div className="text-muted-foreground mb-1 text-xs font-medium">{caption}</div>
       <table className="w-full border-collapse">
         <thead>
-          <tr className="text-muted-foreground border-border/60 border-b text-[10px] uppercase">
+          <tr className="text-muted-foreground border-border/60 border-b text-micro uppercase">
             <th className="py-1 pr-3 text-left font-medium">Period</th>
             <th className="py-1 pr-3 text-right font-medium">Min</th>
             <th className="py-1 pr-3 text-right font-medium">Heard</th>
@@ -152,11 +152,11 @@ export function OrchestratorUsageView({
           { label: "All time", bucket: total },
         ].map((entry) => (
           <div key={entry.label} className="border-border/60 rounded-md border p-3">
-            <div className="text-muted-foreground text-[10px] uppercase">{entry.label}</div>
+            <div className="text-muted-foreground text-micro uppercase">{entry.label}</div>
             <div className="text-foreground mt-1 text-lg tabular-nums">
               {formatUsd(entry.bucket?.costUsd ?? 0)}
             </div>
-            <div className="text-muted-foreground text-[11px] tabular-nums">
+            <div className="text-muted-foreground text-caption tabular-nums">
               {entry.bucket === undefined
                 ? "0.0 min"
                 : `${estimateVoiceMinutes(entry.bucket.usage).toFixed(1)} min`}
@@ -202,7 +202,7 @@ export function OrchestratorUsageView({
         <UsageTable caption="Monthly" buckets={monthly} formatKey={(key) => key} />
       )}
 
-      <p className="text-muted-foreground mt-3 text-[11px] leading-relaxed">
+      <p className="text-muted-foreground mt-3 text-caption leading-relaxed">
         Token counts are exact — they come from the Realtime API's own per-response usage. Costs are
         estimates from published rates as of August 2026 and may not match your OpenAI invoice; a
         model with no known rate shows tokens but no cost. "Heard" is audio you sent, "Spoken" is

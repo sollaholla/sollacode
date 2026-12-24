@@ -239,7 +239,7 @@ export function DiffPanelHeader({
                     />
                   </div>
                 </div>
-                <div className="grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 font-medium text-[10px] text-muted-foreground uppercase tracking-wide">
+                <div className="grid shrink-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-2 border-b border-border/70 ps-3 pe-6.5 pt-2 pb-1.5 font-medium text-micro text-muted-foreground uppercase tracking-wide">
                   <span aria-hidden="true" />
                   <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center">
                     <span>Branch</span>
@@ -309,7 +309,7 @@ export function DiffPanelHeader({
           <DiffStatLabel
             additions={diffLineStat.additions}
             deletions={diffLineStat.deletions}
-            className="mr-1 hidden text-[11px] @[30rem]/diff-header:inline-flex"
+            className="mr-1 hidden text-caption @[30rem]/diff-header:inline-flex"
             layout="inline"
           />
         )}
@@ -331,7 +331,7 @@ export function DiffPanelHeader({
                 }
               >
                 <PanelLeftIcon className="size-3" />
-                <span className="ml-1 hidden font-mono text-[10px] tabular-nums @[24rem]/diff-header:inline">
+                <span className="ml-1 hidden font-mono text-micro tabular-nums @[24rem]/diff-header:inline">
                   {fileCount}
                 </span>
               </TooltipTrigger>

@@ -24,7 +24,7 @@ import {
 } from "./providerUsageModel";
 
 const USAGE_CARD_ACTION_CLASS =
-  "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] bg-surface-row px-2.5 font-medium text-[11px] text-foreground/80 transition-[background-color,border-color,color] duration-150 hover:border-gold-500/50 hover:bg-gold-500/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 disabled:cursor-wait disabled:opacity-60";
+  "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] bg-surface-row px-2.5 font-medium text-caption text-foreground/80 transition-[background-color,border-color,color] duration-150 hover:border-gold-500/50 hover:bg-gold-500/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 disabled:cursor-wait disabled:opacity-60";
 
 export function ProviderUsageDetails({
   name,
@@ -126,13 +126,13 @@ export function ProviderUsageDetails({
       {creditsOnly ? null : (
         <>
           <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <h3 className="shrink-0 whitespace-nowrap font-semibold text-[13px] text-foreground leading-tight tracking-[-0.01em]">
+            <h3 className="shrink-0 whitespace-nowrap font-semibold text-body text-foreground leading-tight tracking-[-0.01em]">
               {name} usage
             </h3>
             <div className="flex shrink-0 items-center gap-1.5">
               {statusLabel ? (
                 <span
-                  className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 font-medium text-[11px] ${
+                  className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 font-medium text-caption ${
                     state === "stale"
                       ? "bg-amber-500/12 text-amber-800 dark:text-amber-300"
                       : "bg-foreground/6 text-muted-foreground"
@@ -169,7 +169,7 @@ export function ProviderUsageDetails({
                 </button>
               ) : null}
             </div>
-            <p className="mt-0.5 w-full basis-full text-[11px] text-muted-foreground leading-snug">
+            <p className="mt-0.5 w-full basis-full text-caption text-muted-foreground leading-snug">
               {reportedAt
                 ? `${state === "stale" ? "Last reported" : "Reported"} ${formatReportedAt(reportedAt)}`
                 : scope === "session"
@@ -177,7 +177,7 @@ export function ProviderUsageDetails({
                   : "Account-level provider usage"}
             </p>
             {account ? (
-              <div className="flex w-full min-w-0 basis-full flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground leading-snug">
+              <div className="flex w-full min-w-0 basis-full flex-wrap items-center gap-1.5 text-caption text-muted-foreground leading-snug">
                 <UserRoundIcon className="size-3 shrink-0" aria-hidden />
                 {account.email || account.label ? (
                   <RedactedSensitiveText
@@ -200,7 +200,7 @@ export function ProviderUsageDetails({
           </header>
           {refreshError ? (
             <p
-              className="mt-2 rounded-[8px] border border-red-500/30 bg-red-500/8 px-2.5 py-1.5 text-[11px] text-red-700 leading-snug dark:text-red-300"
+              className="mt-2 rounded-[8px] border border-red-500/30 bg-red-500/8 px-2.5 py-1.5 text-caption text-red-700 leading-snug dark:text-red-300"
               role="alert"
             >
               <RedactedInlineText text={refreshError} />
@@ -254,7 +254,7 @@ export function ProviderUsageDetails({
                       </span>
                     </div>
                     {window.description ? (
-                      <p className="mt-1 text-[11px] text-muted-foreground leading-snug">
+                      <p className="mt-1 text-caption text-muted-foreground leading-snug">
                         {window.description}
                       </p>
                     ) : null}
@@ -270,7 +270,7 @@ export function ProviderUsageDetails({
                       </div>
                     ) : null}
                     {reset ? (
-                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-caption text-muted-foreground tabular-nums">
                         <span>{remaining ?? ""}</span>
                         <span className="whitespace-nowrap">Resets {reset}</span>
                       </div>
@@ -300,7 +300,7 @@ export function ProviderUsageDetails({
           <div className="flex items-center justify-between gap-3">
             <div>
               <h4 className="font-medium text-[12.5px] text-foreground">Usage limit resets</h4>
-              <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+              <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
                 {resetCredits.availableCount} available
               </p>
             </div>
@@ -317,7 +317,7 @@ export function ProviderUsageDetails({
                     <div className="truncate font-medium text-foreground text-xs">
                       {credit.title}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-caption text-muted-foreground">
                       {expires ? `Expires ${expires}` : (credit.description ?? "Ready to redeem")}
                     </div>
                   </div>

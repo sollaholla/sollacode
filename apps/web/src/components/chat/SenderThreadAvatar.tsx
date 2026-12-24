@@ -60,7 +60,7 @@ export const SENDER_BUBBLE_CLASS_NAME =
 
 const AVATAR_CLASS_NAME = cn(
   "relative inline-flex size-8 shrink-0 select-none items-center justify-center overflow-hidden rounded-full",
-  "font-semibold text-[13px] leading-none tracking-[-0.01em]",
+  "font-semibold text-body leading-none tracking-[-0.01em]",
   // A vertical grade in the sender's hue, lit from above like a contact card
   // monogram: pale in light mode, rich in dark mode.
   "bg-linear-to-b from-[oklch(0.94_0.045_var(--sender-hue))] to-[oklch(0.86_0.075_var(--sender-hue))] text-[oklch(0.38_0.11_var(--sender-hue))]",

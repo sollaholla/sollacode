@@ -58,7 +58,7 @@ export function PasskeysSection({ source }: { readonly source: PasskeysSource })
       title="Passkeys"
       icon={<FingerprintIcon className="size-5" />}
     >
-      <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+      <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
         Turn this on for a site, then add a new passkey in that site's security settings. Solla
         keeps it encrypted here and uses it for you and your agents. Passkeys in iCloud Keychain or
         on your phone can't be reached, and Google can't use this.

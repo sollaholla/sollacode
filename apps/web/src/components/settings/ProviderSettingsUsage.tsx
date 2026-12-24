@@ -186,7 +186,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
   return (
     <li className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[13px] font-medium text-foreground">
+        <span className="text-body font-medium text-foreground">
           {titleCaseUsageLabel(window.label)}
         </span>
         <span
@@ -199,7 +199,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
         </span>
       </div>
       {window.description ? (
-        <p className="text-[11px] text-muted-foreground">{window.description}</p>
+        <p className="text-caption text-muted-foreground">{window.description}</p>
       ) : null}
       {used !== null ? (
         <div
@@ -225,7 +225,7 @@ function QuotaWindow({ window, nowMs }: { window: ProviderUsageWindow; nowMs: nu
         </div>
       ) : null}
       {countdown || resetLabel ? (
-        <div className="flex justify-between text-[11px] text-muted-foreground">
+        <div className="flex justify-between text-caption text-muted-foreground">
           <span>{countdown ? countdown.charAt(0).toUpperCase() + countdown.slice(1) : ""}</span>
           <span>{resetLabel ? `Resets ${resetLabel}` : ""}</span>
         </div>
@@ -244,9 +244,9 @@ function StatCard({ label, totals }: { label: string; totals: UsageTotals }) {
       </div>
       <div className="mt-1 font-mono text-[17px] leading-none tabular-nums text-foreground">
         {formatTokens(totalTokens(totals))}
-        <span className="ml-1 text-[11px] text-muted-foreground">tokens</span>
+        <span className="ml-1 text-caption text-muted-foreground">tokens</span>
       </div>
-      <div className="mt-1.5 text-[11px] tabular-nums text-muted-foreground">
+      <div className="mt-1.5 text-caption tabular-nums text-muted-foreground">
         {totals.turns} {totals.turns === 1 ? "turn" : "turns"} · {formatUsd(totals.costUsd)}
       </div>
     </div>
@@ -375,7 +375,7 @@ export function ProviderSettingsUsage(props: {
       <div>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h4 className="text-[13px] font-semibold text-foreground">
+            <h4 className="text-body font-semibold text-foreground">
               {driverKind === "opencode"
                 ? "Session cost"
                 : driverKind === "deepcode"
@@ -396,7 +396,7 @@ export function ProviderSettingsUsage(props: {
             {statusLabel ? (
               <span
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                  "rounded-full px-2 py-0.5 text-caption font-medium",
                   summary?.state === "stale"
                     ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                     : "bg-surface-hover text-muted-foreground",
@@ -453,7 +453,7 @@ export function ProviderSettingsUsage(props: {
           {refreshing ? `Refreshing ${displayName} usage` : ""}
         </span>
         {provider && !canRefresh ? (
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-caption text-muted-foreground">
             {driverKind === "opencode"
               ? "Session estimates update automatically as OpenCode reports usage."
               : provider.auth.status === "unauthenticated"
@@ -501,7 +501,7 @@ export function ProviderSettingsUsage(props: {
       <div className="border-t border-[var(--line)] pt-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h4 className="text-[13px] font-semibold text-foreground">Activity on this device</h4>
+            <h4 className="text-body font-semibold text-foreground">Activity on this device</h4>
             <p className="text-[11.5px] text-muted-foreground">
               Tokens and reported cost from every {displayName} turn observed here.
             </p>
@@ -523,7 +523,7 @@ export function ProviderSettingsUsage(props: {
             <UsageCalendar byDay={digest.byDay} nowMs={nowMs} label={displayName} />
             <DailyChart days={digest.recentDays} />
             <DailyTable days={digest.recentDays} />
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-caption leading-relaxed text-muted-foreground">
               Counts come from each turn's own usage report, so they are exact for the threads
               opened on this device. Cost shows only what the provider itself reported; a dash means
               it reported none. Subscription plans bill by quota, not by these figures.

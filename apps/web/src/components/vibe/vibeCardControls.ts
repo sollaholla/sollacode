@@ -11,7 +11,7 @@ import { cn } from "../../lib/utils";
 
 /** Shared sizing, typography, and icon rhythm for interactive 24px card controls. */
 export const VIBE_CARD_INTERACTIVE_CONTROL_CLASS =
-  "h-6 sm:h-6 gap-1 rounded-md px-2 text-[11px] leading-none font-medium sm:text-[11px] sm:leading-none whitespace-nowrap [&_svg]:mx-0";
+  "h-6 sm:h-6 gap-1 rounded-md px-2 text-caption leading-none font-medium sm:text-caption sm:leading-none whitespace-nowrap [&_svg]:mx-0";
 
 /** Full base chrome for non-`<Button>` interactive card links and menu triggers. */
 export const VIBE_CARD_LINK_CONTROL_CLASS = cn(
@@ -21,7 +21,7 @@ export const VIBE_CARD_LINK_CONTROL_CLASS = cn(
 
 /** Passive sans-serif metadata pill aligned to the 24px card footer control grid. */
 export const VIBE_CARD_META_PILL_CLASS =
-  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted/65 px-1.5 text-[11px] leading-none font-normal tabular-nums text-muted-foreground";
+  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted/65 px-1.5 text-caption leading-none font-normal tabular-nums text-muted-foreground";
 
 /**
  * Passive monospace metadata pill (branch name, compact grade) optically scaled
@@ -32,11 +32,11 @@ export const VIBE_CARD_MONO_META_PILL_CLASS =
 
 /** Compact 20px status, schedule, grade, and release pills in the card header. */
 export const VIBE_CARD_STATUS_BADGE_CLASS =
-  "inline-flex h-5 items-center gap-1 rounded-full px-2 text-[10px] leading-none font-medium";
+  "inline-flex h-5 items-center gap-1 rounded-full px-2 text-micro leading-none font-medium";
 
 /** Compact 18px tag, priority, and type pills in the card tag row. */
 export const VIBE_CARD_TAG_PILL_CLASS =
-  "inline-flex h-4.5 max-w-full items-center rounded-full border px-1.5 text-[10px] leading-none";
+  "inline-flex h-4.5 max-w-full items-center rounded-full border px-1.5 text-micro leading-none";
 
 /** Shared sizing and typography for controls in the Vibe item detail action strip and the board's top strips. */
 export const VIBE_DETAIL_ACTION_CONTROL_CLASS =

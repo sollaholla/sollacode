@@ -82,7 +82,7 @@ export function StatBlock({
 }) {
   return (
     <div className="min-w-0 border-border/60 px-4 py-3 sm:px-5">
-      <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-1.5 text-caption font-medium uppercase tracking-[0.08em] text-muted-foreground">
         <span className="min-w-0 truncate">{label}</span>
         {tooltip ? (
           <Tooltip>
@@ -99,7 +99,7 @@ export function StatBlock({
             />
             <TooltipPopup
               side="top"
-              className="max-w-[min(300px,calc(100vw-2rem))] whitespace-normal text-left text-[11px] leading-relaxed text-wrap"
+              className="max-w-[min(300px,calc(100vw-2rem))] whitespace-normal text-left text-caption leading-relaxed text-wrap"
             >
               {tooltip}
             </TooltipPopup>
@@ -175,7 +175,7 @@ export function ExpandableText({
         <button
           type="button"
           aria-expanded={expanded}
-          className="relative mt-1 inline-flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm px-1 -mx-1 text-[11px] font-medium text-foreground/75 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+          className="relative mt-1 inline-flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm px-1 -mx-1 text-caption font-medium text-foreground/75 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Show less" : expandLabel}
@@ -213,7 +213,7 @@ export function DiagnosticsTable({
             ))}
           </colgroup>
         ) : null}
-        <thead className="border-b border-border/60 text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead className="border-b border-border/60 text-caption uppercase tracking-[0.08em] text-muted-foreground">
           <tr>
             {headers.map((header, index) => (
               <th
@@ -245,14 +245,14 @@ export function TraceIdCell({ traceId }: { traceId: string }) {
       <Tooltip>
         <TooltipTrigger
           render={
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+            <span className="min-w-0 flex-1 truncate font-mono text-caption">
               {shortenTraceId(traceId)}
             </span>
           }
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(520px,calc(100vw-2rem))] break-all font-mono text-[11px]"
+          className="max-w-[min(520px,calc(100vw-2rem))] break-all font-mono text-caption"
         >
           {traceId}
         </TooltipPopup>
@@ -281,15 +281,15 @@ export function DiagnosticsLastChecked({ checkedAt }: { checkedAt: DateTime.Utc 
   const relative = getRelativeTimeState(checkedAt ? DateTime.formatIso(checkedAt) : null);
 
   if (relative.status === "missing") {
-    return <span className="text-[11px] text-muted-foreground">Checking</span>;
+    return <span className="text-caption text-muted-foreground">Checking</span>;
   }
 
   if (relative.status === "invalid") {
-    return <span className="text-[11px] text-muted-foreground">Checked unavailable</span>;
+    return <span className="text-caption text-muted-foreground">Checked unavailable</span>;
   }
 
   return (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="text-caption text-muted-foreground">
       {relative.suffix ? (
         <>
           Checked <span className="font-mono tabular-nums">{relative.value}</span> {relative.suffix}

@@ -94,7 +94,7 @@ export function PreviewDownloadApprovalPrompt(props: {
                     thing an "Allow for this domain" answer is about. */}
                 {previewDownloadApprovalSource(approval)} wants to download a file
               </p>
-              <p className="truncate text-[11px] text-muted-foreground">{approval.fileName}</p>
+              <p className="truncate text-caption text-muted-foreground">{approval.fileName}</p>
             </div>
           </div>
           <div className="flex flex-wrap justify-end gap-1.5">

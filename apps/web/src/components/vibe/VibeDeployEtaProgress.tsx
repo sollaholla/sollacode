@@ -64,7 +64,7 @@ export function VibeDeployEtaProgress({
         className,
       )}
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] leading-snug">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-caption leading-snug">
         <span
           className={cn(
             "inline-flex min-w-0 items-center gap-1 font-medium wrap-anywhere",
@@ -83,7 +83,7 @@ export function VibeDeployEtaProgress({
           <span
             data-slot="vibe-deploy-eta-meta"
             className={cn(
-              "shrink-0 tabular-nums text-[10px]",
+              "shrink-0 tabular-nums text-micro",
               isBanner ? "opacity-85" : "text-sky-800/85 dark:text-sky-200/85",
             )}
           >
@@ -94,7 +94,7 @@ export function VibeDeployEtaProgress({
         ) : state.overdue ? (
           <span
             data-slot="vibe-deploy-eta-meta"
-            className="shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            className="shrink-0 text-micro font-medium text-amber-700 dark:text-amber-300"
           >
             Estimate expired
           </span>

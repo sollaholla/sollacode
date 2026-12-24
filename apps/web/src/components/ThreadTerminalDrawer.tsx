@@ -425,7 +425,7 @@ export function TerminalViewport({
           <TerminalSessionIcon className="size-4 text-primary" working={false} />
           <div className="min-w-0">
             <p className="text-xs font-medium text-foreground">Restoring terminal</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
+            <p className="mt-0.5 text-caption text-muted-foreground">
               Catching up with session history…
             </p>
           </div>

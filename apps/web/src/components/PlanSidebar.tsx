@@ -294,7 +294,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   ) : (
                     <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground/40" />
                   )}
-                  <span className="min-w-0 truncate text-[13px] font-medium text-foreground/90 group-hover:text-foreground">
+                  <span className="min-w-0 truncate text-body font-medium text-foreground/90 group-hover:text-foreground">
                     {planTitle ?? "Proposed plan"}
                   </span>
                 </button>
@@ -307,7 +307,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   {planStatus.label}
                 </Badge>
               </div>
-              <p className="pl-[18px] text-[11px] text-muted-foreground tabular-nums">
+              <p className="pl-[18px] text-caption text-muted-foreground tabular-nums">
                 Proposed {formatTimestamp(proposedPlan.plan.createdAt, timestampFormat)}
               </p>
               {proposedPlanExpanded ? (
@@ -327,15 +327,15 @@ const PlanSidebar = memo(function PlanSidebar({
           {taskList && taskList.steps.length > 0 ? (
             <section className="space-y-1" aria-label="Tasks">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-[10px] font-semibold tracking-widest text-muted-foreground uppercase">
+                <p className="text-micro font-semibold tracking-widest text-muted-foreground uppercase">
                   Tasks
                 </p>
-                <span className="text-[11px] text-muted-foreground tabular-nums">
+                <span className="text-caption text-muted-foreground tabular-nums">
                   {formatTimestamp(taskList.createdAt, timestampFormat)}
                 </span>
               </div>
               {taskList.explanation ? (
-                <p className="pb-1 text-[13px] leading-relaxed text-muted-foreground">
+                <p className="pb-1 text-body leading-relaxed text-muted-foreground">
                   {taskList.explanation}
                 </p>
               ) : null}
@@ -351,7 +351,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   {stepStatusIcon(step.status)}
                   <p
                     className={cn(
-                      "text-[13px] leading-snug",
+                      "text-body leading-snug",
                       step.status === "completed"
                         ? "text-muted-foreground line-through decoration-muted-foreground/40"
                         : step.status === "inProgress"
@@ -369,8 +369,8 @@ const PlanSidebar = memo(function PlanSidebar({
           {/* Empty state */}
           {!taskList && !planMarkdown ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
-              <p className="text-[13px] text-muted-foreground">No plan or tasks yet.</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">
+              <p className="text-body text-muted-foreground">No plan or tasks yet.</p>
+              <p className="mt-1 text-caption text-muted-foreground">
                 Proposed plans and the agent's task list appear here.
               </p>
             </div>

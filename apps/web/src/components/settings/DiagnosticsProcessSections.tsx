@@ -65,7 +65,7 @@ function ProcessNameCell({
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
         >
           {process.command}
         </TooltipPopup>
@@ -181,7 +181,7 @@ export function ProcessDiagnosticsTable({
           <col className="w-[12%]" />
           <col className="w-[14%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-caption uppercase tracking-[0.08em] text-muted-foreground">
           <tr>
             <th className="px-4 py-2 font-semibold sm:pl-5">Name</th>
             <th className="px-3 py-2 text-right font-semibold">CPU</th>
@@ -224,7 +224,7 @@ export function ProcessDiagnosticsTable({
                   />
                   <TooltipPopup
                     side="top"
-                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
                   >
                     {process.command}
                   </TooltipPopup>
@@ -279,7 +279,7 @@ function ResourceHistoryProcessNameCell({
         />
         <TooltipPopup
           side="top"
-          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+          className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
         >
           {process.command}
         </TooltipPopup>
@@ -352,7 +352,7 @@ export function ResourceHistoryWindowSelector({
           type="button"
           aria-pressed={selectedWindowMs === option.windowMs}
           className={cn(
-            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-caption font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
             selectedWindowMs === option.windowMs && "bg-muted text-foreground",
           )}
           onClick={() => onSelect(option.windowMs)}
@@ -393,7 +393,7 @@ export function ProcessResourceHistoryTable({
           <col className="w-[16%]" />
           <col className="w-[10%]" />
         </colgroup>
-        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+        <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-caption uppercase tracking-[0.08em] text-muted-foreground">
           <tr>
             <th className="px-4 py-2 font-semibold sm:pl-5">Process</th>
             <th className="px-3 py-2 text-right font-semibold">CPU Time</th>
@@ -447,7 +447,7 @@ export function ProcessResourceHistoryTable({
                   />
                   <TooltipPopup
                     side="top"
-                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-[11px] leading-relaxed text-wrap"
+                    className="max-w-[min(440px,calc(100vw-2rem))] whitespace-normal break-words text-left font-mono text-caption leading-relaxed text-wrap"
                   >
                     {process.command}
                   </TooltipPopup>

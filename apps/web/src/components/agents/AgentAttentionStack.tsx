@@ -231,7 +231,7 @@ export function AgentAttentionStack(props: {
   const cards: ComposerBannerStackItem[] = props.attention.items.map((item, index) => {
     const hiddenLabel =
       index === 0 && props.attention.hiddenCount > 0 ? (
-        <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+        <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-micro font-medium text-muted-foreground tabular-nums">
           +{props.attention.hiddenCount} more
         </span>
       ) : null;
@@ -251,7 +251,7 @@ export function AgentAttentionStack(props: {
             {alertCount > 1 ? (
               <span
                 data-agent-alert-count="true"
-                className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums"
+                className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-micro font-medium text-muted-foreground tabular-nums"
               >
                 {alertCount}
                 {props.alertSummary?.capped ? "+" : ""} alerts

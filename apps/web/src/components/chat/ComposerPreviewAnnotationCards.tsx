@@ -24,7 +24,7 @@ interface ComposerPreviewAnnotationCardsProps {
 function TargetStat(props: { icon: ReactNode; count: number; label: string }) {
   return (
     <span
-      className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground"
+      className="inline-flex items-center gap-1 text-micro font-medium text-muted-foreground"
       title={`${props.count} ${props.label}${props.count === 1 ? "" : "s"}`}
     >
       {props.icon}
@@ -113,7 +113,7 @@ export function ComposerPreviewAnnotationCards({
                           type="button"
                           data-open-element-source={openTarget.relativePath}
                           title={`Open ${openTarget.relativePath}${openTarget.line ? `:${openTarget.line}` : ""}`}
-                          className="max-w-44 cursor-pointer truncate font-mono text-[10px] text-foreground/75 underline-offset-2 hover:text-foreground hover:underline"
+                          className="max-w-44 cursor-pointer truncate font-mono text-micro text-foreground/75 underline-offset-2 hover:text-foreground hover:underline"
                           onClick={(event) => {
                             event.stopPropagation();
                             onOpenSourceFile(openTarget.relativePath, openTarget.line);
@@ -124,14 +124,14 @@ export function ComposerPreviewAnnotationCards({
                       ) : (
                         <span
                           key={id}
-                          className="max-w-40 truncate font-mono text-[10px] text-foreground/65"
+                          className="max-w-40 truncate font-mono text-micro text-foreground/65"
                         >
                           {label}
                         </span>
                       ),
                     )}
                     {elementLabels.length > 2 ? (
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-micro text-muted-foreground">
                         +{elementLabels.length - 2}
                       </span>
                     ) : null}

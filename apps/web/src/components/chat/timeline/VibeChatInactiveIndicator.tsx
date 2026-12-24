@@ -63,7 +63,7 @@ export function VibeChatInactiveIndicator({
       <span
         role="status"
         className={cn(
-          "flex min-w-0 max-w-80 items-start gap-1 text-[11px] text-muted-foreground",
+          "flex min-w-0 max-w-80 items-start gap-1 text-caption text-muted-foreground",
           className,
         )}
       >
@@ -79,7 +79,7 @@ export function VibeChatInactiveIndicator({
         <TooltipTrigger
           render={
             <span
-              className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
+              className="flex items-center gap-1 text-caption font-medium text-muted-foreground"
               aria-label={`Not sent: ${message}`}
               role="status"
               tabIndex={remedy === "wait" ? 0 : undefined}
@@ -92,7 +92,7 @@ export function VibeChatInactiveIndicator({
         <TooltipPopup className="max-w-80">{message}</TooltipPopup>
       </Tooltip>
       {itemId === null ? null : phase === "retried" ? (
-        <span role="status" className="text-[11px] text-muted-foreground">
+        <span role="status" className="text-caption text-muted-foreground">
           Item retried
         </span>
       ) : (

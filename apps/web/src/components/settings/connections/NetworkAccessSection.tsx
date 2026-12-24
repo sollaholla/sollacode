@@ -57,11 +57,11 @@ export function TailscaleHttpsQrPanel({
       </div>
       <div>
         <h4 className="font-medium text-foreground text-xs">Open Solla Code on your phone</h4>
-        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+        <p className="mt-1 text-caption leading-4 text-muted-foreground">
           Your phone must be on the same tailnet. Existing pairing authorization is still required.
         </p>
       </div>
-      <p className="break-all rounded-md bg-muted/55 px-2 py-1.5 font-mono text-[10px] text-foreground/80">
+      <p className="break-all rounded-md bg-muted/55 px-2 py-1.5 font-mono text-micro text-foreground/80">
         {endpointUrl}
       </p>
       <div className="flex gap-2">
@@ -186,14 +186,14 @@ export const AdvertisedEndpointListRow = memo(function AdvertisedEndpointListRow
             />
           ) : null}
           {!isAvailable ? (
-            <span className="shrink-0 rounded-md border border-border/70 px-1 py-0.5 text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded-md border border-border/70 px-1 py-0.5 text-micro text-muted-foreground">
               Setup required
             </span>
           ) : null}
         </div>
         <div className="ml-auto flex min-h-6 shrink-0 items-center justify-end gap-2">
           {isDefault ? (
-            <span className="rounded-md border border-primary/30 bg-primary/10 px-1 py-0.5 text-[10px] text-primary">
+            <span className="rounded-md border border-primary/30 bg-primary/10 px-1 py-0.5 text-micro text-primary">
               Default
             </span>
           ) : null}

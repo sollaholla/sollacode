@@ -7,11 +7,11 @@
  */
 
 export const VIBE_FIELD_LABEL_CLASS =
-  "text-[11px] font-medium leading-4 text-muted-foreground select-none";
+  "text-caption font-medium leading-4 text-muted-foreground select-none";
 
-export const VIBE_FIELD_HELPER_CLASS = "text-[11px] leading-relaxed text-muted-foreground";
+export const VIBE_FIELD_HELPER_CLASS = "text-caption leading-relaxed text-muted-foreground";
 
-export const VIBE_FIELD_ERROR_CLASS = "text-[11px] leading-snug text-destructive";
+export const VIBE_FIELD_ERROR_CLASS = "text-caption leading-snug text-destructive";
 
 /** Compact single-line wrapper class for `<Input size="sm" />` in Vibe toolbars, settings, and forms. */
 export const VIBE_COMPACT_INPUT_CLASS =

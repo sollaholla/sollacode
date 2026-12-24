@@ -464,7 +464,7 @@ function VibeAttachmentTile({
             </div>
           )}
         </div>
-        <div className="shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <div className="shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-caption text-muted-foreground">
           {attachment.name}
         </div>
       </button>
@@ -532,7 +532,7 @@ function VibeScreenshotTile({
         />
       </div>
       {image.title ? (
-        <div className="w-full shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <div className="w-full shrink-0 truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-caption text-muted-foreground">
           {image.title}
         </div>
       ) : null}
@@ -702,13 +702,13 @@ function VibeReviewCard({
             <Link
               to="/$environmentId/$threadId"
               params={buildThreadRouteParams(reviewThreadRef)}
-              className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+              className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-primary hover:underline"
             >
               Review chat
               <ExternalLinkIcon className="size-3" aria-hidden="true" />
             </Link>
           ) : review.status === "running" ? (
-            <span className="inline-flex shrink-0 items-center text-[11px] text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center text-caption text-muted-foreground">
               Starting review…
             </span>
           ) : null}
@@ -802,7 +802,7 @@ function VibeReviewCard({
                       <span className="min-w-0 wrap-anywhere">{entry.discipline}</span>
                       <span
                         className={cn(
-                          "shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold",
+                          "shrink-0 rounded-md px-1.5 py-0.5 font-mono text-caption font-semibold",
                           meets
                             ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                             : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
@@ -812,7 +812,7 @@ function VibeReviewCard({
                       </span>
                     </div>
                     {hasFindings ? (
-                      <div className="mt-1.5 min-w-0 text-[11px] leading-relaxed text-muted-foreground">
+                      <div className="mt-1.5 min-w-0 text-caption leading-relaxed text-muted-foreground">
                         <ChatMarkdown
                           text={entry.findings}
                           cwd={markdownCwd}
@@ -820,7 +820,7 @@ function VibeReviewCard({
                           threadRef={reviewThreadRef}
                           lineBreaks
                           minSemanticHeadingLevel={4}
-                          className="chat-markdown-compact text-[11px] leading-relaxed text-muted-foreground"
+                          className="chat-markdown-compact text-caption leading-relaxed text-muted-foreground"
                         />
                       </div>
                     ) : null}
@@ -2260,14 +2260,14 @@ export function VibeItemDetailPanel({
                     : undefined
                 }
                 className={cn(
-                  "inline-flex max-w-full items-center rounded-full px-2 py-0.5 text-[10px] leading-normal font-semibold",
+                  "inline-flex max-w-full items-center rounded-full px-2 py-0.5 text-micro leading-normal font-semibold",
                   badge.className,
                 )}
               >
                 <span className="truncate">{badge.label}</span>
               </span>
               {item.reviewRound > 0 ? (
-                <span className="text-[11px] tabular-nums text-muted-foreground">
+                <span className="text-caption tabular-nums text-muted-foreground">
                   Round {item.reviewRound}
                 </span>
               ) : null}
@@ -2277,7 +2277,7 @@ export function VibeItemDetailPanel({
                   data-worker-activity-state={workerActivity.state}
                   title={workerActivity.tooltip}
                   className={cn(
-                    "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] leading-normal font-medium tabular-nums",
+                    "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-micro leading-normal font-medium tabular-nums",
                     workerActivity.tone === "stalled"
                       ? "border-rose-500/40 bg-rose-500/12 font-semibold text-rose-700 dark:text-rose-300"
                       : workerActivity.tone === "retrying"
@@ -2313,7 +2313,7 @@ export function VibeItemDetailPanel({
             {workerActivityDetail ? (
               <div
                 data-testid="vibe-detail-activity-timestamps"
-                className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground"
+                className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground"
               >
                 <span className="tabular-nums" title={workerActivityDetail}>
                   Last worker activity:{" "}
@@ -2372,7 +2372,7 @@ export function VibeItemDetailPanel({
               className="rounded-xl border border-border/80 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground"
             >
               This item has status{" "}
-              <code className="wrap-anywhere rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+              <code className="wrap-anywhere rounded bg-muted px-1 py-0.5 font-mono text-caption text-foreground">
                 {item.status}
               </code>
               , which is not recognized by this version of Solla Code. Update this app to manage
@@ -2513,7 +2513,7 @@ export function VibeItemDetailPanel({
                         <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
                         Worker stalled — needs your intervention
                       </h3>
-                      <p className="text-[11px] leading-relaxed text-rose-800/90 dark:text-rose-200/90">
+                      <p className="text-caption leading-relaxed text-rose-800/90 dark:text-rose-200/90">
                         {consecutiveInterrupts >= 2
                           ? `The worker stopped ${consecutiveInterrupts} times in a row without making progress. Use Retry now to restart or inspect the worker chat.`
                           : "The worker stopped repeatedly without making progress. Use Retry now to restart or inspect the worker chat."}
@@ -2648,7 +2648,7 @@ export function VibeItemDetailPanel({
                               role="region"
                               tabIndex={0}
                               aria-label="Checkout diff"
-                              className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-caption leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               {currentDiff.result.diff}
                             </pre>
@@ -2819,7 +2819,7 @@ export function VibeItemDetailPanel({
                               <ChevronDownIcon className="size-3 opacity-75" aria-hidden="true" />
                             </MenuTrigger>
                             <MenuPopup align="start" side="bottom" className="min-w-56 max-w-72">
-                              <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                              <div className="px-2 py-1 text-caption font-medium text-muted-foreground">
                                 {capacityLabel
                                   ? `Slots full (${capacityLabel}) — pause & swap:`
                                   : "Slots full — pause an active item to start:"}
@@ -2833,7 +2833,7 @@ export function VibeItemDetailPanel({
                                 >
                                   <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                                   <span className="min-w-0 flex-1 truncate">{active.title}</span>
-                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                  <span className="shrink-0 text-micro text-muted-foreground">
                                     {active.status === "reviewing" ? "Review" : "Working"}
                                   </span>
                                 </MenuItem>
@@ -2962,7 +2962,7 @@ export function VibeItemDetailPanel({
                   className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5"
                 >
                   {item.branch ? (
-                    <span className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 font-mono text-[11px] leading-none text-muted-foreground">
+                    <span className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 font-mono text-caption leading-none text-muted-foreground">
                       <GitBranchIcon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                       <span className="min-w-0 truncate" title={item.branch}>
                         {item.branch}
@@ -2970,7 +2970,7 @@ export function VibeItemDetailPanel({
                     </span>
                   ) : null}
                   {item.mergedCommit ? (
-                    <span className="inline-flex h-6 max-w-full items-center truncate rounded-md bg-emerald-500/10 px-2 font-mono text-[11px] leading-none font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex h-6 max-w-full items-center truncate rounded-md bg-emerald-500/10 px-2 font-mono text-caption leading-none font-medium text-emerald-700 dark:text-emerald-300">
                       Merged {item.mergedCommit.slice(0, 7)}
                     </span>
                   ) : null}
@@ -3036,7 +3036,7 @@ export function VibeItemDetailPanel({
                       {item.mergeWait.reason}
                     </p>
                   ) : null}
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="text-caption leading-relaxed text-muted-foreground">
                     {item.mergeWait.state === "ready"
                       ? "This item's wait is cleared and it will resume ahead of queued items as soon as a concurrency slot is free."
                       : "Concurrency slot is freed so other items (including the dependency) can run. This item resumes automatically once the dependency lands."}
@@ -3117,11 +3117,11 @@ export function VibeItemDetailPanel({
                 return (
                   <div
                     data-slot="vibe-detail-carried-provenance"
-                    className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-2 text-[11px] leading-relaxed"
+                    className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-2 text-caption leading-relaxed"
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-amber-900 dark:text-amber-200">
                       {carriedProvenance.targetLabel ? (
-                        <span className="font-mono text-[10px]">
+                        <span className="font-mono text-micro">
                           Failed deploy: <RedactedInlineText text={carriedProvenance.targetLabel} />
                         </span>
                       ) : null}
@@ -3129,7 +3129,7 @@ export function VibeItemDetailPanel({
                         <RedactedInlineText text={carriedProvenance.compactSummary} />
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted-foreground">
                       <span>
                         Earliest uncertified:{" "}
                         <span className="font-mono text-foreground/90">
@@ -3150,7 +3150,7 @@ export function VibeItemDetailPanel({
                         {carriedProvenance.carriedLabels.map((label) => (
                           <span
                             key={label}
-                            className="inline-flex max-w-full items-center rounded-md border border-amber-500/30 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground/90"
+                            className="inline-flex max-w-full items-center rounded-md border border-amber-500/30 bg-background/70 px-1.5 py-0.5 font-mono text-micro text-foreground/90"
                           >
                             <span className="min-w-0 truncate">
                               <RedactedInlineText text={label} />
@@ -3217,7 +3217,7 @@ export function VibeItemDetailPanel({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <TagIcon className="size-3 text-muted-foreground" />
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                   Tags
                 </h3>
               </div>
@@ -3286,7 +3286,7 @@ export function VibeItemDetailPanel({
               {item.priority ? (
                 <span
                   className={cn(
-                    "block max-w-full truncate rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                    "block max-w-full truncate rounded-full border px-2 py-0.5 text-micro font-semibold",
                     resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                   )}
                 >
@@ -3296,7 +3296,7 @@ export function VibeItemDetailPanel({
               {item.itemType ? (
                 <span
                   className={cn(
-                    "block max-w-full truncate rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                    "block max-w-full truncate rounded-full border px-2 py-0.5 text-micro font-semibold",
                     resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                   )}
                 >
@@ -3310,7 +3310,7 @@ export function VibeItemDetailPanel({
                     key={tag}
                     title={isLegacy ? "Legacy tag — not in this board's curated list" : undefined}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-micro font-medium",
                       vibeCustomTagClassName(tag, tagStyles),
                       isLegacy && "border-dashed",
                     )}
@@ -3348,7 +3348,7 @@ export function VibeItemDetailPanel({
                     type="button"
                     aria-expanded={showCuratedTags}
                     onClick={() => setShowCuratedTags((prev) => !prev)}
-                    className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-caption font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {showCuratedTags ? (
                       <ChevronDownIcon className="size-3" aria-hidden="true" />
@@ -3374,7 +3374,7 @@ export function VibeItemDetailPanel({
                         type="button"
                         aria-label={`Add tag ${tag}`}
                         onClick={() => void handleAddTag(tag)}
-                        className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                        className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
                       >
                         <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
                         <span>{tag}</span>
@@ -3422,7 +3422,7 @@ export function VibeItemDetailPanel({
                   {(item.requiredResources ?? []).map((entry) => (
                     <span
                       key={entry.resource}
-                      className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-800 dark:text-sky-200"
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-micro font-medium text-sky-800 dark:text-sky-200"
                     >
                       <span>{formatVibeResourceEstimate(entry)}</span>
                       {entry.legacyFallback ? (
@@ -3452,7 +3452,7 @@ export function VibeItemDetailPanel({
                     ) : (
                       <ClockIcon className="size-3 text-muted-foreground" aria-hidden="true" />
                     )}
-                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                       Schedule
                     </h3>
                   </div>
@@ -3465,7 +3465,7 @@ export function VibeItemDetailPanel({
                           variant="ghost"
                           disabled={savingSchedule}
                           aria-label={scheduleInfo.isPaused ? "Resume schedule" : "Pause schedule"}
-                          className="h-6 gap-1 px-1.5 text-[11px]"
+                          className="h-6 gap-1 px-1.5 text-caption"
                           onClick={() => void handleToggleScheduleEnabled()}
                         >
                           {scheduleInfo.isPaused ? (
@@ -3485,7 +3485,7 @@ export function VibeItemDetailPanel({
                           size="xs"
                           variant="ghost"
                           disabled={savingSchedule}
-                          className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                          className="h-6 px-1.5 text-caption text-muted-foreground hover:text-destructive"
                           onClick={() => void handleClearSchedule()}
                         >
                           Clear
@@ -3497,7 +3497,7 @@ export function VibeItemDetailPanel({
                       size="xs"
                       variant="ghost"
                       disabled={savingSchedule}
-                      className="h-6 px-1.5 text-[11px]"
+                      className="h-6 px-1.5 text-caption"
                       onClick={() => {
                         if (!editingSchedule) {
                           const draft = vibeScheduleToDraft(item.schedule, Date.now());
@@ -3561,7 +3561,7 @@ export function VibeItemDetailPanel({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span
                         className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-micro font-semibold",
                           scheduleInfo.isPaused
                             ? "border-border bg-muted text-muted-foreground"
                             : "border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300",
@@ -3577,17 +3577,17 @@ export function VibeItemDetailPanel({
                         <span>{scheduleInfo.cadenceLabel ?? "Scheduled"}</span>
                       </span>
                       {scheduleInfo.timezone ? (
-                        <span className="font-mono text-[10px] text-muted-foreground">
+                        <span className="font-mono text-micro text-muted-foreground">
                           {scheduleInfo.timezone}
                         </span>
                       ) : null}
                       {scheduleInfo.runCount > 0 ? (
-                        <span className="rounded-md bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                        <span className="rounded-md bg-muted/80 px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted-foreground">
                           {scheduleInfo.runCount} {scheduleInfo.runCount === 1 ? "run" : "runs"}
                         </span>
                       ) : null}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground">
                       {scheduleInfo.isPaused ? (
                         <span>Automatic triggers paused. Use Start now to run manually.</span>
                       ) : scheduleInfo.nextRunExactLabel ? (
@@ -3613,7 +3613,7 @@ export function VibeItemDetailPanel({
                     </div>
                   </div>
                 ) : (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-caption text-muted-foreground">
                     Not scheduled — runs normally in queue order.
                   </p>
                 )}
@@ -3624,7 +3624,7 @@ export function VibeItemDetailPanel({
           {/* Brief (Markdown rendered) */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                 Brief
               </h3>
               {canEditBrief ? (
@@ -3710,7 +3710,7 @@ export function VibeItemDetailPanel({
                 <h3
                   aria-live="polite"
                   aria-atomic="true"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                  className="text-caption font-semibold uppercase tracking-wider text-muted-foreground"
                 >
                   Attachments ({attachmentGalleryEntries.length})
                 </h3>
@@ -3745,7 +3745,7 @@ export function VibeItemDetailPanel({
               ) : null}
             </div>
             {vibeItemHoldsAgentSlot(item.status) ? (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 Adding or removing attachments notifies the active agent automatically. You can also
                 paste or drop images here.
               </p>
@@ -3789,12 +3789,12 @@ export function VibeItemDetailPanel({
                 <h3
                   aria-live="polite"
                   aria-atomic="true"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                  className="text-caption font-semibold uppercase tracking-wider text-muted-foreground"
                 >
                   Verification screenshots ({images.length})
                 </h3>
                 {images.length > SCREENSHOT_PAGE_SIZE ? (
-                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                  <span className="text-micro tabular-nums text-muted-foreground">
                     Showing {Math.min(visibleScreenshotCount, images.length)} of {images.length}
                   </span>
                 ) : null}
@@ -3836,7 +3836,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
+                      className="h-6 text-caption text-muted-foreground hover:text-foreground"
                       onClick={() =>
                         setVisibleScreenshotCount((prev) =>
                           Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
@@ -3854,7 +3854,7 @@ export function VibeItemDetailPanel({
           {/* Preserved Builder summary (kept even after the Builder chat is archived/settled) */}
           {item.submittedSummary ? (
             <section className="flex flex-col gap-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                 Builder summary
               </h3>
               <div className="min-w-0 rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
@@ -3876,16 +3876,16 @@ export function VibeItemDetailPanel({
             <section className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                     Release
                   </h3>
                   {item.releaseVersion ? (
-                    <span className="max-w-full min-w-0 truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="max-w-full min-w-0 truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-micro font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.releaseVersion}
                     </span>
                   ) : null}
                   {item.mergedCommit ? (
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
                       {item.mergedCommit.slice(0, 8)}
                     </span>
                   ) : null}
@@ -3897,7 +3897,7 @@ export function VibeItemDetailPanel({
                     params={buildThreadRouteParams(
                       scopeThreadRef(environmentId, item.releaseThreadId),
                     )}
-                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                    className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-primary hover:underline"
                   >
                     Release chat
                     <ExternalLinkIcon className="size-3" />
@@ -3922,11 +3922,11 @@ export function VibeItemDetailPanel({
 
           {/* Review history — bounded & scrollable for long critiques */}
           <section className="flex flex-col gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
               Reviews ({orderedReviews.length})
             </h3>
             {canAcceptAsIs && hasInvalidatedGradedReview ? (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 Reviews from before or at a merge conflict, deploy error, or failed release check
                 cannot be accepted.
               </p>
@@ -3935,7 +3935,7 @@ export function VibeItemDetailPanel({
             acceptHeld &&
             effectiveAcceptHold &&
             latestAcceptableReview !== null ? (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 Accepting a review round is paused while the board hold is active:{" "}
                 {effectiveAcceptHold}
               </p>
@@ -3985,11 +3985,11 @@ export function VibeItemDetailPanel({
           {/* Progress notes — bounded, paginated & keyboard-scrollable */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-caption font-semibold uppercase tracking-wider text-muted-foreground">
                 Activity ({groupedNotes.length})
               </h3>
               {groupedNotes.length > ACTIVITY_PAGE_SIZE ? (
-                <span className="text-[10px] tabular-nums text-muted-foreground">
+                <span className="text-micro tabular-nums text-muted-foreground">
                   Showing {Math.min(visibleNoteCount, groupedNotes.length)} of {groupedNotes.length}
                 </span>
               ) : null}
@@ -4038,7 +4038,7 @@ export function VibeItemDetailPanel({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                            <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-amber-800 dark:text-amber-300">
                               System
                             </span>
                             <span className="inline-flex min-w-0 items-center gap-1 font-medium tabular-nums text-amber-900 dark:text-amber-200">
@@ -4051,7 +4051,7 @@ export function VibeItemDetailPanel({
                             aria-expanded={expanded}
                             aria-controls={detailsId}
                             onClick={() => toggleInterruptRollup(entry.key)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                           >
                             {expanded ? (
                               <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -4064,7 +4064,7 @@ export function VibeItemDetailPanel({
                         {expanded ? (
                           <div
                             id={detailsId}
-                            className="mt-2 space-y-1.5 border-t border-amber-500/20 pt-2 text-[11px] text-muted-foreground"
+                            className="mt-2 space-y-1.5 border-t border-amber-500/20 pt-2 text-caption text-muted-foreground"
                           >
                             <div className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
                               {firstLabel ? (
@@ -4080,7 +4080,7 @@ export function VibeItemDetailPanel({
                             </div>
                             {entry.recentTimestamps.length > 0 ? (
                               <div className="space-y-0.5">
-                                <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                                <span className="text-micro font-medium uppercase tracking-wider text-muted-foreground">
                                   Recent occurrences ({entry.recentTimestamps.length})
                                 </span>
                                 <ul className="flex flex-wrap gap-1">
@@ -4089,7 +4089,7 @@ export function VibeItemDetailPanel({
                                     return (
                                       <li
                                         key={ts}
-                                        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground/80"
+                                        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-micro tabular-nums text-foreground/80"
                                       >
                                         {formatted ?? ts}
                                       </li>
@@ -4125,7 +4125,7 @@ export function VibeItemDetailPanel({
                       )}
                     >
                       {note.kind === "system" ? (
-                        <span className="mb-1 inline-flex items-center rounded bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                        <span className="mb-1 inline-flex items-center rounded bg-muted/70 px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-muted-foreground">
                           System
                         </span>
                       ) : null}
@@ -4150,7 +4150,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
+                      className="h-6 text-caption text-muted-foreground hover:text-foreground"
                       onClick={() =>
                         setVisibleNoteCount((prev) =>
                           Math.min(groupedNotes.length, prev + ACTIVITY_PAGE_SIZE),

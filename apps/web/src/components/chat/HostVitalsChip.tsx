@@ -28,7 +28,7 @@ const TOOLBAR_STATUS_CLASS =
   "h-7 gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 [&_svg]:shrink-0";
 
 const COMPACT_TOOLBAR_STATUS_CLASS =
-  "h-7 gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 max-md:h-6.5 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] [&_svg]:shrink-0";
+  "h-7 gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 max-md:h-6.5 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-caption [&_svg]:shrink-0";
 
 const SEVERITY_CLASS: Record<VitalSeverity, string> = {
   normal: "text-muted-foreground",

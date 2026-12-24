@@ -86,7 +86,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         ) : null}
         {props.showNewBadge ? (
           <span
-            className="shrink-0 self-center rounded-full bg-amber-500/15 px-1.5 py-px font-semibold text-[10px] text-amber-800 uppercase leading-none tracking-wide dark:bg-amber-400/15 dark:text-amber-300"
+            className="shrink-0 self-center rounded-full bg-amber-500/15 px-1.5 py-px font-semibold text-micro text-amber-800 uppercase leading-none tracking-wide dark:bg-amber-400/15 dark:text-amber-300"
             aria-label="New model"
           >
             New
@@ -97,7 +97,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
       <div className="flex shrink-0 items-center gap-1">
         {props.jumpLabel ? (
           <span
-            className="hidden font-sans text-[11px] text-muted-foreground tabular-nums pointer-fine:inline"
+            className="hidden font-sans text-caption text-muted-foreground tabular-nums pointer-fine:inline"
             aria-hidden
           >
             {props.jumpLabel}

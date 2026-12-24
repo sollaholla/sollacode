@@ -81,7 +81,7 @@ export function CodeGitHistorySidebar({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-code-git-history-sidebar>
       {/* Blame mode & Scope controls */}
       <div className="flex shrink-0 flex-col gap-2 border-b border-border p-2.5">
-        <div className="flex items-center justify-between gap-1 text-[11px]">
+        <div className="flex items-center justify-between gap-1 text-caption">
           <span className="font-medium text-muted-foreground">Git Blame</span>
           <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
             <button
@@ -130,7 +130,7 @@ export function CodeGitHistorySidebar({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 text-[11px]">
+        <div className="flex items-center gap-1 text-caption">
           <button
             type="button"
             disabled={!activeTabPath}
@@ -201,10 +201,10 @@ export function CodeGitHistorySidebar({
                   </span>
                   <span>·</span>
                   <span className="shrink-0">{formatRelativeGitTime(commit.authoredAtIso)}</span>
-                  <span className="ml-auto shrink-0 font-mono text-[10px]">{commit.shortHash}</span>
+                  <span className="ml-auto shrink-0 font-mono text-micro">{commit.shortHash}</span>
                 </div>
                 {commit.additions > 0 || commit.deletions > 0 ? (
-                  <div className="flex items-center gap-1.5 pl-5 font-mono text-[10px]">
+                  <div className="flex items-center gap-1.5 pl-5 font-mono text-micro">
                     {commit.additions > 0 ? (
                       <span className="text-emerald-700 dark:text-emerald-400">
                         +{commit.additions}
@@ -307,7 +307,7 @@ export function CodeRevisionDiffViewer({
             compactMobile ? "w-full flex-wrap justify-between" : "shrink-0",
           )}
         >
-          <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5 text-[11px]">
+          <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5 text-caption">
             <button
               type="button"
               aria-pressed={viewMode === "diff" && !compareWorkingTree}

@@ -82,7 +82,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
             <Icon className="size-4" />
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-800 dark:text-amber-300">
+            <p className="text-caption font-semibold uppercase tracking-[0.12em] text-amber-800 dark:text-amber-300">
               Permission needed
             </p>
             <p className="mt-0.5 text-sm font-semibold leading-snug text-foreground">{title}</p>
@@ -90,7 +90,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           </div>
         </div>
         {pendingCount > 1 ? (
-          <span className="inline-flex h-6 shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+          <span className="inline-flex h-6 shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2.5 text-caption font-medium tabular-nums text-muted-foreground">
             1 of {pendingCount}
           </span>
         ) : null}
@@ -99,12 +99,12 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
       {approval.detail ? (
         <div className="mt-3.5 overflow-hidden rounded-xl border border-border/70 bg-background/85 shadow-xs">
           <div className="flex items-center justify-between gap-2 border-b border-border/55 bg-muted/35 px-3 py-1.5">
-            <span className="text-[11px] font-medium text-muted-foreground">{detailLabel}</span>
+            <span className="text-caption font-medium text-muted-foreground">{detailLabel}</span>
             <Button
               type="button"
               size="xs"
               variant="ghost"
-              className="h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              className="h-6 gap-1 rounded-md px-2 text-caption text-muted-foreground hover:text-foreground"
               aria-label={`Copy ${detailLabel.toLowerCase()}`}
               onClick={handleCopyDetail}
             >

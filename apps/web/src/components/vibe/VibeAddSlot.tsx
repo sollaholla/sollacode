@@ -54,7 +54,7 @@ export function VibeAddSlotMenuItem({
         <span className="min-w-0 flex-1">
           {offer.label}
           {offer.blockedReason ? (
-            <span className="block text-[11px] text-muted-foreground">{offer.blockedReason}</span>
+            <span className="block text-caption text-muted-foreground">{offer.blockedReason}</span>
           ) : null}
         </span>
       </MenuItem>

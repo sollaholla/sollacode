@@ -77,7 +77,7 @@ export function CodexResetTweetLightbox({ alert, onClose }: CodexResetTweetLight
       <div className="relative w-full max-w-lg rounded-2xl border border-border/80 bg-card p-5 text-card-foreground shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+            <p className="text-caption font-semibold tracking-wide text-muted-foreground uppercase">
               Codex Reset Announcement
             </p>
             <h2

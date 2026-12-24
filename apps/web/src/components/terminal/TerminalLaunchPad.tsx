@@ -133,7 +133,7 @@ export function TerminalLaunchPad({
                   disabled={!checked && selected.size >= maxTerminals}
                   onClick={() => toggleProvider(provider.driverKind)}
                   className={cn(
-                    "flex h-9 w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                    "flex h-9 w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-left text-body transition-colors disabled:cursor-not-allowed disabled:opacity-45",
                     checked
                       ? "border-[var(--gold-line)] bg-[var(--gold-tint)] text-foreground"
                       : "border-[var(--line)] bg-surface-row text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -142,7 +142,7 @@ export function TerminalLaunchPad({
                   <span
                     aria-hidden
                     className={cn(
-                      "flex size-4 shrink-0 items-center justify-center rounded-[5px] border text-[10px]",
+                      "flex size-4 shrink-0 items-center justify-center rounded-[5px] border text-micro",
                       checked
                         ? "border-gold-500 bg-gold-500 text-(--gold-500-foreground)"
                         : "border-[var(--line)] bg-transparent",
@@ -157,7 +157,7 @@ export function TerminalLaunchPad({
                     displayName={provider.label}
                   />
                   <span className="min-w-0 flex-1 truncate font-medium">{provider.label}</span>
-                  <code className="rounded-md bg-surface-hover px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  <code className="rounded-md bg-surface-hover px-1.5 py-0.5 font-mono text-caption text-muted-foreground">
                     {provider.command}
                   </code>
                 </button>
@@ -167,14 +167,14 @@ export function TerminalLaunchPad({
         </div>
 
         {selected.size >= maxTerminals && providers.length > maxTerminals ? (
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <p className="mt-2 text-caption text-muted-foreground">
             Up to {maxTerminals} panes per group. Deselect a CLI to choose another.
           </p>
         ) : null}
 
         <div className="mt-4 flex items-center justify-between gap-3 rounded-[10px] border border-[var(--line)] bg-surface-row px-2.5 py-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium text-foreground">
+            <div className="text-body font-medium text-foreground">
               {selected.size > 0 ? "Terminals each" : "Terminals"}
             </div>
             <div className="text-[11.5px] text-muted-foreground">
@@ -197,7 +197,7 @@ export function TerminalLaunchPad({
             </button>
             <span
               aria-live="polite"
-              className="w-7 text-center font-mono text-[13px] tabular-nums text-foreground"
+              className="w-7 text-center font-mono text-body tabular-nums text-foreground"
             >
               {each}
             </span>
@@ -217,7 +217,7 @@ export function TerminalLaunchPad({
           <button
             type="button"
             onClick={() => onLaunch(commands)}
-            className="flex h-9 flex-1 items-center justify-center rounded-[10px] bg-gold-500 text-[13px] font-semibold text-(--gold-500-foreground) transition-colors hover:bg-gold-400"
+            className="flex h-9 flex-1 items-center justify-center rounded-[10px] bg-gold-500 text-body font-semibold text-(--gold-500-foreground) transition-colors hover:bg-gold-400"
           >
             Launch {count === 1 ? "terminal" : `${count} terminals`}
           </button>

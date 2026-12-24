@@ -353,7 +353,7 @@ function ProjectProviders({
               className="size-3.5"
             />
           ))}
-          {drivers.length > 3 ? <span className="text-[11px]">+{drivers.length - 3}</span> : null}
+          {drivers.length > 3 ? <span className="text-caption">+{drivers.length - 3}</span> : null}
         </span>
       </TooltipTrigger>
       <TooltipPopup>{label}</TooltipPopup>
@@ -488,11 +488,11 @@ function VibeProjectCard({
               <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
             </div>
             {showEnvironmentLabel ? (
-              <div className="wrap-anywhere text-[11px] text-muted-foreground">
+              <div className="wrap-anywhere text-caption text-muted-foreground">
                 {environmentLabel}
               </div>
             ) : (
-              <div className="wrap-anywhere text-[11px] text-muted-foreground">
+              <div className="wrap-anywhere text-caption text-muted-foreground">
                 Target {board?.targetGrade ?? "A"}
               </div>
             )}
@@ -502,7 +502,7 @@ function VibeProjectCard({
           {board?.steering?.active ? (
             <span
               data-testid="vibe-overview-steering-badge"
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-caption font-medium text-sky-700 dark:text-sky-300"
             >
               <span className="size-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
               <span>Steering</span>
@@ -541,7 +541,7 @@ function VibeProjectCard({
             {scheduled > 0 && (
               <span
                 data-slot="vibe-overview-scheduled-chip"
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-caption font-medium tabular-nums text-foreground"
               >
                 <ClockIcon className="size-3 shrink-0" aria-hidden />
                 {scheduled} scheduled
@@ -550,7 +550,7 @@ function VibeProjectCard({
             {routing > 0 && (
               <span
                 data-slot="vibe-overview-routing-chip"
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-sky-500/12 px-2 py-0.5 text-caption font-medium tabular-nums text-sky-700 dark:text-sky-300"
               >
                 <SparklesIcon className="size-3 shrink-0" aria-hidden />
                 {routing} routing
@@ -567,12 +567,12 @@ function VibeProjectCard({
       {series.length > 0 ? (
         <MiniTokenSparkline series={series} />
       ) : (
-        <div className="hidden h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground sm:flex">
+        <div className="hidden h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-caption text-muted-foreground sm:flex">
           No token activity in the last 30 days
         </div>
       )}
 
-      <div className="grid grid-cols-[repeat(4,minmax(max-content,1fr))] gap-1.5 wrap-anywhere text-center text-[11px]">
+      <div className="grid grid-cols-[repeat(4,minmax(max-content,1fr))] gap-1.5 wrap-anywhere text-center text-caption">
         <Tooltip>
           <TooltipTrigger
             render={<div />}
@@ -591,7 +591,7 @@ function VibeProjectCard({
                 </>
               )}
             </div>
-            <div aria-hidden="true" className="text-[10px] text-muted-foreground">
+            <div aria-hidden="true" className="text-micro text-muted-foreground">
               Queue
             </div>
             <span className="sr-only">{queueLabel}</span>
@@ -625,7 +625,7 @@ function VibeProjectCard({
               </span>
               <span className="sr-only">{workingLabel}</span>
             </div>
-            <div aria-hidden="true" className="text-[10px] text-muted-foreground">
+            <div aria-hidden="true" className="text-micro text-muted-foreground">
               Working
             </div>
           </TooltipTrigger>
@@ -647,7 +647,7 @@ function VibeProjectCard({
           >
             {board?.counts.reviewing ?? 0}
           </div>
-          <div className="text-[10px] text-muted-foreground">Review</div>
+          <div className="text-micro text-muted-foreground">Review</div>
         </div>
         <div
           className={cn(
@@ -665,7 +665,7 @@ function VibeProjectCard({
           >
             {board?.counts.done ?? 0}
           </div>
-          <div className="text-[10px] text-muted-foreground">Staged</div>
+          <div className="text-micro text-muted-foreground">Staged</div>
         </div>
       </div>
 

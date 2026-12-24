@@ -80,7 +80,7 @@ export function PreviewHumanVerificationBanner({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="text-sm font-semibold">Human verification needed</p>
             {humanVerification.code ? (
-              <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 dark:text-amber-400">
+              <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-micro text-amber-800 dark:text-amber-400">
                 {humanVerification.code}
               </span>
             ) : null}

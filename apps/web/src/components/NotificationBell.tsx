@@ -303,7 +303,7 @@ export function NotificationBell({ className }: { readonly className?: string })
           {count > 0 ? (
             <span
               aria-hidden
-              className="min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums"
+              className="min-w-4 rounded-full bg-primary px-1 text-center text-micro leading-4 font-semibold text-primary-foreground tabular-nums"
             >
               {count > 999 ? "999+" : count}
             </span>

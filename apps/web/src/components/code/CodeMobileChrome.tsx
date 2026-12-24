@@ -254,7 +254,7 @@ export function CodeMobileHeader({
         )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
+            <span className="truncate text-body font-semibold leading-tight text-foreground">
               {activeName}
             </span>
             {isExternalRoot ? (
@@ -266,7 +266,7 @@ export function CodeMobileHeader({
               <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : null}
             {openTabsCount > 1 ? (
-              <span className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-micro text-muted-foreground">
                 {openTabsCount}
               </span>
             ) : null}
@@ -594,7 +594,7 @@ export function CodeMobileStatusBar({
 }) {
   return (
     <div
-      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
+      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-caption text-muted-foreground select-none"
       data-code-mobile-status-bar
     >
       <div className="flex h-full min-w-0 items-center gap-1.5">

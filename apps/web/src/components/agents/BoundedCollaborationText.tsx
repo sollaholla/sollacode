@@ -75,7 +75,7 @@ export function BoundedCollaborationText(props: {
           variant="ghost"
           aria-controls={contentId}
           aria-expanded={expanded}
-          className="-ml-1 mt-1 h-6 rounded-md px-1.5 text-[11px] text-muted-foreground"
+          className="-ml-1 mt-1 h-6 rounded-md px-1.5 text-caption text-muted-foreground"
           onClick={() => setExpanded((current) => !current)}
         >
           {expanded

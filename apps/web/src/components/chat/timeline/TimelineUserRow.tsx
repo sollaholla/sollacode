@@ -172,7 +172,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         aria-label={`Settings updated: ${settingsUpdate.description}${row.settingsUpdateCompleted ? ". Switch complete" : ". Applying settings"}`}
       >
         <div className="h-px flex-1 bg-border/70" />
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/60 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/60 px-2.5 py-0.5 text-caption font-medium text-muted-foreground">
           <SlidersHorizontalIcon className="size-3" aria-hidden />
           {settingsUpdate.description}
           {row.settingsUpdateCompleted ? (
@@ -255,7 +255,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           <div className="flex flex-col items-end gap-1">
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-micro font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
               aria-expanded={interruptedExpanded}
               data-scroll-anchor-ignore
               onClick={() => setInterruptedExpanded((expanded) => !expanded)}
@@ -264,7 +264,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               <span>{describeInterruptedTasks(interrupted.titles)}</span>
             </button>
             {interruptedExpanded ? (
-              <div className="rounded-md border border-border bg-background/60 px-2 py-1.5 text-[11px] text-muted-foreground">
+              <div className="rounded-md border border-border bg-background/60 px-2 py-1.5 text-caption text-muted-foreground">
                 <p className="mb-1">
                   Sending this message cancelled these. The agent was told to restart any that are
                   still needed.
@@ -580,7 +580,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           />
           <button
             type="button"
-            className="cursor-pointer text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            className="cursor-pointer text-caption text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
             onClick={() => setOriginalVersionForEditId(showOriginal ? null : latestEdit.id)}
           >
             {showOriginal ? "Show latest" : "Show original"}
@@ -783,7 +783,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           <div className="mt-2 flex flex-col items-start gap-1">
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-micro font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
               aria-expanded={interruptedExpanded}
               data-scroll-anchor-ignore
               onClick={() => setInterruptedExpanded((expanded) => !expanded)}
@@ -792,7 +792,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               <span>{describeInterruptedTasks(interrupted.titles)}</span>
             </button>
             {interruptedExpanded ? (
-              <div className="rounded-md border border-border bg-background/60 px-2 py-1.5 text-[11px] text-muted-foreground">
+              <div className="rounded-md border border-border bg-background/60 px-2 py-1.5 text-caption text-muted-foreground">
                 <p className="mb-1">
                   Sending this message cancelled these. The agent was told to restart any that are
                   still needed.
@@ -814,7 +814,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         ) : null}
         {row.message.inputOrigin === "transcription" && voiceNotes.length === 0 ? (
           <div className="mt-2 flex justify-start">
-            <span className="rounded-full border border-border bg-background/55 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <span className="rounded-full border border-border bg-background/55 px-2 py-0.5 text-micro font-medium text-muted-foreground">
               Transcribed
             </span>
           </div>
@@ -871,7 +871,7 @@ function MessageDeliveryIndicator({
         render={
           <span
             className={cn(
-              "flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground",
+              "flex shrink-0 items-center gap-1 text-caption font-medium text-muted-foreground",
               // Delivered reads in the accent: it is the one state worth
               // noticing at a glance.
               state === "read" && "text-gold-700 dark:text-gold-400",
@@ -929,7 +929,7 @@ function UnsentMessageIndicator({
   // The board owns this delivery and checks for late receipts before retrying.
   if (isVibeBuilderPickup(messageId)) {
     return (
-      <span role="status" className={cn("text-[11px] text-muted-foreground", className)}>
+      <span role="status" className={cn("text-caption text-muted-foreground", className)}>
         Not sent. Retry the item in Vibe.
       </span>
     );
@@ -942,7 +942,7 @@ function UnsentMessageIndicator({
         <TooltipTrigger
           render={
             <span
-              className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
+              className="flex items-center gap-1 text-caption font-medium text-muted-foreground"
               aria-label={`Not sent: ${detail}`}
               role="status"
             />

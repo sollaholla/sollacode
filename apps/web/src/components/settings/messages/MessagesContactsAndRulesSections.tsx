@@ -292,7 +292,7 @@ export function RulesSection(props: {
           {saved ? "Saved" : ""}
         </span>
       </div>
-      <p className="-mt-1 px-1 text-[13px] text-muted-foreground">
+      <p className="-mt-1 px-1 text-body text-muted-foreground">
         Every agent follows these whenever it reads or sends a text.
       </p>
       <div className="flex flex-wrap gap-2 px-1" role="group" aria-label="Common rules">
@@ -311,7 +311,7 @@ export function RulesSection(props: {
                 persist(next, draft);
               }}
               className={cn(
-                "flex max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                "flex max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-left text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                 on
                   ? "border-[var(--gold-line)] bg-[var(--gold-tint-strong)] text-foreground"
                   : "border-[var(--line)] text-muted-foreground hover:text-foreground",

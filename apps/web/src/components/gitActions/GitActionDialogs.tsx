@@ -384,7 +384,7 @@ export function GitDivergedSyncDialog({
                           key={command}
                           className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/80 px-2 py-1"
                         >
-                          <code className="min-w-0 overflow-x-auto font-mono text-[11px] text-foreground">
+                          <code className="min-w-0 overflow-x-auto font-mono text-caption text-foreground">
                             {command}
                           </code>
                           <Button
@@ -393,7 +393,7 @@ export function GitDivergedSyncDialog({
                             variant="ghost"
                             aria-label={`Copy command: ${command}`}
                             onClick={() => handleCopyCommand(command)}
-                            className="h-6 shrink-0 px-1.5 text-[11px]"
+                            className="h-6 shrink-0 px-1.5 text-caption"
                           >
                             {copied ? (
                               <>

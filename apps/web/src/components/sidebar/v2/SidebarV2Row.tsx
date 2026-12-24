@@ -518,19 +518,19 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     (gitStatus.data?.isRepo ? "Detached HEAD" : "No branch configured")}
                 </span>
                 {thread.worktreePath !== null ? (
-                  <span className="shrink-0 rounded bg-foreground/[0.08] px-1 py-px text-[10px] font-normal text-muted-foreground">
+                  <span className="shrink-0 rounded bg-foreground/[0.08] px-1 py-px text-micro font-normal text-muted-foreground">
                     worktree
                   </span>
                 ) : null}
               </div>
               {branchMismatch ? (
-                <div className="flex items-start gap-1.5 text-[11px] leading-4 text-warning">
+                <div className="flex items-start gap-1.5 text-caption leading-4 text-warning">
                   <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
                   <span>Checked out on {branchMismatch.currentBranch}</span>
                 </div>
               ) : null}
               {gitStatus.data?.isRepo ? (
-                <div className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                <div className="flex flex-col gap-1 text-caption text-muted-foreground">
                   <div className="flex items-center gap-2 tabular-nums">
                     {gitStatus.data.hasWorkingTreeChanges && workingTreeStats ? (
                       <>

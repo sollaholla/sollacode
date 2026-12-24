@@ -91,7 +91,7 @@ export function VibeSharedProvider({
           <div className="truncate text-foreground" title={route.model}>
             {route.model}
           </div>
-          <div className="truncate text-[11px] text-muted-foreground" title={route.account}>
+          <div className="truncate text-caption text-muted-foreground" title={route.account}>
             {route.account}
           </div>
         </div>

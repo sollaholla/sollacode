@@ -322,7 +322,7 @@ export function SwitchUsageLockedThreadsDialog(props: {
                               {similar ? (
                                 <span
                                   className={cn(
-                                    "shrink-0 rounded-full px-2 py-0.5 text-[11px] ring-1",
+                                    "shrink-0 rounded-full px-2 py-0.5 text-caption ring-1",
                                     STATUS_BADGE[status],
                                   )}
                                 >

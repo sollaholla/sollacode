@@ -540,7 +540,7 @@ export function ThreadArtifactSurface(props: {
           )}
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-sm font-medium">{displayTitle}</h2>
-            <p className="truncate text-[11px] text-muted-foreground">
+            <p className="truncate text-caption text-muted-foreground">
               {isPending ? (
                 "Waiting for agent"
               ) : (
@@ -745,7 +745,7 @@ export function ThreadArtifactSurface(props: {
             </div>
             {pendingRequestPrompt ? (
               <div className="mt-4 rounded-lg border border-border/60 bg-background/70 px-3 py-2.5">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                <p className="text-caption font-medium uppercase tracking-wide text-muted-foreground">
                   Request
                 </p>
                 <p className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">

@@ -433,7 +433,7 @@ export const CollapsedWorkLogImages = memo(function CollapsedWorkLogImages({
         {remaining > 0 ? (
           <button
             type="button"
-            className="h-11 w-[76px] min-w-0 shrink rounded-md border border-[var(--line)] bg-surface-tile px-1 text-[11px] font-medium tabular-nums text-muted-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="h-11 w-[76px] min-w-0 shrink rounded-md border border-[var(--line)] bg-surface-tile px-1 text-caption font-medium tabular-nums text-muted-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={`View all ${images.length} images`}
             onClick={() => setOpen(true)}
           >

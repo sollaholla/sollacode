@@ -420,7 +420,7 @@ export function PreviewControlOwner(props: {
         }
       }}
     >
-      <SenderThreadAvatarIcon threadRef={target} title={title} className="size-5 text-[10px]" />
+      <SenderThreadAvatarIcon threadRef={target} title={title} className="size-5 text-micro" />
       <span className="min-w-0 truncate font-semibold">{title}</span>
       {age ? (
         <time dateTime={props.startedAt} className="shrink-0 text-muted-foreground">

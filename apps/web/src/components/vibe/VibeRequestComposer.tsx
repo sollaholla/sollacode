@@ -166,7 +166,7 @@ export function VibeRequestComposer({
                   className="size-7 shrink-0 rounded-[4px] border border-border/60 bg-muted object-cover"
                 />
                 <span
-                  className="min-w-0 truncate text-[11px] font-medium text-foreground"
+                  className="min-w-0 truncate text-caption font-medium text-foreground"
                   title={upload.name}
                 >
                   {upload.name}
@@ -230,7 +230,7 @@ export function VibeRequestComposer({
           {attachments.length > 0 ? (
             <span
               data-slot="vibe-composer-attachment-count"
-              className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-foreground/85 tabular-nums"
+              className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2 py-0.5 text-caption font-medium text-foreground/85 tabular-nums"
             >
               {attachments.length}/{maxAttachments}
             </span>
@@ -238,7 +238,7 @@ export function VibeRequestComposer({
           {attachmentFeedback ? (
             <span
               data-slot="vibe-composer-attachment-feedback"
-              className="inline-flex min-w-0 max-w-44 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+              className="inline-flex min-w-0 max-w-44 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary"
             >
               <CheckIcon className="size-3 shrink-0" aria-hidden="true" />
               <span className="min-w-0 truncate">{attachmentFeedback.message}</span>
@@ -247,7 +247,7 @@ export function VibeRequestComposer({
         </div>
         <span
           data-slot="vibe-composer-desktop-hint"
-          className="hidden shrink-0 text-[11px] text-muted-foreground sm:pointer-fine:inline"
+          className="hidden shrink-0 text-caption text-muted-foreground sm:pointer-fine:inline"
         >
           {pasteShortcutLabel} or drop images
         </span>

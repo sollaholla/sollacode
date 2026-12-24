@@ -374,7 +374,7 @@ export function CodeExternalFolderDialog({
                 <div className="font-medium text-amber-800 dark:text-amber-300">
                   Using external folder
                 </div>
-                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                <div className="truncate font-mono text-caption text-muted-foreground">
                   <RedactedInlineText text={activeCwd} />
                 </div>
               </div>
@@ -396,7 +396,7 @@ export function CodeExternalFolderDialog({
 
           {filteredRecents.length > 0 ? (
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground">
                 <History className="size-3" />
                 <span>Recent external folders</span>
               </div>
@@ -428,7 +428,7 @@ export function CodeExternalFolderDialog({
 
           {/* Remote & local directory browser */}
           <div className="flex min-h-48 max-h-64 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card/30">
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/60 px-2.5 py-1.5 text-[11px]">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/60 px-2.5 py-1.5 text-caption">
               <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
                 <RedactedInlineText text={currentParentPath} />
               </span>
@@ -488,7 +488,7 @@ export function CodeExternalFolderDialog({
                       disabled={busy}
                       onClick={() => void confirmFolder(entry.fullPath)}
                       aria-label={`Select ${redactSensitiveTextInline(entry.name)}`}
-                      className="min-h-6 shrink-0 px-2 text-[11px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                      className="min-h-6 shrink-0 px-2 text-caption opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                     >
                       Select
                     </Button>

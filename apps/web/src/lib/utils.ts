@@ -1,8 +1,11 @@
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { type CxOptions, cx } from "class-variance-authority";
 import * as Encoding from "effect/Encoding";
-import { twMerge } from "tailwind-merge";
-import { DraftId } from "../composerDraftStore";
+import { extendTailwindMerge } from "tailwind-merge";
+import { DraftId } from "../composerDraft/composerDraftTypes";
+import { TYPE_SCALE_SIZES } from "./typeScale";
+
+const twMerge = extendTailwindMerge({ extend: { theme: { text: [...TYPE_SCALE_SIZES] } } });
 
 export function cn(...inputs: CxOptions) {
   return twMerge(cx(inputs));

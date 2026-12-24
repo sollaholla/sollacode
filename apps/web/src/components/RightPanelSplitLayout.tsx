@@ -384,7 +384,7 @@ export function RightPanelSplitLayout({
                         <span className="flex w-full items-center justify-between gap-3">
                           <span className="truncate">{option.title}</span>
                           {option.isPrimary ? (
-                            <span className="text-[10px] text-muted-foreground">Primary</span>
+                            <span className="text-micro text-muted-foreground">Primary</span>
                           ) : null}
                         </span>
                       </SelectItem>

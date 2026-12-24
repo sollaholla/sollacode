@@ -50,7 +50,7 @@ export function WorkspaceFolderPreview(props: {
     );
   }
   const rowClassName =
-    "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none";
+    "flex w-full items-center gap-2 px-3 py-2 text-left text-body hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none";
   return (
     <div
       className="flex min-h-0 flex-1 flex-col overflow-y-auto"
@@ -91,7 +91,7 @@ export function WorkspaceFolderPreview(props: {
         </p>
       ) : null}
       {entries.data.truncated ? (
-        <p className="px-3 py-3 text-center text-[11px] text-muted-foreground">
+        <p className="px-3 py-3 text-center text-caption text-muted-foreground">
           The workspace listing was cut short, so some entries may be missing.
         </p>
       ) : null}

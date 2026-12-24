@@ -48,7 +48,7 @@ function SaveStatusPill({
               type="button"
               onClick={onSaveNow}
               data-file-save-status="dirty"
-              className="inline-flex h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-500/12 dark:text-amber-300"
+              className="inline-flex h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 items-center gap-1 rounded-md px-1.5 text-caption font-medium text-amber-800 transition-colors hover:bg-amber-500/12 dark:text-amber-300"
             >
               <span className="size-1.5 rounded-full bg-amber-500" />
               Unsaved
@@ -63,7 +63,7 @@ function SaveStatusPill({
     return (
       <span
         data-file-save-status="saving"
-        className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-[11px] text-muted-foreground"
+        className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-caption text-muted-foreground"
       >
         <LoaderCircle className="size-3 animate-spin" />
         Saving…
@@ -74,7 +74,7 @@ function SaveStatusPill({
     return (
       <span
         data-file-save-status="saved"
-        className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-[11px] text-muted-foreground"
+        className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 text-caption text-muted-foreground"
       >
         <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
         Saved
@@ -85,7 +85,7 @@ function SaveStatusPill({
     return (
       <span
         data-file-save-status="conflict"
-        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 text-caption font-medium text-amber-800 dark:text-amber-300"
       >
         <AlertTriangle className="size-3" />
         Conflict
@@ -95,7 +95,7 @@ function SaveStatusPill({
   return (
     <div
       data-file-save-status="error"
-      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-destructive/12 px-1.5 text-[11px] text-destructive"
+      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-destructive/12 px-1.5 text-caption text-destructive"
       title={status.message}
     >
       <AlertTriangle className="size-3" />
@@ -422,7 +422,7 @@ export function FilePreviewBanners({
         </div>
       ) : null}
       {relativePath && truncatedByteLength !== null ? (
-        <div className="shrink-0 border-b border-amber-500/20 bg-amber-500/8 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+        <div className="shrink-0 border-b border-amber-500/20 bg-amber-500/8 px-3 py-1.5 text-caption text-amber-800 dark:text-amber-300">
           Preview limited to the first 1 MB of a {truncatedByteLength.toLocaleString()} byte file.
         </div>
       ) : null}

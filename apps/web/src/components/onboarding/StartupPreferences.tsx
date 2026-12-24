@@ -136,7 +136,7 @@ export function StartupPreferences({
       {/* Up here as in the tour, never under the spot where the tour's Back sits:
           a double tap there must not end setup. */}
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center rounded-full border border-border/70 bg-muted/50 px-2.5 py-0.5 text-[11px] font-medium tracking-wide text-muted-foreground">
+        <span className="inline-flex items-center rounded-full border border-border/70 bg-muted/50 px-2.5 py-0.5 text-caption font-medium tracking-wide text-muted-foreground">
           Workspace preferences
         </span>
         <Button variant="ghost" size="sm" onClick={onSkip}>
@@ -250,7 +250,7 @@ export function StartupPreferences({
                   <CheckIcon aria-hidden className="size-3.5 shrink-0 text-foreground" />
                 ) : null}
               </span>
-              <span className="text-[11px] leading-snug text-muted-foreground">
+              <span className="text-caption leading-snug text-muted-foreground">
                 Each chat runs in its own separate session.
               </span>
             </button>
@@ -277,13 +277,13 @@ export function StartupPreferences({
                   />
                 ) : null}
               </span>
-              <span className="text-[11px] leading-snug text-muted-foreground">
+              <span className="text-caption leading-snug text-muted-foreground">
                 One live session shares context across concurrent chats.
               </span>
             </button>
           </div>
 
-          <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
+          <p className="mt-2.5 text-caption leading-relaxed text-muted-foreground">
             In Shared Mode, the agent has full access to files your user account can reach. Change
             this anytime in Settings → Shared Backend.
           </p>

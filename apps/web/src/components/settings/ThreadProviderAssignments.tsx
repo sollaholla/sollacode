@@ -558,7 +558,7 @@ export function ThreadProviderAssignments() {
   ];
   return (
     <SettingsSection title="Chat assignments" id="setting-provider-chat-assignments">
-      <p className="px-1 text-[13px] leading-relaxed text-muted-foreground">
+      <p className="px-1 text-body leading-relaxed text-muted-foreground">
         Choose the provider, account, model, and effort for each chat’s next turn.
       </p>
       <div className="my-3 flex flex-wrap items-center gap-2">

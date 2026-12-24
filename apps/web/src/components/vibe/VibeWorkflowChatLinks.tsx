@@ -172,7 +172,7 @@ export function VibeCardWorkflowChatActions({
             <ChevronDownIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
           </MenuTrigger>
           <MenuPopup align="start" side="bottom" className="min-w-48">
-            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+            <div className="px-2 py-1 text-caption font-medium text-muted-foreground">
               Workflow chats
             </div>
             {chats.map((chat) => (
@@ -197,7 +197,7 @@ export function VibeCardWorkflowChatActions({
                   {chat.detail ? ` (${chat.detail})` : ""}
                 </span>
                 {chat.active ? (
-                  <span className="shrink-0 rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  <span className="shrink-0 rounded-full bg-primary/12 px-1.5 py-0.5 text-micro font-medium text-primary">
                     Active
                   </span>
                 ) : (
@@ -267,9 +267,7 @@ export function VibeWorkflowChatStrip({
             {chat.detail ? (
               <>
                 {" "}
-                <span className="tabular-nums text-[10px] text-muted-foreground">
-                  {chat.detail}
-                </span>
+                <span className="tabular-nums text-micro text-muted-foreground">{chat.detail}</span>
               </>
             ) : null}
             <ExternalLinkIcon
@@ -300,9 +298,7 @@ export function VibeWorkflowChatStrip({
             {chat.detail ? (
               <>
                 {" "}
-                <span className="tabular-nums text-[10px] text-muted-foreground">
-                  {chat.detail}
-                </span>
+                <span className="tabular-nums text-micro text-muted-foreground">{chat.detail}</span>
               </>
             ) : null}
             <ExternalLinkIcon

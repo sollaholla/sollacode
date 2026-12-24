@@ -209,7 +209,7 @@ export function WorkspaceSearchPane({
             .*
           </button>
           {search.hasQuery ? (
-            <span className="ml-auto text-[11px] text-muted-foreground">
+            <span className="ml-auto text-caption text-muted-foreground">
               {search.isPending
                 ? "Searching…"
                 : `${search.matches.length}${search.truncated ? "+" : ""} results`}
@@ -217,7 +217,7 @@ export function WorkspaceSearchPane({
           ) : null}
         </div>
         {search.invalidRegex ? (
-          <div className="text-[11px] text-amber-700 dark:text-amber-400">
+          <div className="text-caption text-amber-700 dark:text-amber-400">
             Invalid regex; showing literal matches.
           </div>
         ) : null}
@@ -260,7 +260,7 @@ export function WorkspaceSearchPane({
                     className="size-3.5 shrink-0"
                   />
                   <span className="truncate font-medium text-foreground">{basename(filePath)}</span>
-                  <span className="ml-auto shrink-0 rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground">
+                  <span className="ml-auto shrink-0 rounded-full bg-muted px-1.5 text-micro text-muted-foreground">
                     {fileMatches.length}
                   </span>
                 </button>
@@ -280,7 +280,7 @@ export function WorkspaceSearchPane({
                           }
                           className={cn(
                             "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-[11px]",
+                            compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-caption",
                           )}
                         >
                           <span className="w-8 shrink-0 text-right text-[10.5px]">
@@ -359,7 +359,7 @@ export function OutlinePane({
                 compactMobile ? "min-h-11 py-2 text-sm" : "min-h-6 py-1 text-xs",
               )}
             >
-              <span className="w-11 shrink-0 rounded bg-muted/80 px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground">
+              <span className="w-11 shrink-0 rounded bg-muted/80 px-1 py-0.5 text-center font-mono text-micro text-muted-foreground">
                 {sym.kind.slice(0, 4)}
               </span>
               <span
@@ -520,7 +520,7 @@ export function CodeIdeSidebar({
           className="relative flex min-h-0 shrink-0 flex-col border-r border-border bg-background"
           style={{ width: `${sidebarWidth}px` }}
         >
-          <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+          <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2.5 text-caption font-semibold tracking-wide text-muted-foreground uppercase">
             <span className="truncate">
               {ACTIVITY_ITEMS.find((item) => item.id === sidebarView)?.label}
             </span>
@@ -562,7 +562,7 @@ export function CodeIdeSidebar({
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {isExternalRoot ? (
                 <div
-                  className="flex shrink-0 items-center gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px]"
+                  className="flex shrink-0 items-center gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-caption"
                   title={cwd}
                   data-code-external-root-banner
                 >
@@ -573,9 +573,7 @@ export function CodeIdeSidebar({
                     className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="truncate font-medium text-foreground">{projectName}</div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {cwd}
-                    </div>
+                    <div className="truncate font-mono text-micro text-muted-foreground">{cwd}</div>
                   </button>
                   {onResetExternalFolder ? (
                     <Tooltip>
@@ -611,7 +609,7 @@ export function CodeIdeSidebar({
                       <ChevronRight className="size-3" />
                     )}
                     <span>Open Editors</span>
-                    <span className="ml-auto font-mono text-[10px]">{openTabs.length}</span>
+                    <span className="ml-auto font-mono text-micro">{openTabs.length}</span>
                   </button>
                   {openEditorsExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -688,7 +686,7 @@ export function CodeIdeSidebar({
                     )}
                     <GitBranch className="size-3" />
                     <span>Changed</span>
-                    <span className="ml-auto font-mono text-[10px]">{changedFiles.length}</span>
+                    <span className="ml-auto font-mono text-micro">{changedFiles.length}</span>
                   </button>
                   {changedFilesExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -712,7 +710,7 @@ export function CodeIdeSidebar({
                             className="size-3.5 shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{basename(file.path)}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-amber-800 dark:text-amber-400">
+                          <span className="shrink-0 font-mono text-micro text-amber-800 dark:text-amber-400">
                             {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                           </span>
                         </button>

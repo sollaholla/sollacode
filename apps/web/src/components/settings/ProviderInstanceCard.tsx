@@ -413,14 +413,14 @@ export function ProviderInstanceCard({
         {displayName}
       </h3>
       {String(instanceId) !== String(instance.driver) ? (
-        <code className="truncate rounded bg-muted/60 px-1 py-0.5 text-[10px] text-muted-foreground">
+        <code className="truncate rounded bg-muted/60 px-1 py-0.5 text-micro text-muted-foreground">
           {instanceId}
         </code>
       ) : null}
       {statusKey === "ready" ? (
         <span className="sr-only">{statusLabel}</span>
       ) : (
-        <span className="shrink-0 text-[11px] text-muted-foreground">{statusLabel}</span>
+        <span className="shrink-0 text-caption text-muted-foreground">{statusLabel}</span>
       )}
       {driverOption?.badgeLabel ? (
         <Badge variant="warning" size="sm" className="shrink-0">
@@ -462,7 +462,7 @@ export function ProviderInstanceCard({
     ) : null;
 
   const authRowNode = (
-    <p className="min-w-0 wrap-anywhere text-[13px] leading-[1.45] text-muted-foreground">
+    <p className="min-w-0 wrap-anywhere text-body leading-[1.45] text-muted-foreground">
       {hasAuthenticatedEmail ? (
         <>
           <span>Authenticated as </span>
@@ -566,7 +566,7 @@ export function ProviderInstanceCard({
             </div>
             {authRowNode}
             {updateOutcome?.tone === "error" ? (
-              <p role="alert" className="text-[13px] leading-[1.45] text-destructive">
+              <p role="alert" className="text-body leading-[1.45] text-destructive">
                 <RedactedInlineText text={updateOutcome.text} />
               </p>
             ) : null}

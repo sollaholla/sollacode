@@ -384,7 +384,7 @@ export default function SimulatorSurface({
             {activeSimulator?.deviceName ?? "Simulator"}
           </span>
           {activeSimulator ? (
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
               {platformLabel(activeSimulator.platform)}
             </span>
           ) : null}

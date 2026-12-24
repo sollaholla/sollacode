@@ -286,7 +286,7 @@ function OpenContentSearchDialog(props: {
                     ) : null}
                     <span
                       aria-hidden="true"
-                      className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-[10px] text-muted-foreground"
+                      className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-micro text-muted-foreground"
                     >
                       {group.matches.length}
                     </span>

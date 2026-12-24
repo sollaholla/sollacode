@@ -109,7 +109,7 @@ export function ProviderUsageAccountMeters({
   if (windows.length === 0) {
     return (
       <span
-        className="text-[11px] text-muted-foreground/70"
+        className="text-caption text-muted-foreground/70"
         data-provider-usage-account-meters="none"
       >
         {summary.state === "unsupported" ? "Usage not reported" : "Usage not read yet"}
@@ -130,7 +130,7 @@ export function ProviderUsageAccountMeters({
         });
         return (
           <span key={window.key} className="flex min-w-0 flex-col gap-1">
-            <span className="flex items-baseline justify-between gap-2 text-[11px] leading-none">
+            <span className="flex items-baseline justify-between gap-2 text-caption leading-none">
               <span className="truncate text-muted-foreground">{window.label}</span>
               <span className={`font-medium tabular-nums ${usageValueClass(window.usedPercent)}`}>
                 {Math.round(window.usedPercent)}%

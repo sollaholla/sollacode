@@ -168,7 +168,7 @@ export function WelcomeTour({
       <div className="flex items-center gap-3">
         <span
           aria-hidden
-          className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-muted-foreground"
+          className="shrink-0 font-mono text-caption font-medium tabular-nums text-muted-foreground"
         >
           {step + 1}/{WELCOME_TOUR_STEPS.length}
         </span>

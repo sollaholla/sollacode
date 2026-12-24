@@ -201,7 +201,7 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
           ) : null
         }
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Simulated iPhones, iPads, and Android phones that run on the computer running Solla Code.
           Open one from the Simulator surface in any chat's right panel to see it live and use it
           with your mouse and keyboard, from this computer or a connected phone.

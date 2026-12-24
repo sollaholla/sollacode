@@ -139,19 +139,19 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
           {redactedBranchName ?? "Detached"}
         </span>
         {aheadCount > 0 ? (
-          <span className="shrink-0 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+          <span className="shrink-0 text-caption font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
             <span aria-hidden="true">↑{aheadCount}</span>
             <span className="sr-only">, {aheadCount} ahead</span>
           </span>
         ) : null}
         {behindCount > 0 ? (
-          <span className="shrink-0 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+          <span className="shrink-0 text-caption font-medium tabular-nums text-amber-700 dark:text-amber-400">
             <span aria-hidden="true">↓{behindCount}</span>
             <span className="sr-only">, {behindCount} behind</span>
           </span>
         ) : null}
         {hasChanges ? (
-          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium tabular-nums text-amber-700 dark:text-amber-400">
             <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
             {changedFileCount > 0 ? <span aria-hidden="true">{changedFileCount}</span> : null}
             <span className="sr-only">, {workingTreeSummary}</span>
@@ -161,7 +161,7 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
       <TooltipPopup
         side="bottom"
         align="end"
-        className="max-w-xs space-y-0.5 text-[11px] leading-snug"
+        className="max-w-xs space-y-0.5 text-caption leading-snug"
       >
         <div className="font-medium text-foreground">
           {gitStatus.refName ? <RedactedInlineText text={gitStatus.refName} /> : "Detached HEAD"}
@@ -170,7 +170,7 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
         <div className="text-muted-foreground">{workingTreeSummary}</div>
         <div className="text-muted-foreground">{syncSummary}</div>
         {showLinkedRepoPath ? (
-          <div className="truncate font-mono text-[10px] text-muted-foreground">
+          <div className="truncate font-mono text-micro text-muted-foreground">
             <RedactedInlineText text={gitCwd} />
           </div>
         ) : null}

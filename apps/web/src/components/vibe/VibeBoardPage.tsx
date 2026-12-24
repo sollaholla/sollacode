@@ -412,7 +412,7 @@ const CUSTOM_AGENTS_VALUE = "__custom__";
 const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
-  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
+  "rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
 const MOBILE_MENU_ROW_CLASS =
   "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 const VIBE_TOPBAR_ACTION_BASE_CLASS =
@@ -422,10 +422,10 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
-const CARD_ALERT_TYPE = "text-[11px] leading-relaxed";
+const CARD_ALERT_TYPE = "text-caption leading-relaxed";
 const CARD_WARNING_COLOR = "text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_BASE_CLASS =
-  "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
+  "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-micro font-medium transition-colors";
 const VIBE_LANE_MODE_PILL_AUTO_CLASS =
   "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
 const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
@@ -687,7 +687,7 @@ function TicketChatModeSetting({
             <span className="text-xs font-semibold text-foreground">Chat mode</span>
             <span
               className={cn(
-                "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                "rounded-full border px-1.5 py-0.5 text-micro font-medium",
                 reuseChats
                   ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                   : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
@@ -767,7 +767,7 @@ function TicketChatModeSetting({
         <div
           ref={noteRef}
           role="note"
-          className="flex items-start gap-1.5 border-t border-amber-500/25 pt-1.5 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
+          className="flex items-start gap-1.5 border-t border-amber-500/25 pt-1.5 text-caption leading-snug text-amber-950 dark:text-amber-200"
         >
           <AlertTriangleIcon
             aria-hidden="true"
@@ -776,7 +776,7 @@ function TicketChatModeSetting({
           <p>{FRESH_CHAT_TRADEOFF}</p>
         </div>
       ) : (
-        <p className="text-[11px] leading-snug text-muted-foreground sm:hidden">
+        <p className="text-caption leading-snug text-muted-foreground sm:hidden">
           {FRESH_CHAT_TRADEOFF}
         </p>
       )}
@@ -866,7 +866,7 @@ function RoleModelSubtitle({ subtitle }: { readonly subtitle: string }) {
             data-slot="vibe-role-model-subtitle"
             tabIndex={isTruncated ? 0 : undefined}
             className={cn(
-              "max-md:wrap-anywhere md:truncate text-[11px] leading-tight text-muted-foreground",
+              "max-md:wrap-anywhere md:truncate text-caption leading-tight text-muted-foreground",
               isTruncated &&
                 "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
             )}
@@ -1014,12 +1014,12 @@ function RoleModelCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{role}</span>
               {!isCustom ? (
-                <span className="truncate rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="truncate rounded-full bg-muted/80 px-1.5 py-0.5 text-micro font-medium text-muted-foreground">
                   {defaultTag}
                 </span>
               ) : null}
               {providerProblem ? (
-                <span className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                <span className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300">
                   <AlertTriangleIcon className="size-2.5 shrink-0" />
                   <span className="min-w-0 wrap-anywhere">{providerProblem}</span>
                 </span>
@@ -1336,7 +1336,7 @@ function VibeItemCard({
   const cardBody = (
     <>
       <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
-        <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
+        <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-body font-medium leading-snug text-foreground">
           {item.title}
         </span>
         {cancelled ? (
@@ -1724,7 +1724,7 @@ function VibeItemCard({
           <div
             data-testid={`vibe-item-interrupt-rollup-${item.itemId}`}
             title={latestNotePreview.detailText}
-            className="flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-2 py-1 text-[11px] leading-snug font-medium text-amber-800 dark:text-amber-300"
+            className="flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-2 py-1 text-caption leading-snug font-medium text-amber-800 dark:text-amber-300"
           >
             <RepeatIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 wrap-anywhere tabular-nums">{latestNotePreview.text}</span>
@@ -1962,7 +1962,7 @@ function VibeItemCard({
                     <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
                   </MenuTrigger>
                   <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
-                    <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                    <div className="px-2 py-1 text-caption font-medium text-muted-foreground">
                       {swapCapacityLabel
                         ? `Slots full (${swapCapacityLabel}) — pause & swap:`
                         : "Slots full — pause & swap:"}
@@ -1976,7 +1976,7 @@ function VibeItemCard({
                       >
                         <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                         <span className="min-w-0 flex-1 truncate">{active.title}</span>
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                        <span className="shrink-0 text-micro text-muted-foreground">
                           {active.status === "reviewing" ? "Review" : "Working"}
                         </span>
                       </MenuItem>
@@ -2388,7 +2388,7 @@ function InProgressDropColumn({
       {header}
       <div className={COLUMN_BODY_CLASS}>
         {draggingQueuedItem ? (
-          <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
+          <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-caption font-medium text-sky-700 dark:text-sky-300">
             {dropHint ?? "Drop here to start now"}
           </div>
         ) : null}
@@ -2432,7 +2432,7 @@ function DoneDropColumn({
       {header}
       <div className={COLUMN_BODY_CLASS}>
         {draggingAcceptableItem ? (
-          <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+          <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-caption font-medium text-emerald-700 dark:text-emerald-300">
             Drop here to accept as Staged
           </div>
         ) : null}
@@ -2478,7 +2478,7 @@ function QueueDropColumn({
       {header}
       <div className={COLUMN_BODY_CLASS}>
         {draggingActiveItem ? (
-          <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
+          <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-caption font-medium text-primary">
             {dropHint ?? "Drop here to move back to Queue"}
           </div>
         ) : null}
@@ -2505,7 +2505,7 @@ function ColumnEmptyState({
         {icon}
       </div>
       <div className="text-xs font-medium text-foreground/85">{title}</div>
-      <p className="mt-1 max-w-[15rem] text-[11px] leading-relaxed text-muted-foreground">
+      <p className="mt-1 max-w-[15rem] text-caption leading-relaxed text-muted-foreground">
         {description}
       </p>
       {action ? <div className="mt-3">{action}</div> : null}
@@ -6310,23 +6310,23 @@ export function VibeBoardPage({
                           </span>
                           <span className="flex shrink-0 items-center gap-1">
                             {failedDeployCount > 0 ? (
-                              <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
+                              <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-micro font-semibold leading-none text-white">
                                 Deploy failed
                               </span>
                             ) : readyToReleaseItems.length > 0 ? (
-                              <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                              <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-micro font-semibold leading-none tabular-nums text-white">
                                 {readyToReleaseItems.length}
                               </span>
                             ) : activeDeployCount > 0 ? (
-                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-micro font-semibold leading-none text-sky-700 dark:text-sky-300">
                                 Deploying
                               </span>
                             ) : shippingItemsCount > 0 ? (
-                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-micro font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
                                 {shippingItemsCount}
                               </span>
                             ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-micro font-semibold leading-none text-emerald-700 dark:text-emerald-300">
                                 Auto-merge
                               </span>
                             ) : null}
@@ -6362,7 +6362,7 @@ export function VibeBoardPage({
                             <span>Steer board</span>
                           </span>
                           {boardSteeringActive ? (
-                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-micro font-semibold leading-none text-sky-700 dark:text-sky-300">
                               Active
                             </span>
                           ) : (
@@ -6398,7 +6398,7 @@ export function VibeBoardPage({
                                 {filteringQuestions ? "Show every item" : "Only open questions"}
                               </span>
                             </span>
-                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 text-micro font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
                               {openQuestionItemCount}
                             </span>
                           </button>
@@ -6428,7 +6428,7 @@ export function VibeBoardPage({
                             </span>
                             <span className="flex shrink-0 items-center gap-1">
                               {activeTagFilterCount > 0 ? (
-                                <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                                <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-micro font-semibold leading-none tabular-nums text-primary-foreground">
                                   {activeTagFilterCount}
                                 </span>
                               ) : null}
@@ -6443,7 +6443,7 @@ export function VibeBoardPage({
 
                       {/* Consolidated board settings (no duplicate controls in the models drawer) */}
                       <div className="flex flex-col gap-2 border-t border-border/60 px-2.5 py-2">
-                        <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className="px-0.5 text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                           Board settings
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
@@ -6517,11 +6517,11 @@ export function VibeBoardPage({
                           </span>
                           <span className="flex shrink-0 items-center gap-1">
                             {dirtyRoleCount > 0 ? (
-                              <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                              <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-micro font-semibold leading-none tabular-nums text-primary-foreground">
                                 {dirtyRoleCount}
                               </span>
                             ) : roleProblemCount > 0 ? (
-                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold leading-none text-amber-800 dark:text-amber-300">
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-micro font-semibold leading-none text-amber-800 dark:text-amber-300">
                                 <AlertTriangleIcon
                                   className="size-2.5 shrink-0"
                                   aria-hidden="true"
@@ -6529,7 +6529,7 @@ export function VibeBoardPage({
                                 {roleProblemCount}
                               </span>
                             ) : (
-                              <span className="max-w-24 truncate text-[11px] font-normal text-muted-foreground">
+                              <span className="max-w-24 truncate text-caption font-normal text-muted-foreground">
                                 {builderSummaryLabel}
                               </span>
                             )}
@@ -6545,14 +6545,14 @@ export function VibeBoardPage({
                       <div className="flex flex-col gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
                         {mobileLayout && projectControls ? (
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-medium text-muted-foreground">
+                            <span className="text-caption font-medium text-muted-foreground">
                               Project
                             </span>
                             <div className="flex items-center gap-1">{projectControls}</div>
                           </div>
                         ) : null}
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-muted-foreground">
+                          <span className="text-caption font-medium text-muted-foreground">
                             Host
                           </span>
                           <HostVitalsChip
@@ -6605,19 +6605,19 @@ export function VibeBoardPage({
                     <RocketIcon className="size-3.5" />
                     Release
                     {failedDeployCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
+                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-micro font-semibold leading-none text-white">
                         Deploy failed
                       </span>
                     ) : readyToReleaseItems.length > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-micro font-semibold leading-none tabular-nums text-white">
                         {readyToReleaseItems.length}
                       </span>
                     ) : shippingItemsCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-micro font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
                         {shippingItemsCount}
                       </span>
                     ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                      <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                      <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-micro font-semibold leading-none text-emerald-700 dark:text-emerald-300">
                         <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
                         Auto-merge
                       </span>
@@ -6719,17 +6719,17 @@ export function VibeBoardPage({
                       </span>
                     ) : null}
                     {effectiveAdvisorSelection !== null ? (
-                      <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
+                      <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-micro font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
                         +Advisor
                       </span>
                     ) : null}
                     {!board.reuseChats ? (
-                      <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                      <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300">
                         Fresh chats
                       </span>
                     ) : null}
                     {roleProblemCount > 0 ? (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300">
                         <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
                         <span>
                           {roleProblemCount === 1 ? "1 issue" : `${roleProblemCount} issues`}
@@ -6737,7 +6737,7 @@ export function VibeBoardPage({
                       </span>
                     ) : null}
                     {dirtyRoleCount > 0 ? (
-                      <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                      <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-micro font-semibold leading-none tabular-nums text-primary-foreground">
                         {dirtyRoleCount} unsaved
                       </span>
                     ) : null}
@@ -6752,7 +6752,7 @@ export function VibeBoardPage({
                   <TooltipPopup
                     align="start"
                     side="bottom"
-                    className="max-w-xs space-y-0.5 text-[11px] leading-snug"
+                    className="max-w-xs space-y-0.5 text-caption leading-snug"
                   >
                     <div>
                       <span className="font-medium">Builder:</span> {builderSummaryLabel}
@@ -6876,7 +6876,7 @@ export function VibeBoardPage({
                   >
                     <MessageCircleQuestionIcon className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Questions</span>
-                    <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                    <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-micro font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
                       {openQuestionItemCount}
                     </span>
                   </button>
@@ -6899,7 +6899,7 @@ export function VibeBoardPage({
                     <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Filter</span>
                     {activeTagFilterCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-micro font-semibold leading-none tabular-nums text-primary-foreground">
                         {activeTagFilterCount}
                       </span>
                     ) : null}
@@ -6962,7 +6962,7 @@ export function VibeBoardPage({
                   {snapshot ? (
                     <span
                       data-slot="vibe-workspace-mode-badge"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-caption font-medium text-muted-foreground"
                     >
                       {snapshot.usesWorktrees ? (
                         <>
@@ -6980,7 +6980,7 @@ export function VibeBoardPage({
 
                   {rolePresets.length > 0 ? (
                     <div className="flex min-w-0 flex-wrap items-center gap-1">
-                      <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                      <span className="shrink-0 text-caption font-medium text-muted-foreground">
                         Presets
                       </span>
                       {rolePresets.map((preset) => {
@@ -7001,7 +7001,7 @@ export function VibeBoardPage({
                                     setDraftDeploy(preset.deploy ?? null);
                                   }}
                                   className={cn(
-                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                                     matches
                                       ? "border-primary/60 bg-primary/12 text-foreground"
                                       : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
@@ -7320,7 +7320,7 @@ export function VibeBoardPage({
                         render={
                           <span
                             tabIndex={0}
-                            className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                            className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-micro font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
                           />
                         }
                       >
@@ -7670,7 +7670,7 @@ export function VibeBoardPage({
                     <span>{tab.label}</span>
                     <span
                       className={cn(
-                        "tabular-nums text-[11px]",
+                        "tabular-nums text-caption",
                         active ? "opacity-90" : "opacity-70",
                       )}
                     >
@@ -7763,14 +7763,14 @@ export function VibeBoardPage({
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Queue
                           </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
                             {columns.queued.length}
                           </span>
                           {scheduledQueuedCount > 0 ? (
                             <span
                               data-slot="vibe-queue-scheduled-count"
                               title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
-                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-micro font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
                             >
                               <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
                               {scheduledQueuedCount}
@@ -7836,7 +7836,7 @@ export function VibeBoardPage({
                           type="button"
                           size="xs"
                           data-testid="vibe-queue-mobile-new-item"
-                          className="h-6 rounded-full px-2.5 text-[11px] sm:text-[11px] md:hidden"
+                          className="h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden"
                           onClick={() => setCreateOpen(true)}
                         >
                           <PlusIcon className="size-3" aria-hidden="true" />
@@ -7846,7 +7846,7 @@ export function VibeBoardPage({
                     }
                   >
                     {!autoDequeue ? (
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-caption text-amber-900 dark:text-amber-200 md:hidden">
                         <span>
                           {blocker || pendingInterrupts
                             ? "Manual dequeue is on"
@@ -8010,7 +8010,7 @@ export function VibeBoardPage({
                           </span>
                           <span
                             className={cn(
-                              "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                              "rounded-full px-2 py-0.5 text-caption font-medium tabular-nums",
                               attentionItems.length > 0
                                 ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                 : "bg-muted text-muted-foreground",
@@ -8108,7 +8108,7 @@ export function VibeBoardPage({
                               render={<span />}
                               tabIndex={working.description ? 0 : undefined}
                               data-slot="vibe-in-progress-count"
-                              className="shrink-0 whitespace-nowrap rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+                              className="shrink-0 whitespace-nowrap rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground"
                             >
                               <span aria-hidden={working.description ? true : undefined}>
                                 {working.label}
@@ -8236,7 +8236,7 @@ export function VibeBoardPage({
                         <span className="text-xs font-semibold tracking-tight text-foreground">
                           In review
                         </span>
-                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
                           {columns.inReview.length}
                         </span>
                       </div>
@@ -8325,7 +8325,7 @@ export function VibeBoardPage({
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Staged
                           </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
                             {columns.done.length}
                           </span>
                         </div>
@@ -8406,7 +8406,7 @@ export function VibeBoardPage({
                               type="button"
                               onClick={() => openReleaseDialog("current")}
                               title="Configure target merge branch and ship Release"
-                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
                             >
                               <GitBranchIcon className="size-2.5 shrink-0" />
                               <span className="truncate">
@@ -8543,7 +8543,7 @@ export function VibeBoardPage({
                           </span>
                           <span
                             className={cn(
-                              "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
+                              "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-micro font-semibold leading-none",
                               manualDeployBannerStatus === "running"
                                 ? "border-sky-500/35 bg-background/75 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200"
                                 : manualDeployBannerStatus === "pending" ||
@@ -8557,7 +8557,7 @@ export function VibeBoardPage({
                             {manualDeployLabel}
                           </span>
                           {manualDeployBanner.pendingCount > 1 ? (
-                            <span className="text-[11px] opacity-80">
+                            <span className="text-caption opacity-80">
                               (+{manualDeployBanner.pendingCount - 1} earlier)
                             </span>
                           ) : null}
@@ -8688,7 +8688,7 @@ export function VibeBoardPage({
                             <button
                               type="button"
                               onClick={() => setShowShippedArchive((prev) => !prev)}
-                              className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                              className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-caption font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                             >
                               <span className="inline-flex min-w-0 items-center gap-1.5">
                                 <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -8696,12 +8696,12 @@ export function VibeBoardPage({
                                   Shipped archive ({columns.shippedArchive.length})
                                 </span>
                               </span>
-                              <span className="shrink-0 text-[10px]">
+                              <span className="shrink-0 text-micro">
                                 {showShippedArchive ? "Hide" : "View"}
                               </span>
                             </button>
                           ) : (
-                            <span className="min-w-0 flex-1 truncate px-1 text-[11px] text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate px-1 text-caption text-muted-foreground">
                               {keptWorktreeCount > 0
                                 ? `${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
                                 : `${clearableDoneCount} finished ${clearableDoneCount === 1 ? "item" : "items"}`}
@@ -8722,7 +8722,7 @@ export function VibeBoardPage({
                                           : "Worktree storage"
                                     }
                                     className={cn(
-                                      "inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      "inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-micro font-medium transition-colors",
                                       keptWorktreeCount > 0
                                         ? "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-200"
                                         : "border-border/75 bg-background/70 text-muted-foreground hover:border-foreground/30 hover:text-foreground",
@@ -8751,7 +8751,7 @@ export function VibeBoardPage({
                           ) : null}
                         </div>
                         {columns.shippedArchive.length > 0 && keptWorktreeCount > 0 ? (
-                          <p className="mt-1 px-2 text-[10px] text-amber-800 dark:text-amber-300">
+                          <p className="mt-1 px-2 text-micro text-amber-800 dark:text-amber-300">
                             {keptWorktreeCount} kept{" "}
                             {keptWorktreeCount === 1 ? "worktree" : "worktrees"} on disk — inspect
                             or resolve in Clean up
@@ -8939,7 +8939,7 @@ export function VibeBoardPage({
                   <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                   <span className="truncate text-xs font-medium">{active.title}</span>
                 </span>
-                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
                   {active.status === "reviewing" ? "In review" : "In progress"}
                 </span>
               </Button>
@@ -9238,7 +9238,7 @@ export function VibeBoardPage({
                                   {entry && !entry.removableCleanly ? (
                                     <>
                                       {confirmingThis ? (
-                                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
+                                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-caption">
                                           <span role="alert" className="min-w-0 text-destructive">
                                             {discardPromptText(entry)}
                                           </span>
@@ -9312,7 +9312,7 @@ export function VibeBoardPage({
                           </div>
                           {shippedEntries.length > 1 ? (
                             confirmDiscardWorktree === shippedKey ? (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-caption">
                                 <span className="min-w-0 text-destructive">
                                   Discard local files, including ignored files, and unmerged commits
                                   in all {shippedEntries.length} shipped worktrees? Merged commits
@@ -9362,7 +9362,7 @@ export function VibeBoardPage({
 
                           {orphanedEntries.length > 1 ? (
                             confirmDiscardWorktree === orphanedKey ? (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-caption">
                                 <span className="min-w-0 text-destructive">
                                   Discard all {orphanedEntries.length} orphaned worktrees on disk?
                                   Local files, including ignored files, and unmerged commits will be
@@ -9424,19 +9424,19 @@ export function VibeBoardPage({
                           <h3 className="text-xs font-semibold text-foreground">
                             Finished cards ({clearableDoneCount})
                           </h3>
-                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          <p className="text-caption leading-relaxed text-muted-foreground">
                             {clearableDoneCount > 0
                               ? "Clearing cards archives idle chats and removes unused attachments and clean worktrees."
                               : "No finished items are currently clearable."}
                           </p>
                           {heldDoneCount > 0 ? (
-                            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                            <p className="text-caption text-amber-800 dark:text-amber-300">
                               {heldDoneCount} finished {heldDoneCount === 1 ? "item" : "items"}{" "}
                               linked to an active deploy hold will be kept.
                             </p>
                           ) : null}
                           {dirtyKeptDetails.length > 0 ? (
-                            <p className="text-[11px] text-muted-foreground">
+                            <p className="text-caption text-muted-foreground">
                               Local changes and unmerged commits stay on disk.
                             </p>
                           ) : null}
@@ -9996,12 +9996,12 @@ export function VibeBoardPage({
                       className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="shrink-0 text-[11px] text-muted-foreground">Model</span>
+                        <span className="shrink-0 text-caption text-muted-foreground">Model</span>
                         <span className="min-w-0 truncate font-medium">
                           {autoIntakeCompactModelLabel}
                         </span>
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                      <span className="inline-flex shrink-0 items-center gap-1 text-caption text-muted-foreground">
                         <span>{mobileModelControlsExpanded ? "Hide" : "Change"}</span>
                         {mobileModelControlsExpanded ? (
                           <ChevronUpIcon className="size-3.5" aria-hidden="true" />
@@ -10024,7 +10024,7 @@ export function VibeBoardPage({
                             ? "Auto-route provider"
                             : "Auto-route model & account"}
                         </span>
-                        <span className="text-[11px] text-muted-foreground">
+                        <span className="text-caption text-muted-foreground">
                           Remembered for this project
                         </span>
                       </div>
@@ -10132,7 +10132,7 @@ export function VibeBoardPage({
                       Request
                     </label>
                     {editingFailedIntakeRun !== null ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-caption text-muted-foreground">
                         Retrying failed request
                       </span>
                     ) : null}
@@ -10143,13 +10143,13 @@ export function VibeBoardPage({
                       aria-label={`Preserved attachments (${keptFailedAttachments.length})`}
                       className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5"
                     >
-                      <span className="text-[11px] font-medium text-muted-foreground">
+                      <span className="text-caption font-medium text-muted-foreground">
                         Kept from failed request:
                       </span>
                       {keptFailedAttachments.map((attachment) => (
                         <span
                           key={attachment.id}
-                          className="inline-flex max-w-48 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 py-0.5 text-[11px] text-foreground"
+                          className="inline-flex max-w-48 items-center gap-1 rounded-md border border-border/80 bg-background/90 px-2 py-0.5 text-caption text-foreground"
                         >
                           <span className="min-w-0 truncate" title={attachment.name}>
                             {attachment.name}
@@ -10248,7 +10248,7 @@ export function VibeBoardPage({
                     className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
                   >
                     <span className="min-w-0 truncate font-medium">{manualMetaCompactLabel}</span>
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-caption text-muted-foreground">
                       <span>{mobileManualMetaExpanded ? "Hide" : "Options"}</span>
                       {mobileManualMetaExpanded ? (
                         <ChevronUpIcon className="size-3.5" aria-hidden="true" />
@@ -10329,7 +10329,7 @@ export function VibeBoardPage({
                     >
                       Brief &amp; acceptance criteria
                     </label>
-                    <span className="text-[11px] text-muted-foreground max-md:[[data-keyboard-open=true]_&]:hidden">
+                    <span className="text-caption text-muted-foreground max-md:[[data-keyboard-open=true]_&]:hidden">
                       Markdown supported
                     </span>
                   </div>
@@ -10386,7 +10386,7 @@ export function VibeBoardPage({
                       <span
                         key={tag}
                         className={cn(
-                          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-caption font-medium",
                           vibeCustomTagClassName(tag, board?.tagStyles),
                         )}
                       >
@@ -10426,7 +10426,7 @@ export function VibeBoardPage({
                           type="button"
                           aria-label={`Add tag ${tag}`}
                           onClick={() => addDraftTag(tag)}
-                          className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                          className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-micro font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
                         >
                           <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
                           <span>{tag}</span>
@@ -10457,7 +10457,7 @@ export function VibeBoardPage({
                           });
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                     >
                       {newScheduleOpen
                         ? "Hide"
@@ -10474,7 +10474,7 @@ export function VibeBoardPage({
                       compact
                     />
                   ) : newScheduleDraft.mode !== "none" ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-2.5 py-1.5 text-[11px] text-indigo-800 dark:text-indigo-200">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-2.5 py-1.5 text-caption text-indigo-800 dark:text-indigo-200">
                       <span className="truncate">
                         {(() => {
                           const res = draftToVibeSchedule(
@@ -10512,9 +10512,9 @@ export function VibeBoardPage({
             )}
           </DialogPanel>
           <DialogFooter className="shrink-0 max-sm:px-4 max-sm:py-3 sm:items-center sm:justify-between max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:py-2">
-            <span className="hidden text-[11px] text-muted-foreground sm:pointer-fine:inline">
+            <span className="hidden text-caption text-muted-foreground sm:pointer-fine:inline">
               Press{" "}
-              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-micro">
                 {isMacShortcuts ? "⌘↵" : "Ctrl+↵"}
               </kbd>{" "}
               {createMode === "auto" ? "to route" : "to queue"}

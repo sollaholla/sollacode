@@ -58,7 +58,7 @@ const INLINE_DIFF_SCROLL_CLASS =
 const INLINE_DIFF_RICH_WRAPPER_CLASS =
   "overflow-x-auto sm:pointer-fine:max-h-96 sm:pointer-fine:overflow-y-auto sm:pointer-fine:overscroll-contain";
 const INLINE_EXTRA_OUTPUT_CLASS =
-  "cursor-text overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed select-text sm:pointer-fine:max-h-40 sm:pointer-fine:overflow-auto";
+  "cursor-text overflow-x-auto whitespace-pre-wrap break-words font-mono text-caption leading-relaxed select-text sm:pointer-fine:max-h-40 sm:pointer-fine:overflow-auto";
 
 function hasOverlongPatchLine(patch: string): boolean {
   let lineLength = 0;
@@ -91,7 +91,7 @@ const WorkEntryFilePathHeading = memo(function WorkEntryFilePathHeading(props: {
   const { displayPath, canOpenFile, relativePath, onOpenFile } = props;
   const { fileName, directory } = useMemo(() => splitDisplayFilePath(displayPath), [displayPath]);
   const content = (
-    <span className="flex min-w-0 max-w-full items-baseline gap-1.5 overflow-hidden font-mono text-[11px]">
+    <span className="flex min-w-0 max-w-full items-baseline gap-1.5 overflow-hidden font-mono text-caption">
       <span className="shrink-0 max-w-full truncate font-semibold text-foreground/95">
         {fileName || displayPath}
       </span>
@@ -150,7 +150,7 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
     return (
       <div
         data-work-diff-empty-preview
-        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[11px] text-muted-foreground"
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-caption text-muted-foreground"
       >
         <span>
           {file.truncated
@@ -173,7 +173,7 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
   return (
     <div data-work-diff-windowed="true" className="min-w-0">
       <div className={INLINE_DIFF_SCROLL_CLASS}>
-        <div className="min-w-max font-mono text-[11px] leading-[17px]">
+        <div className="min-w-max font-mono text-caption leading-[17px]">
           {visibleLines.map((line) => {
             if (line.kind === "hunk") {
               return (
@@ -209,13 +209,13 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
               >
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-micro text-muted-foreground tabular-nums"
                 >
                   {line.oldLine ?? ""}
                 </span>
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-micro text-muted-foreground tabular-nums"
                 >
                   {line.newLine ?? ""}
                 </span>
@@ -239,7 +239,7 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
       {remainingLines > 0 || clampedVisible > INITIAL_WINDOWED_DIFF_LINES || file.truncated ? (
         <div
           data-work-diff-windowed-footer
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-2.5 py-1.5 text-caption text-muted-foreground"
         >
           <span className="min-w-0">
             Showing {clampedVisible.toLocaleString()} of {parsedLines.length.toLocaleString()} diff
@@ -405,12 +405,12 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
             onOpenFile={handleOpenFile}
           />
           {file.kind === "delete" ? (
-            <span className="shrink-0 rounded bg-destructive/12 px-1 py-0.5 text-[10px] font-medium text-destructive">
+            <span className="shrink-0 rounded bg-destructive/12 px-1 py-0.5 text-micro font-medium text-destructive">
               Deleted
             </span>
           ) : null}
           {file.truncated ? (
-            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-micro font-medium text-amber-800 dark:text-amber-300">
               Preview
             </span>
           ) : null}
@@ -421,10 +421,10 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
               additions={file.additions}
               deletions={file.deletions}
               layout="inline"
-              className="text-[11px]"
+              className="text-caption"
             />
           ) : isNoChanges ? (
-            <span className="font-mono text-[10px] text-muted-foreground/80">No line changes</span>
+            <span className="font-mono text-micro text-muted-foreground/80">No line changes</span>
           ) : null}
           {file.patch.length > 0 ? (
             <MessageCopyButton
@@ -439,7 +439,7 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
       {isCollapsed ? null : isNoChanges ? (
         <div
           data-work-diff-no-changes="true"
-          className="px-3 py-2 text-[11px] text-muted-foreground"
+          className="px-3 py-2 text-caption text-muted-foreground"
         >
           No lines added or removed in this edit.
         </div>
@@ -470,7 +470,7 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
               </Suspense>
             ))
           ) : (
-            <pre className="cursor-text p-2.5 whitespace-pre font-mono text-[11px] leading-relaxed text-muted-foreground select-text">
+            <pre className="cursor-text p-2.5 whitespace-pre font-mono text-caption leading-relaxed text-muted-foreground select-text">
               {renderablePatch?.kind === "raw" ? renderablePatch.text : file.patch}
             </pre>
           )}
@@ -645,7 +645,7 @@ export const WorkEntryEmptyFileChangeCard = memo(function WorkEntryEmptyFileChan
                       }}
                     />
                   </div>
-                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground/80">
+                  <span className="shrink-0 font-mono text-micro text-muted-foreground/80">
                     No diff
                   </span>
                 </div>
@@ -653,7 +653,7 @@ export const WorkEntryEmptyFileChangeCard = memo(function WorkEntryEmptyFileChan
             })}
           </div>
         ) : null}
-        <div className="px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="px-3 py-2 text-caption text-muted-foreground">
           {isFailed
             ? "No lines were added or removed because this edit failed."
             : "No line changes were recorded for this edit."}

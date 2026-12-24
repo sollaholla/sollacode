@@ -58,7 +58,7 @@ function ActivityTimelineRow(props: {
       >
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
           <span className="font-medium text-foreground">{props.title}</span>
-          <span className="text-[11px] text-muted-foreground">{props.timestamp}</span>
+          <span className="text-caption text-muted-foreground">{props.timestamp}</span>
         </p>
         {props.detail ? (
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{props.detail}</p>
@@ -213,7 +213,7 @@ export function AgentCollaborationDetailPane(props: AgentCollaborationDetailPane
                 collapsedLabel="View full brief"
                 expandedMaxHeightClassName="max-h-64"
               />
-              <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3 text-[11px] text-muted-foreground">
+              <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3 text-caption text-muted-foreground">
                 <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md border bg-background/55 px-2 py-1">
                   <BotIcon className="size-3 shrink-0" aria-hidden />
                   <span className="truncate">{targetLabel(selectedSummary)}</span>
@@ -315,7 +315,7 @@ export function AgentCollaborationDetailPane(props: AgentCollaborationDetailPane
                         expandedMaxHeightClassName="max-h-64"
                       />
                       {message.delivery === "pending" ? (
-                        <p className="mt-1 text-[10px] text-muted-foreground">Sending…</p>
+                        <p className="mt-1 text-micro text-muted-foreground">Sending…</p>
                       ) : null}
                     </div>
                   </ActivityTimelineRow>
@@ -356,7 +356,7 @@ export function AgentCollaborationDetailPane(props: AgentCollaborationDetailPane
 
                   {(detail?.delegation.result ?? selectedSummary.delegation.resultPreview) ? (
                     <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 p-3">
-                      <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <p className="text-caption font-medium text-emerald-700 dark:text-emerald-300">
                         Completed result
                       </p>
                       <BoundedCollaborationText

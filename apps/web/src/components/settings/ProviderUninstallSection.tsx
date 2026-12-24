@@ -131,7 +131,7 @@ export function ProviderUninstallSection({
             </p>
             <div className="max-h-40 overflow-auto rounded-md border border-border/70 bg-muted/40 px-2 py-1.5">
               {(plan.kind === "command" ? [plan.command ?? ""] : plan.paths).map((line) => (
-                <code key={line} className="block break-all font-mono text-[11px] text-foreground">
+                <code key={line} className="block break-all font-mono text-caption text-foreground">
                   {line}
                 </code>
               ))}

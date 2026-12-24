@@ -75,7 +75,7 @@ export function ContactRow(props: {
     <li className="flex items-center gap-2.5 border-t border-[var(--line)] py-2.5 first:border-t-0">
       <span
         aria-hidden
-        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.07] text-[13px] font-semibold text-foreground"
+        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.07] text-body font-semibold text-foreground"
       >
         {initials(label)}
       </span>
@@ -88,7 +88,7 @@ export function ContactRow(props: {
         <span className="flex items-center gap-1.5 text-sm text-foreground">
           <span className="truncate">{label}</span>
           {groupsEnabled ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--gold-tint-strong)] px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-[var(--gold-500)]">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--gold-tint-strong)] px-1.5 py-0.5 text-micro font-medium text-amber-800 dark:text-[var(--gold-500)]">
               <UsersIcon className="size-2.5" aria-hidden />
               Groups
             </span>
@@ -393,7 +393,7 @@ function PickRow(props: {
       >
         <span
           aria-hidden
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.07] text-[13px] font-semibold"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/[0.07] text-body font-semibold"
         >
           {initials(props.label)}
         </span>

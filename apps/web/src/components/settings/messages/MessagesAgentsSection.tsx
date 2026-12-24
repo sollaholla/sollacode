@@ -224,7 +224,7 @@ export function AgentsSection(props: {
       {/* With no agent yet, the setup's "Choose an agent" step offers them. */}
       {others.length > 0 && enabled.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4">
-          <span className="text-[13px] text-muted-foreground">Add another agent:</span>
+          <span className="text-body text-muted-foreground">Add another agent:</span>
           {others.map((agent) => (
             <Button
               key={agent.vmAgentId}

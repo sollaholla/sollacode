@@ -428,7 +428,7 @@ export function AccountsSections(props: {
           </Button>
         }
       >
-        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-body leading-relaxed text-muted-foreground">
           Each project and agent has its own browser. Sign in once and it holds there.
         </p>
         {error ? (

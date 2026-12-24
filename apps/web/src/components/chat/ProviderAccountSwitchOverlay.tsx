@@ -155,7 +155,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
         </div>
         <div className="min-w-0 flex-1">
           {props.embedded ? (
-            <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <p className="text-caption font-medium tracking-wide text-muted-foreground uppercase">
               {providerName}
               {props.environmentLabel
                 ? ` · ${notificationDisplayText(props.environmentLabel)}`

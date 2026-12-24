@@ -822,7 +822,7 @@ export function RemoteEnvironmentsSection({
         </label>
       </div>
       <div>
-        <span className="mt-1 block text-[11px] text-muted-foreground">
+        <span className="mt-1 block text-caption text-muted-foreground">
           Paste a full pairing URL here to fill both fields automatically.
         </span>
       </div>
@@ -900,7 +900,7 @@ export function RemoteEnvironmentsSection({
         <div className="flex items-center justify-between gap-3 border-b border-border/60 bg-muted/30 px-3 py-2">
           <div className="min-w-0">
             <p className="text-xs font-medium text-foreground">Suggested hosts</p>
-            <p className="text-[11px] text-muted-foreground">From SSH config and known hosts</p>
+            <p className="text-caption text-muted-foreground">From SSH config and known hosts</p>
           </div>
           <Button
             size="xs"
@@ -960,7 +960,7 @@ export function RemoteEnvironmentsSection({
                     <Button
                       size="xs"
                       variant="ghost"
-                      className="h-6 max-md:min-h-11 max-md:px-2.5 pointer-coarse:min-h-11 gap-1 rounded-sm px-1 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+                      className="h-6 max-md:min-h-11 max-md:px-2.5 pointer-coarse:min-h-11 gap-1 rounded-sm px-1 text-caption font-normal text-muted-foreground hover:text-foreground"
                       aria-label="Add environment"
                     >
                       <PlusIcon className="size-3" />

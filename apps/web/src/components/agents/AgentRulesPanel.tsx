@@ -138,7 +138,7 @@ export function AgentRulesPanel(props: {
           }}
         />
       </div>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-caption text-muted-foreground">
         Changes are local to {props.agent.name}. CLAUDE.md preserves any Claude-specific notes and
         imports this file with @AGENTS.md.
       </p>

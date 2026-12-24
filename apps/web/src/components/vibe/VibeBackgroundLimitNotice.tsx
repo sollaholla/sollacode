@@ -53,7 +53,7 @@ export function VibeBackgroundLimitNotice({
       role="status"
       data-slot="vibe-background-limit-notice"
       className={cn(
-        "flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300",
+        "flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-caption leading-relaxed text-amber-800 dark:text-amber-300",
         className,
       )}
     >

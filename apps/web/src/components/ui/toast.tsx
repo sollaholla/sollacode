@@ -110,7 +110,7 @@ const toastCornerOrbClass = cn(
 );
 
 const toastCornerPillClass = cn(
-  "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-full border border-border/60 bg-popover/92 px-2 text-[11px] font-medium text-muted-foreground shadow-sm outline-none backdrop-blur-sm tabular-nums",
+  "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-full border border-border/60 bg-popover/92 px-2 text-caption font-medium text-muted-foreground shadow-sm outline-none backdrop-blur-sm tabular-nums",
   "transition-[color,background-color] hover:bg-popover hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
 );

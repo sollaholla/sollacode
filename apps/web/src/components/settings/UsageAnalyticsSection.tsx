@@ -336,7 +336,7 @@ export function ProjectAnalyticsBreakdown({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <h3 className="text-[13px] font-medium text-foreground">Breakdown</h3>
+        <h3 className="text-body font-medium text-foreground">Breakdown</h3>
         <WindowToggle value={windowKey} onChange={setWindowKey} />
       </div>
 

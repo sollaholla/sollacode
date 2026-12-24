@@ -91,15 +91,15 @@ function BreakdownSummaryTile({
           {formatWeighted(breakdown.weightedUsage)} wu
         </span>
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption tabular-nums text-muted-foreground">
         <span>{formatCompactNumber(breakdown.modelCalls)} calls</span>
         <span>{formatCompactNumber(breakdown.uncachedInputTokens)} uncached</span>
         <span>{formatCompactNumber(breakdown.cachedInputTokens)} cached</span>
         <span>{formatCompactNumber(breakdown.outputTokens)} out</span>
       </div>
-      {detail ? <p className="mt-1 text-[11px] text-muted-foreground">{detail}</p> : null}
+      {detail ? <p className="mt-1 text-caption text-muted-foreground">{detail}</p> : null}
       {breakdown.estimatedWeightedUsage > 0 ? (
-        <p className="mt-1 text-[11px] text-amber-700 tabular-nums dark:text-amber-300">
+        <p className="mt-1 text-caption text-amber-700 tabular-nums dark:text-amber-300">
           Est. fallback: {formatWeighted(breakdown.estimatedWeightedUsage)} wu (
           {formatCompactNumber(breakdown.estimatedInputTokens)} in /{" "}
           {formatCompactNumber(breakdown.estimatedOutputTokens)} out)
@@ -133,7 +133,7 @@ function HostUsageCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="truncate text-[13px] font-semibold text-foreground">{providerTitle}</h4>
+            <h4 className="truncate text-body font-semibold text-foreground">{providerTitle}</h4>
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
               {host.instanceId}
             </span>
@@ -173,7 +173,7 @@ function HostUsageCard({
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
           <div className="text-[10.5px] font-medium text-muted-foreground">Observed total</div>
-          <div className="text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="text-body font-semibold tabular-nums text-foreground">
             {formatWeighted(host.hostTotal.weightedUsage)} wu
           </div>
           <div className="text-[10.5px] tabular-nums text-muted-foreground">
@@ -182,7 +182,7 @@ function HostUsageCard({
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
           <div className="text-[10.5px] font-medium text-muted-foreground">Per completed task</div>
-          <div className="text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="text-body font-semibold tabular-nums text-foreground">
             {host.weightedUsagePerCompletedTask !== null
               ? `${formatWeighted(host.weightedUsagePerCompletedTask)} wu`
               : "—"}
@@ -193,7 +193,7 @@ function HostUsageCard({
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
           <div className="text-[10.5px] font-medium text-muted-foreground">Observed input</div>
-          <div className="text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.uncachedInputTokens)} uncached
           </div>
           <div className="text-[10.5px] tabular-nums text-muted-foreground">
@@ -203,7 +203,7 @@ function HostUsageCard({
         </div>
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
           <div className="text-[10.5px] font-medium text-muted-foreground">Observed output</div>
-          <div className="text-[13px] font-semibold tabular-nums text-foreground">
+          <div className="text-body font-semibold tabular-nums text-foreground">
             {formatCompactNumber(host.hostTotal.outputTokens)} tokens
           </div>
           <div className="text-[10.5px] tabular-nums text-muted-foreground">
@@ -255,7 +255,7 @@ function HostUsageCard({
       </div>
 
       {host.unsupportedMetrics.length > 0 ? (
-        <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mt-2 text-caption leading-relaxed text-muted-foreground">
           <span className="font-medium text-foreground/85">Not reported by provider:</span>{" "}
           {host.unsupportedMetrics.map(formatUnsupportedMetric).join("; ")}.
         </p>
@@ -424,7 +424,7 @@ export function SharedUsageView({
                     ({alert.instanceId})
                   </div>
                   <p className="text-[11.5px] leading-snug">{alert.advisoryNote}</p>
-                  <p className="text-[11px] text-amber-800/90 dark:text-amber-200/85">
+                  <p className="text-caption text-amber-800/90 dark:text-amber-200/85">
                     Cooldown active until {formatShortTime(alert.cooldownUntil)} to avoid alert
                     storms.
                   </p>
@@ -482,7 +482,7 @@ export function SharedUsageView({
                 <tbody>
                   {recentTasks.slice(0, 12).map((task) => (
                     <tr key={task.taskKey} className="border-b border-border/40 last:border-0">
-                      <td className="py-1.5 pr-2 font-mono text-[11px] text-foreground">
+                      <td className="py-1.5 pr-2 font-mono text-caption text-foreground">
                         {task.chatId.slice(-10)}
                       </td>
                       <td className="py-1.5 pr-2 text-muted-foreground">{task.hostInstanceId}</td>
@@ -624,7 +624,7 @@ export function SharedUsageView({
             ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 Alerts require {budget.sustainedBreachesRequired} consecutive checks above limit and
                 pause for {budget.cooldownMinutes}m after firing.
               </p>
@@ -643,7 +643,7 @@ export function SharedUsageView({
       </section>
 
       {/* Units, resets & subscription quota disclaimer */}
-      <div className="space-y-1 rounded-lg bg-muted/25 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+      <div className="space-y-1 rounded-lg bg-muted/25 px-3 py-2 text-caption leading-relaxed text-muted-foreground">
         <p>
           <span className="font-medium text-foreground/85">Units &amp; window:</span>{" "}
           {snapshot?.unitExplanation ??

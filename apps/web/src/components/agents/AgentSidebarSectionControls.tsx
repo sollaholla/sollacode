@@ -50,7 +50,7 @@ export function MeetAgentsButton(props: { readonly onClick: () => void }) {
       </span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-xs font-medium">Meet your agents</span>
-        <span className="truncate text-[11px] text-sidebar-muted-foreground">
+        <span className="truncate text-caption text-sidebar-muted-foreground">
           Create your first one
         </span>
       </span>

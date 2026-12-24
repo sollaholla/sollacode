@@ -144,7 +144,7 @@ export function AgentTasksPanel(props: {
                   <p className="mt-1 line-clamp-2 break-words text-xs text-muted-foreground">
                     {task.prompt}
                   </p>
-                  <p className="mt-2 text-[11px] text-muted-foreground">
+                  <p className="mt-2 text-caption text-muted-foreground">
                     {task.schedule?.kind === "interval"
                       ? `Every ${task.schedule.everyMinutes} minutes · next ${formatTime(task.nextRunAt)}`
                       : task.schedule?.kind === "once"
@@ -262,7 +262,7 @@ export function AgentArtifactPanel(props: { readonly workspace: VmAgentWorkspace
         <ArtifactDefinition definition={artifact.definition} />
       )}
       {artifact ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Revision {artifact.revision} · updated {formatTime(artifact.updatedAt)}
         </p>
       ) : null}
@@ -381,7 +381,7 @@ function ArtifactDefinition({ definition }: { readonly definition: VmAgentArtifa
             <div key={key} className="border-l-2 pl-3">
               <p className="text-sm font-medium">{item.title}</p>
               {item.at ? (
-                <p className="text-[11px] text-muted-foreground">{formatTime(item.at)}</p>
+                <p className="text-caption text-muted-foreground">{formatTime(item.at)}</p>
               ) : null}
               {item.detail ? <p className="text-xs text-muted-foreground">{item.detail}</p> : null}
             </div>

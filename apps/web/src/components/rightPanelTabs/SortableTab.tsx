@@ -320,7 +320,7 @@ export function SortableTab(props: {
       }}
       className={cn(
         // No iOS callout or text selection under a held finger: the hold opens the tab's menu.
-        "group flex h-7 max-md:h-8 min-w-24 max-w-44 max-md:max-w-48 shrink-0 items-center gap-1 rounded-md pr-1 pl-2 text-[13px] font-medium transition-colors select-none [-webkit-touch-callout:none]",
+        "group flex h-7 max-md:h-8 min-w-24 max-w-44 max-md:max-w-48 shrink-0 items-center gap-1 rounded-md pr-1 pl-2 text-body font-medium transition-colors select-none [-webkit-touch-callout:none]",
         props.active
           ? "bg-foreground/[0.07] text-foreground ring-1 ring-inset ring-border/70 dark:bg-white/[0.10] dark:ring-white/[0.10]"
           : props.secondaryActive

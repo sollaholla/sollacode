@@ -84,7 +84,7 @@ export function AgentListRow({
       </div>
       <div className="flex shrink-0 gap-4 text-right">
         <div className="w-16 min-w-0 sm:w-[5.5rem]">
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-caption text-muted-foreground">
             {folder?.measuring ? "Measuring…" : "Storage"}
           </div>
           <div className="text-sm font-medium text-foreground tabular-nums" title={storageDetail}>
@@ -98,7 +98,7 @@ export function AgentListRow({
           </div>
         </div>
         <div className="hidden w-[5.5rem] min-w-0 sm:block">
-          <div className="text-[11px] text-muted-foreground">Tokens · 30d</div>
+          <div className="text-caption text-muted-foreground">Tokens · 30d</div>
           <div className="text-sm font-medium text-foreground tabular-nums">
             {formatTokenCount(totalTokens(statistics.tokensLast30Days))}
           </div>
@@ -166,7 +166,7 @@ export function ProjectListRow({
             <span className={rowTitleClass(Boolean(environmentLabel))}>{project.title}</span>
             {environmentLabel ? <ComputerLabel label={environmentLabel} /> : null}
           </div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground">
+          <div className="truncate font-mono text-caption text-muted-foreground">
             {project.workspaceRoot}
           </div>
           <div className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -188,7 +188,7 @@ export function ProjectListRow({
         {/* Storage shows at every width; a phone has no room for tokens beside it. */}
         <div className="flex shrink-0 gap-4 text-right">
           <div className="w-16 min-w-0 sm:w-[5.5rem]">
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-caption text-muted-foreground">
               {folder?.measuring ? "Measuring…" : "Storage"}
             </div>
             <div
@@ -205,7 +205,7 @@ export function ProjectListRow({
             </div>
           </div>
           <div className="hidden w-[5.5rem] min-w-0 sm:block">
-            <div className="text-[11px] text-muted-foreground">Tokens · 30d</div>
+            <div className="text-caption text-muted-foreground">Tokens · 30d</div>
             {(() => {
               const tokens = statistics ? projectWindowTokens(statistics, "last30Days") : null;
               return (

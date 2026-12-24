@@ -10,7 +10,7 @@ import { useThreadTitle } from "../../../state/entities";
 import { TimelineRowCtx } from "./timelineContexts";
 
 const HOLDER_CLASS_NAME =
-  "block max-w-full truncate rounded-md border border-border/80 px-1.5 py-0.5 text-[11px] leading-4";
+  "block max-w-full truncate rounded-md border border-border/80 px-1.5 py-0.5 text-caption leading-4";
 
 /** One chat that holds a slot. It follows that chat's title and nothing else. */
 function SlotHolder(props: {

@@ -206,7 +206,7 @@ export function ChatLocalSearchBar({
             aria-label="Find in chat"
             autoComplete="off"
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent px-1 text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-[13px] [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+            className="h-7 min-w-0 flex-1 bg-transparent px-1 text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-body [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
           />
 
           <span
@@ -216,7 +216,7 @@ export function ChatLocalSearchBar({
             className={
               countLabel
                 ? cn(
-                    "shrink-0 px-1 text-[11px] font-medium tabular-nums",
+                    "shrink-0 px-1 text-caption font-medium tabular-nums",
                     invalidRegexMessage !== null || (hasQuery && matchCount === 0)
                       ? "text-destructive"
                       : "text-muted-foreground",
@@ -362,7 +362,7 @@ export function ChatLocalSearchBar({
       </div>
 
       {showFooter ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/35 px-2.5 py-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/35 px-2.5 py-1.5 text-caption">
           {invalidRegexMessage !== null ? (
             <span role="alert" className="min-w-0 flex-1 truncate text-destructive">
               {invalidRegexMessage}
@@ -373,10 +373,10 @@ export function ChatLocalSearchBar({
             </span>
           ) : showMarkdownSnippet ? (
             <div
-              className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]"
+              className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-caption"
               data-chat-find-markdown-snippet
             >
-              <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
+              <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-micro font-semibold text-muted-foreground tabular-nums">
                 L{activeMatch.snippet.lineNumber}
               </span>
               <span className="flex min-w-0 flex-1 items-baseline overflow-hidden whitespace-pre text-muted-foreground">

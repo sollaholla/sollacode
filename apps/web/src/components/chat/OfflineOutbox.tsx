@@ -217,8 +217,8 @@ export function OfflineOutboxDetails(props: {
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium leading-snug text-foreground">{title}</p>
-          <p className="text-[11px] leading-snug text-muted-foreground">
+          <p className="text-body font-medium leading-snug text-foreground">{title}</p>
+          <p className="text-caption leading-snug text-muted-foreground">
             {needsAttention
               ? "Retry it, edit it, or discard it."
               : "Saved on this device. Sends by itself once you're back online; until then you can edit or cancel it."}
@@ -248,7 +248,7 @@ export function OfflineOutboxDetails(props: {
                 <span className="italic text-muted-foreground">No text</span>
               )}
             </p>
-            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground">
               <span>Saved {formatShortTimestamp(message.savedAt, props.timestampFormat)}</span>
               {message.attachmentCount > 0 ? (
                 <span className="inline-flex items-center gap-1">
@@ -259,7 +259,7 @@ export function OfflineOutboxDetails(props: {
             </p>
             {message.error !== undefined ? (
               <>
-                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-destructive">
+                <p className="mt-1 whitespace-pre-wrap break-words text-caption text-destructive">
                   {message.error}
                 </p>
                 <div className="mt-1.5 flex gap-1.5">
@@ -290,7 +290,7 @@ export function OfflineOutboxDetails(props: {
                 </div>
               </>
             ) : message.sent ? (
-              <p className="mt-1 text-[11px] text-muted-foreground">
+              <p className="mt-1 text-caption text-muted-foreground">
                 Already went out once without an answer, so the chat may have it. It can't be
                 changed until the connection says.
               </p>

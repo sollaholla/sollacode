@@ -322,7 +322,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
   const showStoppedIndicator = workEntry.toolLifecycleStatus === "stopped";
   const stoppedIndicator = showStoppedIndicator ? (
     <span
-      className="shrink-0 text-[10px] text-muted-foreground"
+      className="shrink-0 text-micro text-muted-foreground"
       aria-label={
         workEntry.pausedForQueuedMessage
           ? "Task paused for your queued message"
@@ -407,13 +407,13 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                   <span
                     title={filePreview.fullDisplayPath}
                     data-work-file-preview="true"
-                    className="inline-flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden rounded-md bg-surface-tile px-1.5 py-px font-mono text-[11px] leading-5 text-gold-700 dark:text-gold-300/85"
+                    className="inline-flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden rounded-md bg-surface-tile px-1.5 py-px font-mono text-caption leading-5 text-gold-700 dark:text-gold-300/85"
                   >
                     <span className="shrink-0 max-w-full truncate font-medium">
                       {filePreview.fileName}
                     </span>
                     {filePreview.extraFileCount > 0 ? (
-                      <span className="shrink-0 text-[10px] opacity-80">
+                      <span className="shrink-0 text-micro opacity-80">
                         +{filePreview.extraFileCount} more
                       </span>
                     ) : null}
@@ -439,7 +439,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                         {displayPreview}
                       </span>
                     ) : (
-                      <span className="min-w-0 grow basis-[calc(50%-0.25rem)] truncate rounded-md bg-surface-tile px-1.5 py-px font-mono text-[11px] leading-5 text-gold-700 dark:text-gold-300/85">
+                      <span className="min-w-0 grow basis-[calc(50%-0.25rem)] truncate rounded-md bg-surface-tile px-1.5 py-px font-mono text-caption leading-5 text-gold-700 dark:text-gold-300/85">
                         {displayPreview}
                       </span>
                     ))}
@@ -452,10 +452,10 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                   additions={fileChangeDiff.additions}
                   deletions={fileChangeDiff.deletions}
                   layout="inline"
-                  className="mr-0.5 text-[11px]"
+                  className="mr-0.5 text-caption"
                 />
               ) : fileChangeDiff?.noChanges ? (
-                <span className="mr-0.5 shrink-0 font-mono text-[10px] text-muted-foreground">
+                <span className="mr-0.5 shrink-0 font-mono text-micro text-muted-foreground">
                   0 changes
                 </span>
               ) : null}
@@ -463,7 +463,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                 <button
                   type="button"
                   aria-label={sollaTargetTitle ? `Go to ${sollaTargetTitle}` : "Go to chat"}
-                  className="relative inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--line)] bg-surface-tile px-1.5 text-[11px] font-medium text-foreground/85 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:border-ring/60 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="relative inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--line)] bg-surface-tile px-1.5 text-caption font-medium text-foreground/85 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:border-ring/60 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onPointerDown={stopRowToggle}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -564,7 +564,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
           // Anchored to its last line: a wrapped line pushes the oldest one out
           // of view, never the newest.
           <div className="mt-1 ms-7 flex max-h-[6.75rem] flex-col justify-end overflow-hidden border-s border-border ps-3">
-            <pre className="shrink-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.125rem] text-muted-foreground">
+            <pre className="shrink-0 whitespace-pre-wrap break-words font-mono text-caption leading-[1.125rem] text-muted-foreground">
               {liveOutput}
             </pre>
           </div>

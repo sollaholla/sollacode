@@ -282,7 +282,7 @@ it("supports compact trigger sizing and redacted host labels for multi-environme
   const trigger = button("42 GB");
   expect(trigger.className).not.toContain("max-sm:h-11");
   expect(trigger.className).toContain("max-md:h-6.5");
-  expect(trigger.className).toContain("sm:max-md:text-[11px]");
+  expect(trigger.className).toContain("sm:max-md:text-caption");
   expect(trigger.textContent).toContain("Build Box");
   expect(trigger.textContent).not.toContain("192.168.1.10");
   expect(trigger.getAttribute("aria-label")).toContain("Build Box");

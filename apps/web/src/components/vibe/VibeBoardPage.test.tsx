@@ -3610,7 +3610,7 @@ describe("VibeBoardPage", () => {
       );
       expect(addTagTrigger).not.toBeNull();
       expect(addTagTrigger?.classList.contains("rounded-full")).toBe(true);
-      expect(addTagTrigger?.classList.contains("text-[11px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-caption/4")).toBe(true);
       expect(addTagTrigger?.classList.contains("text-base")).toBe(false);
       expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
       expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();

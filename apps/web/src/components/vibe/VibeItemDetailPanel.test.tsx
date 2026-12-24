@@ -1140,7 +1140,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       );
       expect(addTagTrigger).not.toBeNull();
       expect(addTagTrigger?.classList.contains("rounded-full")).toBe(true);
-      expect(addTagTrigger?.classList.contains("text-[10px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-micro/4")).toBe(true);
       expect(addTagTrigger?.classList.contains("text-base")).toBe(false);
       expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
       expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
@@ -2757,7 +2757,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
         'button[aria-label="Add tag"]',
       );
       expect(addTagTrigger).not.toBeNull();
-      expect(addTagTrigger?.classList.contains("text-[10px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-micro/4")).toBe(true);
       expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
       await act(async () => {
         addTagTrigger!.click();

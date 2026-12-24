@@ -166,7 +166,7 @@ export function CodeMobileDrawerSheet({
                 >
                   <span>{tab.label}</span>
                   {badge !== null ? (
-                    <span className="rounded-full bg-muted px-1.5 font-mono text-[10px]">
+                    <span className="rounded-full bg-muted px-1.5 font-mono text-micro">
                       {badge > 99 ? "99+" : badge}
                     </span>
                   ) : null}
@@ -404,7 +404,7 @@ export function CodeMobileDrawerSheet({
                         />
                         <span className="min-w-0 flex-1 leading-snug">{diag.message}</span>
                       </div>
-                      <span className="pl-5 font-mono text-[11px] text-muted-foreground">
+                      <span className="pl-5 font-mono text-caption text-muted-foreground">
                         {basename(diag.filePath)}:{diag.line}:{diag.column}
                       </span>
                     </button>

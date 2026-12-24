@@ -67,13 +67,13 @@ function ProviderSettings({
             key={field.label}
             className="flex min-h-10 min-w-0 items-center justify-between gap-2 sm:min-h-9"
           >
-            <span className="inline-flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center gap-2 text-body text-muted-foreground">
               <Icon className="size-3.5" aria-hidden />
               {field.label}
             </span>
             {fixed ? (
               <span
-                className="min-w-0 truncate pr-1 text-right text-[13px] font-medium"
+                className="min-w-0 truncate pr-1 text-right text-body font-medium"
                 aria-label={name}
               >
                 {field.label === "Account" && field.items.length === 1 && identity ? (
@@ -94,7 +94,7 @@ function ProviderSettings({
                   size="sm"
                   variant="ghost"
                   aria-label={name}
-                  className="-mr-1 min-w-0 justify-end gap-1.5 px-1.5 text-[13px] font-medium text-foreground sm:text-[13px]"
+                  className="-mr-1 min-w-0 justify-end gap-1.5 px-1.5 text-body font-medium text-foreground sm:text-body"
                 >
                   <SelectValue className="min-w-0 flex-initial text-right">
                     {field.selected}
@@ -118,7 +118,7 @@ function ProviderSettings({
       })}
       {row.fastMode && (
         <div className="flex min-h-10 min-w-0 items-center justify-between gap-2 sm:min-h-9">
-          <span className="inline-flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-2 text-body text-muted-foreground">
             <ZapIcon className="size-3.5" aria-hidden />
             {row.fastMode.label}
           </span>
@@ -192,7 +192,7 @@ export function GeneralChatModeRow() {
           <div className="rounded-xl border border-border/80 bg-background/40 px-3 py-2">
             <div className="flex min-h-9 min-w-0 items-center justify-between gap-2">
               <div className="min-w-0">
-                <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
+                <span className="inline-flex items-center gap-2 text-body font-medium text-foreground">
                   <UsersIcon className="size-3.5 text-muted-foreground" aria-hidden />
                   Subagent limit
                 </span>
@@ -215,7 +215,7 @@ export function GeneralChatModeRow() {
                   size="sm"
                   variant="ghost"
                   aria-label="Shared Backend subagent limit"
-                  className="-mr-1 shrink-0 justify-end gap-1.5 px-1.5 text-[13px] font-medium text-foreground sm:text-[13px]"
+                  className="-mr-1 shrink-0 justify-end gap-1.5 px-1.5 text-body font-medium text-foreground sm:text-body"
                 >
                   <SelectValue className="flex-initial text-right">
                     {formatSubagentLimitLabel(maxSubagents)}
@@ -250,7 +250,7 @@ export function GeneralChatModeRow() {
             })}
           </div>
           {!rows.length && (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-body text-muted-foreground">
               Connect a provider in Settings to choose its shared model.
             </p>
           )}

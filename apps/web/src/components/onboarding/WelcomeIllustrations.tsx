@@ -84,7 +84,7 @@ function ProjectScene() {
         {files.map(({ name, Icon }, index) => (
           <li
             key={name}
-            className="wt-in flex h-10 items-center gap-2 rounded-xl border border-border/80 bg-[var(--card)] px-3 text-[13px] text-foreground shadow-2xs"
+            className="wt-in flex h-10 items-center gap-2 rounded-xl border border-border/80 bg-[var(--card)] px-3 text-body text-foreground shadow-2xs"
             style={at(420 + index * 170)}
           >
             <Icon className="size-4 shrink-0 text-muted-foreground" />
@@ -131,11 +131,11 @@ function AskScene() {
           </div>
         </div>
         <div className="col-span-2 flex flex-col rounded-xl border border-border/80 bg-[var(--card)] p-2.5 shadow-2xs">
-          <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-micro font-medium text-muted-foreground">
             <TerminalIcon className="size-3" />
             Terminal
           </div>
-          <div className="mt-2 space-y-1 font-mono text-[10px] leading-tight text-muted-foreground">
+          <div className="mt-2 space-y-1 font-mono text-micro leading-tight text-muted-foreground">
             <div className="wt-in truncate text-foreground" style={at(1200)}>
               $ pnpm test
             </div>
@@ -146,7 +146,7 @@ function AskScene() {
         </div>
       </div>
       <div
-        className="wt-in absolute inset-x-3 bottom-[4.1rem] flex items-center gap-1.5 px-1 text-[13px] text-foreground"
+        className="wt-in absolute inset-x-3 bottom-[4.1rem] flex items-center gap-1.5 px-1 text-body text-foreground"
         style={at(2200)}
       >
         <CheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -190,7 +190,7 @@ function ModelScene() {
         {models.map(({ name, Icon }) => (
           <div
             key={name}
-            className="relative flex h-9 items-center gap-2.5 px-2.5 text-[13px] text-foreground"
+            className="relative flex h-9 items-center gap-2.5 px-2.5 text-body text-foreground"
           >
             <Icon className="size-4 shrink-0" />
             <span className="truncate">{name}</span>
@@ -198,7 +198,7 @@ function ModelScene() {
         ))}
       </div>
       <div
-        className="wt-pop absolute top-3 end-3 hidden items-center gap-1.5 rounded-full border border-gold-500/40 bg-gold-500/12 px-2.5 py-1 text-[11px] font-medium text-gold-800 dark:text-gold-200 sm:inline-flex"
+        className="wt-pop absolute top-3 end-3 hidden items-center gap-1.5 rounded-full border border-gold-500/40 bg-gold-500/12 px-2.5 py-1 text-caption font-medium text-gold-800 dark:text-gold-200 sm:inline-flex"
         style={at(1750)}
       >
         <LayersIcon className="size-3.5" />
@@ -255,7 +255,7 @@ function VibeScene() {
           <KanbanIcon className="size-3.5 text-gold-600 dark:text-gold-400" />
           Vibe board
         </span>
-        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-micro font-medium text-emerald-700 dark:text-emerald-300">
           Auto-review active
         </span>
       </div>
@@ -266,12 +266,12 @@ function VibeScene() {
             className="wt-in flex flex-col gap-2 rounded-xl border border-border/75 bg-[var(--card)]/85 p-2 shadow-2xs"
             style={at(lane.delay)}
           >
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-micro font-semibold text-muted-foreground">
               <span className={cn("size-1.5 rounded-full", lane.dot)} />
               <span className="truncate">{lane.name}</span>
             </div>
             <div className="rounded-lg border border-border/70 bg-background/80 p-2">
-              <p className="line-clamp-2 text-[11px] font-medium leading-snug text-foreground">
+              <p className="line-clamp-2 text-caption font-medium leading-snug text-foreground">
                 {lane.card}
               </p>
               <span
@@ -355,7 +355,7 @@ function ThreadsScene() {
         style={at(1900)}
       >
         <span>Settled</span>
-        <span className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-[var(--card)] px-2 py-0.5 text-[10px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-[var(--card)] px-2 py-0.5 text-micro text-muted-foreground">
           <SmartphoneIcon className="size-2.5" />
           Synced on mobile
         </span>
@@ -447,7 +447,7 @@ function AgentsScene() {
           </span>
         </div>
         <span
-          className="wt-pop inline-flex shrink-0 items-center gap-1 rounded-full border border-gold-500/40 bg-gold-500/12 px-2.5 py-1 text-[11px] font-medium text-gold-800 dark:text-gold-200"
+          className="wt-pop inline-flex shrink-0 items-center gap-1 rounded-full border border-gold-500/40 bg-gold-500/12 px-2.5 py-1 text-caption font-medium text-gold-800 dark:text-gold-200"
           style={at(350)}
         >
           <MicIcon className="size-3" />
@@ -467,7 +467,7 @@ function AgentsScene() {
         </div>
       ))}
       <div
-        className="wt-in absolute inset-x-3 bottom-3 flex h-11 items-center rounded-xl border border-[var(--gold-line)] bg-gold-500/15 px-3 text-[13px] font-medium text-foreground"
+        className="wt-in absolute inset-x-3 bottom-3 flex h-11 items-center rounded-xl border border-[var(--gold-line)] bg-gold-500/15 px-3 text-body font-medium text-foreground"
         style={at(1800)}
       >
         Your morning summary is ready.

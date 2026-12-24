@@ -180,7 +180,7 @@ export function DeleteProjectDialog({
                     Also move files on disk to {folderCheck.trashName}
                   </span>
                   {folderCheck.removable && folderSizeLabel ? (
-                    <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground tabular-nums">
+                    <span className="rounded-md bg-muted px-1.5 py-0.5 text-caption font-medium text-muted-foreground tabular-nums">
                       {folderSizeLabel}
                     </span>
                   ) : null}
@@ -199,7 +199,7 @@ export function DeleteProjectDialog({
           ) : null}
 
           <div className="rounded-xl border border-[var(--line)] bg-muted/25 px-3.5 py-3">
-            <div className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <div className="mb-2 text-caption font-medium tracking-wide text-muted-foreground uppercase">
               Removal summary
             </div>
             <dl className="space-y-1.5 text-xs">

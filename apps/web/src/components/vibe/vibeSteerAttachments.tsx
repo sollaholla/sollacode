@@ -347,7 +347,7 @@ export function VibeSteerAttachmentStrip({
             )}
           />
           <span
-            className="min-w-0 truncate text-[11px] font-medium text-foreground"
+            className="min-w-0 truncate text-caption font-medium text-foreground"
             title={upload.name}
           >
             {upload.name}

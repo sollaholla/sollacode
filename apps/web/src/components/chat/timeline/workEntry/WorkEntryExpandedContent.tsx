@@ -183,7 +183,7 @@ export function WorkEntryExpandedContent({
           onPointerDown={stopRowToggle}
         >
           {loadingFullContent && loadedContent === null ? (
-            <div className="mb-1 text-[11px] text-muted-foreground">Loading full output…</div>
+            <div className="mb-1 text-caption text-muted-foreground">Loading full output…</div>
           ) : null}
           {expandedBody ? (
             renderOutputAsMarkdown ? (
@@ -196,7 +196,7 @@ export function WorkEntryExpandedContent({
                 />
               </div>
             ) : (
-              <pre className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground select-text">
+              <pre className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-muted-foreground select-text">
                 {expandedBody}
               </pre>
             )

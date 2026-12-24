@@ -188,10 +188,10 @@ export function KeybindingTableRow({
     <div className="flex flex-col gap-2 px-3 py-2.5 text-sm even:bg-muted/15 hover:bg-accent/40 md:grid md:grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] md:items-center md:gap-0 md:px-4 md:py-1.5">
       <div className="min-w-0 md:pr-4">
         <div className="flex min-w-0 flex-col">
-          <span className="truncate text-[13px] font-medium text-foreground">
+          <span className="truncate text-body font-medium text-foreground">
             {commandLabel(row.command)}
           </span>
-          <span className="truncate font-mono text-[11px] text-muted-foreground">
+          <span className="truncate font-mono text-caption text-muted-foreground">
             {row.command}
           </span>
         </div>
@@ -205,7 +205,7 @@ export function KeybindingTableRow({
             className="group relative inline-flex min-h-11 items-center gap-1.5 rounded-md border border-transparent px-1.5 outline-none transition-colors hover:border-border/70 hover:bg-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:min-h-0 md:h-7"
           >
             <KeybindingPill value={row.key} />
-            <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+            <span className="text-micro uppercase tracking-[0.08em] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               Edit
             </span>
           </button>
@@ -238,7 +238,7 @@ export function KeybindingTableRow({
         ) : null}
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className="shrink-0 text-micro font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
           When
         </span>
         <Popover>
@@ -411,7 +411,7 @@ export function NewKeybindingTableRow({
         </Button>
       </div>
       <div className="flex items-center gap-2 md:block md:pr-4">
-        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+        <span className="shrink-0 text-micro font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
           When
         </span>
         <Popover>

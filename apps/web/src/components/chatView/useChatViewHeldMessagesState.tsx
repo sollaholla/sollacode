@@ -322,7 +322,7 @@ export function useChatViewHeldMessagesState(
                   className="group flex items-start gap-2 rounded-lg border border-border/60 bg-card/60 p-2"
                   role="status"
                 >
-                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-[10px] tabular-nums text-muted-foreground">
+                  <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-micro tabular-nums text-muted-foreground">
                     {index + 1}
                   </span>
                   <span className="sr-only">
@@ -339,7 +339,7 @@ export function useChatViewHeldMessagesState(
                     {message.error ?? (message.text || "Attachment")}
                   </span>
                   {message.attachmentCount > 0 && (
-                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
                       {message.attachmentCount} attachment{message.attachmentCount === 1 ? "" : "s"}
                     </span>
                   )}
