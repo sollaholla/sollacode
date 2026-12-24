@@ -214,10 +214,10 @@ export function IconStat({
       <div
         className={cn(
           SECTION_LABEL_CLASS,
-          "flex items-center gap-1.5 leading-tight text-muted-foreground sm:gap-2",
+          "flex items-center gap-2 leading-tight text-muted-foreground",
         )}
       >
-        <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
+        <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground max-sm:hidden">
           {icon}
         </span>
         <span className="min-w-0 break-words">{label}</span>

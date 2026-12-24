@@ -171,7 +171,7 @@ function HostUsageCard({
       </div>
 
       {/* Observed metrics */}
-      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mt-2.5 grid grid-cols-2 gap-2 lg:grid-cols-4">
         <div className="min-w-0 rounded-md bg-muted/35 px-2 py-1.5">
           <div className="text-caption font-medium text-muted-foreground">Observed total</div>
           <div className="text-body font-semibold tabular-nums text-foreground">
@@ -482,7 +482,7 @@ export function SharedUsageView({
                     <th className="py-1 pr-2 font-medium">Host</th>
                     <th className="py-1 pr-2 font-medium">Status</th>
                     <th className="py-1 pr-2 text-right font-medium">Calls</th>
-                    <th className="py-1 text-right font-medium">Weighted</th>
+                    <th className="py-1 text-right font-medium">Usage</th>
                   </tr>
                 </thead>
                 <tbody>

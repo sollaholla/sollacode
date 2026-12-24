@@ -70,14 +70,16 @@ function BucketRow({ bucket, label }: { bucket: UsageBucket; label: string }) {
   const minutes = estimateVoiceMinutes(bucket.usage);
   return (
     <tr className="border-border/40 border-b last:border-0">
-      <td className="text-foreground py-1.5 pr-3 font-mono text-xs whitespace-nowrap">{label}</td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-foreground py-1.5 pr-1.5 sm:pr-3 font-mono text-xs whitespace-nowrap">
+        {label}
+      </td>
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {minutes < 0.1 ? "<0.1" : minutes.toFixed(1)}
       </td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {formatTokens(bucket.usage.inputAudioTokens + bucket.usage.cachedAudioTokens)}
       </td>
-      <td className="text-muted-foreground py-1.5 pr-3 text-right text-xs tabular-nums">
+      <td className="text-muted-foreground py-1.5 pr-1.5 sm:pr-3 text-right text-xs tabular-nums">
         {formatTokens(bucket.usage.outputAudioTokens)}
       </td>
       <td className="text-foreground py-1.5 text-right text-xs tabular-nums">
@@ -103,10 +105,10 @@ function UsageTable({
       <table className="w-full border-collapse">
         <thead>
           <tr className={cn(TABLE_HEAD_CLASS, "text-muted-foreground border-border/60 border-b")}>
-            <th className="py-1 pr-3 text-left font-medium">Period</th>
-            <th className="py-1 pr-3 text-right font-medium">Min</th>
-            <th className="py-1 pr-3 text-right font-medium">Heard</th>
-            <th className="py-1 pr-3 text-right font-medium">Spoken</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-left font-medium">Period</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Min</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Heard</th>
+            <th className="py-1 pr-1.5 sm:pr-3 text-right font-medium">Spoken</th>
             <th className="py-1 text-right font-medium">Est. cost</th>
           </tr>
         </thead>
@@ -150,7 +152,7 @@ export function OrchestratorUsageView({
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: "Today", bucket: today },
-          { label: "This month", bucket: thisMonth },
+          { label: "Month", bucket: thisMonth },
           { label: "All time", bucket: total },
         ].map((entry) => (
           <div key={entry.label} className="border-border/60 rounded-md border p-3">

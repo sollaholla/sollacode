@@ -248,7 +248,7 @@ export function DiffPanelHeader({
                   )}
                 >
                   <span aria-hidden="true" />
-                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] items-center">
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center">
                     <span>Branch</span>
                     <span className="text-right">Remote</span>
                   </div>

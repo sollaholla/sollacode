@@ -86,7 +86,7 @@ export function StatBlock({
       <div
         className={cn(
           SECTION_LABEL_CLASS,
-          "flex min-w-0 items-center gap-1.5 text-muted-foreground",
+          "flex min-w-0 items-center text-muted-foreground md:gap-1.5",
         )}
       >
         <span className="min-w-0 truncate">{label}</span>

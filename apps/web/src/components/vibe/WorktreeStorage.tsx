@@ -236,7 +236,7 @@ export function WorktreeRow({
         <span className="min-w-0 flex-1 space-y-1">
           <span
             id={labelId}
-            className="block truncate text-body font-medium leading-5 sm:text-sm group-open/row:whitespace-normal group-open/row:[overflow-wrap:anywhere] first-letter:uppercase"
+            className="block truncate text-body font-medium leading-5 group-open/row:whitespace-normal group-open/row:[overflow-wrap:anywhere] first-letter:uppercase"
           >
             <RedactedInlineText text={label} />
           </span>

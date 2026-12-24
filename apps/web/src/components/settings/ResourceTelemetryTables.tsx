@@ -235,8 +235,8 @@ export function ProcessTable({
           <col className="w-[9%]" />
           <col className="w-[8%]" />
           <col className="w-[8%]" />
-          <col className="w-[10%]" />
-          <col className="w-[8%]" />
+          <col className="w-[9%]" />
+          <col className="w-[9%]" />
           <col className="w-[6%]" />
           <col className="w-[9%]" />
         </colgroup>
@@ -337,10 +337,10 @@ export function HistoryProcessTable({
     >
       <table className="w-full min-w-[860px] table-fixed text-left text-xs">
         <colgroup>
-          <col className="w-[21%]" />
+          <col className="w-[20%]" />
           <col className="w-[11%]" />
           <col className="w-[11%]" />
-          <col className="w-[10%]" />
+          <col className="w-[11%]" />
           <col className="w-[11%]" />
           <col className="w-[9%]" />
           <col className="w-[9%]" />
