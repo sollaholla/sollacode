@@ -12589,6 +12589,68 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  it("offers a compact phone-only New item button in the Queue lane header that opens the New item dialog", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [makeItem("queued-1", "queued")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const newItem = container.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-queue-column-header"] [data-testid="vibe-queue-mobile-new-item"]',
+      )!;
+      expect(newItem.textContent?.trim()).toBe("New item");
+      expect(newItem.classList.contains("md:hidden")).toBe(true);
+      expect(newItem.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(document.querySelector("#vibe-auto-prompt")).toBeNull();
+      await act(async () => newItem.click());
+      expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser opens the New item dialog from the phone Queue lane header, and from the board menu on another lane",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [makeItem("queued-1", "queued")] }),
+      );
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const expectDialogThenDismiss = async () => {
+        await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull());
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).toBeNull());
+      };
+      try {
+        await act(async () => page.viewport(390, 844));
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+        await act(async () => page.getByTestId("vibe-queue-mobile-new-item").click());
+        await expectDialogThenDismiss();
+
+        await act(async () => page.getByRole("tab", { name: /^In progress/ }).click());
+        await act(async () => page.getByTestId("vibe-board-mobile-menu-toggle").click());
+        const menuNewItem = [
+          ...document.querySelectorAll<HTMLButtonElement>("#vibe-board-mobile-menu button"),
+        ].find((button) => button.innerText.trim() === "New item")!;
+        await act(async () => userEvent.click(menuNewItem));
+        await expectDialogThenDismiss();
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   defineTest.runIf(inBrowser)(
     "browser geometry verifies Queue Auto-dequeue and Done Auto-merge / Auto-deploy toggles match in light/dark themes and stay compact without overflow or overlap across desktop and mobile",
     async () => {
@@ -12642,6 +12704,48 @@ describe("VibeBoardPage", () => {
         }
       };
 
+      // The phone New item button shares one row with the dequeue toggle, at opposite edges.
+      const assertMobileNewItemBesideToggle = (header: HTMLElement, contextLabel: string) => {
+        const toggle = header.querySelector<HTMLButtonElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        )!;
+        const newItem = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-queue-mobile-new-item"]',
+        )!;
+        const headerRect = header.getBoundingClientRect();
+        const toggleRect = toggle.getBoundingClientRect();
+        const newItemRect = newItem.getBoundingClientRect();
+        const centerY = newItemRect.top + newItemRect.height / 2;
+        expect(newItem.innerText.trim(), contextLabel).toBe("New item");
+        expect(
+          Math.abs(toggleRect.top + toggleRect.height / 2 - centerY),
+          `${contextLabel}: New item must not wrap below the toggle`,
+        ).toBeLessThanOrEqual(1);
+        expect(Math.abs(newItemRect.height - 24), contextLabel).toBeLessThanOrEqual(0.5);
+        expect(getComputedStyle(newItem).fontSize, contextLabel).toBe("11px");
+        for (const control of [toggle, newItem]) {
+          expect(control.scrollWidth, `${contextLabel}: label not clipped`).toBeLessThanOrEqual(
+            control.clientWidth,
+          );
+        }
+        expect(Math.abs(toggleRect.left - headerRect.left - 12), contextLabel).toBeLessThanOrEqual(
+          1,
+        );
+        expect(
+          Math.abs(headerRect.right - newItemRect.right - 12),
+          contextLabel,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          document
+            .elementFromPoint(newItemRect.left + newItemRect.width / 2, centerY)
+            ?.closest("button"),
+          contextLabel,
+        ).toBe(newItem);
+        expect(document.documentElement.scrollWidth, contextLabel).toBeLessThanOrEqual(
+          window.innerWidth,
+        );
+      };
+
       try {
         for (const theme of ["light", "dark"] as const) {
           document.documentElement.classList.toggle("dark", theme === "dark");
@@ -12668,6 +12772,16 @@ describe("VibeBoardPage", () => {
               )!;
               assertHeaderControlsClean(queueHeader, `${theme} desktop ${width}px queue ${isAuto}`);
               assertHeaderControlsClean(doneHeader, `${theme} desktop ${width}px done ${isAuto}`);
+              expect(
+                queueHeader
+                  .querySelector('[data-testid="vibe-queue-mobile-new-item"]')!
+                  .getBoundingClientRect().width,
+              ).toBe(0);
+              expect(
+                queueHeader
+                  .querySelector('button[aria-label="Add item to queue"]')!
+                  .getBoundingClientRect().width,
+              ).toBeGreaterThan(0);
 
               const queueToggle = queueHeader.querySelector<HTMLButtonElement>(
                 'button[role="switch"][aria-label="Toggle automatic dequeue"]',
@@ -12731,43 +12845,58 @@ describe("VibeBoardPage", () => {
           }
 
           // Narrow mobile viewports: verify Queue & Done tab headers plus consolidated three-dots menu Auto-dequeue switch & pill stay compact and non-overlapping (no duplicate in models drawer).
-          fixture.boardResult = AsyncResult.success(
-            makeSnapshot({
-              usesWorktrees: true,
-              autoDequeue: false,
-              releaseApproval: "manual",
-              deployMode: "manual",
-            }),
-          );
-          for (const width of [320, 390] as const) {
-            await act(async () => page.viewport(width, 844));
-            await render();
+          for (const isAuto of [true, false] as const) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                autoDequeue: isAuto,
+                releaseApproval: "manual",
+                deployMode: "manual",
+                items: [
+                  { ...makeItem("queued-1", "queued"), title: "Tidy the release notes" },
+                  { ...makeItem("queued-2", "queued"), title: "Speed up project search" },
+                ],
+              }),
+            );
+            for (const width of [767, 320, 390] as const) {
+              await act(async () => page.viewport(width, 844));
+              await render();
 
-            await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
-            const mobileQueueHeader = container.querySelector<HTMLElement>(
-              '[data-slot="vibe-queue-column-header"]',
-            )!;
-            assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
-            const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
-              'button[role="switch"][aria-label="Toggle automatic dequeue"]',
-            )!;
-            expect(
-              Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
-            ).toBeLessThanOrEqual(0.5);
+              await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+              const mobileQueueHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-queue-column-header"]',
+              )!;
+              assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
+              assertMobileNewItemBesideToggle(
+                mobileQueueHeader,
+                `${theme} mobile ${width}px queue ${isAuto}`,
+              );
+              const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+              )!;
+              expect(
+                Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
+              ).toBeLessThanOrEqual(0.5);
 
-            await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
-            const mobileDoneHeader = container.querySelector<HTMLElement>(
-              '[data-slot="vibe-done-column-header"]',
-            )!;
-            assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
-            const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
-              'button[role="switch"][aria-label="Toggle automatic deploy"]',
-            )!;
-            expect(
-              Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
-            ).toBeLessThanOrEqual(0.5);
+              await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+              const mobileDoneHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-done-column-header"]',
+              )!;
+              expect(
+                mobileQueueHeader
+                  .querySelector('[data-testid="vibe-queue-mobile-new-item"]')!
+                  .getBoundingClientRect().width,
+              ).toBe(0);
+              assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
+              const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic deploy"]',
+              )!;
+              expect(
+                Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
+              ).toBeLessThanOrEqual(0.5);
 
-            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+            }
           }
 
           const mobileMenuToggle = container.querySelector<HTMLButtonElement>(

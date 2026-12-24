@@ -7806,6 +7806,16 @@ export function VibeBoardPage({
                             <TooltipPopup>Add item to queue</TooltipPopup>
                           </Tooltip>
                         </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          data-testid="vibe-queue-mobile-new-item"
+                          className="h-6 rounded-full px-2.5 text-[11px] sm:text-[11px] md:hidden"
+                          onClick={() => setCreateOpen(true)}
+                        >
+                          <PlusIcon className="size-3" aria-hidden="true" />
+                          New item
+                        </Button>
                       </div>
                     }
                   >
