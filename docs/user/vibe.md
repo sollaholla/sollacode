@@ -728,7 +728,7 @@ When an active Builder discovers that its work depends on another in-flight or q
 
 Vibe follows the whole chain. If the other item is ready to merge but is itself held behind a queued priority item, the card names that priority item, because it is the one to start. An item held up while merging says the same.
 
-- **Start `<item>`** starts the named item in the usual way, with the same choice of what to pause when all slots are busy. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, the button is **Open `<item>`** and takes you to it. The waiting item then resumes by itself once the other one lands.
+- **Start `<item>`** starts the named item in the usual way. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, for example because all slots are busy, the button is **Open `<item>`** and takes you to its details, where you can choose what to pause for it. The waiting item then resumes by itself once the other one lands.
 - **Resume without it** ends the wait: the item goes ahead of queued work without the other item's changes. Agents managing the board can do the same with `vibe_board` (`action: "clear_merge_wait"`).
 - Dragging a waiting card back to **Queue** parks it there instead.
 
