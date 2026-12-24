@@ -148,6 +148,7 @@ export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
       persistPath: path.join(serverConfig.stateDir, "shared-usage-ledger.json"),
       getBudgetConfig: () => currentUsageBudget,
     });
+    yield* Effect.addFinalizer(() => Effect.sync(() => usageLedger.savePending()));
     const workMemory = new SharedWorkMemory();
     const enabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.chatMode === "shared-backend"),

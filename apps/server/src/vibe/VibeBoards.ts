@@ -492,7 +492,9 @@ import {
   findNestedVibeRepositories,
   validateVibeWorkflowContainment,
   resolveVibeDirectory,
+  resolveVibeDirectoryOnce,
   vibeDirectoryIdentity,
+  type VibeResolvedDirectories,
 } from "./vibeRepository.ts";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { threadHasQueuedTurnStart } from "../orchestration/decider/shared.ts";
@@ -838,11 +840,15 @@ export interface VibeBoardsShape {
       readonly prepare?: boolean;
       readonly gitRepoPath?: string | null;
       readonly deployWorkspacePath?: string | null;
+      /** Folder answers to share between lookups of one scheduler pass. Unused with `fresh` or `prepare`. */
+      readonly resolved?: VibeResolvedDirectories;
     },
   ) => Effect.Effect<Option.Option<VibeProjectContext>>;
   readonly itemRepositoryRoot: (
     item: VibeItemRecord,
     context: VibeProjectContext,
+    /** Folder answers to share between lookups of one scheduler pass. */
+    resolved?: VibeResolvedDirectories,
   ) => Effect.Effect<string | null>;
   /**
    * Items holding an agent slot on every board, leaving out merges parked
@@ -4066,7 +4072,7 @@ export const make = Effect.gen(function* () {
   const projectContext: VibeBoardsShape["projectContext"] = Effect.fn("VibeBoards.projectContext")(
     function* (projectId, options) {
       const project = yield* projections
-        .getProjectShellById(projectId)
+        .getProjectShellById(projectId, { repositoryIdentity: false })
         .pipe(Effect.orElseSucceed(() => Option.none()));
       if (Option.isNone(project)) return Option.none();
       const projectRoot = project.value.workspaceRoot;
@@ -4093,7 +4099,11 @@ export const make = Effect.gen(function* () {
       const workspaceRoot = detection.kind === "worktree" ? detection.repositoryRoot : projectRoot;
       const deployWorkspaceRoot =
         deployWorkspacePath ??
-        (yield* resolveVibeDirectory(workspaceRoot, isForbiddenRepository)) ??
+        (yield* resolveVibeDirectoryOnce(
+          workspaceRoot,
+          isForbiddenRepository,
+          options?.fresh || options?.prepare ? undefined : options?.resolved,
+        )) ??
         workspaceRoot;
       return Option.some({
         projectId,
@@ -4111,10 +4121,10 @@ export const make = Effect.gen(function* () {
 
   const itemRepositoryRoot: VibeBoardsShape["itemRepositoryRoot"] = Effect.fn(
     "VibeBoards.itemRepositoryRoot",
-  )(function* (item, context) {
+  )(function* (item, context, resolved) {
     if (item.repositoryRoot) {
       return (
-        (yield* resolveVibeDirectory(item.repositoryRoot, isForbiddenRepository)) ??
+        (yield* resolveVibeDirectoryOnce(item.repositoryRoot, isForbiddenRepository, resolved)) ??
         item.repositoryRoot
       );
     }
@@ -18913,16 +18923,6 @@ export const make = Effect.gen(function* () {
       }> = [];
 
       for (const candidate of dueItems) {
-        let isLive = liveProjectCache.get(candidate.projectId);
-        if (isLive === undefined) {
-          const ctx = yield* projectContext(candidate.projectId).pipe(
-            Effect.orElseSucceed(() => Option.none()),
-          );
-          isLive = Option.isSome(ctx);
-          liveProjectCache.set(candidate.projectId, isLive);
-        }
-        if (!isLive) continue;
-
         let board = boardCache.get(candidate.projectId);
         if (board === undefined) {
           board = Option.getOrNull(
@@ -18933,6 +18933,16 @@ export const make = Effect.gen(function* () {
           boardCache.set(candidate.projectId, board);
         }
         if (board === null || board.status !== "running") continue;
+
+        let isLive = liveProjectCache.get(candidate.projectId);
+        if (isLive === undefined) {
+          const project = yield* projections
+            .getProjectShellById(candidate.projectId, { repositoryIdentity: false })
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          isLive = Option.isSome(project);
+          liveProjectCache.set(candidate.projectId, isLive);
+        }
+        if (!isLive) continue;
 
         const outcome = yield* withLock(
           Effect.gen(function* () {

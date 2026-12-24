@@ -11,9 +11,6 @@ import {
   isHeldMessageId,
   removedHeldMessageIds,
 } from "@t3tools/shared/heldMessages";
-import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
-import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
-import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +23,7 @@ import {
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
 import { activeTurnWorkSourceId, threadWorkObligationId } from "../../agentModeContinuation.ts";
 import {
+  heldMessageReleaseKind,
   queuedPromotionCoveredMessageIds,
   type ProviderIntentEvent,
   type TurnStartRequestedEvent,
@@ -81,17 +79,8 @@ export function makeQueuedMessageHandlers(
       }
     >,
   ) {
-    if (message.role !== "user") return;
-    const isHeldQueued = isHeldMessageId(message.id) && message.queueState === "queued";
-    const isPendingNonHeldUserSend =
-      !isHeldQueued &&
-      trigger.type === "thread.session-set" &&
-      message.queueState !== "removed" &&
-      message.inputOrigin !== "agent-loop" &&
-      !isProjectStorageCleanupMessageId(message.id) &&
-      !isResponseRequestNudgeMessageId(String(message.id)) &&
-      !isBrowserTabCleanupMessageId(String(message.id));
-    if (!isHeldQueued && !isPendingNonHeldUserSend) return;
+    const releaseKind = heldMessageReleaseKind(message, trigger.type);
+    if (releaseKind === null) return;
     if (vibeStore.getActiveComposerLockForThread) {
       const activeLock = yield* vibeStore
         .getActiveComposerLockForThread(thread.id)
@@ -105,7 +94,7 @@ export function makeQueuedMessageHandlers(
       sourceTurnId: activeTurnWorkSourceId(message.id),
       kind: "active-turn-recovery",
     });
-    if (isPendingNonHeldUserSend) {
+    if (releaseKind === "behind-turn") {
       if (
         Option.isNone(owner) ||
         (owner.value.state !== "pending" &&

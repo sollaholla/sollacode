@@ -34,6 +34,7 @@ import {
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_TITLE,
+  VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_WORKTREE_RESERVE_BYTES,
@@ -42,6 +43,7 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeResourceLeaseId,
   VibeBoardUpdateInput,
   VibeDeployedCommit,
   VibeReviewId,
@@ -209,6 +211,10 @@ interface World {
   connected?: VibeConnectedComputers["Service"];
   /** While true, the project is missing from the read model, as if its folder were gone. */
   hideProject?: boolean;
+  /** More projects than the usual one, by id, with their folders. Deleting an entry removes the project. */
+  otherProjects?: Map<ProjectId, string>;
+  /** Observer invoked on every `getProjectShellById` read. */
+  onProjectRead?: ((id: ProjectId) => void) | undefined;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
   /** Optional activities per thread for `getThreadDetailById` in approval/user-input tests. */
   activities?: Map<ThreadId, ReadonlyArray<unknown>> | undefined;
@@ -426,19 +432,24 @@ const makeLayer = (
           : Option.none(),
       ),
     getProjectShellById: (id) =>
-      Effect.succeed(
-        id === projectId && world.hideProject !== true
-          ? Option.some({
-              id: projectId,
+      Effect.sync(() => {
+        world.onProjectRead?.(id);
+        const workspaceRoot =
+          id === projectId && world.hideProject !== true
+            ? world.workspaceRoot
+            : world.otherProjects?.get(id);
+        return workspaceRoot === undefined
+          ? Option.none()
+          : Option.some({
+              id,
               title: "Vibe project",
-              workspaceRoot: world.workspaceRoot,
+              workspaceRoot,
               defaultModelSelection: model,
               scripts: [],
               createdAt: "2026-01-01T00:00:00.000Z",
               updatedAt: "2026-01-01T00:00:00.000Z",
-            } satisfies OrchestrationProjectShell)
-          : Option.none(),
-      ),
+            } satisfies OrchestrationProjectShell);
+      }),
     getThreadShellById: (threadId) =>
       Effect.gen(function* () {
         world.onShellRead?.(threadId);
@@ -33600,4 +33611,301 @@ describe("Solla's typecheck at hand-in", () => {
       assert.deepStrictEqual(typecheck.asked, []);
     });
   });
+});
+
+describe("Vibe project lookups in a scheduler pass", () => {
+  /** One pass later than Vibe remembers a repository check for. */
+  const pastDetectionCache = TestClock.adjust(Duration.seconds(31));
+
+  /** Counts what a pass reads: project rows, folders on disk, and Git calls by folder. */
+  const countLookups = (world: World) => {
+    const projects: Array<ProjectId> = [];
+    const folders: Array<string> = [];
+    const git: Array<string> = [];
+    const realpath = NodeFS.promises.realpath;
+    const spy = vi.spyOn(NodeFS.promises, "realpath").mockImplementation((async (path: string) => {
+      folders.push(path);
+      return realpath(path);
+    }) as never);
+    NodeModule.syncBuiltinESMExports();
+    world.onProjectRead = (id) => void projects.push(id);
+    world.onGitExecute = ({ cwd }) => Effect.sync(() => void git.push(cwd));
+    return {
+      projects,
+      folders,
+      git,
+      reset: Effect.sync(() => {
+        for (const list of [projects, folders, git]) list.length = 0;
+      }),
+      restore: Effect.sync(() => {
+        spy.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+        world.onProjectRead = undefined;
+        world.onGitExecute = undefined;
+      }),
+    };
+  };
+
+  const withProjects = <A, E>(
+    names: ReadonlyArray<string>,
+    body: (
+      world: World,
+      others: ReadonlyArray<{ readonly id: ProjectId; readonly folder: string }>,
+    ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+  ) => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-lookups-")),
+    );
+    const world = newWorld();
+    world.workspaceRoot = NodePath.join(root, "app");
+    makeRepository(world.workspaceRoot);
+    const others = names.map((name) => {
+      const folder = NodePath.join(root, name);
+      makeRepository(folder);
+      return { id: ProjectId.make(`project-${name}`), folder };
+    });
+    world.otherProjects = new Map(others.map(({ id, folder }) => [id, folder]));
+    return setUp.pipe(
+      Effect.andThen(body(world, others)),
+      Effect.provide(
+        makeLayer(world, { realGit: true, worktreesDir: NodePath.join(root, "worktrees") }),
+      ),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+    );
+  };
+
+  /** Fills every agent slot on the computer with items of `project` whose chats already run. */
+  const fillEverySlot = Effect.fn("test.fillEverySlot")(function* (
+    template: VibeItemRecord,
+    project: ProjectId,
+  ) {
+    const store = yield* VibeStore;
+    for (let index = 0; index < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL; index++) {
+      const itemId = VibeItemId.make(`holder-${index}`);
+      yield* store.insertItem({
+        ...template,
+        itemId,
+        projectId: project,
+        status: "working",
+        workerThreadId: ThreadId.make(`${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}`),
+        promptMessageId: MessageId.make(`prompt-${index}`),
+      });
+    }
+  });
+
+  it.effect("does not look at boards with nothing to start or finish", () =>
+    withProjects(["idle", "paused", "removed"], (world, [idle, paused, removed]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        for (const { id } of [idle!, paused!, removed!]) yield* boards.ensureBoard(id);
+        // A due schedule and a queued item on a paused board wait for the owner.
+        yield* boards.createItem({ projectId: paused!.id, title: "Queued", description: "" });
+        yield* boards.createItem({
+          projectId: paused!.id,
+          title: "Nightly",
+          description: "",
+          schedule: { kind: "interval", everyMinutes: 1, timezone: "UTC" },
+        });
+        yield* boards.updateBoard({ projectId: paused!.id, status: "paused" });
+        world.otherProjects!.delete(removed!.id);
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.minutes(2));
+
+        const seen = countLookups(world);
+        yield* scheduler.drain.pipe(Effect.ensuring(seen.restore));
+        assert.deepStrictEqual(seen.projects, []);
+        assert.deepStrictEqual(seen.folders, []);
+        assert.deepStrictEqual(seen.git, []);
+
+        // Resuming the board is news, so the next pass picks its work up.
+        yield* boards.updateBoard({ projectId: paused!.id, status: "running" });
+        yield* scheduler.drain;
+        const items = yield* (yield* VibeStore).listItems(paused!.id);
+        assert.lengthOf(
+          items.filter((item) => item.status === "working"),
+          1,
+        );
+      }),
+    ),
+  );
+
+  it.effect("resolves a project's folder once per pass, however many items it has", () =>
+    withProjects([], (world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        for (const title of ["First", "Second"])
+          yield* boards.createItem({ projectId, title, description: "" });
+        yield* scheduler.drain;
+        const active = (yield* store.listItems(projectId)).filter(
+          (item) => item.status === "working",
+        );
+        assert.lengthOf(active, 2);
+        // The worktrees made in that pass are already used by it.
+        for (const { worktreePath } of active) assert.isTrue(NodeFS.existsSync(worktreePath!));
+        yield* scheduler.drain;
+
+        const seen = countLookups(world);
+        const lookups = Effect.sync(
+          () => seen.folders.filter((path) => path === world.workspaceRoot).length,
+        );
+        yield* Effect.gen(function* () {
+          yield* scheduler.drain;
+          assert.strictEqual(yield* lookups, 1);
+          // Nothing is carried over: the next pass looks again, with no time in between.
+          yield* seen.reset;
+          yield* scheduler.drain;
+          assert.strictEqual(yield* lookups, 1);
+        }).pipe(Effect.ensuring(seen.restore));
+      }),
+    ),
+  );
+
+  it.effect("uses a changed repository path at once, within the same pass", () =>
+    withProjects(["library"], (world, [library]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const resolved = new Map();
+        const root = Effect.map(boards.projectContext(projectId, { resolved }), (context) => {
+          const { workspaceRoot, deployWorkspaceRoot } = Option.getOrThrow(context);
+          return [workspaceRoot, deployWorkspaceRoot];
+        });
+        yield* boards.ensureBoard(projectId);
+        assert.deepStrictEqual(yield* root, [world.workspaceRoot, world.workspaceRoot]);
+        yield* boards.updateBoard({ projectId, gitRepoPath: library!.folder });
+        assert.deepStrictEqual(yield* root, [library!.folder, library!.folder]);
+        // A moved project is a new path too, and a removed one is gone.
+        yield* boards.updateBoard({ projectId, gitRepoPath: null });
+        const moved = `${world.workspaceRoot}-moved`;
+        NodeFS.renameSync(world.workspaceRoot, moved);
+        world.workspaceRoot = moved;
+        assert.deepStrictEqual(yield* root, [moved, moved]);
+        world.hideProject = true;
+        assert.isTrue(Option.isNone(yield* boards.projectContext(projectId, { resolved })));
+      }),
+    ),
+  );
+
+  it.effect("starts nothing for a removed project, and starts it when the project is back", () =>
+    withProjects([], (world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const { itemId } = yield* boards.createItem({
+          projectId,
+          title: "Queued",
+          description: "",
+        });
+        world.hideProject = true;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(itemId)).status, "queued");
+        world.hideProject = false;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+      }),
+    ),
+  );
+
+  it.effect("counts an item that took a slot after the boards were looked up", () =>
+    withProjects(["late"], (world, [late]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.ensureBoard(late!.id);
+        const { itemId } = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        const template = yield* getItem(itemId);
+        yield* pastDetectionCache;
+        const store = yield* VibeStore;
+        // The other board has no work when the pass looks, then fills every slot.
+        let filled = false;
+        world.onGitExecute = () =>
+          Effect.suspend(() => {
+            if (filled) return Effect.void;
+            filled = true;
+            return fillEverySlot(template, late!.id).pipe(
+              Effect.provideService(VibeStore, store),
+              Effect.orDie,
+            );
+          });
+        yield* scheduler.drain;
+        world.onGitExecute = undefined;
+        assert.isTrue(filled);
+        assert.strictEqual((yield* getItem(itemId)).status, "queued");
+      }),
+    ),
+  );
+
+  it.effect("does not count the items of a removed project", () =>
+    withProjects(["removed"], (world, [removed]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.ensureBoard(removed!.id);
+        const { itemId } = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        yield* fillEverySlot(yield* getItem(itemId), removed!.id);
+        world.otherProjects!.delete(removed!.id);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+      }),
+    ),
+  );
+
+  for (const wait of ["device resource", "merge"] as const) {
+    it.effect(`resumes a board whose only item waited for a ${wait}`, () =>
+      withProjects([], (world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          yield* settleTurn(world, {
+            threadId,
+            messageId: item.promptMessageId!,
+            state: "completed",
+          });
+          if (wait === "merge") {
+            yield* store.saveItem({ ...item, status: "waiting-merge" });
+            yield* store.upsertMergeWait({
+              projectId,
+              itemId: item.itemId,
+              targetItemId: VibeItemId.make("merged-item"),
+              targetItemTitle: "Merged first",
+              reason: null,
+              requestedAt: item.updatedAt,
+            });
+            yield* boards.clearMergeWait(item.itemId);
+          } else {
+            yield* store.saveItem({ ...item, status: "waiting-resource" });
+            yield* store.insertResourceLease({
+              leaseId: VibeResourceLeaseId.make("granted-lease"),
+              resourceKey: "test bench",
+              resourceName: VibeHostResourceName.make("Test bench"),
+              projectId,
+              itemId: item.itemId,
+              threadId,
+              state: "granted",
+              origin: "on-demand",
+              amount: 1,
+              unit: "count",
+              processToken: null,
+              holderEpoch: null,
+              processObserved: false,
+              requestedAt: item.updatedAt,
+              grantedAt: item.updatedAt,
+            });
+          }
+          assert.deepStrictEqual(
+            (yield* store.listItems(projectId)).map(({ status }) => status),
+            [wait === "merge" ? "waiting-merge" : "waiting-resource"],
+          );
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+        }),
+      ),
+    );
+  }
 });

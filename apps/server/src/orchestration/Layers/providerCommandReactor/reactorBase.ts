@@ -665,6 +665,7 @@ export const makeProviderCommandReactorBase = () =>
                     ...(status.providerInstanceId !== undefined
                       ? { providerInstanceId: status.providerInstanceId }
                       : {}),
+                    ...(status.savingUsage ? { savingUsage: true } : {}),
                   },
             turnId: null,
             createdAt,

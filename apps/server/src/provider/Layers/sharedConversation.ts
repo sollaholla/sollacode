@@ -54,6 +54,14 @@ import {
   unregisterSharedHostChat,
   type SharedLocalObservation,
 } from "../sharedConversationRegistry.ts";
+import {
+  admissionOrder,
+  countPeopleInARow,
+  givesWay,
+  isBackgroundTurn,
+  nextTurn,
+  type AdmissionLimits,
+} from "../sharedAdmission.ts";
 import { unrecordedSubmission, unrecordedSubmissionNote } from "../sharedClaimCheck.ts";
 import { readSharedMessage } from "../sharedRequestGoal.ts";
 import type { SharedWorkMemory } from "../sharedWorkMemory.ts";
@@ -89,6 +97,13 @@ import {
 } from "../sharedUsageHold.ts";
 import { getSharedUsageLedger, type SharedUsageLedger } from "../sharedUsageLedger.ts";
 import {
+  addUsageReport,
+  paceBackgroundWork,
+  type UsagePacing,
+  usagePacingNotice,
+  type UsageReadings,
+} from "../sharedUsagePacing.ts";
+import {
   encodeSharedMessage,
   isSharedCursor,
   isSharedHost,
@@ -110,10 +125,21 @@ import {
 const TOOL_LIFECYCLE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(TOOL_LIFECYCLE_ITEM_TYPES);
 
 export const DEFAULT_SHARED_MAX_ACTIVE_REQUESTS = 6;
+/** Work Solla starts by itself runs one at a time, and people's messages join it. */
+export const DEFAULT_SHARED_MAX_BACKGROUND_REQUESTS = 1;
+export const DEFAULT_SHARED_MAX_PARKED_REQUESTS = 18;
 export const DEFAULT_SHARED_MAX_REQUESTS_PER_CONTEXT = 128;
 export const DEFAULT_SHARED_MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
 export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
+/** Every step reads the whole conversation again, so old work in it is paid for each time. */
+export const DEFAULT_SHARED_ROTATE_AFTER_TOKENS = 40_000;
+/** People who keep writing can keep a conversation open all day. Background work joins it then. */
+const MAX_WAIT_FOR_NEW_CONVERSATION_MS = 10 * 60_000;
+/** A window without a reset time never says when it is a new one. */
+const PACING_NOTICE_REPEAT_MS = 24 * 60 * 60_000;
+/** About as many tokens in tool calls, for providers that don't report the size. */
+const ROTATE_AFTER_TOOL_CALLS = 16;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
 const MAX_CHATS_WITHOUT_HISTORY = 256;
 const MAX_MISSED_STOPS = 32;
@@ -127,6 +153,8 @@ export interface SharedConversationOptions {
   readonly legacyPollingOnly?: boolean | undefined;
   /** Maximum distinct active (non-parked) unfinished requests in one native conversation. */
   readonly maxActiveRequests?: number;
+  /** How many of the active requests may be work Solla started by itself. */
+  readonly maxBackgroundRequests?: number;
   /** Maximum parked long-waiting requests retained concurrently alongside active slots. */
   readonly maxParkedRequests?: number;
   /** Quiet duration after entering an observed wait before yielding the chat's active slot. */
@@ -134,6 +162,12 @@ export interface SharedConversationOptions {
   /** Rotate at the next safe boundary once either budget is spent. */
   readonly maxRequestsPerContext?: number;
   readonly maxContextBytes?: number;
+  /**
+   * Once a conversation has grown by this many tokens, as the provider counts them, background
+   * work starts a new one. Tool calls stand in for providers that report no size. Null goes by
+   * requests and bytes only, and only once nothing waits: the baseline for benchmarks.
+   */
+  readonly rotateAfterTokens?: number | null;
   /** Optional policy/tool digest; changing it triggers safe rule reinstallation before work. */
   readonly policyDigest?: () => string;
   /** Live reader for `sharedBackend.maxSubagents`; changing it updates policy version and instructions. */
@@ -326,6 +360,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let testingUsage = false;
   /** The newest rate-limit report that says something about the account's limits. */
   let usageReport: UsageReport | undefined;
+  const usageReadings: UsageReadings = new Map();
   /** What each chat asked that no reply has acknowledged, for the prompt that ends a hold. */
   const unanswered = new Map<ThreadId, SharedUnansweredMessage[]>();
   const hostTurnDefaults = (turnOptions?: {
@@ -343,17 +378,19 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   });
   // Admission happens before native prompt assembly. The durable work obligation
   // stays queued, so it needs neither a host transcript entry nor a status probe.
-  const requestedLimit =
-    options?.maxActiveRequests ??
-    Number(process.env["SOLLA_SHARED_MAX_ACTIVE"] ?? DEFAULT_SHARED_MAX_ACTIVE_REQUESTS);
+  const requestedLimit = options?.maxActiveRequests ?? DEFAULT_SHARED_MAX_ACTIVE_REQUESTS;
   const activeLimit = canSteer()
     ? Number.isSafeInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(16, requestedLimit)
       : DEFAULT_SHARED_MAX_ACTIVE_REQUESTS
     : 1;
+  const limits: AdmissionLimits = {
+    active: activeLimit,
+    background: options?.maxBackgroundRequests ?? DEFAULT_SHARED_MAX_BACKGROUND_REQUESTS,
+  };
   const maxParkedRequests = Math.max(
-    activeLimit * 3,
-    options?.maxParkedRequests ?? activeLimit * 3,
+    activeLimit,
+    options?.maxParkedRequests ?? DEFAULT_SHARED_MAX_PARKED_REQUESTS,
   );
   const parkWaitingAfterMs = Math.max(
     0,
@@ -365,54 +402,103 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const byteLimit = options?.maxContextBytes ?? DEFAULT_SHARED_MAX_CONTEXT_BYTES;
   let admitted = 0;
   let contextBytes = 0;
+  const rotateAfterTokens =
+    options?.rotateAfterTokens === undefined
+      ? DEFAULT_SHARED_ROTATE_AFTER_TOKENS
+      : options.rotateAfterTokens;
+  let toolCallsInContext = 0;
+  /** The conversation's size at its first and last model call, when the provider says. */
+  let contextTokens: { readonly first: number; readonly last: number } | undefined;
   const exhausted = (nextBytes: number, urgent = false) => {
     if (admitted <= 0) return false;
     if (urgent && usingDefaultContextBudget) return false;
     return admitted >= contextLimit || contextBytes + nextBytes >= byteLimit;
   };
-  const shouldRotateWhenIdle = (nextBytes: number) =>
-    exhausted(nextBytes) ||
-    (usingDefaultContextBudget &&
-      admitted > 0 &&
-      (admitted >= DEFAULT_SHARED_IDLE_ROTATE_REQUESTS ||
-        contextBytes >= DEFAULT_SHARED_IDLE_ROTATE_BYTES));
+  /** Whether the next request should start a new conversation, once nobody uses this one. */
+  const shouldRotateWhenIdle = (nextBytes: number) => {
+    if (exhausted(nextBytes)) return true;
+    if (!usingDefaultContextBudget || admitted <= 0) return false;
+    if (rotateAfterTokens !== null && contextTokens !== undefined) {
+      return contextTokens.last - contextTokens.first >= rotateAfterTokens;
+    }
+    return (
+      (rotateAfterTokens !== null && toolCallsInContext >= ROTATE_AFTER_TOOL_CALLS) ||
+      admitted >= DEFAULT_SHARED_IDLE_ROTATE_REQUESTS ||
+      contextBytes >= DEFAULT_SHARED_IDLE_ROTATE_BYTES
+    );
+  };
 
   interface WaitingTicket {
     readonly key: symbol;
     readonly threadId: ThreadId;
     readonly nextBytes: number;
     ready: Deferred.Deferred<void>;
+    readonly background: boolean;
     urgent: boolean;
+    /** Set while background work waits to save usage for people. */
+    pacing: UsagePacing | null;
+    readonly paced: boolean;
+    /** Since when only the size of the conversation holds this background work back. */
+    heldBySizeSince?: number | undefined;
+    /** It has waited long enough for a new conversation. */
+    takesAnySize: boolean;
     /** Why the provider will not take this turn, when waiting longer cannot help. */
     refusal?: string;
-    lastReported?: {
-      readonly position: number;
-      readonly total: number;
-      readonly activeCount: number;
-    };
+    lastReported?: ProviderCapacityWaitStatus;
   }
 
   const waiting: WaitingTicket[] = [];
+  /** The ticket on its way into the conversation. Others wait until it is in. */
+  let entering: WaitingTicket | undefined;
+  let peopleInARow = 0;
+  /** Chats whose current request Solla started by itself. */
+  const backgroundChats = new Set<ThreadId>();
+  /** Which usage window each chat was told about, until that window is over. */
+  const toldPacing = new Map<ThreadId, { readonly window: string; readonly until: number }>();
   const activeSlotCount = () => Math.max(0, pending.size - parked.size);
+  const activeBackgroundCount = () => {
+    let count = 0;
+    for (const id of backgroundChats) if (pending.has(id) && !parked.has(id)) count += 1;
+    return count;
+  };
+  const queueInOrder = () => admissionOrder(waiting, peopleInARow);
+  /**
+   * Each of its many steps would read everything already in there. Parked chats can keep a
+   * conversation open for hours, so only the ones at work are worth waiting for.
+   */
+  const waitsForNewConversation = (ticket: WaitingTicket) =>
+    givesWay(ticket) &&
+    rotateAfterTokens !== null &&
+    (nativeTurn !== undefined || pending.size > 0) &&
+    (activeSlotCount() > 0 || parked.size === 0) &&
+    shouldRotateWhenIdle(0);
+  const mayEnter = (ticket: WaitingTicket) => {
+    if (usageHold || (!canSteer() && nativeTurn)) return false;
+    if (!nativeTurn && !pending.size) return true;
+    return (
+      !testingUsage &&
+      !exhausted(ticket.nextBytes, ticket.urgent) &&
+      (ticket.takesAnySize || !waitsForNewConversation(ticket))
+    );
+  };
+  const isNext = (ticket: WaitingTicket) =>
+    entering === undefined &&
+    nextTurn({
+      waiting,
+      peopleInARow,
+      active: activeSlotCount(),
+      activeBackground: activeBackgroundCount(),
+      limits,
+      canStart: mayEnter,
+    }) === ticket;
   const notifyWaiters = () => {
-    const total = waiting.length;
-    const activeCount = activeSlotCount();
-    for (let i = 0; i < waiting.length; i += 1) {
-      const ticket = waiting[i]!;
-      const position = i + 1;
-      const changed =
-        !ticket.lastReported ||
-        ticket.lastReported.position !== position ||
-        ticket.lastReported.total !== total ||
-        ticket.lastReported.activeCount !== activeCount;
-      if (i === 0 || changed) {
-        Deferred.doneUnsafe(ticket.ready, Effect.void);
-      }
-    }
+    for (const ticket of waiting) Deferred.doneUnsafe(ticket.ready, Effect.void);
   };
   const resetContextBudgetAfterCompaction = () => {
     admitted = pending.size;
     contextBytes = 0;
+    contextTokens = undefined;
+    toolCallsInContext = 0;
     notifyWaiters();
   };
   const invalidateWaiters = (threadId?: ThreadId) => {
@@ -589,6 +675,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     const turnId = session?.activeTurnId;
     if (!turnId || !session) return;
     pending.delete(threadId);
+    backgroundChats.delete(threadId);
     parked.delete(threadId);
     parkedSince.delete(threadId);
     unanswered.delete(threadId);
@@ -618,7 +705,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         state === "completed" ? "completed" : state === "interrupted" ? "interrupted" : "failed",
       atMs: finishNowMs,
     });
-    usageLedger.saveToDisk();
     const ts = yield* now;
     sessions.set(threadId, { ...session, status: "ready", activeTurnId: undefined, updatedAt: ts });
     yield* emit({
@@ -756,7 +842,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         provider,
         atMs: yield* Clock.currentTimeMillis,
       });
-      usageLedger.saveToDisk();
+      usageLedger.saveSoon();
       clearSharedHost(previous.id);
       yield* native.stopSession(previous.id).pipe(Effect.ignore);
     }
@@ -811,6 +897,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     });
     admitted = 0;
     contextBytes = 0;
+    contextTokens = undefined;
+    toolCallsInContext = 0;
     host = { id, selection: input.modelSelection };
     hasOpenedHost = true;
     contextState.beginHostSession(id, sessionReason);
@@ -1378,10 +1466,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
 
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
+    // Someone may have signed in with another account, whose usage is its own.
+    if (event.type === "account.updated") {
+      usageReadings.clear();
+      toldPacing.clear();
+    }
     if (event.type === "account.rate-limits.updated") {
       const raw = event.payload.rateLimits;
       if (saysWhichLimit(provider, raw)) {
         usageReport = { raw, at: yield* Clock.currentTimeMillis };
+        addUsageReport(usageReadings, provider, usageReport);
+        if (waiting.some((ticket) => ticket.paced)) notifyWaiters();
       }
       return;
     }
@@ -1412,6 +1507,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       }
     }
     if (event.type === "thread.token-usage.updated") {
+      const { usedTokens } = event.payload.usage;
+      contextTokens = { first: contextTokens?.first ?? usedTokens, last: usedTokens };
       usageLedger.recordProviderEvent({
         instanceId,
         provider,
@@ -1472,6 +1569,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (event.itemId) inFlightHostTools.delete(event.itemId);
       if (tracked || TOOL_LIFECYCLE_ITEM_TYPE_SET.has(event.payload.itemType)) {
         completedToolsInTurn += 1;
+        toolCallsInContext += 1;
         const completedAt = yield* Clock.currentTimeMillis;
         const chats = pending.size === 1 ? pending.keys() : (tracked?.chats ?? []);
         for (const chatId of chats) monitor.recordHostActivity(chatId, completedAt);
@@ -1794,7 +1892,43 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     }),
   );
 
-  // Keep an ordered list of small wake handles. Only its head can enter send.
+  const accountNow = options?.accountSnapshot ?? Effect.succeed(undefined);
+  /**
+   * Says once per usage window, in the chat itself, why its work is paused. Kept by chat, so
+   * a message that is stopped and sent again doesn't repeat it.
+   */
+  const announcePacing = Effect.fnUntraced(function* (ticket: WaitingTicket, nowMs: number) {
+    const { pacing, threadId } = ticket;
+    if (!pacing || usageHold) return;
+    const told = toldPacing.get(threadId);
+    if (told?.window === pacing.window.key && told.until > nowMs) return;
+    for (const [chatId, { until }] of toldPacing) if (until <= nowMs) toldPacing.delete(chatId);
+    toldPacing.set(threadId, {
+      window: pacing.window.key,
+      until: pacing.resumeAt ?? nowMs + PACING_NOTICE_REPEAT_MS,
+    });
+    yield* emit({
+      ...threadBase(threadId, yield* now),
+      type: "runtime.warning",
+      payload: { message: usagePacingNotice(pacing, nowMs) },
+    });
+  });
+
+  /** What a queued chat is told. Background work waits for its own place, not for any free one. */
+  const waitStatus = (ticket: WaitingTicket): ProviderCapacityWaitStatus => {
+    const background = activeBackgroundCount();
+    const behindBackground = givesWay(ticket) && background >= limits.background;
+    return {
+      limit: behindBackground ? limits.background : activeLimit,
+      queuePosition: queueInOrder().indexOf(ticket) + 1,
+      queueTotal: waiting.length,
+      activeCount: behindBackground ? background : activeSlotCount(),
+      providerInstanceId: instanceId,
+      ...(ticket.paced ? { savingUsage: true } : {}),
+    };
+  };
+
+  // Keep a list of small wake handles. `sharedAdmission.ts` decides which one may enter.
   // Steering must bypass the line, otherwise a correction could wait on its own
   // final. Position updates publish live whenever waiters join, leave, park, or
   // are promoted to the front.
@@ -1803,27 +1937,25 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       const { threadId } = input;
       const session = sessions.get(threadId);
       if (!session || (canSteer() && (input.liveSteerTarget || pending.has(threadId)))) return send;
-      const key = Symbol();
       const ticket: WaitingTicket = {
-        key,
+        key: Symbol(),
         threadId,
         nextBytes: Buffer.byteLength(input.input ?? ""),
         ready: Deferred.makeUnsafe<void>(),
+        background: isBackgroundTurn(input),
         urgent: false,
+        pacing: null,
+        takesAnySize: false,
+        get paced() {
+          return this.pacing !== null;
+        },
       };
-      const fits = () =>
-        !usageHold &&
-        (!testingUsage || (!nativeTurn && !pending.size)) &&
-        activeSlotCount() < activeLimit &&
-        (canSteer() || !nativeTurn) &&
-        (!exhausted(ticket.nextBytes, ticket.urgent) || (!nativeTurn && !pending.size));
       let announced = false;
       const release = Effect.sync(() => {
         const index = waiting.indexOf(ticket);
-        if (index !== -1) {
-          waiting.splice(index, 1);
-          notifyWaiters();
-        }
+        if (index !== -1) waiting.splice(index, 1);
+        if (entering === ticket) entering = undefined;
+        notifyWaiters();
       });
       return Effect.gen(function* () {
         if (!pending.size) forgetUsageHoldForOtherModel(input.modelSelection);
@@ -1832,36 +1964,63 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         const enqueueNowMs = yield* Clock.currentTimeMillis;
         tryParkLongWaitingRequests(enqueueNowMs, false);
         notifyWaiters();
-        while (sessions.get(threadId) === session) {
-          const index = waiting.indexOf(ticket);
-          if (index === -1) break;
-          if (index === 0 && fits()) break;
+        while (sessions.get(threadId) === session && waiting.includes(ticket)) {
+          const account = givesWay(ticket) ? yield* accountNow : undefined;
+          const nowMs = yield* Clock.currentTimeMillis;
+          // Nothing else runs between here and `entering`, so two tickets can't both be next.
+          const wasPaced = ticket.paced;
+          ticket.pacing = givesWay(ticket)
+            ? paceBackgroundWork({
+                driver: provider,
+                account,
+                readings: usageReadings,
+                model: input.modelSelection?.model ?? host?.selection?.model,
+                nowMs,
+              })
+            : null;
+          // The others chose before this was known, and may have stepped back for this ticket.
+          if (ticket.paced !== wasPaced) notifyWaiters();
+          // Starts over when another job takes the background place, which may end this wait.
+          const heldBySize =
+            !ticket.paced &&
+            activeBackgroundCount() < limits.background &&
+            waitsForNewConversation(ticket);
+          ticket.heldBySizeSince = heldBySize ? (ticket.heldBySizeSince ?? nowMs) : undefined;
+          const sizeWaitMs =
+            ticket.heldBySizeSince === undefined
+              ? Infinity
+              : ticket.heldBySizeSince + MAX_WAIT_FOR_NEW_CONVERSATION_MS - nowMs;
+          ticket.takesAnySize = sizeWaitMs <= 0;
+          if (isNext(ticket)) {
+            entering = ticket;
+            break;
+          }
           const ready = Deferred.makeUnsafe<void>();
           ticket.ready = ready;
-          const position = index + 1;
-          const total = waiting.length;
-          const activeCount = activeSlotCount();
+          yield* announcePacing(ticket, nowMs);
+          const status = waitStatus(ticket);
+          const last = ticket.lastReported;
           const changed =
-            !announced ||
-            !ticket.lastReported ||
-            ticket.lastReported.position !== position ||
-            ticket.lastReported.total !== total ||
-            ticket.lastReported.activeCount !== activeCount;
-          if (changed) {
+            !last ||
+            last.queuePosition !== status.queuePosition ||
+            last.queueTotal !== status.queueTotal ||
+            last.activeCount !== status.activeCount ||
+            last.limit !== status.limit ||
+            last.savingUsage !== status.savingUsage;
+          if (changed && status.queuePosition > 0) {
             announced = true;
-            ticket.lastReported = { position, total, activeCount };
-            const status: ProviderCapacityWaitStatus = {
-              limit: activeLimit,
-              queuePosition: position,
-              queueTotal: total,
-              activeCount,
-              providerInstanceId: instanceId,
-            };
+            ticket.lastReported = status;
             yield* wait?.(status) ?? Effect.void;
-            const nextIndex = waiting.indexOf(ticket);
-            if (nextIndex === -1 || (nextIndex === 0 && fits())) break;
           }
-          yield* Deferred.await(ready);
+          // The stored usage changes without an event, so a paced ticket looks again by itself.
+          const lookAgainMs = ticket.pacing
+            ? Math.min((ticket.pacing.resumeAt ?? Infinity) - nowMs, SHARED_USAGE_HOLD_CHECK_MS)
+            : sizeWaitMs > 0
+              ? sizeWaitMs
+              : Infinity;
+          yield* Number.isFinite(lookAgainMs)
+            ? Deferred.await(ready).pipe(Effect.timeoutOption(`${Math.max(1, lookAgainMs)} millis`))
+            : Deferred.await(ready);
         }
         if (announced) {
           yield* wait?.(null) ?? Effect.void;
@@ -1870,6 +2029,14 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         if (ticket.refusal) return yield* failure(ticket.refusal);
         if (!waiting.includes(ticket) || sessions.get(threadId) !== session)
           return yield* new ProviderAdapterSessionClosedError({ provider, threadId });
+        peopleInARow = countPeopleInARow(
+          peopleInARow,
+          ticket,
+          waiting.filter((other) => other !== ticket),
+        );
+        // A job the person started early still takes the background place.
+        if (ticket.background) backgroundChats.add(threadId);
+        else backgroundChats.delete(threadId);
         return yield* send;
       }).pipe(
         Effect.ensuring(release),
@@ -1884,31 +2051,25 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
       if (pending.has(threadId)) {
         return { promoted: false, reason: "already-active" };
       }
-      const index = waiting.findIndex((ticket) => ticket.threadId === threadId);
-      if (index === -1) {
+      const ticket = waiting.find((waiter) => waiter.threadId === threadId);
+      if (!ticket) {
         return { promoted: false, reason: "not-waiting" };
       }
-      const ticket = waiting[index]!;
+      // A paced turn at the front is still held, so asking for it changes something.
+      const alreadyFront = queueInOrder()[0] === ticket && !ticket.paced;
       ticket.urgent = true;
+      ticket.pacing = null;
+      waiting.splice(waiting.indexOf(ticket), 1);
+      waiting.unshift(ticket);
       if (usageHold) {
         // The person asked, so this try does not count towards giving up.
         usageHoldAttempts = 0;
         changeUsageHold({ ...usageHold, resumeAt: 0 });
       }
-      if (index === 0) {
-        notifyWaiters();
-        return {
-          promoted: false,
-          reason: "already-front",
-          queuePosition: 1,
-          queueTotal: waiting.length,
-        };
-      }
-      waiting.splice(index, 1);
-      waiting.unshift(ticket);
       notifyWaiters();
       return {
-        promoted: true,
+        promoted: !alreadyFront,
+        ...(alreadyFront ? { reason: "already-front" as const } : {}),
         queuePosition: 1,
         queueTotal: waiting.length,
       };
@@ -2011,7 +2172,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
             if (
               !previous &&
               host &&
-              (selectionChangedWhileIdle || exhausted(Buffer.byteLength(input.input ?? ""))) &&
+              (selectionChangedWhileIdle ||
+                (rotateAfterTokens === null
+                  ? exhausted(Buffer.byteLength(input.input ?? ""))
+                  : shouldRotateWhenIdle(Buffer.byteLength(input.input ?? "")))) &&
               !pending.size &&
               !nativeTurn
             ) {

@@ -219,9 +219,13 @@ export interface ProjectionSnapshotQueryShape {
 
   /**
    * Read a single active project shell row by id.
+   *
+   * Pass `repositoryIdentity: false` when only the stored row matters: it runs
+   * no Git and leaves the field out, because `null` means "no repository".
    */
   readonly getProjectShellById: (
     projectId: ProjectId,
+    options?: { readonly repositoryIdentity?: boolean },
   ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectionRepositoryError>;
 
   /**

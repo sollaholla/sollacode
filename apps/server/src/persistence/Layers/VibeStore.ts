@@ -2932,6 +2932,15 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map(toItemRecord)),
           Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
         ),
+      listProjectsWithWaitingItems: () =>
+        sql<{ readonly projectId: string }>`
+        SELECT DISTINCT project_id AS "projectId"
+        FROM vibe_items
+        WHERE status IN ('queued', 'waiting-resource', 'waiting-merge')
+      `.pipe(
+          Effect.map((rows) => rows.map((row) => ProjectId.make(row.projectId))),
+          Effect.mapError(mapStoreError("VibeStore.listProjectsWithWaitingItems")),
+        ),
       nextQueuedItemId: (projectId, nowIso, skip) =>
         sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"

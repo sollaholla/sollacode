@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Synchronous ledger persists atomic JSON snapshots with an injectable clock.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Synchronous ledger persists atomic JSON snapshots with an injectable clock.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -754,6 +754,8 @@ function extractFromModelUsageMap(modelUsage: unknown): ExtractedTokenDelta | nu
   };
 }
 
+const SAVE_DELAY_MS = 2_000;
+
 export interface SharedUsageLedgerOptions {
   readonly persistPath?: string | undefined;
   readonly getBudgetConfig?: () => SharedUsageBudgetConfig;
@@ -777,6 +779,7 @@ export class SharedUsageLedger {
   private readonly persistPath: string | undefined;
   private readonly getBudgetConfig: () => SharedUsageBudgetConfig;
   private readonly nowMs: () => number;
+  private saveTimer: NodeJS.Timeout | undefined;
 
   constructor(options?: SharedUsageLedgerOptions) {
     this.persistPath = options?.persistPath;
@@ -996,7 +999,7 @@ export class SharedUsageLedger {
           cooldownUntil: IsoDateTime.make(new Date(cooldownUntilMs).toISOString()),
           advisoryNote: `Advisory only: ${Math.round(check.value).toLocaleString("en-US")} ${check.unitLabel} (${check.origin}) reached your ${Math.round(check.threshold).toLocaleString("en-US")} limit over the last ${budget.windowMinutes}m across ${state.consecutiveBreaches} consecutive checks. Selected models, concurrency, approvals, and running work remain unchanged.`,
         });
-        this.saveToDisk();
+        this.saveSoon();
       }
     }
   }
@@ -1190,7 +1193,7 @@ export class SharedUsageLedger {
       estimatedOutputTokens: 0,
       estimatedWeightedUsage: 0,
     });
-    this.saveToDisk();
+    this.saveSoon();
   }
 
   /** Marks a task completed, failed, or interrupted (idempotent; preserves exact-once completion count). */
@@ -1215,7 +1218,7 @@ export class SharedUsageLedger {
     }
     host.updatedAtMs = Math.max(host.updatedAtMs, atMs);
     this.pruneBoundedSets(host, atMs);
-    this.saveToDisk();
+    this.saveSoon();
   }
 
   /**
@@ -1654,8 +1657,25 @@ export class SharedUsageLedger {
     };
   }
 
+  /**
+   * Saves within a few seconds. Every request changes the ledger several times, and each save
+   * writes all of it while the server waits.
+   */
+  saveSoon(): void {
+    if (!this.persistPath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.saveToDisk(), SAVE_DELAY_MS);
+    this.saveTimer.unref();
+  }
+
+  /** Writes what `saveSoon` still has to save, for when the server stops. */
+  savePending(): void {
+    if (this.saveTimer) this.saveToDisk();
+  }
+
   /** Atomically persists compact rollup state (no message payloads) so totals and alert cooldowns survive restart. */
   saveToDisk(): void {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
     if (!this.persistPath) return;
     const nowMs = this.nowMs();
     const payload = {

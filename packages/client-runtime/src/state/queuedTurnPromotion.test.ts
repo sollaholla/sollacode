@@ -16,6 +16,7 @@ import {
   QUEUED_MESSAGE_AUTO_PROMOTE_DELAY_MS,
   queuedMessageAutoPromoteDelayMs,
   activeThreadCapacityWait,
+  canPromoteCapacityWait,
   providerMessageCapacityWait,
   providerMessageProgress,
   sharedTimelineStatus,
@@ -167,6 +168,31 @@ it("extracts live queue position and slot metadata with legacy fallback", () => 
   expect(providerMessageCapacityWait([rich], "m1", "active-turn")).toBeNull();
 });
 
+it("lets the person start work that waits to save usage, even from the front", () => {
+  const wait = (queuePosition: number | null, savingUsage?: boolean) =>
+    providerMessageCapacityWait(
+      [
+        activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+          messageId: "m1",
+          limit: 6,
+          queuePosition,
+          queueTotal: 3,
+          activeCount: 1,
+          ...(savingUsage === undefined ? {} : { savingUsage }),
+        }),
+      ],
+      "m1",
+      null,
+    );
+  expect(wait(1, true)).toMatchObject({ savingUsage: true });
+  expect(canPromoteCapacityWait(wait(1, true))).toBe(true);
+  expect(canPromoteCapacityWait(wait(1, false))).toBe(false);
+  expect(canPromoteCapacityWait(wait(1))).toBe(false);
+  expect(canPromoteCapacityWait(wait(2))).toBe(true);
+  expect(canPromoteCapacityWait(wait(null, true))).toBe(false);
+  expect(canPromoteCapacityWait(null)).toBe(false);
+});
+
 it("keeps thread-level capacity wait active when a queued follow-up is sent behind an earlier waiting message", () => {
   const waitingFirst = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
     messageId: "m1",
@@ -199,7 +225,13 @@ it("keeps thread-level capacity wait active when a queued follow-up is sent behi
     waitingForSlot: true,
     capacityWait: { queuePosition: 2 },
     visibleStartupAutoResumePending: false,
+    compactLabel: "Queued",
   });
+  const paused = activity(PROVIDER_CAPACITY_ACTIVITY_KIND, {
+    ...(waitingFirst.payload as object),
+    savingUsage: true,
+  });
+  expect(sharedTimelineStatus({ ...pending, activities: [paused] }).compactLabel).toBe("Paused");
   expect(
     sharedTimelineStatus({ ...pending, activities: [waitingFirst, clearedFirst] }),
   ).toMatchObject({ waitingForSlot: false, visibleStartupAutoResumePending: true });

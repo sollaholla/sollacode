@@ -3868,4 +3868,45 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
         ]);
       }),
   );
+
+  it.effect("hasWaitingUserDelivery sees only messages that can still be released", () =>
+    Effect.gen(function* () {
+      const repository = yield* ThreadWorkObligationRepository;
+      const expectWaiting = (name: string, row: Partial<ThreadWorkObligation>, expected: boolean) =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make(`thread-waiting-${name}`);
+          yield* insertThread(threadId);
+          assert.isFalse(yield* repository.hasWaitingUserDelivery(threadId), name);
+          yield* repository.insert({
+            obligationId: `waiting-${name}`,
+            threadId,
+            sourceTurnId: TurnId.make(`turn-start:msg-${name}`),
+            kind: "active-turn-recovery",
+            state: "pending",
+            providerInstanceId,
+            attempt: 0,
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            createdAt: now,
+            updatedAt: now,
+            ...row,
+          });
+          assert.strictEqual(yield* repository.hasWaitingUserDelivery(threadId), expected, name);
+        });
+      const asleep = { state: "sleeping", nextAttemptAt: later } as const;
+      yield* expectWaiting("pending", {}, true);
+      yield* expectWaiting(
+        "behind-turn",
+        { ...asleep, blockedReason: ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON },
+        true,
+      );
+      yield* expectWaiting("retrying", { ...asleep, blockedReason: "retry later" }, false);
+      yield* expectWaiting("no-reason", asleep, false);
+      yield* expectWaiting("delivered", { state: "completed" }, false);
+      yield* expectWaiting("stopped", { state: "cancelled" }, false);
+      yield* expectWaiting("continuation", { kind: "agent-continuation" }, false);
+    }),
+  );
 });

@@ -83,6 +83,7 @@ import {
   startupResumeSourceTurnId,
 } from "../agentModeContinuation.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
+import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import {
   isProjectStorageCleanupMessageId,
   isTextingNudgeMessageId,
@@ -1026,6 +1027,31 @@ export const isDirectUserSteerCandidate = (input: {
     threadId: input.threadId,
     messageId: input.message.id,
   }) === null;
+
+/**
+ * What a message could still be waiting for when `trigger` arrives, or `null`
+ * when there is nothing to release. `held` is a message parked in the queue.
+ * `behind-turn` is an ordinary send, which only a session change can release;
+ * a delivered one looks the same, so its delivery record decides.
+ */
+export const heldMessageReleaseKind = (
+  message: Pick<
+    OrchestrationThread["messages"][number],
+    "id" | "role" | "queueState" | "inputOrigin"
+  >,
+  trigger: OrchestrationEvent["type"],
+): "held" | "behind-turn" | null => {
+  if (message.role !== "user") return null;
+  if (isHeldMessageId(message.id) && message.queueState === "queued") return "held";
+  return trigger === "thread.session-set" &&
+    message.queueState !== "removed" &&
+    message.inputOrigin !== "agent-loop" &&
+    !isProjectStorageCleanupMessageId(message.id) &&
+    !isResponseRequestNudgeMessageId(String(message.id)) &&
+    !isBrowserTabCleanupMessageId(String(message.id))
+    ? "behind-turn"
+    : null;
+};
 
 /**
  * Consecutive synthetic continuations since the last message carrying real

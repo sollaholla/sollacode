@@ -599,6 +599,14 @@ export interface VibeStoreShape {
     statuses: ReadonlyArray<VibeItemStatus>,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   /**
+   * Projects with an item that a free slot could start or resume: queued, or
+   * waiting for a device resource or another item's merge.
+   */
+  readonly listProjectsWithWaitingItems: () => Effect.Effect<
+    ReadonlyArray<ProjectId>,
+    ProjectionRepositoryError
+  >;
+  /**
    * Holds go first, then due priority-scheduled runs, then ticket priority and position.
    * `skip` never hides a merge-priority item: a hold keeps holding the board.
    */

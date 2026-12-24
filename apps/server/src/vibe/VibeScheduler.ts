@@ -320,7 +320,7 @@ import {
   markdownCodeBlock,
   splitGitFailureDetail,
 } from "../vcs/gitDriver/failureDetail.ts";
-import { validateVibeDeployExecution } from "./vibeRepository.ts";
+import { validateVibeDeployExecution, type VibeResolvedDirectories } from "./vibeRepository.ts";
 import {
   extractQueuedSteeringSection,
   isPureQueuedSteeringNote,
@@ -9128,7 +9128,7 @@ export const make = Effect.gen(function* () {
   // The loop
   // -------------------------------------------------------------------------
 
-  const stepItem = (record: VibeItemRecord) =>
+  const stepItem = (record: VibeItemRecord, resolved: VibeResolvedDirectories) =>
     Effect.gen(function* () {
       if (record.status !== "merging") {
         mergeWaits.delete(record.itemId);
@@ -9156,6 +9156,7 @@ export const make = Effect.gen(function* () {
           const context = yield* boards.projectContext(record.projectId, {
             gitRepoPath: stored.gitRepoPath ?? null,
             deployWorkspacePath: stored.deployWorkspacePath ?? null,
+            resolved,
           });
           if (Option.isNone(context)) return null;
           const board = yield* boards.scopedBoard(stored, context.value);
@@ -9176,7 +9177,7 @@ export const make = Effect.gen(function* () {
         return;
       }
       const { context, board } = state;
-      const repositoryRoot = yield* boards.itemRepositoryRoot(record, context);
+      const repositoryRoot = yield* boards.itemRepositoryRoot(record, context, resolved);
       const item = { ...record, repositoryRoot };
       const paused = yield* restoreSparse(item, "restore");
       if (paused)
@@ -9248,15 +9249,30 @@ export const make = Effect.gen(function* () {
    * due priority-scheduled run goes first, and on a full board it may take the slot of the
    * item `choosePriorityRunSwap` picks.
    */
-  const claim = Effect.gen(function* () {
+  const claim = Effect.fnUntraced(function* (resolved: VibeResolvedDirectories) {
     const allBoards = yield* store.listBoards();
+    const holders = yield* boards.slotHolders();
+    const holdingProjects = new Set(holders.map((item) => item.projectId));
+    // `null` when it cannot be read: every running board may then have work.
+    const waitingProjects = yield* store.listProjectsWithWaitingItems().pipe(
+      Effect.map((projectIds) => new Set(projectIds)),
+      Effect.orElseSucceed(() => null),
+    );
     const liveProjects = new Map<string, boolean>();
     const liveContexts = new Map<string, VibeProjectContext>();
+    /** Looked up and removed. A project in neither map was not looked up in this pass. */
+    const goneProjects = new Set<string>();
     for (const board of allBoards) {
-      const context = yield* boards.projectContext(board.projectId);
+      const { projectId } = board;
+      const canStart =
+        board.status === "running" && (waitingProjects === null || waitingProjects.has(projectId));
+      if (!canStart && !holdingProjects.has(projectId)) continue;
+      const context = yield* boards.projectContext(projectId, { resolved });
       if (Option.isSome(context)) {
-        liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
-        liveContexts.set(board.projectId, context.value);
+        liveProjects.set(projectId, context.value.detection.kind === "worktree");
+        liveContexts.set(projectId, context.value);
+      } else {
+        goneProjects.add(projectId);
       }
     }
     // Check disk headroom for new worktrees outside the board lock. Items that
@@ -9267,9 +9283,7 @@ export const make = Effect.gen(function* () {
     // stalls every chat on it. Running work goes on, and one item may always run.
     const memoryShort = yield* hostMemoryShort;
     const runningProjects = memoryShort
-      ? (yield* boards.slotHolders()).flatMap(({ projectId }) =>
-          liveProjects.has(projectId) ? [projectId] : [],
-        )
+      ? holders.flatMap(({ projectId }) => (goneProjects.has(projectId) ? [] : [projectId]))
       : [];
     const holdForMemory = runningProjects.length > 0;
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
@@ -9427,9 +9441,10 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         for (const itemId of yield* boards.resettingItems) waitingForSpace.add(itemId);
         // Merges parked behind a hold give their slots back, so a queued blocker
-        // can always start while the merges it holds wait for it.
-        const active = (yield* boards.slotHolders()).filter((item) =>
-          liveProjects.has(item.projectId),
+        // can always start while the merges it holds wait for it. An item that took
+        // a slot since the lookup above counts too, or the host limit would be passed.
+        const active = (yield* boards.slotHolders()).filter(
+          (item) => !goneProjects.has(item.projectId),
         );
         const reservedByProject = new Map<string, number>();
         for (const item of active) {
@@ -10174,7 +10189,7 @@ export const make = Effect.gen(function* () {
    * Automatically clears "Needs you" when the user manually resumes an item's
    * chat or switches the board's model/account for a usage-limited/errored item.
    */
-  const reconcileNeedsYou = Effect.gen(function* () {
+  const reconcileNeedsYou = Effect.fnUntraced(function* (resolved: VibeResolvedDirectories) {
     // Live turns already occupy slots, even above the limit. Count them across
     // all boards before admitting any new work against the host limit.
     const recoveries: Array<{
@@ -10185,11 +10200,12 @@ export const make = Effect.gen(function* () {
     }> = [];
     const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
     for (const board of allBoards) {
-      const context = yield* boards.projectContext(board.projectId);
-      if (Option.isNone(context)) continue;
       const items = yield* store
         .listProjectItemsByStatus(board.projectId, ["needs-you"])
         .pipe(Effect.orElseSucceed(() => []));
+      if (items.length === 0) continue;
+      const context = yield* boards.projectContext(board.projectId, { resolved });
+      if (Option.isNone(context)) continue;
       for (const item of items) {
         const pause = item.attention?.reviewerEditPause;
         if (item.status !== "needs-you" || !pause?.cancelling) continue;
@@ -10664,7 +10680,7 @@ export const make = Effect.gen(function* () {
         yield* note(saved, reason);
       }
     }
-  }).pipe(Effect.ignoreCause({ log: true }));
+  });
 
   const patchRelease = (
     release: VibeReleaseRecord,
@@ -12235,7 +12251,7 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const stepItemNow = (item: VibeItemRecord) =>
+  const stepItemNow = (item: VibeItemRecord, resolved: VibeResolvedDirectories) =>
     runIsolatedStep({
       step: { phase: "item", itemId: item.itemId, itemStatus: item.status },
       tryAcquire: Ref.modify(inFlightItems, (active) => {
@@ -12250,7 +12266,7 @@ export const make = Effect.gen(function* () {
         next.delete(item.itemId);
         return next;
       }),
-      effect: stepItem(item),
+      effect: stepItem(item, resolved),
       ...(item.status === "merging"
         ? {
             // Bounded like the timeout note: a wedged store must not stall the drain.
@@ -12412,6 +12428,8 @@ export const make = Effect.gen(function* () {
   });
 
   const drainBoardWork = Effect.gen(function* () {
+    // This pass only. A step that times out keeps its own map, never a later pass's.
+    const resolved: VibeResolvedDirectories = new Map();
     yield* upgradeLegacyReviewerThreadsOnce;
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
     const activeDeploys = yield* inStep({ phase: "load" }, boards.loadDeployQueue());
@@ -12435,17 +12453,20 @@ export const make = Effect.gen(function* () {
     yield* refreshRestartImpactFile;
     // First, so the whole pass already sees Auto-dequeue on a board whose hold just ended.
     yield* inStep({ phase: "load" }, boards.reconcileAutoDequeue());
-    yield* stepPhaseNow("needs-you", reconcileNeedsYou);
+    yield* stepPhaseNow(
+      "needs-you",
+      reconcileNeedsYou(resolved).pipe(Effect.ignoreCause({ log: true })),
+    );
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
     yield* inStep({ phase: "load" }, boards.reconcileBoardSteering());
     yield* inStep({ phase: "load" }, boards.reconcileAutoIntakeRuns());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
-    for (const item of priorityRunMergesFirst(active)) yield* stepItemNow(item);
+    for (const item of priorityRunMergesFirst(active)) yield* stepItemNow(item, resolved);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
     yield* inStep({ phase: "claim" }, boards.reconcileSchedules());
-    yield* stepPhaseNow("claim", claim.pipe(Effect.ignoreCause({ log: true })));
+    yield* stepPhaseNow("claim", claim(resolved).pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of claimed) {
@@ -12453,7 +12474,7 @@ export const make = Effect.gen(function* () {
         item.status === "working" &&
         (item.workerThreadId === null || item.promptMessageId === null || item.resumeNote !== null)
       ) {
-        yield* stepItemNow(item);
+        yield* stepItemNow(item, resolved);
       }
     }
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,

@@ -49,6 +49,7 @@ import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup"
 import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
 import {
+  heldMessageReleaseKind,
   type ProviderIntentEvent,
   type AssistantMessageSentEvent,
   type TurnStartRequestedEvent,
@@ -914,7 +915,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             // arrives second releases the explicitly selected messages.
             if (thread?.session?.activeTurnId === activity.turnId) {
               for (const message of thread.messages) {
-                if (canJoinForceSendTurn(thread, message.id)) {
+                if (
+                  heldMessageReleaseKind(message, event.type) !== null &&
+                  canJoinForceSendTurn(thread, message.id)
+                ) {
                   yield* enqueueHeldMessageRelease(thread, message, event);
                 }
               }
@@ -934,7 +938,17 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           if (thread) {
             // Let the normal delivery path check whether the current turn can
             // accept the message and whether an interruption would affect live tasks.
+            let ordinaryWaiting: boolean | undefined;
             for (const message of thread.messages) {
+              const releaseKind = heldMessageReleaseKind(message, event.type);
+              if (releaseKind === null) continue;
+              if (releaseKind === "behind-turn") {
+                // Asked once per event: in most chats every ordinary message has been delivered.
+                ordinaryWaiting ??= yield* threadWorkObligations
+                  .hasWaitingUserDelivery(thread.id)
+                  .pipe(Effect.orElseSucceed(() => true));
+                if (!ordinaryWaiting) continue;
+              }
               yield* enqueueHeldMessageRelease(thread, message, event);
             }
           }

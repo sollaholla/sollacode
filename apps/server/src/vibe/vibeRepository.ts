@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { sameVibeWorkspacePath } from "@t3tools/shared/vibe";
@@ -162,6 +163,35 @@ export const resolveVibeDirectory = Effect.fn("resolveVibeDirectory")(function* 
     Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
     Effect.orElseSucceed(() => null),
   );
+});
+
+/** How long a folder answer may be reused. Short, because one scheduler pass can take a minute. */
+export const VIBE_DIRECTORY_REUSE_MS = 2_000;
+
+/** Folders already resolved in one scheduler pass, by the path that was asked for. */
+export type VibeResolvedDirectories = Map<
+  string,
+  { readonly at: number; readonly canonical: string }
+>;
+
+/**
+ * `resolveVibeDirectory`, answered from `resolved` while its answer is fresh.
+ * Give each scheduler pass its own map. Only folders that were found are kept,
+ * so one that appears during the pass is seen by the next caller.
+ */
+export const resolveVibeDirectoryOnce = Effect.fnUntraced(function* (
+  path: string,
+  isForbidden: (path: string) => boolean,
+  resolved: VibeResolvedDirectories | undefined,
+) {
+  if (resolved === undefined) return yield* resolveVibeDirectory(path, isForbidden);
+  const now = yield* Clock.currentTimeMillis;
+  const known = resolved.get(path);
+  if (known && now - known.at < VIBE_DIRECTORY_REUSE_MS) return known.canonical;
+  const canonical = yield* resolveVibeDirectory(path, isForbidden);
+  if (canonical === null) resolved.delete(path);
+  else resolved.set(path, { at: now, canonical });
+  return canonical;
 });
 
 /**

@@ -139,7 +139,7 @@ The backend agent runtime that actually performs work. Built-in drivers currentl
 
 #### Shared Backend
 
-An [environment setting](../user/shared-backend-mode.md) that uses one full-access conversation per provider with a shared account, model and effort. The agent handles multiple requests in that conversation. [JSON replies](../architecture/shared-backend.md) identify the chat and request so Solla can display progress and final answers in the appropriate transcript. Solla keeps a compact _record_ of each chat's request (goal, steering, folder, images, receipts) and [gives it back](../architecture/shared-backend.md#staying-on-the-request) when the provider may have lost it.
+An [environment setting](../user/shared-backend-mode.md) that uses one full-access conversation per provider with a shared account, model and effort. The agent handles multiple requests in that conversation. [JSON replies](../architecture/shared-backend.md) identify the chat and request so Solla can display progress and final answers in the appropriate transcript. Solla keeps a compact _record_ of each chat's request (goal, steering, folder, images, receipts) and [gives it back](../architecture/shared-backend.md#staying-on-the-request) when the provider may have lost it. _Background work_ is what Solla starts by itself, such as Vibe turns: [one such job](../architecture/shared-backend.md#one-agent-one-background-job) is active per account, and _usage pacing_ holds the next one back when a usage window is nearly spent.
 
 #### Account usage
 
