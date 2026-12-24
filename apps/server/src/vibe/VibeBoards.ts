@@ -4419,6 +4419,19 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * Whether a model change may restart a paused item now. A usage-limit pause also
+   * stops the recovery it waits for from starting, so the hold does not keep it. An
+   * item stopped by a failed turn retries in its own slot, and would lose it here.
+   */
+  const canReviveAfterModelChange = (
+    gate: Parameters<typeof vibeCanResume>[0],
+    item: VibeItemRecord,
+  ) =>
+    item.attention?.kind === "usage-limit"
+      ? vibeCanResume(gate, item)
+      : vibeCanActivate(gate, item.itemId);
+
   const listSlotHolders = Effect.gen(function* () {
     const blockers = new Map<ProjectId, VibeItemId | null>();
     const blockerOf = (projectId: ProjectId) =>
@@ -6460,7 +6473,9 @@ export const make = Effect.gen(function* () {
                 }
               : {}),
             ...liveCheckoutFields(item),
-            ...(auditingIds.has(item.itemId) ? { releaseAuditRunning: true } : {}),
+            ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
+              ? { releaseAuditRunning: true }
+              : {}),
             ...(openQuestions ? { openQuestions } : {}),
             ...(liveTelemetry
               ? {
@@ -7641,7 +7656,7 @@ export const make = Effect.gen(function* () {
           for (const item of items) {
             if (
               item.status !== "needs-you" ||
-              !vibeCanResume(gate, item) ||
+              !canReviveAfterModelChange(gate, item) ||
               item.deployRecovery?.manual === true ||
               vibeItemHoldVetoed(item) ||
               item.attention === null ||
@@ -8434,7 +8449,7 @@ export const make = Effect.gen(function* () {
         ) {
           const board = yield* ensureBoard(item.projectId);
           const gate = yield* activationGate(item.projectId);
-          if (board.status === "running" && vibeCanResume(gate, item)) {
+          if (board.status === "running" && canReviveAfterModelChange(gate, item)) {
             const isReleasePause =
               item.attention.message.startsWith("Release ") && item.releaseApprovedAt != null;
             const isReviewerPause =
