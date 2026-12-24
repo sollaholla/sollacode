@@ -3,6 +3,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AlertTriangleIcon } from "lucide-react";
 
 import { formatChatTimestampTooltip } from "../../timestampFormat";
+import { VibeBoardStrip } from "./VibeBoardStrip";
 import { vibeSchedulerStallSubject, type VibeSchedulerStallBoard } from "./vibeSchedulerStall";
 
 /**
@@ -21,26 +22,24 @@ export function VibeSchedulerStallBanner({
   readonly hostLabel?: string;
 }) {
   return (
-    <div
+    <VibeBoardStrip
       data-testid="vibe-scheduler-stall-banner"
       role="alert"
-      className="flex shrink-0 items-start gap-2 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5"
-    >
-      <AlertTriangleIcon
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400"
-      />
-      <div className="min-w-0 space-y-0.5">
-        <div className="font-semibold wrap-anywhere">
+      tone="rose"
+      icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
+      title={
+        <>
           Vibe{hostLabel ? ` on ${hostLabel}` : ""} has been stuck since{" "}
           {formatChatTimestampTooltip(stall.since, timestampFormat)}:{" "}
           {vibeSchedulerStallSubject(stall, board)}
-        </div>
-        <div className="text-rose-900/80 dark:text-rose-200/85">
+        </>
+      }
+      detail={
+        <>
           No board on {hostLabel ? "that" : "this"} computer moves on until it finishes. If this
           stays, restart Solla there.
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    />
   );
 }

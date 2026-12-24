@@ -8988,6 +8988,191 @@ describe("VibeBoardPage", () => {
   );
 
   defineTest.runIf(inBrowser)(
+    "gives every top strip the same type, action, icon and padding sizes at phone and desktop widths",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const capture = import.meta.env.VITE_CAPTURE_BOARD_STRIPS as string | undefined;
+      const pausedThreadId = "thread-strip-paused" as ThreadId;
+      const attentionItem: VibeItem = {
+        ...makeItem("strip-attention", "needs-you"),
+        title: "Keep the search panel open while the results refresh in the background",
+        attention: {
+          kind: "reviewer-edited",
+          message:
+            "The reviewer changed files it was only meant to read, so its grades were thrown away.",
+          at: "2026-12-10T11:05:00.000Z",
+        },
+      };
+      const readyItem: VibeItem = {
+        ...makeItem("strip-ready", "ready-to-release"),
+        title: "Remember the last opened project and restore its scroll position after a restart",
+        workspaceKind: "worktree",
+        repositoryRoot: "/Users/me/acme",
+      };
+      const pausedItem: VibeItem = {
+        ...makeItem("strip-paused", "queued"),
+        title: "Paused feature",
+        workerThreadId: pausedThreadId,
+      };
+      const runningBlocker: VibeItem = {
+        ...stoppedPriorityMerge(),
+        status: "working",
+        attention: null,
+        mergeResolution: null,
+        title: "Invoice export: keep every line item in order when a report spans several pages",
+      };
+      const boardWith = (blocker: VibeItem) => ({
+        ...makeSnapshot({
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [blocker, attentionItem, readyItem, pausedItem],
+          steering: {
+            active: true,
+            threadId: `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:strips` as ThreadId,
+            startedAt: "2026-12-10T12:00:00.000Z" as IsoDateTime,
+            promptSummary:
+              "Clean up tickets that are out of date, then put the urgent fixes at the top of the queue",
+          },
+        }),
+        repositoryRoot: "/Users/me/acme",
+        schedulerStall: {
+          since: "2026-12-10T08:03:25.000Z",
+          phase: "item" as const,
+          itemId: blocker.itemId,
+          itemStatus: "working" as const,
+        },
+      });
+      const scenes = {
+        // Chat links and the interrupt release beside "Open blocker".
+        running: {
+          ...boardWith(runningBlocker),
+          pendingInterrupts: true,
+          interruptStopUnconfirmed: true,
+          unconfirmedInterruptThreadIds: [pausedThreadId],
+        },
+        // The stop reason and every hold decision.
+        stopped: boardWith(stoppedPriorityMerge()),
+      };
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      const hadNoTransitions = document.documentElement.classList.contains("no-transitions");
+      document.documentElement.classList.add("no-transitions");
+      const { render, unmount } = renderBoard(container);
+      const strip = (testId: string) =>
+        container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
+      const distinct = <T,>(values: ReadonlyArray<T>) => [...new Set(values)];
+
+      try {
+        for (const [scene, snapshot] of Object.entries(scenes)) {
+          fixture.boardResult = AsyncResult.success(snapshot);
+          for (const width of [1280, 430, 375, 320]) {
+            await act(async () => page.viewport(width, 700));
+            await render();
+            for (const theme of ["light", "dark"]) {
+              document.documentElement.classList.toggle("dark", theme === "dark");
+              if (capture) {
+                await page.screenshot({
+                  path: `../../../../../.solla-cache/board-strips/${capture}/${scene}-${width}-${theme}.png`,
+                });
+              }
+            }
+
+            const strips = [
+              strip("vibe-board-steering-strip"),
+              strip("vibe-scheduler-stall-banner"),
+              strip("vibe-queue-hold-banner"),
+              strip("vibe-board-attention-banner"),
+              strip("vibe-board-release-banner"),
+            ];
+            const where = `${scene} at ${width}px`;
+            const parts = (slot: string) =>
+              strips.flatMap((el) => [
+                ...el.querySelectorAll<HTMLElement>(`[data-slot="vibe-board-strip-${slot}"]`),
+              ]);
+
+            // One padding, and nothing pushed past the edge of the strip.
+            expect(distinct(strips.map((el) => getComputedStyle(el).padding)), where).toEqual([
+              width >= 768 ? "6px 20px" : "6px 12px",
+            ]);
+            for (const el of strips) {
+              expect(el.scrollWidth, where).toBeLessThanOrEqual(el.clientWidth + 1);
+            }
+
+            // One type size. Weight, not size, separates the title from its detail.
+            expect(parts("title"), where).toHaveLength(5);
+            expect(parts("detail"), where).toHaveLength(5);
+            for (const text of [...parts("title"), ...parts("detail")]) {
+              const style = getComputedStyle(text);
+              expect([style.fontSize, style.lineHeight], where).toEqual(["12px", "16px"]);
+              expect(text.getBoundingClientRect().width, where).toBeGreaterThan(40);
+            }
+            expect(distinct(parts("title").map((el) => getComputedStyle(el).fontWeight))).toEqual([
+              "600",
+            ]);
+
+            // Leading icons are one size, share a left edge and sit on the title's first line.
+            const icons = strips.map((el) => el.querySelector("svg")!.getBoundingClientRect());
+            expect(distinct(icons.map((box) => `${box.width}x${box.height}`)), where).toEqual([
+              "16x16",
+            ]);
+            expect(distinct(icons.map((box) => box.left)), where).toHaveLength(1);
+            for (const [index, title] of parts("title").entries()) {
+              expect(
+                Math.abs(title.getBoundingClientRect().top - icons[index]!.top),
+                where,
+              ).toBeLessThanOrEqual(1);
+            }
+
+            // Actions are one compact size and end on the same right edge.
+            const groups = parts("actions");
+            expect(groups, where).toHaveLength(4);
+            expect(
+              distinct(groups.map((el) => Math.round(el.getBoundingClientRect().right))),
+              where,
+            ).toHaveLength(1);
+            for (const control of groups.flatMap((el) => [
+              ...el.querySelectorAll<HTMLElement>("a, button"),
+            ])) {
+              const label = `${control.textContent} in ${where}`;
+              expect(control.getBoundingClientRect().height, label).toBe(width >= 640 ? 24 : 28);
+              expect(getComputedStyle(control).fontSize, label).toBe("12px");
+              for (const icon of control.querySelectorAll("svg")) {
+                expect(icon.getBoundingClientRect().width, label).toBe(12);
+              }
+            }
+
+            // Chat links stay links, at the strip's text size and in line with the title.
+            const chats = container.querySelector<HTMLElement>('[aria-label="Interrupted chats"]');
+            expect(chats !== null, where).toBe(scene === "running");
+            if (chats) {
+              for (const el of chats.children) {
+                expect(getComputedStyle(el).fontSize, where).toBe("12px");
+              }
+              expect(chats.firstElementChild!.getBoundingClientRect().left, where).toBe(
+                parts("title")[2]!.getBoundingClientRect().left,
+              );
+            }
+
+            // Severity still reads from color: blue, red, red, amber, green.
+            const colors = strips.map((el) => getComputedStyle(el).backgroundColor);
+            expect(colors[1], where).toBe(colors[2]);
+            expect(distinct(colors), where).toHaveLength(4);
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", wasDark);
+        document.documentElement.classList.toggle("no-transitions", hadNoTransitions);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
     "opens phone models & settings full height below the header with a pinned Hide bar and restores the board",
     async () => {
       const { page } = await import("vite-plus/test/browser");

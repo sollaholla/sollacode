@@ -167,3 +167,45 @@ describe("Colored wire/outline button icon color (browser)", () => {
     }
   });
 });
+
+describe("Button size=xs (browser)", () => {
+  it("keeps 12px text and a 14px icon at phone and desktop widths, and leaves the default size alone", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <>
+            <Button data-testid="xs" size="xs">
+              <PlayIcon aria-hidden="true" />
+              Start
+            </Button>
+            <Button data-testid="default">
+              <PlayIcon aria-hidden="true" />
+              Start
+            </Button>
+          </>,
+        );
+      });
+      const measure = (testId: string) => {
+        const button = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
+        return {
+          text: getComputedStyle(button).fontSize,
+          icon: button.querySelector("svg")!.getBoundingClientRect().width,
+          height: button.getBoundingClientRect().height,
+        };
+      };
+      await page.viewport(960, 420);
+      expect(measure("xs")).toEqual({ text: "12px", icon: 14, height: 24 });
+      expect(measure("default")).toEqual({ text: "14px", icon: 16, height: 32 });
+      await page.viewport(375, 420);
+      expect(measure("xs")).toEqual({ text: "12px", icon: 14, height: 28 });
+      expect(measure("default")).toEqual({ text: "16px", icon: 18, height: 34 });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});

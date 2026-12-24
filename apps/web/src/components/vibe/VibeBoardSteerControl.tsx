@@ -45,6 +45,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
+import { VibeBoardStrip, VibeBoardStripActions, vibeBoardStripActionClass } from "./VibeBoardStrip";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_CARD_LINK_CONTROL_CLASS,
@@ -167,17 +168,17 @@ export function resolveEffectiveBoardSteering(input: {
   return base;
 }
 
+/** Chat link in the steer dialog, on the same scale as the card controls beside it. */
 const COMPACT_STEERING_CHAT_LINK_CLASS = cn(
   VIBE_CARD_LINK_CONTROL_CLASS,
   "border-sky-500/35 bg-sky-500/10 text-sky-800 hover:bg-sky-500/18 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-200 dark:hover:bg-sky-400/20",
 );
 
 /**
- * Slim status strip rendered below the Vibe board header while a board-level
- * steering run is actively executing. Displays a clear `"Steering"` status
- * indicator, prompt preview, clickable link to the steering chat for follow-ups,
- * and an optional Stop control. Clears cleanly once steering finishes, errors,
- * or stops.
+ * Strip rendered below the Vibe board header while a board-level steering run
+ * is actively executing. Displays a clear `"Steering"` status, prompt
+ * preview, clickable link to the steering chat for follow-ups, and an optional
+ * Stop control. Clears cleanly once steering finishes, errors, or stops.
  */
 export function VibeBoardSteeringStrip({
   environmentId,
@@ -246,104 +247,97 @@ export function VibeBoardSteeringStrip({
   const summary = steering.promptSummary?.trim() ?? "";
 
   return (
-    <div
+    <VibeBoardStrip
       data-slot="vibe-board-steering-strip"
       data-testid="vibe-board-steering-strip"
       data-thread-id={steering.threadId}
-      className={cn(
-        "flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-sky-500/25 bg-sky-500/[0.06] px-3 py-1.5 md:px-5 dark:border-sky-400/25 dark:bg-sky-400/[0.08]",
-        className,
-      )}
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span
-          role="status"
-          aria-live="polite"
-          data-testid="vibe-board-steering-status"
-          className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-800 dark:border-sky-400/30 dark:bg-sky-400/18 dark:text-sky-200"
-        >
-          <span className="size-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
-          <span>Steering</span>
-        </span>
-        {summary.length > 0 ? (
-          <span title={summary} className="min-w-0 truncate text-xs text-foreground/85">
-            {summary}
-          </span>
-        ) : (
-          <span className="min-w-0 truncate text-xs text-muted-foreground">
-            Updating board tickets and priorities…
-          </span>
-        )}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Link
-          to="/$environmentId/$threadId"
-          params={buildThreadRouteParams(scopeThreadRef(environmentId, steering.threadId))}
-          data-testid="vibe-board-steering-chat-link"
-          aria-label="Open steering chat"
-          className={COMPACT_STEERING_CHAT_LINK_CLASS}
-        >
-          <MessageSquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
-          <span>Steering chat</span>
-          <ExternalLinkIcon className="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
-        </Link>
-        {onStop ? (
-          <>
-            <Button
-              ref={stopButtonRef}
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={stopping}
-              aria-label="Stop board steering"
-              className={cn(
-                VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-                "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
-              )}
-              onClick={handleOpenStopConfirm}
-            >
-              <SquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
-              <span>{stopping ? "Stopping…" : "Stop"}</span>
-            </Button>
-            <AlertDialog open={confirmStopOpen} onOpenChange={handleConfirmStopOpenChange}>
-              <AlertDialogPopup
-                data-testid="vibe-board-steering-stop-confirm-dialog"
-                data-controlled-open={confirmStopOpen ? "true" : "false"}
-                finalFocus={() =>
-                  stopButtonRef.current?.isConnected && !stopButtonRef.current.disabled
-                    ? stopButtonRef.current
-                    : false
-                }
+      className={className}
+      tone="sky"
+      icon={<VibeActionIcon action="steer" size="heading" />}
+      title="Steering"
+      titleProps={{
+        role: "status",
+        "aria-live": "polite",
+        "data-testid": "vibe-board-steering-status",
+      }}
+      detail={summary || "Updating board tickets and priorities…"}
+      detailFullText={summary || undefined}
+      actions={
+        <VibeBoardStripActions>
+          <Button
+            size="xs"
+            variant="outline"
+            className={vibeBoardStripActionClass("sky")}
+            render={
+              <Link
+                to="/$environmentId/$threadId"
+                params={buildThreadRouteParams(scopeThreadRef(environmentId, steering.threadId))}
+                data-testid="vibe-board-steering-chat-link"
+                aria-label="Open steering chat"
+              />
+            }
+          >
+            <MessageSquareIcon className="size-3" aria-hidden="true" />
+            Steering chat
+            <ExternalLinkIcon className="size-3 opacity-70" aria-hidden="true" />
+          </Button>
+          {onStop ? (
+            <>
+              <Button
+                ref={stopButtonRef}
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={stopping}
+                aria-label="Stop board steering"
+                className={cn(
+                  vibeBoardStripActionClass("sky"),
+                  "hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+                )}
+                onClick={handleOpenStopConfirm}
               >
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Stop board steering?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    Are you sure you want to stop the active board steering chat? Any in-progress
-                    board updates will be interrupted.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogClose
-                    render={<Button type="button" variant="outline" disabled={stopping} />}
-                  >
-                    Cancel
-                  </AlertDialogClose>
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    disabled={stopping || !confirmStopOpen}
-                    onClick={handleConfirmStop}
-                  >
-                    {stopping ? "Stopping…" : "Stop steering"}
-                  </Button>
-                </AlertDialogFooter>
-              </AlertDialogPopup>
-            </AlertDialog>
-          </>
-        ) : null}
-      </div>
-    </div>
+                <SquareIcon className="size-3" aria-hidden="true" />
+                {stopping ? "Stopping…" : "Stop"}
+              </Button>
+              <AlertDialog open={confirmStopOpen} onOpenChange={handleConfirmStopOpenChange}>
+                <AlertDialogPopup
+                  data-testid="vibe-board-steering-stop-confirm-dialog"
+                  data-controlled-open={confirmStopOpen ? "true" : "false"}
+                  finalFocus={() =>
+                    stopButtonRef.current?.isConnected && !stopButtonRef.current.disabled
+                      ? stopButtonRef.current
+                      : false
+                  }
+                >
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Stop board steering?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Are you sure you want to stop the active board steering chat? Any in-progress
+                      board updates will be interrupted.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogClose
+                      render={<Button type="button" variant="outline" disabled={stopping} />}
+                    >
+                      Cancel
+                    </AlertDialogClose>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={stopping || !confirmStopOpen}
+                      onClick={handleConfirmStop}
+                    >
+                      {stopping ? "Stopping…" : "Stop steering"}
+                    </Button>
+                  </AlertDialogFooter>
+                </AlertDialogPopup>
+              </AlertDialog>
+            </>
+          ) : null}
+        </VibeBoardStripActions>
+      }
+    />
   );
 }
 

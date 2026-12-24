@@ -292,13 +292,12 @@ describe("VibeBoardSteeringStrip", () => {
     const stopBtn = container!.querySelector<HTMLButtonElement>(
       'button[aria-label="Stop board steering"]',
     )!;
-    expect(stopBtn.className).toContain("h-6");
-    expect(stopBtn.className).toContain("text-[11px]");
-    expect(stopBtn.className).toContain("sm:text-[11px]");
-    expect(stopBtn.className).not.toMatch(/\bsm:text-sm\b/);
-    expect(link!.className).toContain("h-6");
-    expect(link!.className).toContain("text-[11px]");
-    expect(link!.className).toContain("leading-none");
+    // Both actions share the 12px strip control size.
+    for (const action of [stopBtn, link!]) {
+      const classes = action.className.split(/\s+/);
+      expect(classes).toEqual(expect.arrayContaining(["h-7", "sm:h-6", "text-xs", "sm:text-xs"]));
+      expect(classes).not.toContain("sm:text-sm");
+    }
 
     // Clicking Stop opens confirmation dialog without calling onStop immediately.
     await act(async () => {
