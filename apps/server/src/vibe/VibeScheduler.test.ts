@@ -10104,7 +10104,8 @@ describe("VibeScheduler shared Release Agent chat", () => {
           const paused = yield* getItem(itemId);
           const pauseId = paused.attention?.reviewerEditPause?.id;
           assert.ok(pauseId);
-          // A veto drops the hold of a merge that waits for the owner, so a repair goes first.
+          // Stands in for an approved merge that has neither a hold nor a release of its own,
+          // so a repair can go first. The board refuses a veto while an edit is undecided.
           yield* store.saveItem({ ...paused, mergePriority: false });
 
           const repair = yield* failDeploy(deploy);

@@ -2333,8 +2333,8 @@ const isOpenReleaseMember = (release: VibeReleaseRecord, itemId: VibeItemId): bo
   !release.memberOutcomes?.some((member) => member.itemId === itemId);
 
 /**
- * The version an item's open releases fix for it, or `null` when Vibe chooses one: the owner
- * asked for it, or an earlier member of the batch landed under it. The item's own
+ * The version an item's open releases fix for it: one the owner asked for, or the one an
+ * earlier member of the batch landed under. `null` when Vibe chooses it. The item's own
  * `releaseVersion` is only the last candidate and does not say who chose it.
  */
 const fixedReleaseVersion = (openReleases: ReadonlyArray<VibeReleaseRecord>) =>
