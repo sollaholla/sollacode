@@ -134,6 +134,8 @@ export const DEFAULT_SHARED_IDLE_ROTATE_REQUESTS = 18;
 export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 /** Every step reads the whole conversation again, so old work in it is paid for each time. */
 export const DEFAULT_SHARED_ROTATE_AFTER_TOKENS = 40_000;
+/** People who keep writing can keep a conversation open all day. Background work joins it then. */
+const MAX_WAIT_FOR_NEW_CONVERSATION_MS = 10 * 60_000;
 /** About as many tokens in tool calls, for providers that don't report the size. */
 const ROTATE_AFTER_TOOL_CALLS = 16;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
@@ -435,13 +437,13 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     pacing: UsagePacing | null;
     readonly paced: boolean;
     toldPacing?: string;
+    /** Since when only the size of the conversation holds this background work back. */
+    heldBySizeSince?: number | undefined;
+    /** It has waited long enough for a new conversation. */
+    takesAnySize: boolean;
     /** Why the provider will not take this turn, when waiting longer cannot help. */
     refusal?: string;
-    lastReported?: {
-      readonly position: number;
-      readonly total: number;
-      readonly activeCount: number;
-    };
+    lastReported?: ProviderCapacityWaitStatus;
   }
 
   const waiting: WaitingTicket[] = [];
@@ -457,20 +459,23 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     return count;
   };
   const queueInOrder = () => admissionOrder(waiting, peopleInARow);
+  /**
+   * Each of its many steps would read everything already in there. Parked chats can keep a
+   * conversation open for hours, so only the ones at work are worth waiting for.
+   */
+  const waitsForNewConversation = (ticket: WaitingTicket) =>
+    givesWay(ticket) &&
+    rotateAfterTokens !== null &&
+    (nativeTurn !== undefined || pending.size > 0) &&
+    (activeSlotCount() > 0 || parked.size === 0) &&
+    shouldRotateWhenIdle(0);
   const mayEnter = (ticket: WaitingTicket) => {
     if (usageHold || (!canSteer() && nativeTurn)) return false;
     if (!nativeTurn && !pending.size) return true;
     return (
       !testingUsage &&
       !exhausted(ticket.nextBytes, ticket.urgent) &&
-      // Each of its many steps would read everything already in there. Parked chats can keep a
-      // conversation open for hours, so only the ones at work are worth waiting for.
-      !(
-        givesWay(ticket) &&
-        rotateAfterTokens !== null &&
-        (activeSlotCount() > 0 || parked.size === 0) &&
-        shouldRotateWhenIdle(0)
-      )
+      (ticket.takesAnySize || !waitsForNewConversation(ticket))
     );
   };
   const isNext = (ticket: WaitingTicket) =>
@@ -1894,6 +1899,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     });
   });
 
+  /** What a queued chat is told. Background work waits for its own place, not for any free one. */
+  const waitStatus = (ticket: WaitingTicket): ProviderCapacityWaitStatus => {
+    const background = activeBackgroundCount();
+    const behindBackground = givesWay(ticket) && background >= limits.background;
+    return {
+      limit: behindBackground ? limits.background : activeLimit,
+      queuePosition: queueInOrder().indexOf(ticket) + 1,
+      queueTotal: waiting.length,
+      activeCount: behindBackground ? background : activeSlotCount(),
+      providerInstanceId: instanceId,
+      ...(ticket.paced ? { savingUsage: true } : {}),
+    };
+  };
+
   // Keep a list of small wake handles. `sharedAdmission.ts` decides which one may enter.
   // Steering must bypass the line, otherwise a correction could wait on its own
   // final. Position updates publish live whenever waiters join, leave, park, or
@@ -1911,6 +1930,7 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
         background: isBackgroundTurn(input),
         urgent: false,
         pacing: null,
+        takesAnySize: false,
         get paced() {
           return this.pacing !== null;
         },
@@ -1942,6 +1962,17 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
                 nowMs,
               })
             : null;
+          // Starts over when another job takes the background place, which may end this wait.
+          const heldBySize =
+            !ticket.paced &&
+            activeBackgroundCount() < limits.background &&
+            waitsForNewConversation(ticket);
+          ticket.heldBySizeSince = heldBySize ? (ticket.heldBySizeSince ?? nowMs) : undefined;
+          const sizeWaitMs =
+            ticket.heldBySizeSince === undefined
+              ? Infinity
+              : ticket.heldBySizeSince + MAX_WAIT_FOR_NEW_CONVERSATION_MS - nowMs;
+          ticket.takesAnySize = sizeWaitMs <= 0;
           if (isNext(ticket)) {
             entering = ticket;
             break;
@@ -1949,33 +1980,28 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           const ready = Deferred.makeUnsafe<void>();
           ticket.ready = ready;
           yield* announcePacing(ticket, nowMs);
-          const position = queueInOrder().indexOf(ticket) + 1;
-          const total = waiting.length;
-          const activeCount = activeSlotCount();
+          const status = waitStatus(ticket);
+          const last = ticket.lastReported;
           const changed =
-            !ticket.lastReported ||
-            ticket.lastReported.position !== position ||
-            ticket.lastReported.total !== total ||
-            ticket.lastReported.activeCount !== activeCount;
-          if (changed && position > 0) {
+            !last ||
+            last.queuePosition !== status.queuePosition ||
+            last.queueTotal !== status.queueTotal ||
+            last.activeCount !== status.activeCount ||
+            last.limit !== status.limit ||
+            last.savingUsage !== status.savingUsage;
+          if (changed && status.queuePosition > 0) {
             announced = true;
-            ticket.lastReported = { position, total, activeCount };
-            const status: ProviderCapacityWaitStatus = {
-              limit: activeLimit,
-              queuePosition: position,
-              queueTotal: total,
-              activeCount,
-              providerInstanceId: instanceId,
-            };
+            ticket.lastReported = status;
             yield* wait?.(status) ?? Effect.void;
           }
           // The stored usage changes without an event, so a paced ticket looks again by itself.
-          yield* ticket.pacing
-            ? Deferred.await(ready).pipe(
-                Effect.timeoutOption(
-                  `${Math.max(1, Math.min((ticket.pacing.resumeAt ?? Infinity) - nowMs, SHARED_USAGE_HOLD_CHECK_MS))} millis`,
-                ),
-              )
+          const lookAgainMs = ticket.pacing
+            ? Math.min((ticket.pacing.resumeAt ?? Infinity) - nowMs, SHARED_USAGE_HOLD_CHECK_MS)
+            : sizeWaitMs > 0
+              ? sizeWaitMs
+              : Infinity;
+          yield* Number.isFinite(lookAgainMs)
+            ? Deferred.await(ready).pipe(Effect.timeoutOption(`${Math.max(1, lookAgainMs)} millis`))
             : Deferred.await(ready);
         }
         if (announced) {
@@ -1990,7 +2016,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
           ticket,
           waiting.filter((other) => other !== ticket),
         );
-        if (givesWay(ticket)) backgroundChats.add(threadId);
+        // A job the person started early still takes the background place.
+        if (ticket.background) backgroundChats.add(threadId);
         else backgroundChats.delete(threadId);
         return yield* send;
       }).pipe(

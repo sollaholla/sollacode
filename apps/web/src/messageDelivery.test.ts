@@ -425,6 +425,15 @@ describe("messageDeliveryLabel", () => {
         activeCount: 6,
       }),
     ).toBe("Waiting for a free Antigravity slot (#2 of 5)");
+    expect(
+      messageDeliveryLabel("sent", "Claude", true, {
+        limit: 6,
+        queuePosition: 1,
+        queueTotal: 1,
+        activeCount: 1,
+        savingUsage: true,
+      }),
+    ).toBe("Paused to save usage for your chats");
     expect(messageDeliveryLabel("sent", "Codex", true, null)).toBe("Waiting for a free Codex slot");
     const wait = {
       scope: "global",

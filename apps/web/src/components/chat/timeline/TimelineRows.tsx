@@ -32,6 +32,7 @@ import {
   ChevronRightIcon,
   FastForwardIcon,
   LoaderCircleIcon,
+  PlayIcon,
   MessageCircleIcon,
   CircleStopIcon,
   WrenchIcon,
@@ -619,6 +620,7 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
     slotHold,
     canPromoteCapacityQueue,
     isPromotingCapacityQueue,
+    capacityQueuePaused,
     onPromoteCapacityQueue,
   } = use(TimelineRowActivityCtx);
   if (slotHold && workingStatusLabel) {
@@ -708,12 +710,28 @@ function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "workin
             type="button"
             onClick={onPromoteCapacityQueue}
             disabled={isPromotingCapacityQueue}
-            aria-label="Move this message to the front of the queue"
+            aria-label={
+              capacityQueuePaused
+                ? "Start this message now"
+                : "Move this message to the front of the queue"
+            }
             data-promote-capacity-queue-button
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/80 bg-accent/60 px-2 py-0.5 text-caption font-medium text-foreground/90 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <ArrowUpToLineIcon className="size-3" aria-hidden />
-            <span>{isPromotingCapacityQueue ? "Moving…" : "Move to front"}</span>
+            {capacityQueuePaused ? (
+              <PlayIcon className="size-3" aria-hidden />
+            ) : (
+              <ArrowUpToLineIcon className="size-3" aria-hidden />
+            )}
+            <span>
+              {capacityQueuePaused
+                ? isPromotingCapacityQueue
+                  ? "Starting…"
+                  : "Start now"
+                : isPromotingCapacityQueue
+                  ? "Moving…"
+                  : "Move to front"}
+            </span>
           </button>
         )}
         {sharedModeActive && (

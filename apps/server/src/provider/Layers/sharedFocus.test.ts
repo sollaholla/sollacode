@@ -116,7 +116,14 @@ describe("focused shared mode", () => {
       yield* fleet.send("person-1");
       yield* fleet.send("person-2");
       assert.deepStrictEqual(fleet.started(), ["build-1", "person-1", "person-2"]);
-      assert.deepInclude(fleet.waits.get("build-2")!.at(-1), { queuePosition: 1, queueTotal: 1 });
+      assert.deepInclude(fleet.waits.get("build-2")!.at(-1), {
+        queuePosition: 1,
+        queueTotal: 1,
+        // It waits for the one background place, whatever people do.
+        limit: 1,
+        activeCount: 1,
+      });
+      assert.notProperty(fleet.waits.get("build-2")!.at(-1), "savingUsage");
 
       yield* fleet.say("person-1", "final");
       assert.lengthOf(fleet.started(), 3);
@@ -193,6 +200,43 @@ describe("focused shared mode", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("doesn't leave background work waiting while people keep the conversation open", () =>
+    Effect.gen(function* () {
+      const fleet = yield* focusFleet();
+      yield* fleet.send("person-0");
+      yield* fleet.size(30_000);
+      yield* fleet.size(150_000);
+      yield* fleet.send("build-1");
+      yield* fleet.send("build-2");
+      // There is always someone in the conversation, so it can't be replaced.
+      for (const n of [1, 2, 3, 4]) {
+        assert.notInclude(fleet.started(), "build-1");
+        yield* fleet.send(`person-${n}`);
+        yield* fleet.say(`person-${n - 1}`, "final");
+        yield* fleet.advance(n < 4 ? 3 * MINUTE : MINUTE + 1_000, 10_000);
+      }
+      assert.strictEqual(fleet.started().at(-1), "build-1");
+      // The next one waits for its own ten minutes, not for what is left of these.
+      yield* fleet.say("build-1", "final");
+      assert.notInclude(fleet.started(), "build-2");
+      assert.strictEqual(fleet.conversations(), 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("still counts a job the person started early", () =>
+    Effect.gen(function* () {
+      const fleet = yield* focusFleet();
+      for (const n of [1, 2, 3]) yield* fleet.send(`build-${n}`);
+      yield* fleet.adapter.promoteWaitingTurn!(ThreadId.make("build-3"));
+      yield* settle;
+      assert.deepStrictEqual(fleet.started(), ["build-1", "build-3"]);
+      yield* fleet.say("build-1", "final");
+      assert.lengthOf(fleet.started(), 2);
+      yield* fleet.say("build-3", "final");
+      assert.strictEqual(fleet.started().at(-1), "build-2");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("counts tool calls when the provider doesn't report a size", () =>
     Effect.gen(function* () {
       const fleet = yield* focusFleet({ provider: "cursor" });
@@ -259,6 +303,7 @@ describe("focused shared mode", () => {
         "Paused to save usage for your chats. Current session limit 80% used. Continues by itself in about 40 min.",
       ]);
       assert.isEmpty(notices(fleet, "person-2"));
+      assert.deepInclude(fleet.waits.get("build-1")!.at(-1), { limit: 6, savingUsage: true });
       assert.notInclude(fleet.started(), "build-1");
       // No new reading comes in. The reset alone ends the pause.
       yield* fleet.advance(11 * MINUTE, 15_000);

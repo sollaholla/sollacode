@@ -202,7 +202,9 @@ export function sharedTimelineStatus(input: {
   const compactLabel = handoff
     ? (compactSharedLabels[handoff] ?? null)
     : waitingForSlot
-      ? "Queued"
+      ? capacityWait?.savingUsage
+        ? "Paused"
+        : "Queued"
       : null;
   return {
     compactLabel,
@@ -272,6 +274,14 @@ export interface ProviderMessageCapacityWait {
   readonly queueTotal: number | null;
   readonly activeCount: number | null;
   readonly providerInstanceId: string | null;
+  /** Background work that waits so people keep the usage that is left. */
+  readonly savingUsage?: true;
+}
+
+/** Whether asking for this chat first changes anything: others are ahead, or it waits on purpose. */
+export function canPromoteCapacityWait(wait: ProviderMessageCapacityWait | null): boolean {
+  if (wait?.queuePosition == null) return false;
+  return wait.queuePosition > 1 || wait.savingUsage === true;
 }
 
 function parseCapacityWaitPayload(
@@ -298,6 +308,7 @@ function parseCapacityWaitPayload(
     queueTotal,
     activeCount,
     providerInstanceId,
+    ...(payload.savingUsage ? { savingUsage: true } : {}),
   };
 }
 

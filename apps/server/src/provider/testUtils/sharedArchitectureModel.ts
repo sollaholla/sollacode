@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 
 import { ProviderAdapterRequestError } from "../Errors.ts";
 import type { SharedConversationOptions } from "../Layers/sharedConversation.ts";
-import { countPeopleInARow, givesWay, nextTurn, type AdmissionLimits } from "../sharedAdmission.ts";
+import { countPeopleInARow, nextTurn, type AdmissionLimits } from "../sharedAdmission.ts";
 import { publishSharedThreadObservation } from "../sharedConversationRegistry.ts";
 import { computeWeightedUsage } from "../sharedUsageLedger.ts";
 import { makeFleet, settle } from "./sharedFleet.ts";

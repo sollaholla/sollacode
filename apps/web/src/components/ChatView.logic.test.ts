@@ -1501,6 +1501,18 @@ describe("formatCapacityQueueStatusLabel", () => {
     ).toBe("Queued (#1 of 2) · Antigravity is refreshing its session after 2 active chats");
     expect(
       formatCapacityQueueStatusLabel({
+        providerName: "Claude",
+        capacityWait: {
+          limit: 6,
+          queuePosition: 1,
+          queueTotal: 2,
+          activeCount: 2,
+          savingUsage: true,
+        },
+      }),
+    ).toBe("Queued (#1 of 2) · Paused to save usage for your chats");
+    expect(
+      formatCapacityQueueStatusLabel({
         providerName: "Codex",
         capacityWait: { limit: 6, queuePosition: 3, queueTotal: 4, activeCount: null },
       }),

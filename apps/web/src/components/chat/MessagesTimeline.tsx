@@ -744,6 +744,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onImplementProposedPlan,
     ],
   );
+  const capacityQueuePaused = deliveryCapacityWait?.savingUsage === true;
   const activityState = useMemo<TimelineRowActivityState>(
     () => ({
       isWorking,
@@ -754,6 +755,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       slotHold,
       canPromoteCapacityQueue,
       isPromotingCapacityQueue,
+      capacityQueuePaused,
       onPromoteCapacityQueue,
       environmentUnreachable,
       isRevertingCheckpoint,
@@ -773,6 +775,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       slotHold,
       canPromoteCapacityQueue,
       isPromotingCapacityQueue,
+      capacityQueuePaused,
       onPromoteCapacityQueue,
     ],
   );

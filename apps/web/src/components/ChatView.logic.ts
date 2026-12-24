@@ -318,7 +318,7 @@ export function formatCapacityQueueStatusLabel(input: {
   readonly providerName: string;
   readonly capacityWait?: Pick<
     ProviderMessageCapacityWait,
-    "queuePosition" | "queueTotal" | "activeCount" | "limit"
+    "queuePosition" | "queueTotal" | "activeCount" | "limit" | "savingUsage"
   > | null;
 }): string {
   const wait = input.capacityWait;
@@ -328,6 +328,7 @@ export function formatCapacityQueueStatusLabel(input: {
     wait.queuePosition > 0 &&
     wait.queueTotal > 0;
   const positionSuffix = hasPosition ? ` (#${wait.queuePosition} of ${wait.queueTotal})` : "";
+  if (wait?.savingUsage) return `Queued${positionSuffix} · Paused to save usage for your chats`;
   if (wait?.activeCount != null && wait.limit > 0) {
     if (wait.activeCount < wait.limit) {
       const chatLabel = wait.activeCount === 1 ? "active chat" : "active chats";

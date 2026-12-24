@@ -859,6 +859,7 @@ function MessageDeliveryIndicator({
   const tooltipLabel =
     state === "sent" &&
     waitingForCapacity &&
+    !capacityWait?.savingUsage &&
     capacityWait?.activeCount != null &&
     capacityWait.limit > 0
       ? `${label} · ${capacityWait.activeCount}/${capacityWait.limit} active slots`

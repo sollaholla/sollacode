@@ -143,6 +143,8 @@ export interface TimelineRowActivityState {
   slotHold?: SlotHold | null;
   canPromoteCapacityQueue?: boolean;
   isPromotingCapacityQueue?: boolean;
+  /** The chat waits to save usage, so asking for it first starts it. */
+  capacityQueuePaused?: boolean;
   onPromoteCapacityQueue?: (() => void) | undefined;
   environmentUnreachable: boolean;
   isRevertingCheckpoint: boolean;
