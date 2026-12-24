@@ -25,6 +25,7 @@ import * as Scope from "effect/Scope";
 import * as ServerConfig from "./config.ts";
 import { startAttachmentRetention } from "./attachmentRetention.ts";
 import { startArchivedThreadRetention } from "./archivedThreadRetention.ts";
+import { startAssetRetention } from "./http/retainedAssets.ts";
 import { startNodeCompileCacheRetention } from "./nodeCompileCacheRetention.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -387,6 +388,8 @@ export const make = Effect.gen(function* () {
     yield* startArchivedThreadRetention.pipe(Effect.forkScoped);
 
     yield* startNodeCompileCacheRetention.pipe(Effect.forkScoped);
+
+    yield* startAssetRetention.pipe(Effect.forkScoped);
 
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;

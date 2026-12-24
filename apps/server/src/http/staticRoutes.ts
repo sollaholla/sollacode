@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - Brotli decompression of a stored file.
+import * as NodeUtil from "node:util";
+import * as NodeZlib from "node:zlib";
+
 import Mime from "@effect/platform-node/Mime";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import * as Effect from "effect/Effect";
@@ -11,6 +15,9 @@ import { isPathWithinCanonicalRoot, resolveByteRange } from "../fileView.ts";
 import { isLoopbackHostname } from "../httpSecurity.ts";
 import { assetFileEtag, heldAssetEtag } from "./assetHeaders.ts";
 import { acceptsEncoding, isCompressibleContentType } from "./corsAndCompression.ts";
+import { readRetainedAsset, retainableAssetName, retainedAssetsDir } from "./retainedAssets.ts";
+
+const decompressBrotli = NodeUtil.promisify(NodeZlib.brotliDecompress);
 
 const STATIC_INLINE_COMPRESS_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -163,7 +170,34 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       // A missing browser asset must remain a real 404. Falling through to the
       // SPA shell returns text/html for a retired JavaScript URL, so Safari
       // rejects the module and leaves the static boot logo on screen forever.
+      // A page still running an earlier version gets that version's file.
       if (requestedExtension) {
+        const retainedName = retainableAssetName(staticRelativePath);
+        const retained =
+          retainedName === null
+            ? null
+            : yield* Effect.promise(() =>
+                readRetainedAsset(retainedAssetsDir(config.stateDir), retainedName),
+              );
+        if (retained) {
+          const asStored =
+            retained.compressed && acceptsEncoding(request.headers["accept-encoding"], "br");
+          return HttpServerResponse.uint8Array(
+            retained.compressed && !asStored
+              ? yield* Effect.promise(() => decompressBrotli(retained.data))
+              : retained.data,
+            {
+              status: 200,
+              contentType: Mime.getType(filePath) ?? "application/octet-stream",
+              headers: {
+                "Cache-Control": STATIC_BUNDLE_CACHE_CONTROL,
+                "X-Content-Type-Options": "nosniff",
+                ...(retained.compressed ? { vary: "Accept-Encoding" } : {}),
+                ...(asStored ? { "content-encoding": "br" } : {}),
+              },
+            },
+          );
+        }
         return HttpServerResponse.text("Not Found", {
           status: 404,
           headers: {

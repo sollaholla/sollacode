@@ -48,6 +48,7 @@ import {
   settle,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
+import { MOBILE_COLUMN_STORAGE_KEY } from "./vibeMobileLane";
 
 const decodeVibeBoardStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
 
@@ -759,6 +760,7 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 }
 
 function makeSnapshot(overrides: {
+  readonly maxConcurrentAgents?: number;
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
   readonly builder?: ModelSelection;
@@ -785,7 +787,7 @@ function makeSnapshot(overrides: {
     board: {
       projectId: PROJECT_ID,
       status: overrides.status ?? "running",
-      maxConcurrentAgents: 2,
+      maxConcurrentAgents: overrides.maxConcurrentAgents ?? 2,
       targetGrade: "A",
       maxReviewRounds: 6,
       modelSelection: overrides.builder ?? null,
@@ -972,6 +974,7 @@ describe("VibeBoardPage", () => {
     if (typeof window.localStorage?.removeItem === "function") {
       window.localStorage.removeItem("t3code:last-invoked-script-by-project");
       window.localStorage.removeItem("solla:vibe:autoIntakeModels");
+      window.localStorage.removeItem(MOBILE_COLUMN_STORAGE_KEY);
     }
     fixture.nowMs = Date.parse("2026-12-10T12:00:00.000Z");
   });
@@ -9343,6 +9346,114 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  describe("Add a slot and start", () => {
+    const queued = makeItem("queued-1", "queued");
+    const working = makeItem("active-1", "working");
+    const reviewing = makeItem("review-1", "reviewing");
+    const openMenu = async (label: string) => {
+      const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger!.click());
+      return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    };
+    const withBoard = async (
+      overrides: Parameters<typeof makeSnapshot>[0],
+      check: (board: ReturnType<typeof renderBoard>) => Promise<void>,
+    ) => {
+      fixture.startItem.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, maxConcurrentAgents: 1, ...overrides }),
+      );
+      const container = document.createElement("div");
+      document.body.append(container);
+      const board = renderBoard(container);
+      try {
+        await board.render();
+        await check(board);
+      } finally {
+        await board.unmount();
+        container.remove();
+      }
+    };
+    const added = (from: number) => ({
+      environmentId: ENV_ID,
+      input: { itemId: queued.itemId, addSlotFrom: from },
+    });
+
+    it("is the last entry of a full board's Start menu, sends one start, and the new count shows", () =>
+      withBoard({ items: [working, queued] }, async (board) => {
+        let finish!: (value: { readonly _tag: "Success" }) => void;
+        fixture.startItem.mockImplementationOnce(
+          () => new Promise((resolve) => (finish = resolve)),
+        );
+        const items = await openMenu(`Start ${queued.title}`);
+        expect(items.map((entry) => entry.textContent)).toEqual([
+          `${working.title}Working`,
+          "Add a slot and start (1 → 2)",
+        ]);
+        const entry = items.at(-1)!;
+        expect(entry.previousElementSibling?.getAttribute("role")).toBe("separator");
+        await act(async () => {
+          entry.click();
+          entry.click();
+        });
+        expect(fixture.startItem.mock.calls).toEqual([[added(1)]]);
+        await act(async () => finish({ _tag: "Success" }));
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            usesWorktrees: true,
+            maxConcurrentAgents: 2,
+            items: [working, { ...queued, status: "working" }, makeItem("queued-2", "queued")],
+          }),
+        );
+        await board.render();
+        expect(document.querySelector('[aria-label="Concurrent agents"]')?.textContent).toContain(
+          "2 agents",
+        );
+        await openMenu("Start Item queued-2");
+        expect(document.body.textContent).toContain("Slots full (2/2)");
+        expect(document.body.textContent).toContain("Add a slot and start (2 → 3)");
+      }));
+
+    it("is in the phone card menu and in the dialog that chooses an item to swap", () =>
+      withBoard({ items: [working, reviewing, queued], maxConcurrentAgents: 2 }, async () => {
+        const label = "Add a slot and start (2 → 3)";
+        const phone = `Reorder or move ${queued.title}`;
+        const direct = (await openMenu(phone)).find((entry) => entry.textContent === label);
+        await act(async () => direct!.click());
+        expect(fixture.startItem.mock.calls).toEqual([[added(2)]]);
+
+        fixture.startItem.mockClear();
+        const choose = (await openMenu(phone)).find((entry) =>
+          entry.textContent?.includes("Swap into active slot"),
+        );
+        await act(async () => choose!.click());
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        const button = [...dialog.querySelectorAll("button")].find(
+          (entry) => entry.textContent === label,
+        );
+        await act(async () => button!.click());
+        expect(fixture.startItem.mock.calls).toEqual([[added(2)]]);
+      }));
+
+    it("says why it is off at the maximum and is left out of a plain folder", async () => {
+      const busy = Array.from({ length: 32 }, (_, index) => makeItem(`busy-${index}`, "working"));
+      await withBoard({ items: [...busy, queued], maxConcurrentAgents: 32 }, async () => {
+        const entry = (await openMenu(`Start ${queued.title}`)).at(-1)!;
+        expect(entry.textContent).toBe("Add a slot and startAlready at the maximum of 32 agents.");
+        expect(entry.getAttribute("aria-disabled")).toBe("true");
+        await act(async () => entry.click());
+        expect(fixture.startItem).not.toHaveBeenCalled();
+      });
+      await withBoard({ items: [working, queued], usesWorktrees: false }, async () => {
+        const items = await openMenu(`Start ${queued.title}`);
+        expect(items).toHaveLength(1);
+        expect(document.body.textContent).not.toContain("Add a slot");
+      });
+    });
+  });
+
   it("applies optimistic queue order immediately on reorder without snapping back before stream catchup", async () => {
     const q1 = { ...makeItem("q-1", "queued"), title: "First queued", position: 1 };
     const q2 = { ...makeItem("q-2", "queued"), title: "Second queued", position: 2 };
@@ -12589,6 +12700,68 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  it("offers a compact phone-only New item button in the Queue lane header that opens the New item dialog", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [makeItem("queued-1", "queued")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const newItem = container.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-queue-column-header"] [data-testid="vibe-queue-mobile-new-item"]',
+      )!;
+      expect(newItem.textContent?.trim()).toBe("New item");
+      expect(newItem.classList.contains("md:hidden")).toBe(true);
+      expect(newItem.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(document.querySelector("#vibe-auto-prompt")).toBeNull();
+      await act(async () => newItem.click());
+      expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser opens the New item dialog from the phone Queue lane header, and from the board menu on another lane",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [makeItem("queued-1", "queued")] }),
+      );
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const expectDialogThenDismiss = async () => {
+        await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull());
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).toBeNull());
+      };
+      try {
+        await act(async () => page.viewport(390, 844));
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+        await act(async () => page.getByTestId("vibe-queue-mobile-new-item").click());
+        await expectDialogThenDismiss();
+
+        await act(async () => page.getByRole("tab", { name: /^In progress/ }).click());
+        await act(async () => page.getByTestId("vibe-board-mobile-menu-toggle").click());
+        const menuNewItem = [
+          ...document.querySelectorAll<HTMLButtonElement>("#vibe-board-mobile-menu button"),
+        ].find((button) => button.innerText.trim() === "New item")!;
+        await act(async () => userEvent.click(menuNewItem));
+        await expectDialogThenDismiss();
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   defineTest.runIf(inBrowser)(
     "browser geometry verifies Queue Auto-dequeue and Done Auto-merge / Auto-deploy toggles match in light/dark themes and stay compact without overflow or overlap across desktop and mobile",
     async () => {
@@ -12642,6 +12815,48 @@ describe("VibeBoardPage", () => {
         }
       };
 
+      // The phone New item button shares one row with the dequeue toggle, at opposite edges.
+      const assertMobileNewItemBesideToggle = (header: HTMLElement, contextLabel: string) => {
+        const toggle = header.querySelector<HTMLButtonElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        )!;
+        const newItem = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-queue-mobile-new-item"]',
+        )!;
+        const headerRect = header.getBoundingClientRect();
+        const toggleRect = toggle.getBoundingClientRect();
+        const newItemRect = newItem.getBoundingClientRect();
+        const centerY = newItemRect.top + newItemRect.height / 2;
+        expect(newItem.innerText.trim(), contextLabel).toBe("New item");
+        expect(
+          Math.abs(toggleRect.top + toggleRect.height / 2 - centerY),
+          `${contextLabel}: New item must not wrap below the toggle`,
+        ).toBeLessThanOrEqual(1);
+        expect(Math.abs(newItemRect.height - 24), contextLabel).toBeLessThanOrEqual(0.5);
+        expect(getComputedStyle(newItem).fontSize, contextLabel).toBe("11px");
+        for (const control of [toggle, newItem]) {
+          expect(control.scrollWidth, `${contextLabel}: label not clipped`).toBeLessThanOrEqual(
+            control.clientWidth,
+          );
+        }
+        expect(Math.abs(toggleRect.left - headerRect.left - 12), contextLabel).toBeLessThanOrEqual(
+          1,
+        );
+        expect(
+          Math.abs(headerRect.right - newItemRect.right - 12),
+          contextLabel,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          document
+            .elementFromPoint(newItemRect.left + newItemRect.width / 2, centerY)
+            ?.closest("button"),
+          contextLabel,
+        ).toBe(newItem);
+        expect(document.documentElement.scrollWidth, contextLabel).toBeLessThanOrEqual(
+          window.innerWidth,
+        );
+      };
+
       try {
         for (const theme of ["light", "dark"] as const) {
           document.documentElement.classList.toggle("dark", theme === "dark");
@@ -12668,6 +12883,16 @@ describe("VibeBoardPage", () => {
               )!;
               assertHeaderControlsClean(queueHeader, `${theme} desktop ${width}px queue ${isAuto}`);
               assertHeaderControlsClean(doneHeader, `${theme} desktop ${width}px done ${isAuto}`);
+              expect(
+                queueHeader
+                  .querySelector('[data-testid="vibe-queue-mobile-new-item"]')!
+                  .getBoundingClientRect().width,
+              ).toBe(0);
+              expect(
+                queueHeader
+                  .querySelector('button[aria-label="Add item to queue"]')!
+                  .getBoundingClientRect().width,
+              ).toBeGreaterThan(0);
 
               const queueToggle = queueHeader.querySelector<HTMLButtonElement>(
                 'button[role="switch"][aria-label="Toggle automatic dequeue"]',
@@ -12731,43 +12956,58 @@ describe("VibeBoardPage", () => {
           }
 
           // Narrow mobile viewports: verify Queue & Done tab headers plus consolidated three-dots menu Auto-dequeue switch & pill stay compact and non-overlapping (no duplicate in models drawer).
-          fixture.boardResult = AsyncResult.success(
-            makeSnapshot({
-              usesWorktrees: true,
-              autoDequeue: false,
-              releaseApproval: "manual",
-              deployMode: "manual",
-            }),
-          );
-          for (const width of [320, 390] as const) {
-            await act(async () => page.viewport(width, 844));
-            await render();
+          for (const isAuto of [true, false] as const) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                autoDequeue: isAuto,
+                releaseApproval: "manual",
+                deployMode: "manual",
+                items: [
+                  { ...makeItem("queued-1", "queued"), title: "Tidy the release notes" },
+                  { ...makeItem("queued-2", "queued"), title: "Speed up project search" },
+                ],
+              }),
+            );
+            for (const width of [767, 320, 390] as const) {
+              await act(async () => page.viewport(width, 844));
+              await render();
 
-            await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
-            const mobileQueueHeader = container.querySelector<HTMLElement>(
-              '[data-slot="vibe-queue-column-header"]',
-            )!;
-            assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
-            const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
-              'button[role="switch"][aria-label="Toggle automatic dequeue"]',
-            )!;
-            expect(
-              Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
-            ).toBeLessThanOrEqual(0.5);
+              await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+              const mobileQueueHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-queue-column-header"]',
+              )!;
+              assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
+              assertMobileNewItemBesideToggle(
+                mobileQueueHeader,
+                `${theme} mobile ${width}px queue ${isAuto}`,
+              );
+              const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+              )!;
+              expect(
+                Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
+              ).toBeLessThanOrEqual(0.5);
 
-            await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
-            const mobileDoneHeader = container.querySelector<HTMLElement>(
-              '[data-slot="vibe-done-column-header"]',
-            )!;
-            assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
-            const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
-              'button[role="switch"][aria-label="Toggle automatic deploy"]',
-            )!;
-            expect(
-              Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
-            ).toBeLessThanOrEqual(0.5);
+              await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
+              const mobileDoneHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-done-column-header"]',
+              )!;
+              expect(
+                mobileQueueHeader
+                  .querySelector('[data-testid="vibe-queue-mobile-new-item"]')!
+                  .getBoundingClientRect().width,
+              ).toBe(0);
+              assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
+              const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic deploy"]',
+              )!;
+              expect(
+                Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
+              ).toBeLessThanOrEqual(0.5);
 
-            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+            }
           }
 
           const mobileMenuToggle = container.querySelector<HTMLButtonElement>(
@@ -14446,6 +14686,195 @@ describe("VibeBoardPage", () => {
         delete (window as { localStorage?: Storage }).localStorage;
       }
     }
+  });
+
+  describe("remembered phone lane", () => {
+    const OTHER_ENV_ID = "env-2" as EnvironmentId;
+    let store: Map<string, string>;
+
+    beforeEach(() => {
+      store = new Map();
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      });
+      fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+    });
+
+    const openBoard = async () => {
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      return {
+        container,
+        render: board.render,
+        leave: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+    const lanes = (container: HTMLElement) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[aria-label="Board columns"] [role="tab"]'),
+      );
+    const lane = (container: HTMLElement, label: string) =>
+      lanes(container).find((tab) => tab.firstElementChild?.textContent === label)!;
+    const selected = (container: HTMLElement) =>
+      lanes(container)
+        .filter((tab) => tab.getAttribute("aria-selected") === "true")
+        .map((tab) => tab.firstElementChild?.textContent);
+    const remember = (lanesByBoard: Record<string, string>) =>
+      store.set(MOBILE_COLUMN_STORAGE_KEY, JSON.stringify(lanesByBoard));
+
+    it("returns to the lane chosen by tap or keyboard after leaving the board", async () => {
+      const first = await openBoard();
+      try {
+        expect(selected(first.container)).toEqual(["Queue"]);
+        await act(async () => lane(first.container, "In review").click());
+      } finally {
+        await first.leave();
+      }
+
+      const second = await openBoard();
+      try {
+        expect(selected(second.container)).toEqual(["In review"]);
+        await act(async () =>
+          lane(second.container, "In review").dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+          ),
+        );
+        expect(selected(second.container)).toEqual(["Staged"]);
+      } finally {
+        await second.leave();
+      }
+
+      const third = await openBoard();
+      try {
+        expect(selected(third.container)).toEqual(["Staged"]);
+      } finally {
+        await third.leave();
+      }
+    });
+
+    it("keeps each board's lane apart when the board changes in place", async () => {
+      const { container, render, leave } = await openBoard();
+      try {
+        await act(async () => lane(container, "In progress").click());
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Queue"]);
+        await act(async () => lane(container, "Staged").click());
+        await render(ENV_ID);
+        expect(selected(container)).toEqual(["In progress"]);
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Staged"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    it("shows Queue while Needs you is empty without forgetting the choice", async () => {
+      remember({ [`${ENV_ID}:${PROJECT_ID}`]: "needs-you" });
+      const before = store.get(MOBILE_COLUMN_STORAGE_KEY);
+      fixture.boardResult = AsyncResult.initial(true);
+      const { container, render, leave } = await openBoard();
+      try {
+        expect(lanes(container)).toHaveLength(0);
+        fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+        await render();
+        expect(selected(container)).toEqual(["Queue"]);
+        expect(store.get(MOBILE_COLUMN_STORAGE_KEY)).toBe(before);
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("attention", "needs-you")] }),
+        );
+        await render();
+        expect(selected(container)).toEqual(["Needs you"]);
+
+        // Choosing the lane already on screen as the fallback is still a choice.
+        fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+        await render();
+        await act(async () => lane(container, "Queue").click());
+        expect(JSON.parse(store.get(MOBILE_COLUMN_STORAGE_KEY)!)).toEqual({
+          [`${ENV_ID}:${PROJECT_ID}`]: "queue",
+        });
+      } finally {
+        await leave();
+      }
+    });
+
+    it.each([
+      ["corrupt JSON", "{"],
+      ["null", "null"],
+      ["a list", '["done"]'],
+      ["an unknown lane", `{"${ENV_ID}:${PROJECT_ID}":"archive"}`],
+      ["a lane of the wrong type", `{"${ENV_ID}:${PROJECT_ID}":{"lane":"done"}}`],
+    ])("falls back to Queue when storage holds %s", async (_, raw) => {
+      store.set(MOBILE_COLUMN_STORAGE_KEY, raw);
+      const { container, leave } = await openBoard();
+      try {
+        expect(selected(container)).toEqual(["Queue"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    it("keeps other boards' lanes when one entry is unknown", async () => {
+      remember({
+        [`${ENV_ID}:${PROJECT_ID}`]: "archive",
+        [`${OTHER_ENV_ID}:${PROJECT_ID}`]: "done",
+      });
+      const { container, render, leave } = await openBoard();
+      try {
+        await act(async () => lane(container, "In review").click());
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Staged"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "browser geometry brings a remembered lane into view on a narrow phone without moving the board",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(320, 700);
+        remember({ [`${ENV_ID}:${PROJECT_ID}`]: "done" });
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            items: [
+              makeItem("attention", "needs-you"),
+              ...Array.from({ length: 28 }, (_, index) => makeItem(`done-${index}`, "done")),
+            ],
+          }),
+        );
+        const { container, leave } = await openBoard();
+        try {
+          expect(selected(container)).toEqual(["Staged"]);
+          const strip = container.querySelector<HTMLElement>('[aria-label="Board columns"]')!;
+          const expectSelectedInView = () => {
+            const tab = strip.querySelector('[aria-selected="true"]')!.getBoundingClientRect();
+            const box = strip.getBoundingClientRect();
+            expect(tab.left).toBeGreaterThanOrEqual(box.left);
+            expect(tab.right).toBeLessThanOrEqual(box.right);
+          };
+          expect(strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+          expect(strip.scrollLeft).toBeGreaterThan(0);
+          expectSelectedInView();
+          expect(container.querySelector(boardScrollportSelector)!.scrollTop).toBe(0);
+
+          await act(async () => lane(container, "Queue").click());
+          expect(strip.scrollLeft).toBe(0);
+          expectSelectedInView();
+        } finally {
+          await leave();
+        }
+      },
+    );
   });
 
   it("blocks same-tick double-clicks on board Pause and Clear done controls while in flight", async () => {

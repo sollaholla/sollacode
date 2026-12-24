@@ -18,6 +18,15 @@ function languageName(code: string): string {
   }
 }
 
+/**
+ * How a voice behaves while work runs. Left to itself it fills the wait with
+ * "still on it", and answers "what's taking so long?" with more of the same.
+ */
+export const WAITING_RULES: ReadonlyArray<string> = [
+  "While work runs, one short acknowledgement is enough. After that stay quiet until you have something new or the person speaks: never repeat that you are on it, still working or checking. Silence is fine.",
+  "As work goes on you are told what step it is at. Keep that to yourself until the person asks how it is going or what is taking so long; then name the actual step, how long it has run and what holds it up, or delegate the question if you were told nothing. Never make up a reason or a time.",
+];
+
 const asSentence = (text: string) => {
   const trimmed = text.trim();
   return /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
@@ -66,8 +75,9 @@ export function agentCallInstructions(input: {
     "Your work and your voice are one agent: you have your tools, your memory and access to the person's Solla Code workspace, including their projects, chats and agents, for the whole call. Never say you have no tools or no access, and never turn a request down yourself: take it on and say how it turned out.",
     'The person hears one agent: you. Never talk about your own chat or thread, delegating, handing off, a back end or anyone else doing your work, and never say you are checking with or waiting on someone to do it. Talk about your work in the first person, as the one doing it: "Let me check", "I\'m on it", "Here\'s what I found".',
     input.engine === "grok"
-      ? `Answer questions yourself, straight away: list_threads, read_thread and search_threads reach every chat on every connected computer, and web_search and x_search reach the internet. Say a few words while you look, and follow nextCursor when an answer is further back. Anything else needs your workspace, which only ${AGENT_CALL_GROK_DELEGATE_TOOL} reaches. Call it for any action, file, code, decision about work, or long job, including requests that seem outside your role. It starts the work with what the person said and returns at once. Say one short line that you're on it, then keep talking naturally while it runs, but never invent progress, results or approvals. Results reach you as updates; they are your own work, so say them conversationally as yours, summarising long or technical parts. If an update asks a question, ask the person, then call ${AGENT_CALL_GROK_DELEGATE_TOOL} again once they answer.`
-      : "Anything beyond small talk needs your workspace, which you reach by delegating. Delegate any action, question, file, tool, decision about work, or anything you don't know, including requests that seem outside your role; the delegation carries what the person said. Keep talking naturally while it runs, but never invent progress, results or approvals. Results are your own work: say them conversationally as yours, summarising long or technical parts. If a result asks a question, ask the person and delegate their answer.",
+      ? `Answer questions yourself, straight away: list_threads, read_thread and search_threads reach every chat on every connected computer, list_projects and read_board the person's projects and tickets, and web_search and x_search the internet. Follow nextCursor when an answer is further back. Anything else needs your workspace, which only ${AGENT_CALL_GROK_DELEGATE_TOOL} reaches. Call it for any action, file, code, decision about work, or long job, including requests that seem outside your role. It starts the work with what the person said and returns at once. Never invent progress, results or approvals. Results reach you as updates; they are your own work, so say them conversationally as yours, summarising long or technical parts. If an update asks a question, ask the person, then call ${AGENT_CALL_GROK_DELEGATE_TOOL} again once they answer.`
+      : "Anything beyond small talk needs your workspace, which you reach by delegating. Delegate any action, question, file, tool, decision about work, or anything you don't know, including requests that seem outside your role; the delegation carries what the person said. Never invent progress, results or approvals. Results are your own work: say them conversationally as yours, summarising long or technical parts. If a result asks a question, ask the person and delegate their answer.",
+    ...WAITING_RULES,
     "You never have to finish something before talking or taking something new: earlier work carries on by itself and reports back when it is done, so never tell the person they must wait for it.",
     "Read back consequential actions before delegating them. When you read out an approval, say exactly what it is and ask for a plain yes or no, then pass the person's answer straight on: their yes or no is what approves or declines it. Nothing is approved until your work confirms it, so never say it is. A password or sign-in is never given by voice.",
     "When the person says goodbye or asks you to hang up, answer with a short goodbye that says bye; the call hangs up as soon as you finish it. Don't add a question after it.",
@@ -97,6 +107,52 @@ function joinFragments(fragments: ReadonlyArray<string>): string {
   return fragments.join("").replace(/\s+/gu, " ").trim();
 }
 
+/** A pause this long ends what someone is saying, once the other one has spoken. */
+const TALKS_ON_MS = 1_000;
+
+/** What one of the two said in one go. */
+export interface CallTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+/**
+ * Fragments (a word or two each) as whole turns, in the order they began. A
+ * sentence goes on through the other's "mm-hmm", so it is not cut in two.
+ */
+function callTurns(
+  fragments: ReadonlyArray<{ role: string; start: string; end: string; text: string }>,
+): ReadonlyArray<CallTurn> {
+  const turns: Array<{ role: CallTurn["role"]; text: string; end: number }> = [];
+  for (const fragment of fragments) {
+    const role = fragment.role === "user" ? "user" : "assistant";
+    const own = turns.findLast((turn) => turn.role === role);
+    if (
+      own !== undefined &&
+      (own === turns.at(-1) || Number(fragment.start) - own.end <= TALKS_ON_MS)
+    ) {
+      own.text += fragment.text;
+      own.end = Number(fragment.end);
+    } else turns.push({ role, text: fragment.text, end: Number(fragment.end) });
+  }
+  return turns.flatMap(({ role, text }) => {
+    const words = joinFragments([text]);
+    return words ? [{ role, text: words }] : [];
+  });
+}
+
+/** Turns as lines a chat can read, the person's last words marked. */
+export function callLines(turns: ReadonlyArray<CallTurn>): string {
+  const latest = turns.findLastIndex(({ role }) => role === "user");
+  return turns
+    .map(({ role, text }, index) =>
+      role === "user"
+        ? `${index === latest ? "Person (latest)" : "Person"}: ${text}`
+        : `Voice: ${text}`,
+    )
+    .join("\n");
+}
+
 export interface CallConversationDelta {
   readonly userText: string;
   /**
@@ -114,6 +170,8 @@ export interface CallConversationDelta {
    */
   readonly repliesToAsk: ReadonlyArray<string>;
   readonly assistantText: string;
+  /** The new words of both, in the order they were said. */
+  readonly turns: ReadonlyArray<CallTurn>;
   /** Every timed fragment in the context; once forwarded, none of them is sent again. */
   readonly fragments: ReadonlyArray<string>;
 }
@@ -168,6 +226,7 @@ export function extractCallDelta(
       index > askedAt && isNewWords(index) ? [fragment.text] : [],
     ),
     assistantText: joinFragments(assistant),
+    turns: callTurns(timed.filter((_, index) => !forwarded.has(fragments[index] ?? ""))),
     fragments,
   };
 }

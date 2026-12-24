@@ -178,6 +178,7 @@ import {
 } from "./VibeItemSteerControl";
 import { VibeItemQuestionsSection } from "./VibeItemQuestions";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
+import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -877,6 +878,7 @@ export function VibeItemDetailPanel({
   autoDequeue,
   slotsFull,
   capacityLabel,
+  addSlotOffer,
   swappableActiveItems,
   onEnableAutoDequeue,
   notes: snapshotNotes,
@@ -911,6 +913,8 @@ export function VibeItemDetailPanel({
   readonly autoDequeue?: boolean | undefined;
   readonly slotsFull?: boolean | undefined;
   readonly capacityLabel?: string | undefined;
+  /** "Add a slot and start" in the slots-full Start menu; absent when the board cannot use one. */
+  readonly addSlotOffer?: VibeAddSlotOffer | null | undefined;
   readonly swappableActiveItems?:
     | ReadonlyArray<Pick<VibeItem, "itemId" | "title" | "status">>
     | undefined;
@@ -1423,7 +1427,10 @@ export function VibeItemDetailPanel({
     }
   }, [effectivePendingAcceptReview, pendingAcceptReview]);
 
-  async function handleStartNow(replaceItem?: Pick<VibeItem, "itemId" | "title">) {
+  async function handleStartNow(
+    replaceItem?: Pick<VibeItem, "itemId" | "title">,
+    addSlotFrom?: number,
+  ) {
     if (activationHold) return;
     await detailActionGuard.run("start", async () => {
       setSaving(true);
@@ -1434,6 +1441,7 @@ export function VibeItemDetailPanel({
           input: {
             itemId: item.itemId,
             ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+            ...(addSlotFrom !== undefined ? { addSlotFrom } : {}),
           },
         });
         if (result._tag === "Failure") {
@@ -1447,7 +1455,7 @@ export function VibeItemDetailPanel({
           toastManager.add({
             type: "success",
             title: `Starting "${item.title}"`,
-            description: describeVibeStart(item, replaceItem),
+            description: describeVibeStart(item, replaceItem, addSlotFrom),
           });
         }
       } finally {
@@ -2830,6 +2838,13 @@ export function VibeItemDetailPanel({
                                   </span>
                                 </MenuItem>
                               ))}
+                              {addSlotOffer ? (
+                                <VibeAddSlotMenuItem
+                                  offer={addSlotOffer}
+                                  disabled={saving}
+                                  onSelect={() => void handleStartNow(undefined, addSlotOffer.from)}
+                                />
+                              ) : null}
                             </MenuPopup>
                           </Menu>
                         ) : (

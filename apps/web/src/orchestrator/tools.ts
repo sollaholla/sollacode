@@ -2,6 +2,7 @@ import { isToolAllowed } from "./toolRegistry";
 import {
   handleDescribeThread,
   handleEndVoiceSession,
+  handleSetOtherNews,
   handleGetOrchestratorSettings,
   handleGetRuntimeState,
   handleGetUsage,
@@ -129,6 +130,8 @@ async function runTool(
       return handleHostLookup(context, call);
     case "end_voice_session":
       return handleEndVoiceSession(context, call.args);
+    case "set_other_news":
+      return handleSetOtherNews(context, call.args);
     case "set_orchestrator_voice":
       return handleSetOrchestratorVoice(context, call.args);
     case "get_orchestrator_settings":

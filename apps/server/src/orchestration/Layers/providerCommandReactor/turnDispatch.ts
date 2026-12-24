@@ -591,6 +591,7 @@ export function makeTurnDispatch(
         messages: thread.messages,
         outgoingMessageId: input.messageId,
         outgoingText: input.messageText,
+        nowMs: Date.parse(input.createdAt),
       });
       if (voiceInput !== null) {
         providerInput = voiceInput;

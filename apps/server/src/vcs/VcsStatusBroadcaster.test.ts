@@ -650,6 +650,15 @@ describe("VcsStatusBroadcaster", () => {
     );
   });
 
+  it("spreads refreshes out when many worktrees are watched", () => {
+    const seconds = (watched: number) =>
+      Duration.toSeconds(
+        VcsStatusBroadcaster.remoteRefreshDelay(300, Duration.seconds(30), watched),
+      );
+    assert.equal(seconds(12), 30);
+    assert.equal(seconds(90), 90);
+  });
+
   it("backs off remote refresh failures exponentially and honors larger configured intervals", () => {
     assert.equal(
       Duration.toMillis(VcsStatusBroadcaster.remoteRefreshFailureDelay(1, Duration.seconds(1))),

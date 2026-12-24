@@ -12,8 +12,8 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Link } from "@tanstack/react-router";
 import { isElectron } from "~/env";
 import {
+  ChevronLeftIcon,
   EllipsisIcon,
-  KanbanSquareIcon,
   MessageSquareIcon,
   MonitorSmartphoneIcon,
   SearchIcon,
@@ -252,8 +252,8 @@ export const ChatHeader = memo(function ChatHeader({
             aria-label={`Back to Vibe board (${vibeThreadRole.label})`}
             className="relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
           >
-            <KanbanSquareIcon className="size-3 shrink-0" aria-hidden="true" />
-            <span>{vibeThreadRole.shortLabel}</span>
+            <ChevronLeftIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>Vibe</span>
           </Link>
         ) : null}
       </div>

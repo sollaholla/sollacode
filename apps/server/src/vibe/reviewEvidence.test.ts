@@ -113,6 +113,19 @@ describe("review evidence", () => {
     expect(prompt).toContain("Visual and graphics verification");
   });
 
+  it("asks for each check once per revision without dropping independent verification", () => {
+    const prompt = evidencePrompt(item, round);
+    expect(prompt).toContain("Run each check once per revision, in one place");
+    expect(prompt).toContain("Repeat one only after a failure, a changed input or an unreliable");
+    expect(prompt).toContain("The same check on the base branch is a different check");
+    expect(prompt).toContain("set waitSeconds so the finished result comes back in the same call");
+    // Fewer repeats, same proof: every criterion is still checked by the reviewer itself.
+    expect(prompt).toContain("Independently verify every acceptance check on this revision");
+    expect(prompt).toContain("Builder reports never count");
+    expect(prompt).toContain("required runner commands block approval until one passed");
+    expect(evidencePrompt(item, { ...round, fastMode: true })).not.toContain("Run each check once");
+  });
+
   it("keeps attested CI out of the allowed sources for graphics views", () => {
     const decode = Schema.decodeUnknownSync(VibeSubmitReviewInput);
     const view = { ...fountain.views[0], source: "attested-ci" };

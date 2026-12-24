@@ -259,5 +259,8 @@ describe("describeVibeStart", () => {
     expect(describeVibeStart({ worktreePath: null }, { title: "Other" })).toBe(
       'Paused "Other" and returned it to the front of the queue.',
     );
+    expect(describeVibeStart({ worktreePath: "/work/demo/item" }, undefined, 1)).toBe(
+      "The board now runs up to 2 agents. Moved from Queue into In progress.",
+    );
   });
 });

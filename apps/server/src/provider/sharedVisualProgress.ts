@@ -1,5 +1,9 @@
 import type { ThreadId, TurnId } from "@t3tools/contracts";
-import type { ActiveSharedRequestRecord, SharedRequestReceiptRef } from "./sharedContextState.ts";
+import {
+  isSettlingReceipt,
+  type ActiveSharedRequestRecord,
+  type SharedRequestReceiptRef,
+} from "./sharedContextState.ts";
 import {
   getSharedRequestContext,
   recordSharedRequestReceipt,
@@ -48,11 +52,7 @@ export function reportsUnavailable(text: string) {
 }
 
 export function canRemind(record: ActiveSharedRequestRecord) {
-  if (
-    record.parked ||
-    record.receipts.some((r) => r.kind === "recorded_submission" || r.kind.startsWith("pending_"))
-  )
-    return false;
+  if (record.parked || record.receipts.some(isSettlingReceipt)) return false;
   if (
     [record.originalIntent, ...record.latestSteering, ...record.constraints].some((text) =>
       /\b(?:stop|cancel)\b.{0,20}\b(?:work|task|request)\b|^(?:stop|cancel)\b|\b(?:no|never|don't|do not|without|skip)\s+(?:(?:send|post|share|show|display|take|use)\w*\s+)?(?:any\s+)?(?:screenshots?|images?|visuals?|display_image)\b|\btext.only\b/i.test(

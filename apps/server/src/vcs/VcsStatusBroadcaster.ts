@@ -1,5 +1,4 @@
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -11,6 +10,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import type {
@@ -33,6 +33,11 @@ const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
 // computer too busy to answer Git quickly is not kept busy by asking again.
 const VCS_STATUS_REFRESH_REST_FACTOR = 9;
 const VCS_STATUS_REFRESH_MAX_REST = Duration.minutes(5);
+// Each refresh starts about eight Git commands, and a client watches every
+// worktree in its sidebar. Together they start at most this often, and a new
+// connection's first refreshes take turns instead of all starting at once.
+const VCS_STATUS_REFRESH_SPACING = Duration.seconds(1);
+const VCS_STATUS_REFRESH_CONCURRENCY = 4;
 const MAX_FAILURE_DIAGNOSTIC_VALUES = 8;
 const MAX_FAILURE_DIAGNOSTIC_VALUE_LENGTH = 128;
 
@@ -144,10 +149,17 @@ interface StreamStatusOptions {
   readonly automaticRemoteRefreshInterval?: Effect.Effect<Duration.Duration, never>;
 }
 
-/** Time until the next automatic refresh, longer after one that ran slowly. */
-export function remoteRefreshDelay(elapsedMs: number, interval: Duration.Duration) {
+/**
+ * Time until a repository's next automatic refresh: longer after one that ran
+ * slowly, and longer the more repositories are being watched.
+ */
+export function remoteRefreshDelay(
+  elapsedMs: number,
+  interval: Duration.Duration,
+  watchedRepositories = 1,
+) {
   return Duration.max(
-    interval,
+    Duration.max(interval, Duration.times(VCS_STATUS_REFRESH_SPACING, watchedRepositories)),
     Duration.min(
       Duration.millis(elapsedMs * VCS_STATUS_REFRESH_REST_FACTOR),
       VCS_STATUS_REFRESH_MAX_REST,
@@ -208,6 +220,7 @@ export const make = Effect.gen(function* () {
     Scope.close(scope, Exit.void),
   );
   const cacheRef = yield* Ref.make(new Map<string, CachedVcsStatus>());
+  const automaticRefreshes = yield* Semaphore.make(VCS_STATUS_REFRESH_CONCURRENCY);
   const pollersRef = yield* SynchronizedRef.make(new Map<string, ActiveRemotePoller>());
 
   const getCachedStatus = Effect.fn("VcsStatusBroadcaster.getCachedStatus")(function* (
@@ -430,14 +443,18 @@ export const make = Effect.gen(function* () {
           return activeInterval;
         }
 
-        const startedAtMs = yield* Clock.currentTimeMillis;
-        const exit = yield* refreshRemoteStatus(cwd, {
+        // Timed inside its turn, so waiting for one does not count as slow.
+        const [elapsed, exit] = yield* refreshRemoteStatus(cwd, {
           refreshUpstream: !Duration.isZero(configuredInterval),
-        }).pipe(Effect.exit);
+        }).pipe(Effect.exit, Effect.timed, automaticRefreshes.withPermits(1));
         if (Exit.isSuccess(exit)) {
           yield* Ref.set(needsInitialRefreshRef, false);
           yield* Ref.set(consecutiveFailuresRef, 0);
-          return remoteRefreshDelay((yield* Clock.currentTimeMillis) - startedAtMs, activeInterval);
+          return remoteRefreshDelay(
+            Duration.toMillis(elapsed),
+            activeInterval,
+            (yield* SynchronizedRef.get(pollersRef)).size,
+          );
         }
 
         const interruptionReasons = exit.cause.reasons.filter(Cause.isInterruptReason);

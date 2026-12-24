@@ -37,6 +37,7 @@ import {
   vibeReviewerPrompt,
   vibeReviewerNudgePrompt,
   VIBE_FAST_BUILDER_NOTE,
+  VIBE_FINAL_CHECKS_LINE,
   vibeWorkerMergeResolutionPrompt,
   vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
@@ -147,7 +148,7 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     const prompt = vibeWorkerStartPrompt(sampleItem);
     expect(prompt).toContain("Pre-submit self-audit");
     expect(prompt).toContain("git diff main..HEAD");
-    expect(prompt).toContain("never submit an unverified fix");
+    expect(prompt).toContain("Submit no regression or unverified fix");
     expect(prompt).toContain("already satisfied on `main`");
     expect(prompt).toContain("Stop any dev servers or background watchers");
   });
@@ -177,6 +178,22 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
       expect(prompt).toContain("do NOT ask the user");
       expect(prompt).toContain("AGENT_STOP");
     }
+  });
+
+  it("asks for a typecheck after the last edit, on the first build and on every revision", () => {
+    const local = { ...sampleItem, workspace: { ...sampleItem.workspace, baseBranch: null } };
+    for (const prompt of [
+      vibeWorkerStartPrompt(sampleItem),
+      vibeWorkerStartPrompt(local),
+      vibeWorkerRevisionPrompt({ item: sampleItem, grades: [], summary: null }),
+    ])
+      expect(prompt).toContain(
+        "After your last edit, run targeted tests and lint, and typecheck touched packages, tests too.",
+      );
+    // A fix does not need the whole test run again.
+    expect(vibeWorkerRevisionPrompt({ item: sampleItem, grades: [], summary: null })).toContain(
+      "Rerun only the tests your fixes affect.",
+    );
   });
 
   it("adds a root-cause stall warning when grades fail to improve across rounds", () => {
@@ -654,7 +671,7 @@ describe("fast (expedited) prompts", () => {
     expect(standard[0]).toContain(
       "Prove the behavior this item changes with tests, and visually verify what the change makes visible.",
     );
-    expect(standard[0]).toContain("- Run targeted tests, typecheck, and lint on touched files");
+    expect(standard[0]).toContain(`- ${VIBE_FINAL_CHECKS_LINE}`);
     expect(standard[0]).toContain("When the item is fully done and verified");
   });
 
@@ -662,7 +679,7 @@ describe("fast (expedited) prompts", () => {
     const start = vibeWorkerStartPrompt(fastItem);
     expect(start).toContain(VIBE_FAST_BUILDER_NOTE);
     expect(start).not.toContain("prove behavior with tests");
-    expect(start).not.toContain("- Run targeted tests");
+    expect(start).not.toContain(VIBE_FINAL_CHECKS_LINE);
     expect(start).not.toContain("When the item is fully done and verified");
     expect(start).toContain("what you checked statically");
     expect(start).toContain("Inspect your own `git diff main..HEAD`");
@@ -673,6 +690,7 @@ describe("fast (expedited) prompts", () => {
     ]) {
       expect(prompt).toContain(VIBE_FAST_BUILDER_NOTE);
       expect(prompt).not.toContain("prove it with a screenshot or a test");
+      expect(prompt).not.toContain(VIBE_FINAL_CHECKS_LINE);
     }
     const fastMerge = vibeWorkerMergeResolutionPrompt({
       item: fastItem,

@@ -240,7 +240,7 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
       return {
         action: "get",
         result: yield* service.value
-          .get(threadId, input.receiptId)
+          .get(threadId, input.receiptId, input.waitSeconds)
           .pipe(Effect.mapError(toToolError)),
       };
     case "run":
@@ -275,7 +275,7 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
       return {
         action: "run",
         result: yield* service.value
-          .run(threadId, input.commandId)
+          .run(threadId, input.commandId, input.waitSeconds)
           .pipe(Effect.mapError(toToolError)),
       };
   }

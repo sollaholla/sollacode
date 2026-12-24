@@ -1,3 +1,4 @@
+import { pastConversationNote } from "@t3tools/shared/pastConversation";
 import * as Predicate from "effect/Predicate";
 import type { RecentConversationEntry } from "./realtimeProtocol";
 
@@ -74,27 +75,43 @@ export function trimLiveHistory(
     const bytes = encoder.encode(text).length;
     if (bytes > remainingBytes) continue;
     remainingBytes -= bytes;
-    kept.push({ role: entry.role, text });
+    kept.push({ ...entry, text });
   }
   return kept.toReversed();
 }
 
+/** Earlier conversation as context for a call: one line each, dated, and closed off. */
+function earlierConversation(history: readonly RecentConversationEntry[]): string[] {
+  const entries = history.slice(-12);
+  if (entries.length === 0) return [];
+  return [
+    `--- Earlier conversation, before this call. ${pastConversationNote(entries.at(-1)?.createdAt, Date.now())} ---`,
+    // A quoted transcript line inside an entry must not read as said on this call.
+    ...entries.map(
+      (entry) => `${entry.role}: ${entry.text.replace(/\s+/gu, " ").trim().slice(0, 600)}`,
+    ),
+    "--- End of the earlier conversation. This call: ---",
+  ];
+}
+
 /** Retains timing and both speakers; a fragment alone never starts work. */
 export function createLiveTranscriptContext(history: readonly RecentConversationEntry[] = []) {
+  const earlier = earlierConversation(history);
   const fragments: LiveTranscriptDelta[] = [];
   let characters = 0;
   return {
     append: (fragment: LiveTranscriptDelta) => {
       fragments.push(fragment);
       characters += fragment.text.length;
-      while (fragments.length > 256 || characters > 64_000)
+      // A fragment is a word or two; the context below holds some 600 of them.
+      while (fragments.length > 1_024 || characters > 64_000)
         characters -= fragments.shift()!.text.length;
     },
     hasUserSpeech: () =>
       fragments.some((fragment) => fragment.role === "user" && fragment.text.trim().length > 0),
     context: () =>
       [
-        ...history.slice(-12).map((entry) => `${entry.role}: ${entry.text}`),
+        ...earlier,
         ...[...fragments]
           .sort((a, b) => a.startMs - b.startMs)
           .map((entry) => `${entry.role} [${entry.startMs}-${entry.endMs}ms]: ${entry.text}`),

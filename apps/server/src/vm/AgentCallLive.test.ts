@@ -134,6 +134,7 @@ const view = (
   > = {},
 ): AgentCallThreadView => ({
   thread: { messages: [], activities: [], latestTurn: null, session: null, ...thread },
+  work: { working: true, workingSince: null, step: null, tasks: [], heldUpBy: null },
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   delivery: "settled",
@@ -228,6 +229,7 @@ it("forwards each transcript fragment once, whenever its transcript arrives", ()
     latestUserText: "",
     repliesToAsk: [],
     assistantText: "",
+    turns: [],
     fragments: [],
   });
   // Deltas carry their own spacing and are joined as they come, like the
@@ -413,7 +415,7 @@ it("merges the replies of several chats on a call, each read out as soon as it l
       {
         delegationId: "d",
         status: "running",
-        text: "Scout is done.\nGregg: On it.",
+        text: "Scout is done.\nGregg is not done yet.",
       },
     ],
     reported: [0],
@@ -631,7 +633,7 @@ it("follows the chat's work on what the call passed it", () => {
   assert.deepStrictEqual(event(view({})), {
     delegationId: "delegation",
     status: "running",
-    text: "On it.",
+    text: "",
   });
   // The previous turn finished before the words arrived: not a reply yet.
   assert.strictEqual(
@@ -645,8 +647,8 @@ it("follows the chat's work on what the call passed it", () => {
     "running",
   );
   assert.strictEqual(
-    event(view({ session: session("running"), latestTurn: turn("running", null) })).text,
-    "Working on it.",
+    event(view({ session: session("running"), latestTurn: turn("running", null) })).status,
+    "running",
   );
   // The reply is what was written since; the forwarded message itself need
   // not be in the newest-messages window.
@@ -878,7 +880,7 @@ it("credits a turn the words were steered into before the shell showed it runnin
       target,
       view: { ...steered, delivery: "unconfirmed" },
     }),
-    { delegationId: "delegation", status: "running", text: "Working on it." },
+    { delegationId: "delegation", status: "running", text: "" },
   );
   // Steered into the turn the call saw running, an unconfirmed steer is being
   // worked on, not waiting behind that turn the way a queued message is.
@@ -898,7 +900,7 @@ it("credits a turn the words were steered into before the shell showed it runnin
   assert.deepStrictEqual(busy("unconfirmed"), {
     delegationId: "delegation",
     status: "running",
-    text: "Working on it.",
+    text: "",
   });
   assert.strictEqual(busy("pending").status, "queued");
 });
@@ -925,7 +927,7 @@ it("reads an earlier turn's leftover question as over", () => {
       },
       view: orphaned,
     }),
-    { delegationId: "delegation", status: "running", text: "Working on it." },
+    { delegationId: "delegation", status: "running", text: "" },
   );
 });
 
@@ -960,7 +962,7 @@ it("answers by voice only questions whose provider keeps free text", () => {
   assert.deepStrictEqual(kimiEvent([question()]), {
     delegationId: "delegation",
     status: "running",
-    text: "Working on it.",
+    text: "",
   });
   // A question the chat asks after that has to be answered in the app.
   const waiting = kimiEvent([question(), question("ask-2", 12)]);
@@ -1016,7 +1018,7 @@ function fixture(
     session: null,
   };
   let shell = {
-    runtimeMode: "approval-required" as const,
+    runtimeMode: "approval-required" as OrchestrationThread["runtimeMode"],
     interactionMode: "agent" as const,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -1170,6 +1172,7 @@ function fixture(
                     ...chat.thread,
                   })) as never),
             ),
+          listRunningBackgroundTasks: () => Effect.succeed([]),
           getShellSnapshot: () =>
             Effect.sync(() => ({
               snapshotSequence: 1,
@@ -2201,13 +2204,30 @@ const asked = (delegationId: string, sequence: number, words: string) => ({
   context: `assistant [0-900ms]: Hello.\nuser [1000-1600ms]: ${words}`,
 });
 
-it.effect("a busy chat does not stop the voice answering, or saying what it is doing", () =>
-  busyCall((live) =>
+it.effect("a busy chat does not stop the voice answering, and only full access lets it act", () =>
+  busyCall((live, f) =>
     Effect.gen(function* () {
-      const quick = yield* live.quickRequest(asked("d1", 1, "What are you working on?"));
-      if (Option.isNone(quick)) return assert.fail("expected the fast path");
-      assert.isTrue(quick.value.working);
-      assert.strictEqual(quick.value.latestUpdate, "Reading the first-launch picker.");
+      const authorityFor = (delegationId: string, sequence: number) =>
+        live
+          .quickRequest(asked(delegationId, sequence, "What are you working on?"))
+          .pipe(Effect.map(Option.map((quick) => quick.authority)));
+      f.setShell({ runtimeMode: "approval-required" });
+      assert.deepStrictEqual(yield* authorityFor("d1", 1), Option.some("read-only"));
+      f.setShell({ runtimeMode: "full-access" });
+      assert.deepStrictEqual(yield* authorityFor("d2", 2), Option.some("full"));
+    }),
+  ),
+);
+
+it.effect("work handed to the chat names what the voice already did on the call", () =>
+  busyCall((live, f) =>
+    Effect.gen(function* () {
+      yield* live
+        .delegate(asked("d1", 1, "Pause the board and fix the timer."), ["Paused the Acme board."])
+        .pipe(Effect.asVoid);
+      const [started] = f.dispatched;
+      if (started?.type !== "thread.turn.start") return assert.fail("expected the chat's turn");
+      assert.include(started.message.text, "don't do it again:\n- Paused the Acme board.");
     }),
   ),
 );
@@ -2421,7 +2441,7 @@ it.effect("a question its turn left behind, or its provider forgot, gets a messa
       assert.deepStrictEqual((yield* Stream.runHead(updates)).pipe(Option.getOrUndefined), {
         delegationId: "d1",
         status: "running",
-        text: "Working on it.",
+        text: "Working for less than a minute. No step of the work reported yet.",
       });
 
       // A respond failure that marks the question stale settles it too.
@@ -2515,7 +2535,7 @@ it.effect("a steer the provider has not confirmed is not the reply yet", () => {
         [...(yield* Fiber.join(fiber))],
         [
           { delegationId: "d1", status: "waiting-input", text: "Staging is green." },
-          { delegationId: "d1", status: "running", text: "Working on it." },
+          { delegationId: "d1", status: "running", text: "" },
           { delegationId: "d1", status: "completed", text: "" },
         ],
       );
@@ -2575,7 +2595,11 @@ it.effect(
           [...(yield* Fiber.join(fiber))],
           [
             // Steered into the running turn: working on it, not queued behind it.
-            { delegationId: "d1", status: "running", text: "Working on it." },
+            {
+              delegationId: "d1",
+              status: "running",
+              text: "Working for less than a minute. No step of the work reported yet.",
+            },
             { delegationId: "d1", status: "completed", text: "Staging is green." },
           ],
         );
@@ -2681,7 +2705,8 @@ it.effect(
           HttpRouter.provideRequest(AgentCallLiveLayer.pipe(Layer.provide(provided))),
           HttpRouter.provideRequest(
             Layer.mock(VoiceLookups)({
-              quickAnswer: () => Effect.succeed({ kind: "work", alongside: false }),
+              quickAnswer: () =>
+                Effect.succeed({ kind: "work", alongside: false, alreadyDone: [] }),
             }),
           ),
           HttpRouter.provideRequest(provided),

@@ -1,3 +1,5 @@
+import { CONVERSATION_GAP_MS } from "@t3tools/shared/pastConversation";
+
 /**
  * Telling one conversation from the next inside a single thread.
  *
@@ -17,16 +19,6 @@
  * used both to build the model's context and to draw a separator, without the
  * two disagreeing.
  */
-
-/**
- * Silence long enough to call it a new conversation.
- *
- * Half an hour is deliberately generous. A false boundary is worse than a
- * missed one: it tells the model to forget something the user still considers
- * live, and makes them repeat themselves. Someone genuinely returning after a
- * break is usually gone far longer than this.
- */
-export const CONVERSATION_GAP_MS = 30 * 60 * 1_000;
 
 /**
  * Whether `createdAt` begins a new conversation after `previousCreatedAt`.

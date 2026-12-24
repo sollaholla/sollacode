@@ -840,6 +840,87 @@ export function isProviderHandoffTurnInput(text: string | undefined): boolean {
   }
 }
 
+/** How every envelope from {@link buildProviderHandoffTurnInput} starts. */
+const PROVIDER_HANDOFF_TURN_START = '{"version":1,"kind":"t3.provider-handoff-turn",';
+
+/** Finds a handoff envelope, also when more context was wrapped around it on its way out. */
+function findProviderHandoffTurn(text: string) {
+  const start = text.indexOf(PROVIDER_HANDOFF_TURN_START);
+  if (start === -1) return undefined;
+  // The envelope is written without line breaks, so it ends where its line does.
+  const lineEnd = text.indexOf("\n", start);
+  const end = lineEnd === -1 ? text.length : lineEnd;
+  try {
+    const turn = asRecord(JSON.parse(text.slice(start, end)) as unknown);
+    return typeof turn?.currentRequest === "string"
+      ? { start, end, context: asRecord(turn.context), currentRequest: turn.currentRequest }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The request inside a handoff envelope. Undefined for any other text. */
+export function providerHandoffTurnRequest(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : findProviderHandoffTurn(text)?.currentRequest;
+}
+
+const SHORT_HISTORY_CHARS = 2_400;
+const SHORT_HISTORY_MESSAGE_CHARS = 1_000;
+const SHORT_HISTORY_OPENING_CHARS = 400;
+/** Less of a message than this says too little to be worth sending. */
+const SHORT_HISTORY_MIN_CHARS = 200;
+
+/**
+ * The same handoff with only the thread's opening request and newest messages, for finished work
+ * whose agent can look up the rest. Any other text, and text around the envelope, is unchanged.
+ */
+export function shortenProviderHandoffTurn(text: string): string {
+  const found = findProviderHandoffTurn(text);
+  const history = asRecord(found?.context?.history);
+  if (!found || !Array.isArray(history?.messages)) return text;
+  const messages = history.messages.map(asRecord).filter((entry) => entry !== undefined);
+  const shorten = (message: Readonly<Record<string, unknown>>, maxChars: number) => {
+    const bounded = boundedTo(typeof message.text === "string" ? message.text : "", maxChars);
+    return {
+      role: message.role ?? "user",
+      ...(message.fromChat === undefined ? {} : { fromChat: message.fromChat }),
+      ...(message.attachmentCount ? { attachmentCount: message.attachmentCount } : {}),
+      text: bounded.text,
+      ...(bounded.truncated || message.truncated === true ? { truncated: true } : {}),
+    };
+  };
+  const newest: Array<ReturnType<typeof shorten>> = [];
+  let room = SHORT_HISTORY_CHARS;
+  while (newest.length < messages.length && room >= SHORT_HISTORY_MIN_CHARS) {
+    const message = messages[messages.length - 1 - newest.length]!;
+    const kept = shorten(message, Math.min(room, SHORT_HISTORY_MESSAGE_CHARS));
+    newest.unshift(kept);
+    room -= kept.text.length;
+  }
+  const left = messages.slice(0, messages.length - newest.length);
+  const earlier = asRecord(found.context?.requestsBeforeExcerpt)?.requests;
+  const opening =
+    (Array.isArray(earlier) ? asRecord(earlier[0]) : undefined) ??
+    left.find(({ role }) => role === "user");
+  const omitted = typeof history.omittedMessages === "number" ? history.omittedMessages : 0;
+  const envelope = JSON.stringify({
+    version: 1,
+    kind: "t3.provider-handoff-turn",
+    context: {
+      instruction:
+        "These are only the opening request and the newest messages of this thread. Read the others with thread_history_query before relying on anything else said earlier. Do not redo work shown as complete.",
+      thread: found.context?.thread,
+      ...(opening ? { openingRequest: shorten(opening, SHORT_HISTORY_OPENING_CHARS) } : {}),
+      history: { omittedMessages: omitted + left.length, messages: newest },
+    },
+    currentRequest: found.currentRequest,
+  });
+  return envelope.length < found.end - found.start
+    ? text.slice(0, found.start) + envelope + text.slice(found.end)
+    : text;
+}
+
 /**
  * Wraps a bounded handoff digest and the user's next request in one valid JSON
  * document. The persisted user message remains unchanged; only the replacement

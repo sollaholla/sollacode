@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import type { ProjectId, ThreadId } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import { ServerConfig } from "../../config.ts";
+import { VERIFICATION_DEFAULT_WAIT_SECONDS, verificationWaitSeconds } from "../../mcp/toolWaits.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
@@ -208,6 +210,8 @@ export interface VibeVerificationShape {
   readonly get: (
     threadId: ThreadId,
     receiptId: string,
+    /** Seconds to wait for a run that has not finished; the receipt comes back at once without it. */
+    waitSeconds?: number,
   ) => Effect.Effect<
     {
       readonly receipt: VerificationReceipt;
@@ -219,6 +223,8 @@ export interface VibeVerificationShape {
   readonly run: (
     threadId: ThreadId,
     commandId: string,
+    /** Seconds to wait for the run to finish; it returns once started without it. */
+    waitSeconds?: number,
   ) => Effect.Effect<
     { readonly receipt: ReceiptSummary; readonly reused: boolean },
     VibeVerificationError
@@ -1084,40 +1090,28 @@ export const makeWith = (options: VerificationOptions = {}) =>
     }
     // One reservation per command and commit, held from the moment a run is
     // accepted until it has finished and cleaned up. Only its own run releases it.
-    const inFlight = new Map<string, string>();
-    const settledWaiters = new Map<string, Array<() => void>>();
-    const waitForSettled = (receiptId: string, timeoutMs: number): Promise<void> => {
-      if (timeoutMs <= 0) return Promise.resolve();
-      const stillRunning = [...inFlight.values()].includes(receiptId);
-      if (!stillRunning) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          cleanup();
-          resolve();
-        }, timeoutMs);
-        const done = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        const cleanup = () => {
-          const list = settledWaiters.get(receiptId);
-          if (!list) return;
-          const next = list.filter((fn) => fn !== done);
-          if (next.length === 0) settledWaiters.delete(receiptId);
-          else settledWaiters.set(receiptId, next);
-        };
-        const list = settledWaiters.get(receiptId) ?? [];
-        list.push(done);
-        settledWaiters.set(receiptId, list);
+    const inFlight = new Map<
+      string,
+      { readonly receiptId: string; readonly settled: Deferred.Deferred<void> }
+    >();
+    const reserve = (key: string, receiptId: string) =>
+      inFlight.set(key, { receiptId, settled: Deferred.makeUnsafe<void>() });
+    /** Waits until this server's run of `receiptId` has settled, or `waitSeconds` pass. */
+    const waitForSettled = (receiptId: string, waitSeconds: number) =>
+      Effect.suspend(() => {
+        const run = [...inFlight.values()].find((entry) => entry.receiptId === receiptId);
+        return run && waitSeconds > 0
+          ? Deferred.await(run.settled).pipe(
+              Effect.timeoutOption(Duration.seconds(waitSeconds)),
+              Effect.asVoid,
+            )
+          : Effect.void;
       });
-    };
     const release = (key: string, receiptId: string) => {
-      if (inFlight.get(key) === receiptId) inFlight.delete(key);
-      const waiters = settledWaiters.get(receiptId);
-      if (waiters) {
-        settledWaiters.delete(receiptId);
-        for (const resolve of waiters) resolve();
-      }
+      const run = inFlight.get(key);
+      if (run?.receiptId !== receiptId) return;
+      inFlight.delete(key);
+      Deferred.doneUnsafe(run.settled, Effect.void);
     };
 
     // Runs go one at a time through a promise chain that settles only when a
@@ -1369,7 +1363,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         };
       });
 
-    const get: VibeVerificationShape["get"] = (threadId, receiptId) =>
+    const get: VibeVerificationShape["get"] = (threadId, receiptId, waitSeconds) =>
       Effect.gen(function* () {
         const { item } = yield* scopeFor(threadId);
         const setup = configured(item.repositoryRoot, item.worktreePath);
@@ -1379,7 +1373,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             "project" in setup ? "The receipt store is unavailable." : setup.reason,
           );
         }
-        const receipt = yield* io(() => readReceipt(receiptStore, receiptId));
+        const found = yield* io(() => readReceipt(receiptStore, receiptId));
         const realRepo = item.repositoryRoot ? realPathSafe(item.repositoryRoot) : undefined;
         const allowedRoots = [
           "project" in setup ? setup.project.repositoryRoot : undefined,
@@ -1387,10 +1381,15 @@ export const makeWith = (options: VerificationOptions = {}) =>
           item.repositoryRoot ?? undefined,
         ].filter((v): v is string => Boolean(v));
         if (
-          !receipt ||
-          !allowedRoots.some((root) => sameVerificationRepositoryRoot(receipt.repositoryRoot, root))
+          !found ||
+          !allowedRoots.some((root) => sameVerificationRepositoryRoot(found.repositoryRoot, root))
         )
           return yield* fail("No such receipt for this repository.");
+        let receipt = found;
+        if (found.status === "running") {
+          yield* waitForSettled(receiptId, verificationWaitSeconds(waitSeconds));
+          receipt = (yield* io(() => readReceipt(receiptStore, receiptId))) ?? found;
+        }
         return yield* io(async () => ({
           receipt,
           provesCommit:
@@ -1417,8 +1416,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
         }));
       });
 
-    const run: VibeVerificationShape["run"] = (threadId, commandId) =>
+    const run: VibeVerificationShape["run"] = (threadId, commandId, requestedWait) =>
       Effect.gen(function* () {
+        const waitSeconds = verificationWaitSeconds(requestedWait);
         const { review, item } = yield* scopeFor(threadId);
         if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
@@ -1435,7 +1435,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
         // them, so two requests can never both start this command.
         const reserved = inFlight.get(key);
         if (reserved) {
-          const current = yield* io(() => readReceipt(setup.store, reserved));
+          yield* waitForSettled(reserved.receiptId, waitSeconds);
+          const current = yield* io(() => readReceipt(setup.store, reserved.receiptId));
           if (!current) return yield* fail("A run of this command is starting; try again shortly.");
           return { receipt: yield* io(() => summary(setup.store, current, project)), reused: true };
         }
@@ -1443,7 +1444,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         if (inFlight.size >= MAX_QUEUED_RUNS)
           return yield* fail("The runner already has a full queue; try again when a run finishes.");
         const receiptId = newReceiptId();
-        inFlight.set(key, receiptId);
+        reserve(key, receiptId);
         let accepted = false;
         return yield* Effect.gen(function* () {
           // A passed receipt for the same commit and definition is reused once its artifacts recheck.
@@ -1480,8 +1481,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
           });
           enqueue(request);
           accepted = true;
+          yield* waitForSettled(receiptId, waitSeconds);
+          const latest = (yield* io(() => readReceipt(setup.store, receiptId))) ?? first;
           return {
-            receipt: yield* io(() => summary(setup.store, first, project)),
+            receipt: yield* io(() => summary(setup.store, latest, project)),
             reused: false,
           };
         }).pipe(
@@ -1545,7 +1548,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
           return yield* fail("Could not verify host Git binary.");
         }
         const timeoutSeconds = Math.min(1800, Math.max(5, Math.floor(input.timeoutSeconds ?? 300)));
-        const waitSeconds = Math.min(300, Math.max(0, Math.floor(input.waitSeconds ?? 120)));
+        const waitSeconds = verificationWaitSeconds(
+          input.waitSeconds,
+          VERIFICATION_DEFAULT_WAIT_SECONDS,
+        );
         // @effect-diagnostics-next-line preferSchemaOverJson:off
         const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? [], criteria])).slice(0, 16)}`;
         const command: VerificationCommand = {
@@ -1569,8 +1575,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const key = receiptKey(project, command, commit);
         const reserved = inFlight.get(key);
         if (reserved) {
-          if (waitSeconds > 0) yield* io(() => waitForSettled(reserved, waitSeconds * 1000));
-          const current = yield* io(() => readReceipt(host.store, reserved));
+          yield* waitForSettled(reserved.receiptId, waitSeconds);
+          const current = yield* io(() => readReceipt(host.store, reserved.receiptId));
           if (!current) return yield* fail("A run of this command is starting; try again shortly.");
           return {
             receipt: yield* io(() => summary(host.store, current, undefined, true)),
@@ -1580,7 +1586,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         if (inFlight.size >= MAX_QUEUED_RUNS)
           return yield* fail("The runner already has a full queue; try again when a run finishes.");
         const receiptId = newReceiptId();
-        inFlight.set(key, receiptId);
+        reserve(key, receiptId);
         let accepted = false;
         const launched = yield* Effect.gen(function* () {
           const existing = yield* io(async () =>
@@ -1633,9 +1639,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         if (launched.waited) {
           return { receipt: launched.receipt, reused: true };
         }
-        if (waitSeconds > 0) {
-          yield* io(() => waitForSettled(launched.receiptId, waitSeconds * 1000));
-        }
+        yield* waitForSettled(launched.receiptId, waitSeconds);
         const latest = yield* io(() => readReceipt(host.store, launched.receiptId));
         if (!latest) return yield* fail("The verification receipt could not be read.");
         return {

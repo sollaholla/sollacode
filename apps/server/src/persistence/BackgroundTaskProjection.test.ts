@@ -5,6 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import {
   listOpenBackgroundTasksBefore,
+  listRunningBackgroundTasks,
   refreshProjectionThreadBackgroundTasks,
 } from "./BackgroundTaskProjection.ts";
 import { runMigrations } from "./Migrations.ts";
@@ -130,6 +131,16 @@ it.layer(NodeSqliteClient.layerMemory())("BackgroundTaskProjection", (it) => {
         startedAt: at(10),
         activityAt: at(1),
       });
+      // Listed by the same rules: not the finished one, the ghost or the plan refresh.
+      const listed = yield* listRunningBackgroundTasks(sql, {
+        threadId: "thread-busy",
+        freshSince: at(30),
+        limit: 4,
+      });
+      assert.deepEqual(
+        listed.map(({ taskId, startedAt }) => ({ taskId, startedAt })),
+        [{ taskId: "a", startedAt: at(10) }],
+      );
 
       // A task started again after it finished is running again.
       yield* task({ threadId: "thread-busy", taskId: "b", kind: "task.started", createdAt: at(0) });

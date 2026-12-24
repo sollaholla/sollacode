@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import {
@@ -36,6 +37,7 @@ import {
   DeferredThreadCommandEntriesDocument,
   drainDeferredThreadCommands,
 } from "./deferredThreadCommands.ts";
+import { deferredThreadCommandChanges } from "./deferredThreadCommandState.ts";
 import {
   enqueueThreadTurn,
   updateOutboxMessage,
@@ -233,6 +235,58 @@ it.effect("retries a lost acknowledgment idempotently and retains the echo until
     expect((yield* h.store.list(environmentId))[0]?.accepted).toBe(true);
     yield* h.update("acknowledge");
     expect(yield* h.store.list(environmentId)).toEqual([]);
+  }),
+);
+
+it.effect("releases a message the chat already holds although its answer was lost", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    yield* h.enqueue();
+    yield* h.connect((command) =>
+      command.type === "thread.turn.start"
+        ? Effect.fail(
+            new EnvironmentRpcUnavailableError({ environmentId, message: "Socket closed" }),
+          )
+        : Effect.succeed({ sequence: 1 }),
+    );
+    yield* Effect.result(h.drain);
+    expect((yield* h.store.list(environmentId))[0]).toMatchObject({ sent: true });
+    yield* h.update("acknowledge");
+    expect(yield* h.store.list(environmentId)).toEqual([]);
+  }),
+);
+
+it.effect("keeps following saved messages after the phone's storage refuses a read", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    let refusals = 1;
+    const store = DeferredThreadCommandStore.of({
+      ...h.store,
+      list: (id) =>
+        Effect.suspend(() =>
+          refusals-- > 0
+            ? Effect.fail(
+                new ConnectionPersistenceError({
+                  operation: "load-deferred-thread-commands",
+                  message: "Connection lost",
+                }),
+              )
+            : h.store.list(id),
+        ),
+    });
+    const seen: number[] = [];
+    yield* deferredThreadCommandChanges(environmentId).pipe(
+      Stream.runForEach((entries) => Effect.sync(() => void seen.push(entries.length))),
+      Effect.provideService(DeferredThreadCommandStore, store),
+      Effect.forkScoped,
+    );
+    yield* TestClock.adjust("1 millis");
+    expect(seen).toEqual([]);
+    yield* TestClock.adjust("2 seconds");
+    expect(seen).toEqual([0]);
+    yield* h.enqueue();
+    yield* TestClock.adjust("1 millis");
+    expect(seen.at(-1)).toBe(1);
   }),
 );
 

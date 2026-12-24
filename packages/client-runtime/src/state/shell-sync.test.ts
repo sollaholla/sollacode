@@ -18,6 +18,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
   type PreparedConnection,
+  type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
@@ -556,6 +557,83 @@ describe("environment shell synchronization", () => {
       expect(observedSequences).not.toContain(2);
       expect(observedSequences).not.toContain(3);
       expect(observedSequences).toContain(4);
+    }),
+  );
+
+  it.effect("gives a slow link longer each time instead of cancelling every attempt", () =>
+    Effect.gen(function* () {
+      // 20 seconds to answer: longer than the first attempt may take. Equal
+      // attempts were each cancelled at the same point, so the list never loaded.
+      const answerAfter = "20 seconds";
+      const httpTimeouts: number[] = [];
+      let subscriptions = 0;
+      const client = {
+        [ORCHESTRATION_WS_METHODS.subscribeShell]: () => {
+          subscriptions += 1;
+          return Stream.fromEffect(Effect.sleep(answerAfter)).pipe(
+            Stream.flatMap(() =>
+              Stream.make(
+                { kind: "snapshot" as const, snapshot: LIVE_SHELL_SNAPSHOT },
+                { kind: "synchronized" as const },
+              ),
+            ),
+            Stream.concat(Stream.never),
+          );
+        },
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+          desired: true,
+          network: "online",
+          phase: "connected",
+          stage: null,
+          attempt: 1,
+          generation: 1,
+          lastFailure: null,
+          retryAt: null,
+        }),
+        session: yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
+          Option.some(session(client)),
+        ),
+        prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      const cache = Persistence.EnvironmentCacheStore.of({
+        loadShell: () => Effect.succeed(Option.none()),
+        saveShell: () => Effect.void,
+        loadThread: () => Effect.succeed(Option.none()),
+        saveThread: () => Effect.void,
+        removeThread: () => Effect.void,
+        loadServerConfig: () => Effect.succeed(Option.none()),
+        saveServerConfig: () => Effect.void,
+        loadVcsRefs: () => Effect.succeed(Option.none()),
+        saveVcsRefs: () => Effect.void,
+        removeVcsRefs: () => Effect.void,
+        clearVcsRefs: () => Effect.void,
+        clear: () => Effect.void,
+      });
+      const shellState = yield* makeEnvironmentShellState().pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+        Effect.provideService(
+          ShellSnapshotLoader,
+          ShellSnapshotLoader.of({
+            load: (_prepared, timeoutMs) =>
+              Effect.sync(() => {
+                httpTimeouts.push(timeoutMs ?? 0);
+                return Option.none();
+              }),
+          }),
+        ),
+      );
+      for (let second = 0; second < 60; second += 1) yield* TestClock.adjust("1 second");
+      expect((yield* SubscriptionRef.get(shellState)).status).toBe("live");
+      expect(subscriptions).toBe(2);
+      expect(httpTimeouts).toHaveLength(2);
+      expect(httpTimeouts[1]).toBe(httpTimeouts[0]! * 2);
     }),
   );
 });

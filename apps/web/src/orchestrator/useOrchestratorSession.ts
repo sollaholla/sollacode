@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EnvironmentId,
   MessageId,
@@ -30,12 +30,14 @@ import {
   type AwaitedWork,
   type AwaitedWorkState,
 } from "./awaitedWork";
+import { createCallNews } from "./callNews";
 import { isEchoProneDevice, resolveInterruptWhileSpeaking } from "./echoProneDevice";
 import { buildHangUpHandoff } from "./hangUpHandoff";
 import { useLiveUsageStore } from "./liveUsageStore";
 import { readPreferredMicrophone } from "./microphones";
 import { createVoiceSession, type VoiceSession, type VoiceSessionState } from "./realtimeSession";
 import { decideReconnect } from "./reconnect";
+import { createSpokenLines } from "./spokenLines";
 import { MAX_TOOL_LOG_ENTRIES, type OrchestratorToolLogEntry } from "./toolRegistry";
 import { executeOrchestratorTool } from "./tools";
 import {
@@ -237,6 +239,18 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     primaryEnvironmentId,
   });
 
+  /** Holds news of other chats while the person waits for an answer. */
+  const [callNews] = useState(() =>
+    createCallNews({
+      say: (text) => sessionRef.current?.announce(text) ?? false,
+      stillTrue: ({ kind, threadKey }) => {
+        const waitingOn = getWorld().get(threadKey)?.waitingOn;
+        if (kind === "approval-needed") return waitingOn === "approval";
+        return kind !== "input-needed" || waitingOn === "user-input";
+      },
+    }),
+  );
+
   const {
     working,
     isWorking,
@@ -250,8 +264,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   // ── Transcript persistence ─────────────────────────────────────
   // Every utterance becomes a real (turn-less) message in the orchestrator
   // thread, so typing there later continues the spoken conversation.
-  const persistTranscriptEntry = useCallback(
-    (entry: VoiceTranscriptEntry) => {
+  const recordSpokenLine = useCallback(
+    (entry: VoiceTranscriptEntry, at: Date) => {
       const target = orchestratorTargetRef.current;
       if (target === null || entry.text.trim().length === 0) return;
       void recordVoiceTranscript({
@@ -265,12 +279,13 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
               text: entry.text,
             },
           ],
-          createdAt: new Date().toISOString(),
+          createdAt: at.toISOString(),
         },
       });
     },
     [recordVoiceTranscript],
   );
+  const spokenLines = useMemo(() => createSpokenLines(recordSpokenLine), [recordSpokenLine]);
 
   // ── Tool call log ──────────────────────────────────────────────
   // Newest first. Mirrored to the console so a session can be debugged from
@@ -340,6 +355,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
    * settings restart or the feature being switched off is not a hang-up.
    */
   const handOffToText = useCallback(() => {
+    // The chat gets the spoken lines with this message.
+    spokenLines.flush();
     const message = buildHangUpHandoff({
       awaited: awaitedRef.current.items,
       workingAtHangUp: isWorking(),
@@ -369,7 +386,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         createdAt: new Date().toISOString(),
       },
     });
-  }, [isWorking, startThreadTurn]);
+  }, [isWorking, spokenLines, startThreadTurn]);
 
   const stopSession = useCallback(
     (hangUp: boolean) => {
@@ -390,11 +407,12 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       // the user starts it again themselves.
       awaitedRef.current = noteSessionEnded(awaitedRef.current, "user");
       pendingWakeLinesRef.current = [];
+      if (hangUp) callNews.end();
       setState("idle");
       setActiveSession(null);
       publishBubbleStatus("idle");
     },
-    [clearReconnectTimer, clearWorking, handOffToText, publishBubbleStatus],
+    [callNews, clearReconnectTimer, clearWorking, handOffToText, publishBubbleStatus],
   );
   /** The person ending the call. */
   const stop = useCallback(() => stopSession(true), [stopSession]);
@@ -485,6 +503,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     }
 
     setError(null);
+    callNews.begin();
     setState("connecting");
     publishBubbleStatus("connecting");
     callSpokeRef.current = false;
@@ -550,6 +569,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
           onStateChange: (next) => {
             if (generation !== startGenerationRef.current) return;
             setState(next);
+            if (next === "error") callNews.end();
+            else callNews.setSpeaking(next === "speaking");
             // Up and listening: the drop is over, so the next one starts its
             // own budget rather than inheriting a spent one.
             if (next === "listening") {
@@ -571,6 +592,13 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
           onWorkingChange: (isWorkingNow) => {
             if (generation !== startGenerationRef.current) return;
             updateWorking(isWorkingNow, stateRef.current);
+            callNews.setWorking(isWorkingNow);
+          },
+          onAwaitingAnswer: (awaiting) => {
+            if (generation === startGenerationRef.current) callNews.setAwaitingAnswer(awaiting);
+          },
+          onOtherNews: (wanted) => {
+            if (generation === startGenerationRef.current) callNews.setWanted(wanted);
           },
           onSessionReady: (info) => {
             if (generation === startGenerationRef.current) setActiveSession(info);
@@ -583,12 +611,15 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             sessionRef.current = null;
             awaitedRef.current = noteSessionEnded(awaitedRef.current, "user");
             pendingWakeLinesRef.current = [];
+            callNews.end();
             setState("idle");
             setActiveSession(null);
             publishBubbleStatus("idle");
           },
           onConnectionLost: () => {
             if (generation !== startGenerationRef.current) return;
+            // The next session tells the chat what this one did not get to.
+            spokenLines.flush();
             sessionRef.current = null;
             setState("idle");
             const decision = decideReconnect({
@@ -596,6 +627,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
               wanted: sessionWantedRef.current,
             });
             if (decision.kind === "give-up") {
+              callNews.end();
               setError(
                 decision.reason === "attempts-exhausted"
                   ? "The connection dropped and could not be restored. Start voice again when you are back online."
@@ -636,6 +668,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             // the user is the one who ended the session.
             sessionRef.current = null;
             awaitedRef.current = noteSessionEnded(awaitedRef.current, "idle-timeout");
+            callNews.end();
           },
           onUsage: (usage) => {
             // Priced against the model this session actually minted, not the
@@ -648,6 +681,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             if (generation === startGenerationRef.current) publishBubbleLevels(levels);
           },
           onTranscript: (entry) => {
+            callNews.heard();
             // The user is here and talking, so the app is demonstrably not
             // waking itself into an empty room; the wake budget resets.
             if (entry.role === "user") {
@@ -677,7 +711,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             callSpokeRef.current = true;
             if (entry.role === "assistant") lastAssistantLineRef.current = entry.text;
             setTranscript((previous) => [...previous, entry].slice(-MAX_TRANSCRIPT_ENTRIES));
-            persistTranscriptEntry(entry);
+            spokenLines.add(entry);
           },
           onToolCall: (call) =>
             executeOrchestratorTool(
@@ -697,6 +731,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
                 lookup,
                 inspectProject,
                 endVoiceSession,
+                setOtherNews: callNews.setWanted,
                 setOrchestratorVoice,
                 describeSelf,
                 describeRuntime,
@@ -721,6 +756,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     })();
   }, [
     applyThreadSettings,
+    callNews,
     canInterrupt,
     closeProposedPlan,
     createProjectFromFolder,
@@ -745,7 +781,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     orchestrator.model,
     orchestrator.silenceTimeoutSeconds,
     orchestrator.voiceIsolation,
-    persistTranscriptEntry,
+    spokenLines,
     planThreadSettings,
     primaryEnvironmentId,
     publishBubbleLevels,
@@ -808,6 +844,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     deliverAnnouncement,
     deliverWakeLine,
     recordToolCall,
+    callNews,
   });
 
   // Tear the session down when the feature is switched off or the component
@@ -825,8 +862,9 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       })
     ) {
       stopQuietly();
+      callNews.end();
     }
-  }, [orchestrator.enabled, stopQuietly]);
+  }, [callNews, orchestrator.enabled, stopQuietly]);
 
   useEffect(
     () => () => {
@@ -837,9 +875,10 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         sessionWantedRef,
         reconnectTimerRef,
       });
+      callNews.end();
       sessionRef.current?.stop();
     },
-    [],
+    [callNews],
   );
 
   // Set when a settings change arrived mid-answer; performed once the reply has

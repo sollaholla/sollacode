@@ -1,35 +1,28 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ThreadSnapshot } from "./events";
-import { describeCandidate, resolveThreadReference, similarity } from "./threadRouting";
+import {
+  describeCandidate,
+  type NamedThread,
+  resolveThreadReference,
+  similarity,
+} from "./threadRouting.ts";
+
+interface TestThread extends NamedThread {
+  readonly threadKey: string;
+  readonly isWorking: boolean;
+  readonly model: string;
+}
 
 let counter = 0;
 
-const thread = (overrides: Partial<ThreadSnapshot> = {}): ThreadSnapshot => {
+const thread = (overrides: Partial<TestThread> = {}): TestThread => {
   counter += 1;
   const threadId = overrides.threadId ?? `thread-${counter}`;
   return {
     threadId,
-    environmentId: "env-1",
     title: "Rover",
     isWorking: false,
-    waitingOn: "nothing",
-    isSideChat: false,
-    sideChatParentThreadId: null,
-    backgroundAgentName: null,
-    hasError: false,
-    environmentUnreachable: false,
-    lastError: null,
-    failureKind: null,
-    errorAt: null,
-    settled: false,
     model: "claude-opus-5",
-    provider: "claudeAgent",
-    accessMode: "full-access",
-    interactionMode: "default",
-    effort: "high",
-    latestTurnState: "completed",
-    projectId: "project-1",
     projectName: "Rover Project",
     workspaceName: "rover",
     ...overrides,
@@ -37,7 +30,7 @@ const thread = (overrides: Partial<ThreadSnapshot> = {}): ThreadSnapshot => {
   };
 };
 
-const worldOf = (...threads: ReadonlyArray<ThreadSnapshot>) =>
+const worldOf = (...threads: ReadonlyArray<TestThread>) =>
   new Map(threads.map((entry) => [entry.threadKey, entry]));
 
 describe("spoken references", () => {

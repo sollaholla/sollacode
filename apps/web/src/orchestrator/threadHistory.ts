@@ -27,6 +27,7 @@ export interface SpokenThreadActivity {
 }
 
 export interface ThreadHistoryMessageInput {
+  readonly id?: string;
   readonly role: string;
   readonly text: string;
   readonly turnId: string | null;

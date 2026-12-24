@@ -1,3 +1,4 @@
+import { retainedAssetsDir } from "./http/retainedAssets.ts";
 import { WebPush } from "./notifications/WebPush.ts";
 import { AgentModeAutoAnswers } from "./agentMode/AgentModeAnswerReactor.ts";
 import { FollowUpSuggestions } from "./composer/FollowUpSuggestions.ts";
@@ -1515,6 +1516,36 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal(missingBundleResponse.headers["cache-control"], "no-store, max-age=0");
       assert.notInclude(yield* missingBundleResponse.text, "router-static-shell");
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "still serves an earlier version's files to a page that was open during an update",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-kept-" });
+        yield* fileSystem.makeDirectory(path.join(staticDir, "assets"));
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-kept-base-",
+        });
+        const config = yield* buildAppUnderTest({ config: { staticDir, baseDir } });
+        const retainedDir = retainedAssetsDir(config.stateDir);
+        yield* fileSystem.makeDirectory(retainedDir, { recursive: true });
+        const script = `export const panel = "${"panel ".repeat(200)}";`;
+        yield* fileSystem.writeFile(
+          path.join(retainedDir, "panel-old.js.br"),
+          NodeZlib.brotliCompressSync(script),
+        );
+        const url = yield* getHttpServerUrl("/assets/panel-old.js");
+        for (const encoding of ["br", "identity"]) {
+          const response = yield* fetchEffect(url, { headers: { "accept-encoding": encoding } });
+          assert.equal(response.status, 200);
+          assert.include(response.headers["content-type"], "javascript");
+          assert.equal(response.headers["cache-control"], "public, max-age=31536000, immutable");
+          assert.equal(yield* response.text, script);
+        }
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect("serves push workers and manifests with updatable caching and correct MIME types", () =>

@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ORCHESTRATOR_THREAD_ID, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { vi } from "vite-plus/test";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import {
@@ -63,6 +68,79 @@ describe("ClaudeMcpSdkProxy", () => {
     );
     assert.isUndefined(result.tools[0]?._meta);
     assert.deepEqual(result.tools[1]?._meta, { "anthropic/alwaysLoad": true });
+  });
+
+  describe("a call whose tool takes 200 seconds to answer", () => {
+    const connected = async () => {
+      const server = new McpServer({ name: "slow", version: "1" }, { capabilities: { tools: {} } });
+      const cancelled: Array<string> = [];
+      server.server.setRequestHandler(CallToolRequestSchema, (request, { signal }) => {
+        signal.addEventListener("abort", () => cancelled.push(request.params.name));
+        return new Promise((resolve) =>
+          // @effect-diagnostics-next-line globalTimers:off - The SDK's own timeout runs on these timers.
+          setTimeout(() => resolve({ content: [{ type: "text", text: "passed" }] }), 200_000),
+        );
+      });
+      const client = new Client({ name: "proxy", version: "1" });
+      const [near, far] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(far), client.connect(near)]);
+      return { client, cancelled };
+    };
+    const outcome = (call: Promise<unknown>) =>
+      call.then(
+        (result) => JSON.stringify(result),
+        (error: Error) => error.message,
+      );
+
+    it("returns its result when it asked to wait, and still fails at 60 seconds when it did not", async () => {
+      vi.useFakeTimers();
+      try {
+        const { client } = await connected();
+        const { signal } = new AbortController();
+        const waited = outcome(
+          __testing.forwardToolCall(
+            client,
+            {
+              name: "vibe_verification",
+              arguments: { action: "run", argv: ["node"], waitSeconds: 240 },
+            },
+            signal,
+          ),
+        );
+        const hung = outcome(
+          __testing.forwardToolCall(client, { name: "preview_open", arguments: {} }, signal),
+        );
+        await vi.advanceTimersByTimeAsync(60_000);
+        assert.match(await hung, /Request timed out/u);
+        await vi.advanceTimersByTimeAsync(140_000);
+        assert.include(await waited, "passed");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is cancelled at the server when Claude Code cancels it", async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, cancelled } = await connected();
+        const turn = new AbortController();
+        const call = outcome(
+          __testing.forwardToolCall(
+            client,
+            { name: "vibe_verification", arguments: { action: "get", waitSeconds: 240 } },
+            turn.signal,
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        turn.abort("stopped");
+        // Past the call's own limit, so a call that ignored the stop ends too, as a timeout.
+        await vi.advanceTimersByTimeAsync(300_000);
+        assert.match(await call, /stopped/u);
+        assert.deepEqual(cancelled, ["vibe_verification"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("fits regular and orchestrator server instructions inside Claude Code's 4,096-character budget", () => {

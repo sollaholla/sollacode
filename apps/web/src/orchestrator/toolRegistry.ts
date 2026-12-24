@@ -290,6 +290,23 @@ export const ORCHESTRATOR_TOOLS: ReadonlyArray<OrchestratorToolDefinition> = [
   },
   {
     type: "function",
+    name: "set_other_news",
+    description:
+      "Turn news of the user's other chats off, or back on, for the rest of this call. Call it with wanted false when they say they don't care about other chats or want no more updates about other things. Work they asked for on this call is still reported.",
+    minAuthority: "read-only",
+    requiresConfirmation: false,
+    parameters: {
+      type: "object",
+      properties: {
+        ...REASON_PARAMETER,
+        wanted: { type: "boolean", description: "False to hear no more of it." },
+      },
+      required: ["wanted"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
     name: "set_orchestrator_voice",
     description:
       "Change the voice you speak with, when the user asks for a different one. The voice is fixed when a session starts, so a live session is reconnected for you and the new voice is heard straight away. Keep your reply to a few words — the reconnection cuts off anything longer.",

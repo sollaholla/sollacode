@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { isOrchestratorThreadId, isVoiceRequestMessageId } from "@t3tools/shared/orchestratorIds";
+import { pastConversationNote } from "@t3tools/shared/pastConversation";
 import { type OrchestrationMessage } from "@t3tools/contracts";
 
 /**
@@ -19,60 +20,35 @@ import { type OrchestrationMessage } from "@t3tools/contracts";
  * window that spans CLI spawn and long tool calls). The cost of this anchor is
  * that an interrupted turn may digest a row twice — rare, bounded, and
  * strictly better than the agent losing the exchange.
+ *
+ * A live voice session's own requests carry their words themselves, so they go
+ * out without a digest; `earlierSpeech` gives the session what was spoken
+ * before it started.
  */
 
 const MAX_VOICE_DIGEST_CHARS = 6_000;
 const OMISSION_NOTE = "[Earlier spoken turns omitted to stay within budget.]";
 
-export interface VoiceTranscriptTurnInput {
-  readonly threadId: string;
-  readonly messages: ReadonlyArray<OrchestrationMessage>;
-  /** The message being delivered right now — excluded from the digest. */
-  readonly outgoingMessageId: string | undefined;
-  readonly outgoingText: string;
+/** Rows spoken after the last prompt the chat was given, oldest first. */
+function undeliveredSpeech(
+  messages: ReadonlyArray<OrchestrationMessage>,
+  isOutgoing: (message: OrchestrationMessage, index: number) => boolean = () => false,
+): ReadonlyArray<OrchestrationMessage> {
+  const lastPrompt = messages.findLastIndex(
+    (message, index) =>
+      message.role === "user" && message.voiceTranscript !== true && !isOutgoing(message, index),
+  );
+  return messages.filter(
+    (message, index) =>
+      index > lastPrompt &&
+      message.voiceTranscript === true &&
+      !isOutgoing(message, index) &&
+      message.text.trim().length > 0,
+  );
 }
 
-export function buildVoiceTranscriptTurnInput(input: VoiceTranscriptTurnInput): string | null {
-  if (!isOrchestratorThreadId(input.threadId)) {
-    return null;
-  }
-
-  // The message being delivered right now is already projected by the time the
-  // reactor builds the request; identify it by id, falling back to the same
-  // tail text match the provider-handoff digest uses when no id was threaded.
-  const isOutgoingMessage = (message: OrchestrationMessage, index: number): boolean =>
-    input.outgoingMessageId !== undefined
-      ? message.id === input.outgoingMessageId
-      : index === input.messages.length - 1 &&
-        message.role === "user" &&
-        message.text === input.outgoingText;
-
-  let boundary = -1;
-  for (let index = input.messages.length - 1; index >= 0; index -= 1) {
-    const message = input.messages[index];
-    if (
-      message !== undefined &&
-      message.role === "user" &&
-      message.voiceTranscript !== true &&
-      !isOutgoingMessage(message, index)
-    ) {
-      boundary = index;
-      break;
-    }
-  }
-
-  const spoken = input.messages
-    .slice(boundary + 1)
-    .filter(
-      (message, offset) =>
-        message.voiceTranscript === true &&
-        !isOutgoingMessage(message, boundary + 1 + offset) &&
-        message.text.trim().length > 0,
-    );
-  if (spoken.length === 0) {
-    return null;
-  }
-
+/** Spoken rows as lines, the newest that fit. */
+function speechLines(spoken: ReadonlyArray<OrchestrationMessage>): ReadonlyArray<string> {
   const lines = spoken.map(
     (message) =>
       `${message.role === "user" ? "User (spoken)" : "Orchestrator (spoken)"}: ${message.text}`,
@@ -92,10 +68,61 @@ export function buildVoiceTranscriptTurnInput(input: VoiceTranscriptTurnInput): 
     kept.unshift(line);
     total += line.length;
   }
+  return kept;
+}
+
+/**
+ * What was spoken before a live voice session and never reached the chat: the
+ * end of a call that dropped, or one the voice handled itself. "" when the
+ * chat has it all.
+ */
+export function earlierSpeech(
+  messages: ReadonlyArray<OrchestrationMessage>,
+  nowMs: number,
+): string {
+  const spoken = undeliveredSpeech(messages);
+  if (spoken.length === 0) return "";
+  return [
+    `Spoken before this call, and new to you. ${pastConversationNote(spoken.at(-1)?.createdAt, nowMs)}`.trim(),
+    ...speechLines(spoken),
+  ].join("\n");
+}
+
+export interface VoiceTranscriptTurnInput {
+  readonly threadId: string;
+  readonly messages: ReadonlyArray<OrchestrationMessage>;
+  /** The message being delivered right now — excluded from the digest. */
+  readonly outgoingMessageId: string | undefined;
+  readonly outgoingText: string;
+  readonly nowMs: number;
+}
+
+export function buildVoiceTranscriptTurnInput(input: VoiceTranscriptTurnInput): string | null {
+  if (!isOrchestratorThreadId(input.threadId)) {
+    return null;
+  }
+  if (input.outgoingMessageId !== undefined && isVoiceRequestMessageId(input.outgoingMessageId)) {
+    return null;
+  }
+
+  // The message being delivered right now is already projected by the time the
+  // reactor builds the request; identify it by id, falling back to the same
+  // tail text match the provider-handoff digest uses when no id was threaded.
+  const isOutgoingMessage = (message: OrchestrationMessage, index: number): boolean =>
+    input.outgoingMessageId !== undefined
+      ? message.id === input.outgoingMessageId
+      : index === input.messages.length - 1 &&
+        message.role === "user" &&
+        message.text === input.outgoingText;
+
+  const spoken = undeliveredSpeech(input.messages, isOutgoingMessage);
+  if (spoken.length === 0) {
+    return null;
+  }
 
   return [
-    "[Voice conversation] Since your last reply the user spoke with this workspace's voice orchestrator. Treat the transcript below as part of this conversation and continue from it:",
-    ...kept,
+    `[Voice conversation] Since your last reply the user spoke with this workspace's voice orchestrator. Treat the transcript below as part of this conversation and continue from it. ${pastConversationNote(spoken.at(-1)?.createdAt, input.nowMs)}`.trim(),
+    ...speechLines(spoken),
     "[End of voice conversation]",
     "",
     input.outgoingText,

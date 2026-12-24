@@ -66,8 +66,11 @@ export function pendingSendMessages(
 }
 
 /**
- * Accepted sends whose message the server now stores, so their local echo can
- * be released. Stored means any state, including a queued message the
+ * Sends whose message the server now stores, so their local echo can be
+ * released. That holds even when the answer to the send was lost on a weak
+ * connection: waiting for it left a delivered message shown as waiting to
+ * send. Only one that must still resolve a waiting card waits for its answer.
+ * Stored means any state, including a queued message the
  * timeline hides and one already removed from the queue: matching only the
  * messages on screen never released those, and the outbox kept them forever.
  */
@@ -76,7 +79,7 @@ export function acknowledgeableSendCommandIds(
   storedMessageIds: ReadonlySet<string>,
 ): CommandId[] {
   return entries.flatMap((entry) =>
-    entry.accepted &&
+    (entry.accepted || !entry.afterReply) &&
     entry.command.type === "thread.turn.start" &&
     storedMessageIds.has(entry.command.message.messageId)
       ? [entry.command.commandId]

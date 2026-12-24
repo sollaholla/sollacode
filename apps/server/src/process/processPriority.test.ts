@@ -77,13 +77,14 @@ describe("process priorities", () => {
     }),
   );
 
-  it.effect("other systems keep their priorities", () =>
+  // Raising a priority takes an administrator there; lowering a job does not.
+  it.effect("other systems lower the agents and leave the server alone", () =>
     Effect.gen(function* () {
       const { host, set } = recordingHost(false);
       yield* Effect.all([raiseServerPriority, spawnAgent(4242)]).pipe(
         Effect.provideService(ProcessPriorityHost, host),
       );
-      assert.isEmpty(set);
+      assert.deepStrictEqual(set, [[4242, PRIORITY_BELOW_NORMAL]]);
     }),
   );
 
@@ -95,8 +96,8 @@ describe("process priorities", () => {
       );
       assert.strictEqual(Number(child.pid), 4242);
       assert.deepStrictEqual(warnings, [
-        "Could not set the Windows priority of the server: access denied",
-        "Could not set the Windows priority of process 4242: access denied",
+        "Could not set the priority of the server: access denied",
+        "Could not set the priority of process 4242: access denied",
       ]);
     }),
   );

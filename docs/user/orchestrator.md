@@ -352,6 +352,18 @@ check the deploy" still gets its answer.
 When you hand it work by GPT-Live voice, you hear each answer as soon as it is written, even while
 the rest of the work goes on. Ask something else meanwhile and that is answered first.
 
+Quick things it does itself, usually within a few seconds, even while its chat is busy: how work is
+going and what is holding it up, what a chat last said, what is on a Vibe board, a web search. It can
+also message, start or stop a chat, file a ticket, pause a board or change a chat's model, as far as
+**Authority** allows. Stopping another chat needs your yes while **Confirm
+destructive actions** is on. Bigger work goes to its chat.
+
+You can keep describing what you want after it has started: what you add reaches the work once you
+pause. An approval or a question from its own chat is read out, and you answer it on the card.
+
+News of your other chats waits until you have your answer and the call is quiet. Say "no other
+updates" to turn it off for the rest of the call.
+
 ## Coming back when work finishes
 
 The orchestrator often says it will report back. If the microphone closed on

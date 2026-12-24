@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import { CONVERSATION_GAP_MS } from "@t3tools/shared/pastConversation";
 
 import {
-  CONVERSATION_GAP_MS,
   entriesSinceLastBoundary,
   findConversationBoundaries,
   isNewConversationBoundary,

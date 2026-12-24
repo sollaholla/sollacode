@@ -11,6 +11,7 @@ import {
   type OwnerCards,
   contentRevision,
   folderStamp,
+  independentGuide,
   inspectionFor,
   inspectionStatus,
   recordChecks,
@@ -58,6 +59,17 @@ function accepted(value: Inspection | string) {
   if (typeof value === "string") throw new Error(value);
   return value;
 }
+
+describe("reviewer guide", () => {
+  it("opens with the reviewer's own observation, because status is refused before it", () => {
+    expect(independentGuide.indexOf("{action:'review'")).toBeGreaterThan(-1);
+    expect(independentGuide).toContain(
+      "Make this your first inspection call, since status is refused until it is saved.",
+    );
+    expect(independentGuide).toContain("before reading builder claims");
+    expect(independentGuide).toContain("On resume use status to recover your observation.");
+  });
+});
 
 describe("builder inspection", () => {
   it.each([

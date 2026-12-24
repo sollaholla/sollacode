@@ -85,8 +85,12 @@ export function makeProcessLifecycle(
   } = ctx;
 
   const { stopAllRunningBackgroundTasks } = backgroundPolling;
-  const { handlePermissionRequest, handleElicitationRequest, handleSessionUpdate } =
-    eventTranslation;
+  const {
+    handlePermissionRequest,
+    handleElicitationRequest,
+    handleSessionUpdate,
+    closeActiveAssistantSegment,
+  } = eventTranslation;
 
   const closeProcess = Effect.fn("AntigravityAdapter.closeProcess")(function* (
     context: SessionContext,
@@ -275,6 +279,16 @@ export function makeProcessLifecycle(
         const pending = proc.pendingRpc.get(numericId);
         if (!pending) return;
         proc.pendingRpc.delete(numericId);
+        // A follow-up replaced this prompt, so what agy writes next answers the follow-up. Done
+        // here because that text may already be in the same read as this result.
+        const turn = proc.activeTurn;
+        if (
+          pending.method === "session/prompt" &&
+          turn?.activeAssistantItemId !== undefined &&
+          turn.promptsInFlight > 1
+        ) {
+          closeActiveAssistantSegment(context, turn);
+        }
         if (message.error) {
           Deferred.doneUnsafe(
             pending.deferred,

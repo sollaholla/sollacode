@@ -393,3 +393,122 @@ describe("offline screen", () => {
     expect(env.caches.delete).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("saved app files", () => {
+  const immutable = { "cache-control": "public, max-age=31536000, immutable" };
+  function assetCaches(broken = false) {
+    const files = new Map<string, Response>();
+    const cache = {
+      match: async (request: { url: string }) => files.get(request.url)?.clone(),
+      put: async (request: { url: string }, response: Response) => {
+        await response.clone().text();
+        files.set(request.url, response);
+      },
+      keys: async () => [...files.keys()].map((url) => ({ url })),
+      delete: async (request: { url: string }) => files.delete(request.url),
+      add: async () => undefined,
+    };
+    return {
+      files,
+      caches: {
+        open: async () => {
+          if (broken) throw new Error("quota");
+          return cache;
+        },
+        match: async () => new Response("offline"),
+        keys: async () => ["solla-assets-v1", "solla-offline-v2"],
+        delete: async () => true,
+      },
+    };
+  }
+  function fileResponse(body: BodyInit, init: ResponseInit) {
+    const response = new Response(body, init);
+    // Same-origin answers are "basic", which Node's constructor can't produce.
+    Object.defineProperty(response, "type", { value: "basic" });
+    return response;
+  }
+  function load(w: ReturnType<typeof worker>, path: string, overrides = {}) {
+    let responded: Promise<Response> | undefined;
+    const waited: Promise<unknown>[] = [];
+    w.handlers.get("fetch")?.({
+      request: {
+        method: "GET",
+        mode: "cors",
+        destination: "script",
+        url: `${origin}${path}`,
+        ...overrides,
+      },
+      preloadResponse: Promise.resolve(undefined),
+      respondWith: (value: Promise<Response>) => {
+        responded = value;
+      },
+      waitUntil: (value: Promise<unknown>) => waited.push(value),
+    });
+    return { responded, settled: () => Promise.all(waited) };
+  }
+
+  it("downloads each file once, so a load cut short keeps what had arrived", async () => {
+    const saved = assetCaches();
+    const fetch = vi.fn(async () => fileResponse("code", { headers: immutable }));
+    const w = worker([], undefined, { caches: saved.caches, fetch });
+    const first = load(w, "/assets/index-abc.js");
+    expect(await (await first.responded)?.text()).toBe("code");
+    await first.settled();
+    expect(await (await load(w, "/assets/index-abc.js").responded)?.text()).toBe("code");
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("never saves a failed answer or one that may change", async () => {
+    const saved = assetCaches();
+    for (const [status, headers] of [
+      [404, immutable],
+      [502, immutable],
+      [200, { "cache-control": "no-cache" }],
+    ] as const) {
+      const w = worker([], undefined, {
+        caches: saved.caches,
+        fetch: async () => fileResponse("x", { status, headers }),
+      });
+      const file = load(w, "/assets/index-abc.js");
+      expect((await file.responded)?.status).toBe(status);
+      await file.settled();
+    }
+    expect(saved.files.size).toBe(0);
+  });
+
+  it("leaves everything but the app's own scripts, styles and fonts to the network", () => {
+    const w = worker([], undefined, assetCaches());
+    for (const [path, overrides] of [
+      ["/assets/intro-abc.mp4", {}],
+      ["/assets/nested/file.js", {}],
+      ["/assets/index-abc.js?token=1", {}],
+      ["/api/assets/secret.js", {}],
+      ["/boot-splash.js", {}],
+      ["/assets/index-abc.js", { method: "POST" }],
+      ["", { url: "https://elsewhere.test/assets/index-abc.js" }],
+    ] as const) {
+      expect(load(w, path, overrides).responded, path).toBeUndefined();
+    }
+  });
+
+  it("still loads files when the phone's storage is unavailable", async () => {
+    const w = worker([], undefined, {
+      caches: assetCaches(true).caches,
+      fetch: async () => fileResponse("code", { headers: immutable }),
+    });
+    expect(await (await load(w, "/assets/index-abc.js").responded)?.text()).toBe("code");
+  });
+
+  it("drops the oldest files once a page has loaded", async () => {
+    const saved = assetCaches();
+    for (let index = 0; index < 503; index += 1)
+      saved.files.set(`${origin}/assets/f-${index}.js`, new Response("x"));
+    const w = worker([], undefined, { caches: saved.caches, fetch: async () => new Response("") });
+    const page = load(w, "/", { mode: "navigate", destination: "document" });
+    await page.responded;
+    await page.settled();
+    expect(saved.files.size).toBe(500);
+    expect(saved.files.has(`${origin}/assets/f-2.js`)).toBe(false);
+    expect(saved.files.has(`${origin}/assets/f-3.js`)).toBe(true);
+  });
+});

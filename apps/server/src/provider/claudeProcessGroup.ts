@@ -52,6 +52,7 @@ export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
       detached: true,
     },
   );
+  lowerJobPriority(launch, child.pid);
   child.once("exit", () => signalProcessGroup(child.pid, "SIGKILL"));
   // Node's typings make stdin and stdout nullable once stdio has a fourth
   // entry; both are pipes here.
