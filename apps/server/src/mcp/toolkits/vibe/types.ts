@@ -92,6 +92,12 @@ export const VibeSubmitWorkInput = Schema.Struct({
     description:
       "What you changed and how you verified it. The reviewer sees this after independent inspection.",
   }),
+  waitSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })).annotate({
+      description:
+        "Seconds to wait for Solla's typecheck of the touched packages (default 40). Raise it only if your tool-call limit is longer.",
+    }),
+  ),
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
@@ -220,7 +226,7 @@ export type VibeReportDeployEtaInput = typeof VibeReportDeployEtaInput.Type;
 export const VibeVerificationInput = Schema.Struct({
   action: Schema.Literals(["list", "get", "run"]).annotate({
     description:
-      "list: available commands, ad-hoc support, this review's commit and receipts. get: one receipt with its result files. run: start a listed command by commandId OR execute an ad-hoc command via argv on this review's exact commit inside Solla's isolated sandbox.",
+      "list: available commands, ad-hoc support, this review's commit and receipts. get: one receipt with its result files. run: start a listed command by commandId OR execute an ad-hoc command via argv on this review's exact commit inside Solla's isolated sandbox OR, with the receiptId of Solla's own hand-in typecheck, bind that passed result to criteria without running it again.",
   }),
   commandId: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(64)).annotate({
@@ -240,7 +246,7 @@ export const VibeVerificationInput = Schema.Struct({
       .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS))
       .annotate({
         description:
-          "Required for an argv run: the criterion IDs (e.g. ['C1']) this command proves. Its receipt can be cited only for these, and a run for other criteria is a separate run. Listed commands carry the owner's binding in list.",
+          "Required for an argv or receiptId run: the criterion IDs (e.g. ['C1']) this command proves. Its receipt can be cited only for these, and a run for other criteria is a separate run. Listed commands carry the owner's binding in list.",
       }),
   ),
   includeRoots: Schema.optionalKey(
@@ -268,7 +274,10 @@ export const VibeVerificationInput = Schema.Struct({
     }),
   ),
   receiptId: Schema.optionalKey(
-    Schema.String.check(Schema.isMaxLength(64)).annotate({ description: "For get: a receipt id." }),
+    Schema.String.check(Schema.isMaxLength(64)).annotate({
+      description:
+        "For get: a receipt id. For run: the hand-in typecheck's receipt id, to cite it for criteria.",
+    }),
   ),
 });
 export type VibeVerificationInput = typeof VibeVerificationInput.Type;

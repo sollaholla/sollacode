@@ -2,6 +2,7 @@ import {
   type InspectionAction,
   folderStamp,
   inspectionFor,
+  mayReturnToBuilder,
   inspectionStatus,
   contentRevision,
   recordChecks,
@@ -79,6 +80,7 @@ import {
   VibeNotFoundError,
   VibeOperationError,
   VibeReleaseId,
+  type VibeResourceLeaseId,
   VibeReviewId,
   VibeReviewerEditStaleError,
   type ChatImageAttachment,
@@ -193,6 +195,7 @@ import {
   reconcileItemRequiredResourcesChangeTx,
   releaseHostResourceLeaseTx,
   requestHostResourceLeaseTx,
+  serverHeldLeases,
   resolveRevisedResourceEstimates,
   revokeHostResourceLeaseTx,
   type ReadLeaseTurn,
@@ -299,6 +302,10 @@ import {
   VIBE_MERGE_CANCELLED_PREFIX,
   type VibeActivationBlockerInfo,
   type VibeReleaseDeployScopeOptions,
+  inferVibeHostResourcePresetId,
+  vibeHostResourceBudgetCap,
+  vibeHostResourceEffectiveMode,
+  vibeHostResourceKey,
 } from "@t3tools/shared/vibe";
 import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import {
@@ -348,7 +355,16 @@ import {
   ownerDecisionStatus,
   VIBE_STEER_MESSAGE_ID_PREFIX,
 } from "./ownerDecisions.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  newErrorsMessage,
+  stillRunningMessage,
+  typecheckNote,
+} from "./verification/handInTypecheck.ts";
+import {
+  type RunAdmission,
+  VibeVerification,
+  runnerGateFor,
+} from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
   isReviewOpenToReviewer,
@@ -356,6 +372,7 @@ import {
 } from "./ownerQuestionReview.ts";
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
+import { SUBMIT_WORK_DEFAULT_WAIT_SECONDS } from "../mcp/toolWaits.ts";
 import { expandHomePath } from "../pathExpansion.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import {
@@ -412,6 +429,7 @@ import {
   cleanUpOrphanedVibeWorktree,
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
+  headCommit,
   checkoutFromFingerprint,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
@@ -524,6 +542,8 @@ const encodeInspectionDetail = Schema.encodeEffect(Schema.UnknownFromJsonString)
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
 const isVibeOperationError = Schema.is(VibeOperationError);
 
+/** Memory reserved for the typecheck at hand-in, which checks one package at a time. */
+const HAND_IN_MEMORY_BYTES = 4 * 1024 ** 3;
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
 /** Notes per done item included in the live board stream (full notes hydrate via `vibe.item.detail`). */
@@ -1209,12 +1229,18 @@ export interface VibeBoardsShape {
     readonly text: string;
     readonly inspection?: InspectionAction;
   }) => Effect.Effect<string | void, VibeError>;
-  /** MCP: the worker chat hands its item in for review. */
+  /**
+   * MCP: the worker chat hands its item in for review, once Solla's typecheck of
+   * the touched packages finds nothing new. Returns what that check came to, or
+   * null when it does not apply.
+   */
   readonly submitWork: (input: {
     readonly threadId: ThreadId;
     readonly summary: string;
     readonly inspectionRevision?: string;
-  }) => Effect.Effect<void, VibeError>;
+    /** How long to wait for Solla's typecheck before asking the chat to call again. */
+    readonly waitSeconds?: number;
+  }) => Effect.Effect<string | null, VibeError>;
   readonly ciReceipts: (threadId: ThreadId, criterion?: string) => Effect.Effect<string, VibeError>;
   /** MCP: the reviewer chat bound to the open review submits its grades, once. */
   readonly submitReview: (input: {
@@ -1273,6 +1299,11 @@ export interface VibeBoardsShape {
     readonly amount?: number | undefined;
     readonly unit?: VibeResourceUnit | undefined;
   }) => Effect.Effect<RequestResourceLeaseResult, VibeError>;
+  /**
+   * Reserves memory for the check Solla runs when this chat hands in. It never
+   * waits: a busy pool refuses. Memory the chat holds already is used as is.
+   */
+  readonly reserveHandInMemory: (threadId: ThreadId) => Effect.Effect<RunAdmission>;
   /** MCP: active worker releases its held or waiting host resource lease(s). */
   readonly releaseResourceLease: (input: {
     readonly threadId: ThreadId;
@@ -4663,6 +4694,83 @@ export const make = Effect.gen(function* () {
       yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
       return outcome.result;
     });
+
+  const releaseServerLease = (leaseId: VibeResourceLeaseId, affected: ReadonlySet<ProjectId>) =>
+    Effect.gen(function* () {
+      yield* withLock(
+        Effect.suspend(() =>
+          // Not ours any more once the chat asked for the same resource itself.
+          serverHeldLeases.delete(leaseId) ? store.deleteResourceLease(leaseId) : Effect.void,
+        ),
+      );
+      yield* reconcileResourceLeases();
+      yield* notifyLeaseChanges(affected, true);
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  const reserveHandInMemory: VibeBoardsShape["reserveHandInMemory"] = (threadId) =>
+    Effect.gen(function* () {
+      const memory = (yield* loadEffectiveDeviceResources(store)).find(
+        (entry) => (entry.presetId ?? inferVibeHostResourcePresetId(entry.name)) === "memory",
+      );
+      // The owner does not budget memory on this computer.
+      if (!memory) return { ok: true as const, release: Effect.void };
+      const amount =
+        vibeHostResourceEffectiveMode(memory) === "percentage"
+          ? Math.min(
+              vibeHostResourceBudgetCap(memory),
+              Math.max(1, Math.ceil((HAND_IN_MEMORY_BYTES / NodeOS.totalmem()) * 100)),
+            )
+          : 1;
+      const outcome = yield* withLock(
+        store
+          .withTransaction(
+            Effect.gen(function* () {
+              const item = Option.getOrNull(yield* store.getItemByWorkerThread(threadId));
+              const own = item ? yield* store.listItemResourceLeases(item.itemId) : [];
+              const resourceKey = vibeHostResourceKey(memory.name);
+              if (
+                own.some((lease) => lease.resourceKey === resourceKey && lease.state !== "waiting")
+              )
+                return null;
+              return yield* requestHostResourceLeaseTx({
+                store,
+                threadId,
+                resource: memory.name,
+                amount,
+                wait: false,
+                now: yield* nowIso,
+                // This lease comes and goes with the check, so the item's notes leave it out.
+                addSystemNote: (noted, text) =>
+                  noted.itemId === item?.itemId ? Effect.void : addLeaseSystemNote(noted, text),
+                readLeaseTurn,
+              });
+            }),
+          )
+          .pipe(
+            Effect.tap((granted) =>
+              Effect.sync(() => {
+                if (granted) serverHeldLeases.add(granted.result.leaseId);
+              }),
+            ),
+          ),
+      );
+      if (outcome === null) return { ok: true as const, release: Effect.void };
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
+      return {
+        ok: true as const,
+        release: releaseServerLease(outcome.result.leaseId, outcome.changedProjects),
+      };
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed({
+          ok: false as const,
+          reason:
+            error._tag === "VibeInvalidRequestError"
+              ? "other work has reserved this computer's memory"
+              : "its memory could not be reserved",
+        }),
+      ),
+    );
 
   const releaseResourceLease: VibeBoardsShape["releaseResourceLease"] = ({ threadId, resource }) =>
     Effect.gen(function* () {
@@ -15809,176 +15917,263 @@ export const make = Effect.gen(function* () {
           }),
         ).pipe(Effect.flatMap((projectId) => changed(projectId)));
 
-  const submitWork: VibeBoardsShape["submitWork"] = ({ threadId, summary, inspectionRevision }) =>
-    withLock(
-      Effect.gen(function* () {
-        const item = yield* store
-          .getItemByWorkerThread(threadId)
-          .pipe(Effect.mapError(storeFailure("finding this chat's item")));
-        if (Option.isNone(item)) return yield* notVibeChat();
-        const isAnsweredOwnerQuestion =
-          item.value.status === "needs-you" && item.value.attention?.kind === "owner-question";
-        if (item.value.status !== "working" && !isAnsweredOwnerQuestion) {
+  /** The item this chat may hand in now, or why it may not. Call it under the lock. */
+  const readyToHandIn = Effect.fn("VibeBoards.readyToHandIn")(function* (
+    threadId: ThreadId,
+    inspectionRevision: string | undefined,
+  ) {
+    const item = yield* store
+      .getItemByWorkerThread(threadId)
+      .pipe(Effect.mapError(storeFailure("finding this chat's item")));
+    if (Option.isNone(item)) return yield* notVibeChat();
+    const isAnsweredOwnerQuestion =
+      item.value.status === "needs-you" && item.value.attention?.kind === "owner-question";
+    if (item.value.status !== "working" && !isAnsweredOwnerQuestion) {
+      return yield* new VibeInvalidRequestError({
+        detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
+      });
+    }
+    // A review parked on its Reviewer's question is still in progress:
+    // leaving Needs you here would orphan that Reviewer and its card.
+    if (isAnsweredOwnerQuestion && item.value.activeReviewId !== null) {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          "This item is in review, waiting on the owner's answer to the Reviewer. Hand in again only if the review sends it back.",
+      });
+    }
+    if (item.value.workspaceKind === "worktree" && item.value.worktreePath !== null) {
+      const untrackedArchives = yield* findUntrackedVibeArchives(git, item.value.worktreePath).pipe(
+        Effect.mapError(
+          (error) =>
+            new VibeOperationError({
+              operation: "checking for untracked binary archives",
+              detail: error.detail,
+            }),
+        ),
+      );
+      if (untrackedArchives.length > 0) {
+        return yield* new VibeInvalidRequestError({
+          detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
+        });
+      }
+      const addedDocsScreenshots = yield* findAddedVibeDocsScreenshots(git, {
+        worktree: item.value.worktreePath,
+        baseBranch: item.value.baseBranch,
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new VibeOperationError({
+              operation: "checking for unrequested repo docs screenshots",
+              detail: error.detail,
+            }),
+        ),
+      );
+      if (addedDocsScreenshots.length > 0) {
+        const ownerSteering = ownerSteeringFromNotes(
+          yield* store
+            .listItemNotes(item.value.itemId, VIBE_MAX_NOTES_PER_ITEM)
+            .pipe(Effect.orElseSucceed(() => [])),
+        );
+        const unrequestedDocsScreenshots = filterUnrequestedVibeDocsScreenshots(
+          addedDocsScreenshots,
+          {
+            title: item.value.title,
+            description: item.value.description,
+            itemType: item.value.itemType,
+            ownerSteering,
+          },
+        );
+        if (unrequestedDocsScreenshots.length > 0) {
           return yield* new VibeInvalidRequestError({
-            detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
+            detail: formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
           });
         }
-        // A review parked on its Reviewer's question is still in progress:
-        // leaving Needs you here would orphan that Reviewer and its card.
-        if (isAnsweredOwnerQuestion && item.value.activeReviewId !== null) {
-          return yield* new VibeInvalidRequestError({
-            detail:
-              "This item is in review, waiting on the owner's answer to the Reviewer. Hand in again only if the review sends it back.",
-          });
+      }
+    }
+    // The hand-in is kept, but while the asking chat's card is open and
+    // unanswered the item stays in Needs you: no review round starts on a
+    // pending question.
+    const askingThreadId = item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId;
+    const stillAsking =
+      isAnsweredOwnerQuestion &&
+      (yield* Effect.gen(function* () {
+        const askingShell = yield* projections
+          .getThreadShellById(askingThreadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(askingShell) || !askingShell.value.hasPendingUserInput) {
+          return false;
         }
-        if (item.value.workspaceKind === "worktree" && item.value.worktreePath !== null) {
-          const untrackedArchives = yield* findUntrackedVibeArchives(
-            git,
-            item.value.worktreePath,
-          ).pipe(
-            Effect.mapError(
-              (error) =>
-                new VibeOperationError({
-                  operation: "checking for untracked binary archives",
-                  detail: error.detail,
-                }),
-            ),
-          );
-          if (untrackedArchives.length > 0) {
-            return yield* new VibeInvalidRequestError({
-              detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
-            });
-          }
-          const addedDocsScreenshots = yield* findAddedVibeDocsScreenshots(git, {
-            worktree: item.value.worktreePath,
-            baseBranch: item.value.baseBranch,
-          }).pipe(
-            Effect.mapError(
-              (error) =>
-                new VibeOperationError({
-                  operation: "checking for unrequested repo docs screenshots",
-                  detail: error.detail,
-                }),
-            ),
-          );
-          if (addedDocsScreenshots.length > 0) {
-            const ownerSteering = ownerSteeringFromNotes(
-              yield* store
-                .listItemNotes(item.value.itemId, VIBE_MAX_NOTES_PER_ITEM)
-                .pipe(Effect.orElseSucceed(() => [])),
+        const open = yield* store
+          .listOpenUserInputRequests(askingThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (open === null) return true;
+        if (open.length === 0) return false;
+        if (
+          !open.every(
+            ({ requestId }) =>
+              isChatReplySupersedeableUserInputRequestId(requestId) &&
+              !isPersonOnlyQuestionRequestId(requestId),
+          )
+        ) {
+          return true;
+        }
+        const latestCreatedAt = open[open.length - 1]!.createdAt;
+        return !(yield* store
+          .hasHumanReplyAfter({ threadId: askingThreadId, since: latestCreatedAt })
+          .pipe(Effect.orElseSucceed(() => false)));
+      }));
+    const board = yield* ensureBoard(item.value.projectId);
+    const fast = resolveVibeFastMode(item.value, board);
+    const ready = { item: item.value, stillAsking, fast };
+    if (item.value.submittedAt !== null) return ready;
+    if (!fast && !item.value.mergeResolution) {
+      const revision = yield* inspectRevision(item.value);
+      const status = inspectionStatus(
+        inspectionFor(item.value),
+        revision,
+        reviewCriteria(item.value),
+        ownerCards(
+          item.value,
+          yield* store
+            .listOwnerDecisions(item.value.itemId)
+            .pipe(Effect.mapError(storeFailure("reading the owner's answers"))),
+        ),
+      );
+      if (!status.ready || inspectionRevision !== revision) {
+        return yield* new VibeInvalidRequestError({
+          detail: clip(
+            "Use vibe_report_progress inspection status, then record only missing or stale checks and retest failures. Submit inspectionRevision " +
+              revision +
+              ". " +
+              status.missing.join(", "),
+            1800,
+          ),
+        });
+      }
+    }
+    return ready;
+  });
+
+  /**
+   * Typechecks what this chat is handing in, or returns null when that does not
+   * apply. New errors go back to the chat as a refusal, in the turn that made them.
+   */
+  const typecheckBeforeHandIn = Effect.fn("VibeBoards.typecheckBeforeHandIn")(function* (
+    item: VibeItemRecord,
+    waitSeconds: number,
+  ) {
+    const service = yield* Effect.serviceOption(VibeVerification);
+    const { worktreePath, repositoryRoot, baseBranch } = item;
+    if (Option.isNone(service) || !worktreePath || !repositoryRoot || !baseBranch) return null;
+    // The check covers a commit, so whatever the chat left uncommitted joins it first.
+    const leftovers = yield* commitVibeWorktreeLeftovers(git, {
+      worktree: worktreePath,
+      title: `${item.title} (review round ${item.reviewRound + 1})`,
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false as const })));
+    const commit = leftovers.ok
+      ? yield* headCommit(git, worktreePath).pipe(Effect.orElseSucceed(() => null))
+      : null;
+    // The review start repeats this and reports a checkout it cannot read.
+    if (commit === null) return null;
+    const result = yield* service.value.typecheckHandIn(
+      {
+        itemId: item.itemId,
+        projectId: item.projectId,
+        workerThreadId: item.workerThreadId,
+        repositoryRoot,
+        worktreePath,
+        baseBranch,
+        commit,
+      },
+      waitSeconds,
+    );
+    if (result.status === "running")
+      return yield* new VibeInvalidRequestError({ detail: stillRunningMessage(result.packages) });
+    if (result.status === "new-errors" && mayReturnToBuilder(item)) {
+      yield* addNoteAfterSave({
+        item,
+        kind: "system",
+        text: newErrorsMessage(result, 5),
+      });
+      yield* changed(item.projectId);
+      return yield* new VibeInvalidRequestError({ detail: newErrorsMessage(result) });
+    }
+    return { commit, note: typecheckNote(result) };
+  });
+
+  const submitWork: VibeBoardsShape["submitWork"] = ({
+    threadId,
+    summary,
+    inspectionRevision,
+    waitSeconds = SUBMIT_WORK_DEFAULT_WAIT_SECONDS,
+  }) => {
+    const handIn = (checked: { readonly commit: string } | null | undefined) =>
+      withLock(
+        Effect.gen(function* () {
+          const { item, stillAsking, fast } = yield* readyToHandIn(threadId, inspectionRevision);
+          if (item.submittedAt !== null) return { item, waits: false };
+          // The check runs outside the lock, which every board shares.
+          if (
+            checked === undefined &&
+            item.status === "working" &&
+            item.workspaceKind === "worktree" &&
+            !stillAsking &&
+            !fast
+          )
+            return { item, waits: true };
+          if (checked && item.worktreePath !== null) {
+            const head = yield* headCommit(git, item.worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
             );
-            const unrequestedDocsScreenshots = filterUnrequestedVibeDocsScreenshots(
-              addedDocsScreenshots,
-              {
-                title: item.value.title,
-                description: item.value.description,
-                itemType: item.value.itemType,
-                ownerSteering,
-              },
-            );
-            if (unrequestedDocsScreenshots.length > 0) {
+            if (head !== checked.commit)
               return yield* new VibeInvalidRequestError({
-                detail: formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+                detail:
+                  "The worktree moved to another commit while Solla was typechecking it. Call vibe_submit_work again.",
               });
-            }
           }
-        }
-        // The hand-in is kept, but while the asking chat's card is open and
-        // unanswered the item stays in Needs you: no review round starts on a
-        // pending question.
-        const askingThreadId = item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId;
-        const stillAsking =
-          isAnsweredOwnerQuestion &&
-          (yield* Effect.gen(function* () {
-            const askingShell = yield* projections
-              .getThreadShellById(askingThreadId)
-              .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
-            if (Option.isNone(askingShell) || !askingShell.value.hasPendingUserInput) {
-              return false;
-            }
-            const open = yield* store
-              .listOpenUserInputRequests(askingThreadId)
-              .pipe(Effect.orElseSucceed(() => null));
-            if (open === null) return true;
-            if (open.length === 0) return false;
-            if (
-              !open.every(
-                ({ requestId }) =>
-                  isChatReplySupersedeableUserInputRequestId(requestId) &&
-                  !isPersonOnlyQuestionRequestId(requestId),
-              )
-            ) {
-              return true;
-            }
-            const latestCreatedAt = open[open.length - 1]!.createdAt;
-            return !(yield* store
-              .hasHumanReplyAfter({ threadId: askingThreadId, since: latestCreatedAt })
-              .pipe(Effect.orElseSucceed(() => false)));
-          }));
-        if (item.value.submittedAt !== null) return item.value;
-        const board = yield* ensureBoard(item.value.projectId);
-        if (!resolveVibeFastMode(item.value, board) && !item.value.mergeResolution) {
-          const revision = yield* inspectRevision(item.value);
-          const status = inspectionStatus(
-            inspectionFor(item.value),
-            revision,
-            reviewCriteria(item.value),
-            ownerCards(
-              item.value,
-              yield* store
-                .listOwnerDecisions(item.value.itemId)
-                .pipe(Effect.mapError(storeFailure("reading the owner's answers"))),
-            ),
-          );
-          if (!status.ready || inspectionRevision !== revision) {
-            return yield* new VibeInvalidRequestError({
-              detail: clip(
-                "Use vibe_report_progress inspection status, then record only missing or stale checks and retest failures. Submit inspectionRevision " +
-                  revision +
-                  ". " +
-                  status.missing.join(", "),
-                1800,
-              ),
+          const now = yield* nowIso;
+          const next: VibeItemRecord = {
+            ...item,
+            ...(stillAsking ? {} : { status: "working" as const, attention: null }),
+            submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
+            submittedAt: now,
+            resumeReviewId: null,
+            briefChangedAt: null,
+            workerActivityState: stillAsking ? "queued" : "running",
+            lastWorkerActivityAt: now,
+            consecutiveInterruptCount: 0,
+            updatedAt: now,
+          };
+          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
+          const released = yield* store
+            .deleteItemResourceLeases(next.itemId)
+            .pipe(Effect.mapError(storeFailure("releasing host resource leases on hand-in")));
+          if (released.length > 0) {
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text: `Released host resource lease on hand-in: ${released.map((entry) => entry.resourceName).join(", ")}.`,
             });
           }
-        }
-        const now = yield* nowIso;
-        const next: VibeItemRecord = {
-          ...item.value,
-          ...(stillAsking ? {} : { status: "working" as const, attention: null }),
-          submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
-          submittedAt: now,
-          resumeReviewId: null,
-          briefChangedAt: null,
-          workerActivityState: stillAsking ? "queued" : "running",
-          lastWorkerActivityAt: now,
-          consecutiveInterruptCount: 0,
-          updatedAt: now,
-        };
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
-        const released = yield* store
-          .deleteItemResourceLeases(next.itemId)
-          .pipe(Effect.mapError(storeFailure("releasing host resource leases on hand-in")));
-        if (released.length > 0) {
           yield* addNote({
             item: next,
             kind: "system",
-            text: `Released host resource lease on hand-in: ${released.map((entry) => entry.resourceName).join(", ")}.`,
+            text: stillAsking
+              ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
+              : "Handed in for review. The reviewer starts once this chat finishes its turn.",
           });
-        }
-        yield* addNote({
-          item: next,
-          kind: "system",
-          text: stillAsking
-            ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
-            : "Handed in for review. The reviewer starts once this chat finishes its turn.",
-        });
-        return next;
-      }),
-    ).pipe(
-      Effect.tap(() => reconcileResourceLeases()),
-      Effect.flatMap((item) => finishChange(item.projectId)),
-    );
+          return { item: next, waits: false };
+        }),
+      );
+    return Effect.gen(function* () {
+      const first = yield* handIn(undefined);
+      const checked = first.waits ? yield* typecheckBeforeHandIn(first.item, waitSeconds) : null;
+      const { item } = first.waits ? yield* handIn(checked) : first;
+      yield* reconcileResourceLeases();
+      yield* finishChange(item.projectId);
+      return checked?.note ?? null;
+    });
+  };
 
   const ciReceipts: VibeBoardsShape["ciReceipts"] = Effect.fn("vibe.ciReceipts")(
     function* (threadId, criterion) {
@@ -18794,6 +18989,7 @@ export const make = Effect.gen(function* () {
     saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,
+    reserveHandInMemory,
     releaseResourceLease,
     resourceLeaseStatus,
     reviseItemResourceEstimates,

@@ -159,6 +159,10 @@ export interface RunRequest {
   readonly builderWorktreePath?: string;
   /** Ad-hoc mode: link repository node_modules read-only into the snapshot while rewriting workspace links to snapshot files. */
   readonly linkNodeModules?: boolean;
+  /** Host-worktree runs: the checkout whose `node_modules` are linked. The main repository by default. */
+  readonly nodeModulesFrom?: string;
+  /** Marks the receipt as Solla's own typecheck at hand-in. */
+  readonly handIn?: boolean;
   /** Free space the project keeps on its worktree drive, when more than the runner's own reserve. */
   readonly reserveBytes?: number;
   /**
@@ -490,6 +494,7 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
     ...(request.adHoc && request.command.criteria
       ? { criteria: [...request.command.criteria] }
       : {}),
+    ...(request.handIn ? { handIn: true } : {}),
     artifacts: [],
     startedAt: request.now(),
   };
@@ -773,7 +778,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       }
 
       const linkedNodeModules = request.linkNodeModules
-        ? linkReadOnlyNodeModules(project.repositoryRoot, layout.work)
+        ? linkReadOnlyNodeModules(request.nodeModulesFrom ?? project.repositoryRoot, layout.work)
         : [];
       const commandCwd = request.cwdRelative
         ? NodePath.join(layout.work, request.cwdRelative)

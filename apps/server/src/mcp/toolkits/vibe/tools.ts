@@ -50,7 +50,7 @@ export const VibeReportProgressTool = Tool.make("vibe_report_progress", {
 
 export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
   description:
-    "Hand this chat's Vibe board item in for review with the current inspectionRevision after all standard checks are clear. An independent reviewer then grades it; call it once, then end your turn with AGENT_STOP.",
+    "Hand this chat's Vibe board item in for review with the current inspectionRevision after all standard checks are clear. Solla first typechecks the packages you touched: fix new errors it returns, and call again when it says the check is still running. Once it is recorded, an independent reviewer grades it; end your turn with AGENT_STOP.",
   parameters: VibeSubmitWorkInput,
   success: VibeToolResult,
   failure: VibeToolError,
@@ -132,7 +132,7 @@ const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
 
 export const VibeVerificationTool = Tool.make("vibe_verification", {
   description:
-    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. With waitSeconds, run and get return the finished result, so don't poll. Each receipt proves only the criteria its command is bound to: the owner's criteria for a listed command, or the criteria you pass with an argv run. Cite a passed receipt in evidence as source runner with artifact receipt:<id>, only against one of those criteria. Reports unsupported when the owner has not enabled the runner.",
+    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. With waitSeconds, run and get return the finished result, so don't poll. Each receipt proves only the criteria its command is bound to: the owner's criteria for a listed command, or the criteria you pass with an argv run or when binding the hand-in typecheck. Cite a passed receipt in evidence as source runner with artifact receipt:<id>, only against one of those criteria. Reports unsupported when the owner has not enabled the runner.",
   parameters: VibeVerificationInput,
   success: VibeVerificationResult,
   failure: VibeToolError,

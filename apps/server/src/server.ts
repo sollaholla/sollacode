@@ -496,6 +496,7 @@ const VibeVerificationWithReclaimLive = Layer.effect(
     const boards = yield* VibeBoards;
     return yield* makeVibeVerification({
       git: boards.git,
+      reserveMemory: boards.reserveHandInMemory,
       onLowDisk: () =>
         Effect.runPromise(
           boards.reclaimStorageUnderPressure({ force: true }).pipe(Effect.asVoid, Effect.ignore),
@@ -509,8 +510,8 @@ const VibeVerificationWithReclaimLive = Layer.effect(
 // stays small enough for the compiler to resolve.
 const VibeBoardsWithPersistenceLive = VibeBoardsLive.pipe(Layer.provideMerge(VibePersistenceLive));
 const VibeLayerLive = VibeSchedulerLive.pipe(
-  Layer.provide(HostMemoryProbeLive),
   Layer.provideMerge(VibeVerificationWithReclaimLive),
+  Layer.provide(HostMemoryProbeLive),
   Layer.provideMerge(VibeBoardsWithPersistenceLive),
   Layer.provide(
     Layer.mergeAll(

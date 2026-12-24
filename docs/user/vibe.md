@@ -60,6 +60,23 @@ After a failure the builder keeps the evidence, changes the work, repeats the fa
 
 The reviewer records an independent observation before seeing the builder’s account. To resolve a discrepancy, the reviewer must identify the affected criterion, link the original evidence to a fresh passing retest of that criterion and explain the outcome. Fast mode keeps its shorter workflow.
 
+### Solla typechecks the hand-in
+
+When a builder hands in, Solla commits anything left over and runs the project's own typecheck on that commit, for the packages the item changed. No model is involved. New errors go straight back to the builder in the same turn, with file, line and message, so a type error does not cost a review round. Errors that were already there when the item branched off are counted and left alone.
+
+A package is checked when its `package.json` has a `typecheck`, `type-check` or `check-types` script and the item changed one of its TypeScript, Astro, Vue or Svelte files, its `tsconfig` or its `package.json`. The root script of a workspace is never run, because it checks the whole repository. Packages that only depend on a changed one are not checked, so the reviewer still looks at those.
+
+If the check cannot run, the hand-in goes through and the board says why. That happens when:
+
+- the dependencies are not installed, or belong to another lockfile
+- the board does not run in **Full access**
+- the computer is low on memory, or other work has reserved it
+- one run takes more than 5 minutes, or the whole check more than 10
+
+The check reserves about 4 GB from the board's **Memory** resource while it runs, if you set one up, and takes turns with the reviewers' runner checks.
+
+If a builder keeps signing off with the same errors, Solla returns the work twice and then lets the review decide. Items in Fast mode, items that work in the project folder and projects without such a script are handed in as before.
+
 ## When all workers are busy
 
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) in **Needs you** does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
@@ -254,6 +271,8 @@ If the Release Agent sends an item back for changes, approving it again for the 
 ## Verification runner
 
 In addition to running commands directly inside its disposable review worktree, a reviewer can use the verification runner (`vibe_verification`) to run commands in an isolated sandbox on the exact commit under review (without touching the item's worktree). On **Windows** (Codex MXC sandbox) and **macOS** (Codex Seatbelt sandbox), boards running in **Full access** mode automatically support ad-hoc reviewer verification checks via `vibe_verification` (`argv`) with no `vibe-verification.json` required—Solla discovers and hashes the host's `codex` and `git` binaries outside the checkout, links repository `node_modules` read-only with workspace packages rewritten into the exact reviewed snapshot, bans shells/script hosts, and issues Solla-attested receipts. You can also define explicit pinned commands in `vibe-verification.json` (which still takes precedence and allows `required: true`, custom `readRoots`, or `unsupported` entries).
+
+[Solla's typecheck at hand-in](#solla-typechecks-the-hand-in) leaves a receipt here too. When it passed, the reviewer can cite it instead of running the same check again: `vibe_verification` with `run`, its `receiptId` and the `criteria` it proves. The reviewer decides which criteria those are. A receipt that failed, or that belongs to another commit, cannot be cited.
 
 To configure explicit commands, create `vibe-verification.json` in the Solla state directory (`~/.solla-code/userdata` for the desktop app, `%USERPROFILE%\.solla-code\userdata` on Windows). `sha256` pins accept uppercase or lowercase hex, and `resultFiles` is optional (defaults to `[]`). Example for a Windows project:
 

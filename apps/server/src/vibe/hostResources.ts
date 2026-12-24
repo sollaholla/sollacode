@@ -781,6 +781,12 @@ export type ReadLeaseTurn = (
   requestedAt: IsoDateTime,
 ) => Effect.Effect<"active" | "ended" | "unknown">;
 
+/**
+ * Leases Solla took for work it runs itself, such as the typecheck at hand-in.
+ * Reconciling keeps them whatever the item's chat does, until Solla lets go.
+ */
+export const serverHeldLeases = new Set<VibeResourceLeaseId>();
+
 export interface HostResourceReconcileOutcome {
   readonly changedProjects: ReadonlySet<ProjectId>;
   readonly promotedAny: boolean;
@@ -866,6 +872,10 @@ export const reconcileHostResourceLeasesTx = (input: {
     const surviving: Array<VibeResourceLeaseRow> = [];
     const itemsWithDroppedReservedWaits = new Set<VibeItemId>();
     for (const lease of initialLeases) {
+      if (serverHeldLeases.has(lease.leaseId)) {
+        surviving.push(lease);
+        continue;
+      }
       const item = yield* loadItem(lease.itemId);
       const builderStillActive = () =>
         item &&
@@ -1808,6 +1818,8 @@ export const requestHostResourceLeaseTx = (input: {
   readonly resource: string;
   readonly amount?: number | undefined;
   readonly unit?: VibeResourceUnit | undefined;
+  /** False refuses a busy resource instead of queueing the item for it. */
+  readonly wait?: boolean;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -1948,6 +1960,8 @@ export const requestHostResourceLeaseTx = (input: {
     }
     if (existing) {
       if (existing.state === "held") {
+        // The chat asked for it by name, so it is the chat's to release now.
+        serverHeldLeases.delete(existing.leaseId);
         if (input.amount !== undefined && existing.amount !== requestedAmount) {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
@@ -2090,6 +2104,12 @@ export const requestHostResourceLeaseTx = (input: {
         changedProjects,
         wake,
       };
+    }
+
+    if (input.wait === false) {
+      return yield* new VibeInvalidRequestError({
+        detail: `"${configured.name}" has no room for this right now.`,
+      });
     }
 
     const held = itemLeases.filter((entry) => entry.state === "held" || entry.state === "granted");

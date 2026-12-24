@@ -40,7 +40,11 @@ const threadId = ThreadId.make("vibe-item:item-1:abcd");
 
 interface Calls {
   readonly progress: Array<{ readonly threadId: string; readonly text: string }>;
-  readonly submitted: Array<{ readonly threadId: string; readonly summary: string }>;
+  readonly submitted: Array<{
+    readonly threadId: string;
+    readonly summary: string;
+    readonly waitSeconds?: number;
+  }>;
   wakes: number;
 }
 
@@ -50,6 +54,8 @@ const run = <A, E>(
     readonly capabilities: ReadonlyArray<McpInvocationContext.McpCapability>;
     readonly calls: Calls;
     readonly reviewError?: VibeInvalidRequestError;
+    /** What Solla's typecheck at hand-in came to. */
+    readonly typecheck?: string;
   },
 ) =>
   effect.pipe(
@@ -76,6 +82,7 @@ const run = <A, E>(
           submitWork: (input) =>
             Effect.sync(() => {
               options.calls.submitted.push(input);
+              return options.typecheck ?? null;
             }),
           submitReview: () =>
             options.reviewError ? Effect.fail(options.reviewError) : Effect.void,
@@ -98,9 +105,22 @@ it.effect("acts as the calling chat and wakes the loop on a hand-in", () =>
       calls,
     });
     assert.deepStrictEqual(calls.progress, [{ threadId, text: "Wrote the page." }]);
-    assert.deepStrictEqual(calls.submitted, [{ threadId, summary: "Done and tested." }]);
+    assert.deepStrictEqual(calls.submitted, [
+      { threadId, summary: "Done and tested.", waitSeconds: 40 },
+    ]);
     assert.strictEqual(calls.wakes, 1);
     assert.strictEqual(result.status, "recorded");
+    assert.strictEqual(
+      result.detail,
+      "Handed in. An independent reviewer grades it next; end your turn with AGENT_STOP.",
+    );
+    const checked = yield* run(handleVibeSubmitWork({ summary: "Again.", waitSeconds: 0 }), {
+      capabilities: ["vibe"],
+      calls,
+      typecheck: "Solla typechecked packages/a: no errors.",
+    });
+    assert.strictEqual(calls.submitted[1]?.waitSeconds, 0);
+    assert.include(checked.detail, "Handed in. Solla typechecked packages/a: no errors. An");
   }),
 );
 
@@ -1752,6 +1772,54 @@ it.effect(
         ["C2"],
       );
     }),
+);
+
+it.effect("vibe_verification binds the hand-in typecheck to the criteria a reviewer names", () =>
+  Effect.gen(function* () {
+    const cited: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: ThreadId.make("vibe-review:item-1"),
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(),
+        issuedAt: 1_700_000_000_000,
+      }),
+      Layer.mock(VibeVerification)({
+        citeHandIn: (_threadId, receiptId, criteria) =>
+          Effect.sync(() => {
+            cited.push([receiptId, criteria]);
+            return {
+              receiptId: "1".repeat(32),
+              status: "passed" as const,
+              criteria,
+              provesCommit: true,
+              startedAt: "2026-12-14T00:00:00.000Z",
+            };
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const result = yield* handleVibeVerification({
+        action: "run",
+        receiptId: "r1",
+        criteria: ["C2"],
+      });
+      assert.deepStrictEqual(cited, [["r1", ["C2"]]]);
+      assert.deepInclude(result.result, { reused: true });
+      const both = yield* Effect.flip(
+        handleVibeVerification({
+          action: "run",
+          receiptId: "r1",
+          argv: ["node", "--version"],
+          criteria: ["C2"],
+        }),
+      );
+      assert.match(both.detail, /not both/u);
+      assert.lengthOf(cited, 1);
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 it.effect("vibe_verification passes the requested wait to get and to a listed command", () =>

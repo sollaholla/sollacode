@@ -75,6 +75,7 @@ import {
   type RunnerGate,
   VibeVerification,
 } from "./verification/VibeVerification.ts";
+import type { HandInTypecheck } from "./verification/handInTypecheck.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -364,6 +365,30 @@ const gitLayer = (
       }),
   });
 
+type FakeTypecheck = ReturnType<typeof fakeTypecheck>;
+
+/** Answers every hand-in typecheck with `answer` and records what was asked. */
+const fakeTypecheck = (answer: HandInTypecheck) => {
+  const asked: Array<{ readonly commit: string; readonly waitSeconds: number }> = [];
+  const fake = {
+    answer,
+    asked,
+    /** Runs while a check is in progress. */
+    during: Effect.void as Effect.Effect<void>,
+    typecheckHandIn: (item: { readonly commit: string }, waitSeconds: number) =>
+      Effect.suspend(() => {
+        asked.push({ commit: item.commit, waitSeconds });
+        return Effect.as(fake.during, fake.answer);
+      }),
+    latestTypecheck: () =>
+      Effect.sync(() => {
+        const last = asked.at(-1);
+        return last ? { commit: last.commit, result: fake.answer } : null;
+      }),
+  };
+  return fake;
+};
+
 const makeLayer = (
   world: World,
   options: {
@@ -373,8 +398,11 @@ const makeLayer = (
     readonly beforeStatus?: Effect.Effect<void>;
     /** Provides a verification runner that answers every gate with this result. */
     readonly runnerGate?: RunnerGate | Effect.Effect<RunnerGate>;
+    /** Provides a verification runner whose hand-in typecheck answers this way. */
+    readonly typecheck?: FakeTypecheck;
   } = {},
 ) => {
+  const typecheck = options.typecheck ?? fakeTypecheck({ status: "skipped" });
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getThreadMessageById: (threadId, messageId) =>
       Effect.succeed(
@@ -643,12 +671,14 @@ const makeLayer = (
     }),
     engine,
     gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus, world),
-    options.runnerGate
+    options.typecheck || options.runnerGate
       ? Layer.mock(VibeVerification)({
           gate: () =>
             Effect.isEffect(options.runnerGate)
               ? options.runnerGate
-              : Effect.succeed(options.runnerGate!),
+              : Effect.succeed(options.runnerGate ?? noRunnerGate),
+          typecheckHandIn: typecheck.typecheckHandIn,
+          latestTypecheck: typecheck.latestTypecheck,
         })
       : Layer.empty,
   ).pipe(Layer.provideMerge(storeLayer));
@@ -30417,4 +30447,195 @@ describe("VibeScheduler on a busy computer", () => {
       }),
     ),
   );
+});
+
+describe("Solla's typecheck at hand-in", () => {
+  const packages = ["packages/shared"];
+  const newErrors: HandInTypecheck = {
+    status: "new-errors",
+    packages,
+    existing: 0,
+    receiptId: "a".repeat(32),
+    errors: [
+      {
+        file: "packages/shared/src/lib.ts",
+        line: 12,
+        column: 3,
+        severity: "error",
+        code: "TS2322",
+        message: "Type 'string' is not assignable to type 'number'.",
+      },
+    ],
+  };
+  const clear: HandInTypecheck = {
+    status: "clear",
+    packages,
+    existing: 0,
+    receiptId: "b".repeat(32),
+  };
+  const errorLine =
+    "packages/shared/src/lib.ts(12,3): TS2322 Type 'string' is not assignable to type 'number'.";
+  const noteTexts = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      return (yield* store.listItemNotes(itemId, 100)).map((entry) => entry.text).join("\n");
+    });
+  const settle = (world: World, itemId: VibeItemId, reply?: string) =>
+    Effect.gen(function* () {
+      const item = yield* getItem(itemId);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        ...(reply === undefined ? {} : { reply }),
+      });
+      yield* drainSettled;
+    });
+
+  it.effect("sends new errors back in the same turn, then hands the fixed commit in", () => {
+    const typecheck = fakeTypecheck(newErrors);
+    return withReviewerEditRepo(
+      (world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const { itemId, workerThreadId: threadId, worktreePath } = yield* startItem(world);
+          assert.ok(threadId && worktreePath);
+          // Every board shares the lock, so a check that held it would hang here.
+          typecheck.during = boards.withLock(Effect.void);
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "uncommitted\n");
+
+          const proof = yield* inspectBuilder(threadId);
+          const refused = yield* Effect.flip(
+            boards.submitWork({ threadId, summary: "Done.", waitSeconds: 7, ...proof }),
+          );
+          assert.include(refused.message, "Not handed in");
+          assert.include(refused.message, errorLine);
+          const kept = yield* getItem(itemId);
+          assert.strictEqual(kept.status, "working");
+          assert.strictEqual(kept.submittedAt, null);
+          assert.include(yield* noteTexts(itemId), errorLine);
+          // The check covered the files as they were, committed first.
+          assert.strictEqual(gitOutput(worktreePath, "show", "HEAD:app.txt"), "uncommitted");
+          assert.deepStrictEqual(typecheck.asked, [
+            { commit: gitOutput(worktreePath, "rev-parse", "HEAD"), waitSeconds: 7 },
+          ]);
+
+          typecheck.answer = { status: "running", packages };
+          const early = yield* Effect.flip(
+            boards.submitWork({ threadId, summary: "Done.", ...proof }),
+          );
+          assert.include(early.message, "still typechecking packages/shared");
+          assert.strictEqual((yield* getItem(itemId)).submittedAt, null);
+
+          typecheck.answer = clear;
+          const note = "Solla typechecked packages/shared: no errors.";
+          assert.strictEqual(
+            yield* boards.submitWork({ threadId, summary: "Done.", ...proof }),
+            note,
+          );
+          assert.ok((yield* getItem(itemId)).submittedAt);
+          yield* settle(world, itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+          assert.include(yield* noteTexts(itemId), note);
+          const prompt = lastTurnStart(world).message.text;
+          assert.include(prompt, `receiptId ${clear.receiptId}`);
+          // Nothing else the Reviewer is told changes with it.
+          assert.include(prompt, "Independently verify every criterion");
+        }),
+      { typecheck },
+    );
+  });
+
+  it.effect("hands in and says so when the check could not run", () => {
+    const typecheck = fakeTypecheck({ status: "not-run", packages, reason: "timed out" });
+    return withReviewerEditRepo(
+      (world) =>
+        Effect.gen(function* () {
+          yield* setUp;
+          const { itemId } = yield* startItem(world);
+          yield* handInAndOpenReview(world, itemId);
+          const said = "Solla could not typecheck packages/shared";
+          assert.include(yield* noteTexts(itemId), `${said}: timed out. The hand-in goes ahead`);
+          assert.include(lastTurnStart(world).message.text, `${said} at hand-in: timed out.`);
+        }),
+      { typecheck },
+    );
+  });
+
+  it.effect(
+    "checks work signed off without the tool, and lets the review decide after two returns",
+    () => {
+      const typecheck = fakeTypecheck({ status: "running", packages });
+      return withReviewerEditRepo(
+        (world) =>
+          Effect.gen(function* () {
+            yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            const { itemId, workerThreadId: threadId } = yield* startItem(world);
+            assert.ok(threadId);
+            yield* inspectBuilder(threadId);
+            yield* settle(world, itemId, "Done.\nAGENT_STOP");
+            // Minutes may pass before it answers. The item waits, and nothing calls it stuck.
+            yield* TestClock.adjust("9 minutes");
+            yield* scheduler.drain;
+            const waiting = yield* getItem(itemId);
+            assert.strictEqual(waiting.status, "working");
+            assert.ok(waiting.submittedAt);
+            assert.strictEqual(waiting.activeReviewId, null);
+            assert.ok(typecheck.asked.every((entry) => entry.waitSeconds === 0));
+
+            typecheck.answer = newErrors;
+            yield* scheduler.drain;
+            for (const returns of [1, 2]) {
+              yield* scheduler.drain;
+              const item = yield* getItem(itemId);
+              assert.strictEqual(item.status, "working");
+              assert.strictEqual(item.submittedAt, null);
+              assert.strictEqual(item.inspection?.retries, returns);
+              const prompt = lastTurnStart(world);
+              assert.strictEqual(prompt.threadId, threadId);
+              assert.include(prompt.message.text, errorLine);
+              yield* settle(world, itemId, "Not from this change.\nAGENT_STOP");
+            }
+            assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+            assert.include(
+              yield* noteTexts(itemId),
+              "still finds 1 new error. The review goes ahead",
+            );
+          }),
+        { typecheck },
+      );
+    },
+  );
+
+  it.effect("leaves Fast mode and folder items as they were", () => {
+    const typecheck = fakeTypecheck(newErrors);
+    const folder = newWorld();
+    return Effect.gen(function* () {
+      yield* withReviewerEditRepo(
+        (world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const { itemId, workerThreadId: threadId } = yield* startItem(world);
+            assert.ok(threadId);
+            yield* boards.updateItem({ itemId, fastMode: true });
+            assert.strictEqual(yield* boards.submitWork({ threadId, summary: "Done." }), null);
+            yield* settle(world, itemId);
+            assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+          }),
+        { typecheck },
+      );
+      yield* Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(folder);
+        assert.strictEqual(item.workspaceKind, "folder");
+        yield* handInAndOpenReview(folder, item.itemId);
+      }).pipe(Effect.provide(makeLayer(folder, { typecheck })));
+      assert.deepStrictEqual(typecheck.asked, []);
+    });
+  });
 });

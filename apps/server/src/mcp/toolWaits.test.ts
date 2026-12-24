@@ -20,6 +20,8 @@ describe("toolCallTimeoutMs", () => {
   it("covers the wait a tool applies when the call names none", () => {
     expect(run({})).toBe(165_000);
     expect(toolCallTimeoutMs("workspace_consult", { action: "ask" })).toBe(105_000);
+    expect(toolCallTimeoutMs("vibe_submit_work", { summary: "Done." })).toBe(85_000);
+    expect(toolCallTimeoutMs("vibe_submit_work", { waitSeconds: 240 })).toBe(285_000);
   });
 
   it("keeps the client's own limit for every call that does not ask to wait", () => {

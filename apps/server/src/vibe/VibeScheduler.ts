@@ -3,6 +3,7 @@ import {
   contentRevision,
   inspectionFor,
   inspectionStatus,
+  mayReturnToBuilder,
   inspectionGuide,
   independentGuide,
 } from "./inspection.ts";
@@ -76,7 +77,12 @@ import {
   reviewRevision,
   reviewCriteria,
 } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  newErrorsMessage,
+  typecheckNote,
+  typecheckReviewLine,
+} from "./verification/handInTypecheck.ts";
+import { VibeVerification, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -3856,7 +3862,7 @@ export const make = Effect.gen(function* () {
     reason: string,
   ) {
     const state = inspectionFor(item);
-    if (state.retries >= 2) {
+    if (!mayReturnToBuilder(item)) {
       yield* needsYou(item, "no-submit", reason, { builderAttempt: true });
       return;
     }
@@ -3878,6 +3884,44 @@ export const make = Effect.gen(function* () {
         : null,
     );
     if (saved) yield* boards.wake;
+  });
+
+  /**
+   * Solla's typecheck of a submitted commit, started here when the hand-in did
+   * not go through the tool. It answers right away, "running" included, because
+   * every board waits for this pass.
+   */
+  const handInTypecheck = Effect.fn("VibeScheduler.handInTypecheck")(function* (
+    item: VibeItemRecord,
+    commit: string | null,
+  ) {
+    const service = yield* Effect.serviceOption(VibeVerification);
+    const { worktreePath, repositoryRoot, baseBranch } = item;
+    if (Option.isNone(service) || !commit || !worktreePath || !repositoryRoot || !baseBranch)
+      return null;
+    return yield* service.value.typecheckHandIn(
+      {
+        itemId: item.itemId,
+        projectId: item.projectId,
+        workerThreadId: item.workerThreadId,
+        repositoryRoot,
+        worktreePath,
+        baseBranch,
+        commit,
+      },
+      0,
+    );
+  });
+
+  /** The typecheck Solla already did of this commit, if any. */
+  const knownTypecheck = Effect.fn("VibeScheduler.knownTypecheck")(function* (
+    item: VibeItemRecord,
+    commit: string | null,
+  ) {
+    const service = yield* Effect.serviceOption(VibeVerification);
+    if (Option.isNone(service)) return null;
+    const latest = yield* service.value.latestTypecheck(item.itemId);
+    return latest !== null && latest.commit === commit ? latest.result : null;
   });
 
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
@@ -3919,7 +3963,13 @@ export const make = Effect.gen(function* () {
           ? item.worktreePath
           : context.projectRoot;
       let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
+      let checked: string | null = null;
       if (item.workspaceKind === "worktree" && item.worktreePath) {
+        // This pass comes round every few seconds, so it only looks at HEAD while a check runs.
+        const submitted = yield* headCommit(boards.git, item.worktreePath).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if ((yield* knownTypecheck(item, submitted))?.status === "running") return;
         const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
           item,
           item.worktreePath,
@@ -3958,7 +4008,20 @@ export const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => null),
         );
         reviewedCommit = head as VibeReviewRecord["reviewedCommit"];
-        if (yield* skipResolutionReview(item, board, context)) return;
+        const typecheck = resolveVibeFastMode(item, board)
+          ? null
+          : yield* handInTypecheck(item, reviewedCommit);
+        // The next pass asks again. Until then the item stays with its Builder.
+        if (typecheck?.status === "running") return;
+        if (typecheck?.status === "new-errors" && mayReturnToBuilder(item)) {
+          yield* resumeInspection(item, clip(newErrorsMessage(typecheck), 1600));
+          return;
+        }
+        checked = typecheckNote(typecheck);
+        if (yield* skipResolutionReview(item, board, context)) {
+          if (checked !== null) yield* note(item, checked);
+          return;
+        }
       }
       const hasGitHead =
         context.detection.kind === "worktree" ||
@@ -4127,7 +4190,8 @@ export const make = Effect.gen(function* () {
             : `Review round ${round} started with a fresh, independent reviewer.`) +
           (item.resumeReviewId != null
             ? " Nothing changed since the cancelled review, so the Builder was not run again."
-            : ""),
+            : "") +
+          (checked !== null ? ` ${checked}` : ""),
       );
     });
 
@@ -6342,6 +6406,10 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => [])),
     );
     const ownerDecisions = yield* ownerDecisionsBrief(item);
+    const typecheck =
+      review.fastMode === true
+        ? null
+        : typecheckReviewLine(yield* knownTypecheck(item, review.reviewedCommit));
     if (!isWarmReusedReviewer) {
       return {
         text: vibeReviewerPrompt({
@@ -6351,6 +6419,7 @@ export const make = Effect.gen(function* () {
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
           ownerDecisions,
+          typecheck,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -6388,6 +6457,7 @@ export const make = Effect.gen(function* () {
           reviewedCommit: review.reviewedCommit,
           ownerSteering,
           ownerDecisions,
+          typecheck,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -6404,6 +6474,7 @@ export const make = Effect.gen(function* () {
         workerSummary: item.inspection && !review.fastMode ? null : item.submittedSummary,
         ownerSteering,
         ownerDecisions,
+        typecheck,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
         priorPassedCommit,
