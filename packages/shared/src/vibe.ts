@@ -57,6 +57,8 @@ import {
 } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
 
+import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "./vibeSchedule.ts";
+
 /**
  * Use only canonical IDs and schema labels in public review notes. Clients cannot
  * verify runner receipts, so a runner check only says that it cites one; the
@@ -1685,6 +1687,175 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
         ? "It is running now."
         : "It is running now. Other board work waits until it lands.";
   }
+}
+
+/** Why the ticket at the end of a wait stays where it is until someone acts on it. */
+export type VibeStuckReason =
+  | "needs-start"
+  | "schedule-paused"
+  | "needs-you"
+  | "release-approval"
+  | "hold-vetoed"
+  | "hold-decision"
+  | "board-paused"
+  | "usage-limit";
+
+/** The ticket that keeps another one waiting, and what gets it moving. */
+export interface VibeStuckWait {
+  /** The ticket to act on: the waiting one itself when only its paused board stops it. */
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly reason: VibeStuckReason;
+  /** `start` when Start works on it now, given a free slot; `open` when it needs a decision. */
+  readonly action: "start" | "open";
+}
+
+/** True when a merge wait on this ticket is about to end, so its waiter is not stuck. */
+function vibeItemEndsMergeWaits(item: VibeItem): boolean {
+  return (
+    item.status === "done" ||
+    (item.status === "needs-you" && item.attention?.kind === "reviewer-edit-cancelled") ||
+    vibeRecoveryAwaitsRedeploy(item)
+  );
+}
+
+/**
+ * Finds the waiting tickets that nothing on the board will wake by itself, and the ticket
+ * each one is really held up by. Follows merge waits and the board's hold to the end of
+ * the chain, so a ticket waiting on a merge that is parked behind a queued blocker names
+ * the blocker. Tickets left out of the map move on without help. `items` is the board's
+ * item list in queue order, as in its snapshot.
+ */
+export function findVibeStuckWaits(input: {
+  readonly items: ReadonlyArray<VibeItem>;
+  readonly boardStatus: VibeBoard["status"] | null | undefined;
+  readonly autoDequeue: boolean;
+  readonly nowMs: number;
+}): ReadonlyMap<VibeItemId, VibeStuckWait> {
+  const { items, autoDequeue, nowMs } = input;
+  const found = new Map<VibeItemId, VibeStuckWait>();
+  const waiting = items.filter(
+    ({ status }) =>
+      status === "waiting-merge" || status === "waiting-resource" || status === "merging",
+  );
+  if (waiting.length === 0) return found;
+
+  const byId = new Map(items.map((item) => [item.itemId, item]));
+  const blocker = vibeActivationBlocker(items);
+  const usageLimited = items.find(
+    (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
+  );
+  const stoppedAt = (
+    { itemId, title }: VibeItem,
+    reason: VibeStuckReason,
+    action: VibeStuckWait["action"] = "open",
+  ): VibeStuckWait => ({ itemId, title, reason, action });
+
+  const follow = (item: VibeItem, seen: ReadonlySet<VibeItemId>): VibeStuckWait | null => {
+    if (seen.has(item.itemId)) return null;
+    const next = (target: VibeItem) => follow(target, new Set([...seen, item.itemId]));
+    const holder = blocker !== undefined && blocker.itemId !== item.itemId ? blocker : null;
+    // Pickup skips a paused or usage-limited board, even for tickets that are ready to resume.
+    const waitingForPickup = () => {
+      if (holder) return next(holder);
+      if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
+      return usageLimited ? stoppedAt(usageLimited, "usage-limit") : null;
+    };
+    switch (item.status) {
+      case "waiting-merge": {
+        if (item.mergeWait?.state === "ready") return waitingForPickup();
+        const target = item.mergeWait ? byId.get(item.mergeWait.targetItemId) : undefined;
+        return target === undefined || vibeItemEndsMergeWaits(target) ? null : next(target);
+      }
+      case "waiting-resource":
+        if (holder) return next(holder);
+        return item.resourceWait?.state === "granted" ? waitingForPickup() : null;
+      case "merging":
+        return holder && vibeMergeParkedBehindHold(item, holder.itemId) ? next(holder) : null;
+      case "needs-you":
+        return stoppedAt(item, "needs-you");
+      case "ready-to-release":
+        return item.releaseApprovedAt ? null : stoppedAt(item, "release-approval");
+      case "queued": {
+        if (holder) return next(holder);
+        if (item.deployRecovery?.capacityHold || item.deployRecovery?.targetBranch === null) {
+          return stoppedAt(item, "hold-decision");
+        }
+        if (vibeItemHoldVetoed(item)) return stoppedAt(item, "hold-vetoed");
+        if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
+        const heldBySchedule = isVibeItemHeldBySchedule(item, nowMs);
+        // A started ticket that waits for disk space starts by itself, on Manual too.
+        if (!item.spaceWait) {
+          if (heldBySchedule && isVibeItemSchedulePaused(item)) {
+            return stoppedAt(item, "schedule-paused", "start");
+          }
+          if (!autoDequeue) return stoppedAt(item, "needs-start", "start");
+        }
+        return usageLimited && !heldBySchedule ? stoppedAt(usageLimited, "usage-limit") : null;
+      }
+      default:
+        return null;
+    }
+  };
+
+  for (const item of waiting) {
+    const stuck = follow(item, new Set());
+    if (stuck) found.set(item.itemId, stuck);
+  }
+  return found;
+}
+
+const VIBE_STUCK_COPY: Record<
+  VibeStuckReason,
+  { readonly clause: string; readonly badge: string }
+> = {
+  "needs-start": { clause: "is queued and needs Start", badge: "Needs Start" },
+  "schedule-paused": { clause: "has a paused schedule and needs Start", badge: "Needs Start" },
+  "needs-you": { clause: "needs you", badge: "Needs you" },
+  "release-approval": { clause: "needs release approval", badge: "Needs approval" },
+  "hold-vetoed": { clause: "has a vetoed hold and needs a decision", badge: "Needs a decision" },
+  "hold-decision": { clause: "cannot run and needs a decision", badge: "Needs a decision" },
+  "board-paused": { clause: "cannot start until the board is resumed", badge: "Board paused" },
+  "usage-limit": { clause: "is paused on a usage limit", badge: "Usage paused" },
+};
+
+type VibeStuckWaiter = Pick<VibeItem, "itemId" | "status" | "mergeWait">;
+
+/** Whether the stuck ticket is the one this ticket's merge wait names. */
+function vibeStuckOnTarget(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
+  return (
+    item.status === "waiting-merge" &&
+    item.mergeWait?.state === "waiting" &&
+    item.mergeWait.targetItemId === stuck.itemId
+  );
+}
+
+/** The whole story in words, such as "Waiting on Add login, which is queued and needs Start." */
+export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWait): string {
+  if (stuck.itemId === item.itemId) return "Ready to resume, but the board is paused.";
+  const cause = `${stuck.title}, which ${VIBE_STUCK_COPY[stuck.reason].clause}.`;
+  if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
+  if (item.status === "merging") return `Waiting to merge, held up by ${cause}`;
+  if (item.status === "waiting-merge" && item.mergeWait?.state === "waiting") {
+    return `${formatVibeMergeWaitLabel(item.mergeWait)}. It is held up by ${cause}`;
+  }
+  return item.status === "waiting-merge"
+    ? `Ready to resume, but held up by ${cause}`
+    : `Held up by ${cause}`;
+}
+
+/** The same for a one-line badge: `lead` may be cut short, `need` must stay readable. */
+export function formatVibeStuckBadge(
+  item: VibeStuckWaiter,
+  stuck: VibeStuckWait,
+): { readonly lead: string; readonly need: string } {
+  const need = VIBE_STUCK_COPY[stuck.reason].badge;
+  if (stuck.itemId === item.itemId) return { lead: "Ready to resume", need };
+  if (vibeStuckOnTarget(item, stuck)) return { lead: `Waiting on ${stuck.title}`, need };
+  return {
+    lead: `${item.status === "merging" ? "Waiting to merge behind" : "Held up by"} ${stuck.title}`,
+    need,
+  };
 }
 
 /**

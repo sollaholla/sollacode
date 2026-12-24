@@ -21,15 +21,18 @@ import {
   canAcceptVibeItem,
   compareVibeReleaseOrder,
   describeVibeAcceptOutcome,
+  describeVibeStuckWait,
   findNewerActiveDeploy,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
+  findVibeStuckWaits,
   formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
   formatVibeReleaseDeployLabel,
+  formatVibeStuckBadge,
   getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
@@ -314,6 +317,228 @@ describe("vibe columns", () => {
     );
     expect(isVibeUsageLimitedAttention(usagePause.attention)).toBe(true);
     expect(isVibeUsageLimitedAttention(null)).toBe(false);
+  });
+
+  describe("waits that nothing on the board will end", () => {
+    const at = "2026-06-01T12:00:00.000Z";
+    const nowMs = Date.parse(at);
+    const item = (id: string, status: VibeItem["status"], fields: Partial<VibeItem> = {}) =>
+      ({
+        itemId: VibeItemId.make(id),
+        title: `Ticket ${id}`,
+        status,
+        attention: null,
+        mergePriority: false,
+        workspaceKind: "worktree",
+        startedAt: at,
+        workerThreadId: null,
+        ...fields,
+      }) as VibeItem;
+    const waitingOn = (target: string, state: "waiting" | "ready" = "waiting") => ({
+      mergeWait: {
+        targetItemId: VibeItemId.make(target),
+        targetItemTitle: `Ticket ${target}`,
+        reason: null,
+        state,
+        resolution: state === "ready" ? ("merged" as const) : null,
+        requestedAt: at,
+        readyAt: null,
+      },
+    });
+    const mergeResolution = {
+      source: "release-kickback" as const,
+      targetBranch: "main",
+      conflictFiles: [],
+      reviewedCommit: null,
+      detail: null,
+      since: at,
+    };
+    const deployRecovery = {
+      releaseId: VibeReleaseId.make("release-1"),
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: at,
+      manual: false,
+    };
+    const usagePaused = item("U", "needs-you", {
+      attention: { kind: "usage-limit", message: "Builder paused on a usage limit.", at },
+    });
+    const neverStarted = { startedAt: null, workerThreadId: null };
+    const schedule = (enabled: boolean) =>
+      ({ kind: "once", runAt: "2026-06-02T12:00:00.000Z", enabled }) as const;
+    type Board = { readonly autoDequeue?: boolean; readonly boardStatus?: "running" | "paused" };
+    /** Ticket A's result, as `root reason action`, or `null` when it moves on by itself. */
+    const stuckOn = (items: ReadonlyArray<VibeItem>, board: Board = {}) => {
+      const stuck = findVibeStuckWaits({
+        items,
+        boardStatus: "running",
+        autoDequeue: false,
+        nowMs,
+        ...board,
+      }).get(VibeItemId.make("A"));
+      return stuck ? `${stuck.itemId} ${stuck.reason} ${stuck.action}` : null;
+    };
+    const waiter = item("A", "waiting-merge", waitingOn("B"));
+    const auto = { autoDequeue: true };
+    const blocker = item("C", "queued", { mergePriority: true, mergeResolution });
+
+    it.each<[string, VibeItem, Board, string | null]>([
+      ["queued on Manual", item("B", "queued"), {}, "B needs-start start"],
+      ["queued on Auto", item("B", "queued"), auto, null],
+      ["running", item("B", "working"), {}, null],
+      ["merging", item("B", "merging"), {}, null],
+      ["done", item("B", "done"), {}, null],
+      ["stopped", item("B", "needs-you"), auto, "B needs-you open"],
+      [
+        "cancelled",
+        item("B", "needs-you", {
+          attention: { kind: "reviewer-edit-cancelled", message: "Cancelled.", at },
+        }),
+        {},
+        null,
+      ],
+      [
+        "merged and waiting for its deploy",
+        item("B", "needs-you", { mergedCommit: "abc1234", deployRecovery }),
+        {},
+        null,
+      ],
+      ["passed, not approved", item("B", "ready-to-release"), auto, "B release-approval open"],
+      ["passed, approved", item("B", "ready-to-release", { releaseApprovedAt: at }), auto, null],
+      [
+        "a capacity hold",
+        item("B", "queued", { deployRecovery: { ...deployRecovery, capacityHold: true } }),
+        auto,
+        "B hold-decision open",
+      ],
+      [
+        "a recovery without a branch",
+        item("B", "queued", { deployRecovery: { ...deployRecovery, targetBranch: null } }),
+        auto,
+        "B hold-decision open",
+      ],
+      [
+        "a vetoed hold",
+        item("B", "queued", { mergeResolution: { ...mergeResolution, holdVetoedAt: at } }),
+        {},
+        "B hold-vetoed open",
+      ],
+      [
+        "queued on a paused board",
+        item("B", "queued"),
+        { boardStatus: "paused" },
+        "B board-paused open",
+      ],
+      [
+        "started and waiting for disk space",
+        item("B", "queued", { spaceWait: { kind: "space", message: "Low disk." } as never }),
+        {},
+        null,
+      ],
+      [
+        "schedule paused, on Auto",
+        item("B", "queued", { ...neverStarted, schedule: schedule(false) }),
+        auto,
+        "B schedule-paused start",
+      ],
+      [
+        "schedule paused after it started, on Auto",
+        item("B", "queued", { schedule: schedule(false) }),
+        auto,
+        null,
+      ],
+      [
+        "scheduled for later, on Auto",
+        item("B", "queued", {
+          ...neverStarted,
+          schedule: schedule(true),
+          nextRunAt: "2026-06-02T12:00:00.000Z",
+        }),
+        auto,
+        null,
+      ],
+    ])("follows a merge wait to a ticket that is %s", (_name, target, board, expected) => {
+      expect(stuckOn([waiter, target], board)).toBe(expected);
+    });
+
+    it("names the queued blocker for everything its hold keeps waiting", () => {
+      const parked = item("B", "merging");
+      expect(stuckOn([waiter, parked, blocker])).toBe("C needs-start start");
+      expect(stuckOn([waiter, parked, blocker], auto)).toBeNull();
+      expect(stuckOn([waiter, item("B", "queued"), blocker])).toBe("C needs-start start");
+      expect(stuckOn([item("A", "merging"), blocker])).toBe("C needs-start start");
+      expect(stuckOn([item("A", "waiting-resource"), blocker])).toBe("C needs-start start");
+      expect(stuckOn([item("A", "waiting-merge", waitingOn("B", "ready")), blocker])).toBe(
+        "C needs-start start",
+      );
+      expect(stuckOn([waiter, parked, { ...blocker, status: "needs-you" }], auto)).toBe(
+        "C needs-you open",
+      );
+      // A blocker or an audit that is running gets there by itself.
+      expect(stuckOn([waiter, parked, { ...blocker, status: "working" }])).toBeNull();
+      expect(stuckOn([waiter, { ...parked, releaseAuditRunning: true }, blocker])).toBeNull();
+    });
+
+    it("follows a chain of merge waits, and gives up on a loop or a missing ticket", () => {
+      const middle = item("B", "waiting-merge", waitingOn("D"));
+      expect(stuckOn([waiter, middle, item("D", "queued")])).toBe("D needs-start start");
+      expect(stuckOn([waiter, middle, waiter])).toBeNull();
+      expect(stuckOn([waiter, item("B", "waiting-merge", waitingOn("A"))])).toBeNull();
+      expect(stuckOn([waiter])).toBeNull();
+    });
+
+    it("sees that pickup skips a paused or usage-limited board", () => {
+      const ready = item("A", "waiting-merge", waitingOn("B", "ready"));
+      const granted = item("A", "waiting-resource", {
+        resourceWait: { state: "granted" } as never,
+      });
+      for (const resuming of [ready, granted]) {
+        expect(stuckOn([resuming])).toBeNull();
+        expect(stuckOn([resuming], { boardStatus: "paused" })).toBe("A board-paused open");
+        expect(stuckOn([resuming, usagePaused], auto)).toBe("U usage-limit open");
+      }
+      expect(stuckOn([waiter, item("B", "queued"), usagePaused], auto)).toBe("U usage-limit open");
+      // Start does not look at the usage pause, so it still works on Manual.
+      expect(stuckOn([waiter, item("B", "queued"), usagePaused])).toBe("B needs-start start");
+    });
+
+    it("puts it into words, and leaves an ordinary wait's wording alone", () => {
+      const words = (items: readonly [VibeItem, ...VibeItem[]], board: Board = {}) => {
+        const stuck = findVibeStuckWaits({
+          items,
+          boardStatus: "running",
+          autoDequeue: false,
+          nowMs,
+          ...board,
+        }).get(items[0].itemId);
+        if (!stuck) return null;
+        const { lead, need } = formatVibeStuckBadge(items[0], stuck);
+        return [describeVibeStuckWait(items[0], stuck), `${lead} · ${need}`];
+      };
+      expect(words([waiter, item("B", "queued")])).toEqual([
+        "Waiting on Ticket B, which is queued and needs Start.",
+        "Waiting on Ticket B · Needs Start",
+      ]);
+      expect(words([waiter, item("B", "merging"), blocker])).toEqual([
+        "Waiting on Ticket B to merge. It is held up by Ticket C, which is queued and needs Start.",
+        "Held up by Ticket C · Needs Start",
+      ]);
+      expect(words([item("A", "merging"), blocker])).toEqual([
+        "Waiting to merge, held up by Ticket C, which is queued and needs Start.",
+        "Waiting to merge behind Ticket C · Needs Start",
+      ]);
+      const ready = item("A", "waiting-merge", waitingOn("B", "ready"));
+      expect(words([ready, blocker])).toEqual([
+        "Ready to resume, but held up by Ticket C, which is queued and needs Start.",
+        "Held up by Ticket C · Needs Start",
+      ]);
+      expect(words([ready], { boardStatus: "paused" })).toEqual([
+        "Ready to resume, but the board is paused.",
+        "Ready to resume · Board paused",
+      ]);
+      expect(words([waiter, item("B", "queued")], auto)).toBeNull();
+      expect(formatVibeMergeWaitLabel(waiter.mergeWait)).toBe("Waiting on Ticket B to merge");
+    });
   });
 
   it("says how many items carry on beside a deploy recovery, and nothing of the kind for a priority merge", () => {
