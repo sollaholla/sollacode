@@ -5,8 +5,14 @@ import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { AGENT_FALLBACK_ANSWER, automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import type * as EffectAcpErrors from "effect-acp/errors";
+import type * as EffectAcpSchema from "effect-acp/schema";
 import { describe, expect } from "vite-plus/test";
 
 import {
@@ -36,6 +42,86 @@ const makePromptCompletionRuntime = (env: NodeJS.ProcessEnv) =>
     });
     return yield* makeXAiPromptCompletionRuntime(runtime);
   });
+
+const fakeSessionId = "fake-session";
+
+/**
+ * The completion wrapper over an in-memory ACP runtime, so a test decides when
+ * each notification arrives. Prompt requests hang until `respond` answers them
+ * in the order they were sent.
+ */
+const makeFakePromptCompletionRuntime = Effect.gen(function* () {
+  type SessionUpdateHandler = Parameters<
+    AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]
+  >[0];
+  const sessionUpdateHandlers: SessionUpdateHandler[] = [];
+  const requests: Deferred.Deferred<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>[] =
+    [];
+  let completePrompt: (params: unknown) => Effect.Effect<void, EffectAcpErrors.AcpError> = () =>
+    Effect.die("The completion handler was never registered.");
+
+  const base = yield* AcpSessionRuntime.AcpSessionRuntime.pipe(
+    Effect.provide(
+      Layer.mock(AcpSessionRuntime.AcpSessionRuntime)({
+        handleSessionUpdate: (handler) =>
+          Effect.sync(() => {
+            sessionUpdateHandlers.push(handler);
+          }),
+        handleExtNotification: (_method, payload, handler) =>
+          Effect.sync(() => {
+            completePrompt = (params) =>
+              Schema.decodeUnknownEffect(payload)(params).pipe(
+                Effect.orDie,
+                Effect.flatMap(handler),
+              );
+          }),
+        start: () =>
+          Effect.succeed({
+            sessionId: fakeSessionId,
+            initializeResult: { protocolVersion: 1 },
+            sessionSetupResult: { sessionId: fakeSessionId },
+            modelConfigId: undefined,
+          }),
+        prompt: () =>
+          Deferred.make<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>().pipe(
+            Effect.tap((request) => Effect.sync(() => requests.push(request))),
+            Effect.flatMap(Deferred.await),
+          ),
+        cancel: Effect.void,
+      }),
+    ),
+  );
+  const runtime = yield* makeXAiPromptCompletionRuntime(base);
+  yield* runtime.start();
+
+  return {
+    runtime,
+    prompt: (messageId: string) =>
+      runtime
+        .prompt({ messageId, prompt: [{ type: "text", text: messageId }] })
+        .pipe(Effect.forkChild({ startImmediately: true })),
+    respond: (index: number) =>
+      Effect.suspend(() => Deferred.succeed(requests[index]!, { stopReason: "end_turn" })),
+    complete: (params?: {
+      readonly promptId?: string;
+      readonly stopReason?: string;
+      readonly agentResult?: string;
+    }) => completePrompt({ sessionId: fakeSessionId, stopReason: "end_turn", ...params }),
+    update: (sessionId = fakeSessionId) =>
+      Effect.forEach(
+        sessionUpdateHandlers,
+        (handler) =>
+          handler({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "late" },
+            },
+          }),
+        { discard: true },
+      ),
+  };
+});
 
 const decodeXAiAskUserQuestionRequest = Schema.decodeUnknownSync(XAiAskUserQuestionRequest);
 
@@ -344,7 +430,7 @@ describe("XAiAcpExtension", () => {
           requestId: promptId,
         },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), TestClock.withLive),
   );
 
   // 2026-09-18: on an exhausted account every Grok turn ended in about half a
@@ -368,7 +454,7 @@ describe("XAiAcpExtension", () => {
       expect(String((failure as { message?: string }).message)).toMatch(
         /usage balance is exhausted/u,
       );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), TestClock.withLive),
   );
 
   it.effect("ignores stale xAI completion from an already settled prompt", () =>
@@ -399,6 +485,117 @@ describe("XAiAcpExtension", () => {
           requestId: secondPromptId,
         },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), TestClock.withLive),
+  );
+
+  // 2026-12-24: the prompt settled one I/O turn after the notice, so reply text
+  // that arrived in a later pipe read reached a closed turn and was dropped.
+  it.effect("keeps the prompt open while its trailing updates are still arriving", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const prompt = yield* fake.prompt("prompt-1");
+      yield* fake.complete({ promptId: "prompt-1" });
+
+      yield* TestClock.adjust("200 millis");
+      yield* fake.update();
+      yield* TestClock.adjust("249 millis");
+      expect(prompt.pollUnsafe()).toBeUndefined();
+
+      yield* TestClock.adjust("1 millis");
+      expect(yield* Fiber.join(prompt)).toMatchObject({
+        stopReason: "end_turn",
+        _meta: { promptId: "prompt-1" },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not let another session's updates keep a completed prompt open", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const prompt = yield* fake.prompt("prompt-1");
+      yield* fake.complete({ promptId: "prompt-1" });
+
+      yield* TestClock.adjust("200 millis");
+      yield* fake.update("child-session");
+      yield* TestClock.adjust("50 millis");
+      expect(prompt.pollUnsafe()).toBeDefined();
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("settles a completed prompt after two seconds when the session never goes quiet", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const prompt = yield* fake.prompt("prompt-1");
+      yield* fake.complete({ promptId: "prompt-1" });
+
+      for (let elapsedMillis = 100; elapsedMillis < 2_000; elapsedMillis += 100) {
+        yield* TestClock.adjust("100 millis");
+        yield* fake.update();
+      }
+      yield* TestClock.adjust("99 millis");
+      expect(prompt.pollUnsafe()).toBeUndefined();
+
+      yield* TestClock.adjust("1 millis");
+      expect(yield* Fiber.join(prompt)).toMatchObject({ stopReason: "end_turn" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not end the next prompt with a completion that carried no prompt id", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const first = yield* fake.prompt("prompt-1");
+      yield* fake.complete();
+      yield* fake.respond(0);
+      yield* Fiber.join(first);
+
+      const second = yield* fake.prompt("prompt-2");
+      yield* TestClock.adjust("5 seconds");
+      expect(second.pollUnsafe()).toBeUndefined();
+
+      yield* fake.respond(1);
+      yield* Fiber.join(second);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("ends one prompt for each completion that carried no prompt id", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const first = yield* fake.prompt("prompt-1");
+      const second = yield* fake.prompt("prompt-2");
+      yield* fake.complete();
+      yield* fake.complete();
+
+      yield* TestClock.adjust("250 millis");
+      expect(first.pollUnsafe()).toBeDefined();
+      expect(second.pollUnsafe()).toBeDefined();
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("lets Stop cancel a completed prompt without waiting for quiet", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const prompt = yield* fake.prompt("prompt-1");
+      yield* fake.complete({ promptId: "prompt-1" });
+
+      yield* fake.runtime.cancel;
+      // The clock never moves, so only the cancel can have settled this.
+      expect(yield* Fiber.join(prompt)).toMatchObject({ stopReason: "cancelled" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails a prompt at once when its completion carries an error", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePromptCompletionRuntime;
+      const prompt = yield* fake.prompt("prompt-1");
+      yield* fake.complete({
+        promptId: "prompt-1",
+        stopReason: "error",
+        agentResult: "Grok could not finish.",
+      });
+
+      // The clock never moves, so a wait here would hang the test.
+      const failure = yield* Effect.flip(Fiber.join(prompt));
+      expect(failure.message).toContain("Grok could not finish.");
+    }).pipe(Effect.scoped),
   );
 });

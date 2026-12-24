@@ -2305,6 +2305,7 @@ it.effect("vibe_board passes fast modes through and keeps them out of worker han
                       fastMode: input.fastMode ?? false,
                       fastRelease: input.fastRelease ?? false,
                       fastDeploy: input.fastDeploy ?? false,
+                      useBackupWorktrees: input.useBackupWorktrees ?? true,
                     },
                     baseBranch: "main",
                   } as never;
@@ -2336,8 +2337,19 @@ it.effect("vibe_board passes fast modes through and keeps them out of worker han
     assert.include(updated.detail, "fastMode=on, fastRelease=on, fastDeploy=off");
 
     // Null leaves board settings unchanged.
-    yield* callAs("regular-chat-1", { action: "update_board", fastMode: null });
+    yield* callAs("regular-chat-1", {
+      action: "update_board",
+      fastMode: null,
+      useBackupWorktrees: null,
+    });
     assert.deepStrictEqual(boardUpdates[1], { projectId });
+
+    const optedOut = yield* callAs("regular-chat-1", {
+      action: "update_board",
+      useBackupWorktrees: false,
+    });
+    assert.deepStrictEqual(boardUpdates[2], { projectId, useBackupWorktrees: false });
+    assert.include(optedOut.detail, "useBackupWorktrees=off");
 
     yield* callAs("regular-chat-1", {
       action: "create_item",

@@ -67,6 +67,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       at the next start. Clients hide the Storage section without it. */
   databaseCompaction: Schema.optionalKey(Schema.Boolean),
   chatHistoryCleanup: Schema.optionalKey(Schema.Boolean),
+  /** Server answers server.getBackupWorktreesStatus and saves the backup
+      folder's switch and free-space number. Clients show only the folder
+      without it: an older server drops the other settings silently. */
+  backupWorktreesControls: Schema.optionalKey(Schema.Boolean),
   /** Server relays remote-control video over the binary media channel
       (`/ws/media`) and answers remoteControl.mediaTicket. Viewers stay on the
       watch stream's MediaRecorder/JPEG picture without it. */

@@ -84,6 +84,32 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect("keeps the backup worktrees folder through off, on and a number of its own", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const folder = "/Volumes/ExternalSSD/solla-worktrees";
+      const backup = service.getSettings.pipe(
+        Effect.map((next) => [
+          next.backupWorktreesDir,
+          next.backupWorktreesEnabled,
+          next.backupWorktreesBelowGb,
+        ]),
+      );
+      yield* service.updateSettings({ backupWorktreesDir: folder });
+      assert.deepEqual(yield* backup, [folder, true, null]);
+      yield* service.updateSettings({ backupWorktreesEnabled: false, backupWorktreesBelowGb: 80 });
+      assert.deepEqual(yield* backup, [folder, false, 80]);
+      yield* service.updateSettings({ backupWorktreesEnabled: true, backupWorktreesBelowGb: null });
+      assert.deepEqual(yield* backup, [folder, true, null]);
+
+      const settings = yield* service.getSettings;
+      const shown = (showHostPaths: boolean) =>
+        ServerSettingsModule.redactServerSettingsForClient(settings, { showHostPaths });
+      assert.strictEqual(shown(true).backupWorktreesDir, folder);
+      assert.strictEqual(shown(false).backupWorktreesDir, "");
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect(
     "saves other settings when the settings file holds a contradictory pair of limits",
     () =>
@@ -238,7 +264,9 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         ["Work"],
       );
       assert.notInclude(
-        yield* encodeSettingsJson(ServerSettingsModule.redactServerSettingsForClient(final)),
+        yield* encodeSettingsJson(
+          ServerSettingsModule.redactServerSettingsForClient(final, { showHostPaths: true }),
+        ),
         "sk-",
       );
     }).pipe(Effect.provide(makeServerSettingsLayer())),
@@ -1281,7 +1309,9 @@ it.layer(NodeServices.layer)("server settings", (it) => {
           serverPassword: "top-secret-instance-pw",
         });
 
-        const clientView = ServerSettingsModule.redactServerSettingsForClient(saved);
+        const clientView = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          showHostPaths: true,
+        });
         assert.equal(clientView.providers.opencode.serverPassword, "");
         assert.deepEqual(clientView.providerInstances[instanceId]?.config, {
           serverUrl: "http://127.0.0.1:4096",

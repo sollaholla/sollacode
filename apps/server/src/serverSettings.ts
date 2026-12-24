@@ -203,7 +203,11 @@ function restoreRedactedProviderInstancePasswords(
     : next;
 }
 
-export function redactServerSettingsForClient(settings: ServerSettings): ServerSettings {
+/** `showHostPaths`: whether the client may see folders only its owner may choose. */
+export function redactServerSettingsForClient(
+  settings: ServerSettings,
+  options: { readonly showHostPaths: boolean },
+): ServerSettings {
   const providerInstances = Object.fromEntries(
     Object.entries(settings.providerInstances).map(([instanceId, instance]) => {
       const redactedConfig =
@@ -226,6 +230,7 @@ export function redactServerSettingsForClient(settings: ServerSettings): ServerS
       : settings.providers.opencode;
   return {
     ...settings,
+    ...(options.showHostPaths ? {} : { backupWorktreesDir: "" }),
     providers: {
       ...settings.providers,
       opencode: redactedOpencode,

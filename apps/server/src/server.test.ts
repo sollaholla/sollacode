@@ -43,6 +43,7 @@ import {
   ThreadId,
   WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_PATH,
+  type ServerSettingsPatch,
   type WebPageLifecycleReport,
   VibeReleaseId,
   WS_METHODS,
@@ -3059,6 +3060,93 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         if (createError._tag === "EnvironmentAuthorizationError") {
           assert.equal(createError.requiredScope, "terminal:operate");
         }
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "checks a backup worktrees folder when it is saved and hides it from other clients",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "ws-backup-worktrees-" }),
+        );
+        const settings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(ServerSettings.layerTest()),
+        );
+        yield* buildAppUnderTest({ layers: { serverSettings: settings } });
+        const ownerUrl = yield* getWsServerUrl("/ws");
+        const save = (url: string, patch: ServerSettingsPatch) =>
+          Effect.scoped(
+            withWsRpcClient(url, (client) => client[WS_METHODS.serverUpdateSettings]({ patch })),
+          );
+        const readState = (url: string) =>
+          Effect.scoped(
+            withWsRpcClient(url, (client) => client[WS_METHODS.serverGetBackupWorktreesStatus]({})),
+          );
+        assert.deepEqual(yield* readState(ownerUrl), { state: "notSet" });
+
+        const file = path.join(root, "notes.txt");
+        yield* fs.writeFileString(file, "keep");
+        for (const [folder, reason] of [
+          ["trees", "full path"],
+          [file, "Choose a folder"],
+        ] as const) {
+          const refused = yield* save(ownerUrl, { backupWorktreesDir: folder }).pipe(Effect.flip);
+          assert.equal(refused._tag, "ServerSettingsError");
+          if (refused._tag === "ServerSettingsError") assert.include(refused.detail ?? "", reason);
+        }
+        assert.equal((yield* settings.getSettings).backupWorktreesDir, "");
+
+        const folder = path.join(root, "drive", "trees");
+        const saved = yield* save(ownerUrl, {
+          backupWorktreesDir: folder,
+          backupWorktreesBelowGb: 80,
+        });
+        assert.equal(saved.backupWorktreesDir, folder);
+        assert.equal(saved.backupWorktreesBelowGb, 80);
+        assert.equal((yield* readState(ownerUrl)).state, "ready");
+
+        // Its drive is unplugged: the state says so, and other settings still save.
+        yield* fs.rename(path.join(root, "drive"), path.join(root, "unplugged"));
+        assert.deepEqual(yield* readState(ownerUrl), { state: "missing" });
+        yield* save(ownerUrl, { backupWorktreesDir: folder, backupWorktreesEnabled: false });
+        assert.isFalse(yield* fs.exists(folder));
+
+        const { body: tokenBody } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read orchestration:operate",
+        });
+        const viewerUrl = Effect.gen(function* () {
+          const response = yield* HttpClient.post("/api/auth/websocket-ticket", {
+            headers: { authorization: `Bearer ${tokenBody.access_token ?? ""}` },
+          });
+          const { ticket } = (yield* response.json) as { readonly ticket: string };
+          const url = yield* getWsServerUrl("/ws", { authenticated: false });
+          return `${url}?wsTicket=${encodeURIComponent(ticket)}`;
+        });
+        const seen = yield* Effect.scoped(
+          withWsRpcClient(yield* viewerUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
+        );
+        assert.equal(seen.backupWorktreesDir, "");
+        const seenConfig = yield* Effect.scoped(
+          withWsRpcClient(yield* viewerUrl, (client) => client[WS_METHODS.serverGetConfig]({})),
+        );
+        assert.equal(seenConfig.settings.backupWorktreesDir, "");
+        assert.deepEqual(yield* readState(yield* viewerUrl), { state: "noAccess" });
+        for (const patch of [
+          { backupWorktreesDir: path.join(root, "theirs") },
+          { backupWorktreesEnabled: true },
+          { backupWorktreesBelowGb: 10 },
+        ]) {
+          const refused = yield* save(yield* viewerUrl, patch).pipe(Effect.flip);
+          assert.equal(refused._tag, "EnvironmentAuthorizationError");
+          assert.notInclude(refused.message, root);
+        }
+        assert.isFalse(yield* fs.exists(path.join(root, "theirs")));
+        const kept = yield* settings.getSettings;
+        assert.equal(kept.backupWorktreesDir, folder);
+        assert.isFalse(kept.backupWorktreesEnabled);
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

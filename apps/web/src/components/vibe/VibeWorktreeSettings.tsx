@@ -17,6 +17,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { VIBE_CARD_META_PILL_CLASS } from "./vibeCardControls";
 import {
@@ -83,7 +84,10 @@ export function parseReserveGb(draft: string): number | null | undefined {
 const reserveText = (bytes: number | null | undefined) =>
   bytes ? String(Number((bytes / GB).toFixed(2))) : "";
 
-type WorktreeBoard = Pick<VibeBoard, "worktreesDir" | "worktreeReserveBytes" | "updatedAt">;
+type WorktreeBoard = Pick<
+  VibeBoard,
+  "worktreesDir" | "worktreeReserveBytes" | "useBackupWorktrees" | "updatedAt"
+>;
 
 /**
  * Where a project's new worktrees go and how much space they must leave free.
@@ -103,6 +107,7 @@ export function VibeWorktreeSettings({
   const [receipt, setReceipt] = useState<WorktreeBoard | null>(null);
   const [folderDraft, setFolderDraft] = useState<string | null>(null);
   const [reserveDraft, setReserveDraft] = useState<string | null>(null);
+  const [backupDraft, setBackupDraft] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -114,11 +119,17 @@ export function VibeWorktreeSettings({
   const reserve = reserveDraft ?? savedReserve;
   const folderChanged = folder.trim() !== savedFolder;
   const reserveChanged = reserve.trim() !== savedReserve;
-  const changed = folderChanged || reserveChanged;
+  // Unknown on an older server, which would ignore the choice.
+  const savedBackup = saved.useBackupWorktrees;
+  const useBackup = backupDraft ?? savedBackup ?? true;
+  const backupChanged = savedBackup !== undefined && useBackup !== savedBackup;
+  const ownFolder = folder.trim() !== "";
+  const changed = folderChanged || reserveChanged || backupChanged;
 
   function discard() {
     setFolderDraft(null);
     setReserveDraft(null);
+    setBackupDraft(null);
     setError(null);
   }
 
@@ -138,6 +149,7 @@ export function VibeWorktreeSettings({
         projectId,
         ...(folderChanged ? { worktreesDir: folder.trim() || null } : {}),
         ...(reserveChanged ? { worktreeReserveBytes } : {}),
+        ...(backupChanged ? { useBackupWorktrees: useBackup } : {}),
       },
     });
     setSaving(false);
@@ -226,15 +238,37 @@ export function VibeWorktreeSettings({
           </Button>
         </div>
       </div>
+      {savedBackup !== undefined ? (
+        <div className="flex flex-col gap-0.5">
+          <label className="flex w-fit items-center gap-2 text-xs text-foreground has-data-disabled:text-muted-foreground">
+            <Checkbox
+              checked={useBackup && !ownFolder}
+              disabled={saving || ownFolder}
+              aria-describedby={`${id}-backup-help`}
+              onCheckedChange={(checked) => {
+                setBackupDraft(checked === true);
+                setError(null);
+              }}
+            />
+            Use the backup drive when this computer is low on space
+          </label>
+          <p id={`${id}-backup-help`} className={VIBE_FIELD_HELPER_CLASS}>
+            {ownFolder
+              ? "A project with its own folder never uses the backup drive."
+              : "The backup folder is set in Settings, under Storage. When this is off, items wait until there is room here."}
+          </p>
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className={cn(VIBE_FIELD_ERROR_CLASS, "wrap-anywhere")}>
           <RedactedInlineText text={error} />
         </p>
       ) : null}
       <p id={`${id}-help`} className={VIBE_FIELD_HELPER_CLASS}>
-        Builders, reviewers and checks for this project use this folder. If its drive is unplugged
-        or full, items wait and no other drive is used. Existing worktrees stay where they are. The
-        space to keep free can&rsquo;t go below this computer&rsquo;s minimum.
+        A folder you choose here is used by this project&rsquo;s builders, reviewers and checks. If
+        its drive is unplugged or full, items wait and no other drive is used. Existing worktrees
+        stay where they are. The space to keep free can&rsquo;t go below this computer&rsquo;s
+        minimum.
       </p>
     </form>
   );

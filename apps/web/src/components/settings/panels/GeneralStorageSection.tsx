@@ -10,7 +10,6 @@ import { useState } from "react";
 
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
 import { Button } from "../../ui/button";
-import { DraftInput } from "../../ui/draft-input";
 import {
   NumberField,
   NumberFieldDecrement,
@@ -34,6 +33,7 @@ import {
   PolicyTooltip,
   resetBackgroundActivitySettings,
 } from "./backgroundActivitySettings";
+import { BackupWorktreesRow } from "./BackupWorktreesRow";
 
 export function GeneralStorageSection() {
   const settings = usePrimarySettings();
@@ -152,32 +152,7 @@ export function GeneralStorageSection() {
           }
         />
 
-        <SettingsRow
-          title="Backup worktrees folder"
-          description="Optional folder on another mounted drive (APFS, ext4, or NTFS — not ExFAT/FAT32) used for new Vibe worktrees when primary disk headroom is low. Projects with their own worktree folder never use it. Leave empty to use only the default folder."
-          resetAction={
-            settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir ? (
-              <SettingResetButton
-                label="backup worktrees folder"
-                onClick={() =>
-                  updateSettings({
-                    backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <DraftInput
-              className="w-full sm:w-72"
-              value={settings.backupWorktreesDir}
-              onCommit={(next) => updateSettings({ backupWorktreesDir: next })}
-              placeholder="/Volumes/ExternalSSD/solla-worktrees"
-              spellCheck={false}
-              aria-label="Backup worktrees folder"
-            />
-          }
-        />
+        <BackupWorktreesRow />
 
         <SettingsRow
           title="Automatic storage cleanup"

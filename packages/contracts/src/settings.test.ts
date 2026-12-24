@@ -101,6 +101,25 @@ describe("ServerSettings idle Claude chats", () => {
   });
 });
 
+describe("ServerSettings backup worktrees", () => {
+  it("keeps a folder from an older settings file in use, by the built-in rule", () => {
+    const settings = decodeServerSettings({ backupWorktreesDir: "/Volumes/ExternalSSD/trees" });
+    expect(settings.backupWorktreesDir).toBe("/Volumes/ExternalSSD/trees");
+    expect(settings.backupWorktreesEnabled).toBe(true);
+    expect(settings.backupWorktreesBelowGb).toBeNull();
+  });
+
+  it.each([1, 25, 16_384, null])("accepts %s as the free-space number", (value) => {
+    const patch = { backupWorktreesBelowGb: value };
+    expect(decodeServerSettingsPatch(patch).backupWorktreesBelowGb).toBe(value);
+  });
+
+  it.each([0, -1, 1.5, 16_385, "25", Number.NaN])("refuses %s instead of clamping it", (value) => {
+    expect(() => decodeServerSettings({ backupWorktreesBelowGb: value })).toThrow();
+    expect(() => decodeServerSettingsPatch({ backupWorktreesBelowGb: value })).toThrow();
+  });
+});
+
 describe("ServerSettings attachment retention", () => {
   it("defaults to releasing finished worktrees and supports opting in to retention", () => {
     expect(decodeServerSettings({}).keepVibeWorktrees).toBe(false);

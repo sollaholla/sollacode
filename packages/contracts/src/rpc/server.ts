@@ -37,6 +37,7 @@ import {
   ProjectStorageResult,
   DatabaseStorageError,
   DatabaseStorageStatus,
+  BackupWorktreesStatus,
   DatabaseReclaimResult,
   HostRepairStartError,
   HostRepairStartInput,
@@ -344,6 +345,15 @@ export const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDataba
   success: DatabaseStorageStatus,
   error: Schema.Union([DatabaseStorageError, EnvironmentAuthorizationError]),
 });
+
+export const WsServerGetBackupWorktreesStatusRpc = Rpc.make(
+  WS_METHODS.serverGetBackupWorktreesStatus,
+  {
+    payload: Schema.Struct({}),
+    success: BackupWorktreesStatus,
+    error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+  },
+);
 
 export const WsServerPreviewChatHistoryCleanupRpc = Rpc.make(
   WS_METHODS.serverPreviewChatHistoryCleanup,

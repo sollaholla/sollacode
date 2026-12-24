@@ -222,6 +222,7 @@ export const WS_METHODS = {
   serverAskChatsToCleanStorage: "server.askChatsToCleanStorage",
   serverProjectStorage: "server.projectStorage",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
+  serverGetBackupWorktreesStatus: "server.getBackupWorktreesStatus",
   serverPreviewChatHistoryCleanup: "server.previewChatHistoryCleanup",
   serverDeleteChatHistory: "server.deleteChatHistory",
   serverScheduleDatabaseCompaction: "server.scheduleDatabaseCompaction",

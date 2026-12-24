@@ -640,6 +640,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:database-storage",
       tag: WS_METHODS.serverGetDatabaseStorage,
     }),
+    backupWorktreesStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:backup-worktrees-status",
+      tag: WS_METHODS.serverGetBackupWorktreesStatus,
+    }),
     previewChatHistoryCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:preview-chat-history-cleanup",
       tag: WS_METHODS.serverPreviewChatHistoryCleanup,

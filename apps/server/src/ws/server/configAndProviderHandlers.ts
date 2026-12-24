@@ -12,7 +12,12 @@ import {
   type ServerConfigStreamProviderStatusesEvent,
   type ServerConfigStreamProviderStatusesPatchEvent,
 } from "@t3tools/contracts";
-import { ServerSettingsError } from "@t3tools/contracts/settings";
+import {
+  ServerSettingsError,
+  type ServerSettings as ServerSettingsValue,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { HttpClient } from "effect/unstable/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
@@ -39,6 +44,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ServerSelfUpdate from "../../service/selfUpdate.ts";
 import * as SourceControlDiscovery from "../../sourceControl/SourceControlDiscovery.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
+import { checkBackupWorktreesDir, readBackupWorktreesStatus } from "../../vibe/vibeStorage.ts";
 import { CONNECT_PROVIDER_REFRESH_MAX_AGE_MS, PROVIDER_STATUS_DEBOUNCE_MS } from "../helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "../shared.ts";
 
@@ -61,6 +67,7 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverRemoveKeybinding
   | typeof WS_METHODS.serverGetSettings
   | typeof WS_METHODS.serverUpdateSettings
+  | typeof WS_METHODS.serverGetBackupWorktreesStatus
   | typeof WS_METHODS.voiceTranscriptCorrect
   | typeof WS_METHODS.composerFollowUpSuggestion
   | typeof WS_METHODS.serverDiscoverSourceControl
@@ -86,12 +93,44 @@ export const makeConfigAndProviderServerHandlers = (
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const config = yield* ServerConfig.ServerConfig;
+    const hostPlatform = yield* HostProcessPlatform;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const httpClient = yield* HttpClient.HttpClient;
     const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
     const relayedEnvironments = yield* RelayedEnvironments;
+
+    const hasTerminalAccess = ctx.currentSession.scopes.includes(AuthTerminalOperateScope);
+    const redactSettings = (settings: ServerSettingsValue) =>
+      ServerSettings.redactServerSettingsForClient(settings, { showHostPaths: hasTerminalAccess });
+    const backupFolderOptions = {
+      primaryWorktreesDir: config.worktreesDir,
+      stateDir: config.stateDir,
+      baseDir: config.baseDir,
+      platform: hostPlatform,
+    };
+    /**
+     * Refuses a backup worktrees folder that can't be used, and creates one that
+     * can. An unchanged folder passes, so other settings save while its drive is away.
+     */
+    const checkBackupFolder = Effect.fn("Ws.checkBackupFolder")(function* (
+      patch: ServerSettingsPatch,
+    ) {
+      const requested = patch.backupWorktreesDir;
+      if (!requested) return patch;
+      const saved = yield* serverSettings.getSettings;
+      if (requested === saved.backupWorktreesDir) return patch;
+      const checked = yield* checkBackupWorktreesDir(requested, backupFolderOptions);
+      if (!checked.ok)
+        return yield* new ServerSettingsError({
+          settingsPath: "backup worktrees folder",
+          operation: "normalize",
+          detail: checked.reason,
+          cause: "The backup worktrees folder was refused.",
+        });
+      return { ...patch, backupWorktreesDir: checked.path };
+    });
 
     const loadServerConfig = Effect.gen(function* () {
       // Fetched concurrently: none of these reads depend on another, and
@@ -111,7 +150,7 @@ export const makeConfigAndProviderServerHandlers = (
         ],
         { concurrency: "unbounded" },
       );
-      const settings = ServerSettings.redactServerSettingsForClient(rawSettings);
+      const settings = redactSettings(rawSettings);
 
       return {
         environment,
@@ -317,7 +356,7 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverGetSettings]: (_input) =>
         observeRpcEffect(
           WS_METHODS.serverGetSettings,
-          serverSettings.getSettings.pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+          serverSettings.getSettings.pipe(Effect.map(redactSettings)),
           {
             "rpc.aggregate": "server",
           },
@@ -335,8 +374,8 @@ export const makeConfigAndProviderServerHandlers = (
                   cause: "The client sent a complete provider map without a revision.",
                 });
               }
-              const settings = yield* serverSettings.updateSettings(patch);
-              return ServerSettings.redactServerSettingsForClient(settings);
+              const checked = yield* checkBackupFolder(patch);
+              return redactSettings(yield* serverSettings.updateSettings(checked));
             });
             return serverSettingsPatchRequiresTerminalScope(patch)
               ? ctx.authorizeEffect(AuthTerminalOperateScope, update)
@@ -345,6 +384,16 @@ export const makeConfigAndProviderServerHandlers = (
           {
             "rpc.aggregate": "server",
           },
+        ),
+      [WS_METHODS.serverGetBackupWorktreesStatus]: (_input) =>
+        observeRpcEffect(
+          WS_METHODS.serverGetBackupWorktreesStatus,
+          Effect.gen(function* () {
+            if (!hasTerminalAccess) return { state: "noAccess" as const };
+            const { backupWorktreesDir } = yield* serverSettings.getSettings;
+            return yield* readBackupWorktreesStatus(backupWorktreesDir, backupFolderOptions);
+          }),
+          { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.voiceTranscriptCorrect]: (input) =>
         observeRpcEffect(
@@ -429,7 +478,7 @@ export const makeConfigAndProviderServerHandlers = (
                     Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
                   );
             const settingsUpdates = subscribedSettingsChanges.pipe(
-              Stream.map((settings) => ServerSettings.redactServerSettingsForClient(settings)),
+              Stream.map(redactSettings),
               Stream.map((settings) => ({
                 version: 1 as const,
                 type: "settingsUpdated" as const,

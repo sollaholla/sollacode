@@ -695,6 +695,8 @@ export const VibeBoard = Schema.Struct({
   worktreesDir: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   /** Free space new worktrees must leave; `null` or a lower value uses the host minimum. */
   worktreeReserveBytes: Schema.optionalKey(Schema.NullOr(VibeWorktreeReserveBytes)),
+  /** Whether new worktrees may go to the app-wide backup folder. Absent on older servers. */
+  useBackupWorktrees: Schema.optionalKey(Schema.Boolean),
   projectId: ProjectId,
   status: VibeBoardStatus,
   /**
@@ -1893,6 +1895,8 @@ export const VibeBoardUpdateInput = Schema.Struct({
   worktreesDir: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   /** Requires `terminal:operate`. */
   worktreeReserveBytes: Schema.optionalKey(Schema.NullOr(VibeWorktreeReserveBytes)),
+  /** Requires `terminal:operate`. */
+  useBackupWorktrees: Schema.optionalKey(Schema.Boolean),
   projectId: ProjectId,
   status: Schema.optional(VibeBoardStatus),
   /** A future time snoozes the project on the dashboard; `null` wakes it. */

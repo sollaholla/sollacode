@@ -835,20 +835,37 @@ export const make = Effect.gen(function* () {
           : Effect.void,
     );
 
-  const configuredBackupWorktreesDir =
+  /**
+   * Where new worktrees may overflow to, and the owner's own threshold for it.
+   * Only for choosing a new checkout's folder: a backup that is switched off
+   * still holds worktrees, which `loadManagedWorktreesDirs` keeps covering.
+   */
+  const noBackup: { readonly dir: string | null; readonly belowBytes: number | null } = {
+    dir: null,
+    belowBytes: null,
+  };
+  const backupForNewWorktrees =
     Option.isSome(serverConfig) && Option.isSome(serverSettings)
       ? serverSettings.value.getSettings.pipe(
           Effect.map((settings) =>
-            resolveBackupWorktreesDir(settings.backupWorktreesDir, {
-              primaryWorktreesDir: serverConfig.value.worktreesDir,
-              stateDir: serverConfig.value.stateDir,
-              baseDir: serverConfig.value.baseDir,
-              ...(hostPlatform ? { platform: hostPlatform } : {}),
-            }),
+            settings.backupWorktreesEnabled
+              ? {
+                  dir: resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+                    primaryWorktreesDir: serverConfig.value.worktreesDir,
+                    stateDir: serverConfig.value.stateDir,
+                    baseDir: serverConfig.value.baseDir,
+                    ...(hostPlatform ? { platform: hostPlatform } : {}),
+                  }),
+                  belowBytes:
+                    settings.backupWorktreesBelowGb === null
+                      ? null
+                      : settings.backupWorktreesBelowGb * 1024 ** 3,
+                }
+              : noBackup,
           ),
-          Effect.orElseSucceed(() => null),
+          Effect.orElseSucceed(() => noBackup),
         )
-      : Effect.succeed<string | null>(null);
+      : Effect.succeed(noBackup);
   const { loadManagedWorktreesDirs, loadExistingManagedWorktreesDirs } = boards;
 
   const reclaimStorageUnderPressure = (options?: { readonly force?: boolean }) =>
@@ -874,6 +891,7 @@ export const make = Effect.gen(function* () {
       Effect.map((board) => ({
         folder: board?.worktreesDir ?? null,
         reserveBytes: board?.worktreeReserveBytes ?? null,
+        useBackup: board?.useBackupWorktrees !== false,
       })),
     );
   /** Picks the folder for a new checkout, or says why it has to wait. */
@@ -931,12 +949,39 @@ export const make = Effect.gen(function* () {
             ...(hostPlatform ? { platform: hostPlatform } : {}),
           },
         });
+      const backup = settings.useBackup ? yield* backupForNewWorktrees : noBackup;
       return yield* selectWorktreeDestination({
         ...request,
         primaryWorktreesDir: worktreesDir,
-        backupWorktreesDir: yield* configuredBackupWorktreesDir,
+        backupWorktreesDir: backup.dir,
+        ...(backup.belowBytes === null ? {} : { overflowHeadroomBytes: backup.belowBytes }),
         budget,
       });
+    });
+  /**
+   * Picks the folder for a checkout that is created right after, under the
+   * disk lock. A backup folder is recorded first, so its worktrees stay known
+   * whatever happens to the setting.
+   */
+  const claimWorktreeDestination = (
+    ...request: Parameters<typeof chooseWorktreeDestination>
+  ): Effect.Effect<WorktreeDestinationChoice> =>
+    Effect.gen(function* () {
+      const destination = yield* chooseWorktreeDestination(...request);
+      if (!destination.ok || !destination.overflowed) return destination;
+      const remembered = yield* boards.rememberBackupWorktreesDir(destination.worktreesDir);
+      return remembered
+        ? destination
+        : {
+            ok: false as const,
+            pause: {
+              kind: "folder" as const,
+              message:
+                "Waiting because Vibe could not record that this worktree goes to the backup folder. Vibe will retry automatically.",
+              neededBytes: null,
+              freeBytes: null,
+            },
+          };
     });
   const checkSpace = (root: string, branch: string, project: ProjectId, polling = false) =>
     chooseWorktreeDestination(root, branch, project, polling).pipe(
@@ -2075,7 +2120,7 @@ export const make = Effect.gen(function* () {
         }
       }
       const attempt = Effect.gen(function* () {
-        const target = yield* chooseWorktreeDestination(
+        const target = yield* claimWorktreeDestination(
           repositoryRoot,
           commit,
           item.projectId,
@@ -3372,7 +3417,7 @@ export const make = Effect.gen(function* () {
               : undefined;
             if (startCommit === null)
               return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
-            const destination = yield* chooseWorktreeDestination(
+            const destination = yield* claimWorktreeDestination(
               context.workspaceRoot,
               startCommit ?? effectiveBaseBranch,
               item.projectId,
@@ -11999,6 +12044,7 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      yield* boards.rememberConfiguredBackupWorktreesDir;
       if (store.processes)
         yield* Effect.forkScoped(
           store.processes.sweep.pipe(
