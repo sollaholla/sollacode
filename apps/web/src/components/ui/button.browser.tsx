@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { Button } from "./button";
+import { Select, SelectTrigger, SelectValue } from "./select";
 
 describe("Colored wire/outline button icon color (browser)", () => {
   it("matches icon color to button text color in light and dark modes while preserving neutral outline buttons", async () => {
@@ -169,7 +170,7 @@ describe("Colored wire/outline button icon color (browser)", () => {
 });
 
 describe("Compact button sizes (browser)", () => {
-  it("keeps 12px text and a 14px icon in xs and sm at phone and desktop widths, and leaves the default size alone", async () => {
+  it("keeps 12px text in xs and sm buttons and pickers at phone and desktop widths, and leaves the default size alone", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -198,6 +199,14 @@ describe("Compact button sizes (browser)", () => {
               <PlayIcon aria-hidden="true" />
               Start
             </Button>
+            {(["xs", "sm"] as const).map((size) => (
+              <Select key={size} defaultValue="main">
+                <SelectTrigger data-testid={`select-${size}`} size={size} aria-label="Branch">
+                  <PlayIcon aria-hidden="true" />
+                  <SelectValue />
+                </SelectTrigger>
+              </Select>
+            ))}
           </>,
         );
       });
@@ -215,7 +224,11 @@ describe("Compact button sizes (browser)", () => {
       // A scale size survives beside a text color and replaces the button's own size.
       expect(measure("caption")).toEqual({ text: "11px", icon: 14, height: 24 });
       expect(measure("default")).toEqual({ text: "14px", icon: 16, height: 32 });
+      expect(measure("select-xs")).toEqual({ text: "12px", icon: 14, height: 24 });
+      expect(measure("select-sm")).toMatchObject({ text: "12px", height: 28 });
       await page.viewport(375, 420);
+      expect(measure("select-xs")).toEqual({ text: "12px", icon: 14, height: 28 });
+      expect(measure("select-sm")).toMatchObject({ text: "12px", height: 32 });
       expect(measure("xs")).toEqual({ text: "12px", icon: 14, height: 28 });
       expect(measure("sm")).toEqual({ text: "12px", icon: 14, height: 30 });
       expect(measure("caption")).toEqual({ text: "11px", icon: 14, height: 28 });

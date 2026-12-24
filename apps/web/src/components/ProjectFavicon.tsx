@@ -120,6 +120,7 @@ function ProjectFaviconFallback({
           className,
         )}
       >
+        {/* The letter is part of the drawing: its size is in viewBox units and scales with the icon. */}
         <svg viewBox="0 0 16 16" className="size-full overflow-visible">
           <text
             x="8"
