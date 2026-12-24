@@ -27635,6 +27635,67 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
       ),
   );
 
+  it.effect(
+    "stopping a release audit whose prompt never arrived frees its slot for the repair",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const sql = yield* SqlClient.SqlClient;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: 1,
+            autoReleaseReview: true,
+          });
+          const deploy = yield* launchTestDeploy("v5.4.0");
+          const audited = yield* mergingItem(world, "Add a sidebar");
+          git(world.workspaceRoot, "commit", "--allow-empty", "--message", "Unrelated work");
+          yield* scheduler.drain;
+          const { releaseThreadId, releasePromptMessageId } = yield* getItem(audited.itemId);
+          assert.ok(releaseThreadId && releasePromptMessageId);
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO thread_work_obligations
+              (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+               created_at, updated_at)
+            VALUES (${releasePromptMessageId}, ${releaseThreadId},
+              ${`turn-start:${releasePromptMessageId}`}, 'active-turn-recovery', 'pending', 'codex',
+              ${now}, ${now})
+          `;
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Build failed.",
+          });
+          // The delivery is still owed however long it takes, so the agent may yet start.
+          yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const repair = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery,
+          );
+          assert.ok(repair);
+          assert.strictEqual(repair.status, "queued");
+
+          // Stop cancels the delivery.
+          yield* sql`
+            UPDATE thread_work_obligations SET state = 'cancelled'
+            WHERE obligation_id = ${releasePromptMessageId}
+          `;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(repair.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(audited.itemId)).status, "merging");
+          assert.deepStrictEqual(
+            (yield* boards.slotHolders()).map((holder) => holder.itemId),
+            [repair.itemId],
+          );
+        }),
+      ),
+  );
+
   for (const scope of ["ticket", "board"] as const) {
     it.effect(
       `switching the ${scope} model of a Builder paused on a usage limit lets the repair start`,
