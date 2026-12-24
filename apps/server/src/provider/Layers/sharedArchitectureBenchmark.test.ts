@@ -261,8 +261,14 @@ describe("shared mode architecture", () => {
             for (const design of designs) {
               const result = yield* run(design, workload);
               assert.deepStrictEqual(
-                [result.finished, result.duplicateFinals, result.misrouted, result.failures],
-                [workload.tasks.length, 0, 0, []],
+                [
+                  result.finished,
+                  result.duplicateFinals,
+                  result.misrouted,
+                  result.failures,
+                  result.peakAgents,
+                ],
+                [workload.tasks.length, 0, 0, [], 1],
                 `${design.name}: ${workload.name}`,
               );
               const byWorkload = results.get(design.name) ?? new Map<string, DesignResult[]>();

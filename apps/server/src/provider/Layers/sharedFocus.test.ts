@@ -311,6 +311,27 @@ describe("focused shared mode", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("does not repeat the notice when a paced job is stopped and sent again", () =>
+    Effect.gen(function* () {
+      const fleet = yield* focusFleet();
+      yield* fleet.send("person-1");
+      yield* usageReport(fleet, 80, 40 * MINUTE);
+      yield* fleet.send("build-1");
+      yield* fleet.adapter.stopSession(ThreadId.make("build-1"));
+      yield* settle;
+      assert.notStrictEqual(fleet.outcomes.get("build-1"), "sent");
+      yield* fleet.send("build-1");
+      assert.deepInclude(fleet.waits.get("build-1")!.at(-1), { savingUsage: true });
+      assert.lengthOf(notices(fleet, "build-1"), 1);
+      // The next window is news again.
+      yield* fleet.advance(41 * MINUTE, 15_000);
+      yield* fleet.say("build-1", "final");
+      yield* usageReport(fleet, 85, 90 * MINUTE);
+      yield* fleet.send("build-1");
+      assert.lengthOf(notices(fleet, "build-1"), 2);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("starts paced work at once when a new reading has room, or the person asks", () =>
     Effect.gen(function* () {
       const fleet = yield* focusFleet();
@@ -346,7 +367,11 @@ describe("focused shared mode", () => {
     }).pipe(Effect.scoped),
   );
 
-  /** Whether each driver takes a message into a running turn. The rest serve one at a time. */
+  /**
+   * Whether each driver takes a message into a running turn. The rest serve one at a time.
+   * Follows `capabilities.liveSteering` in each adapter, where leaving it out means yes. The MCP
+   * bridge answers per connection, so this covers the stricter case.
+   */
   const steers: Record<string, boolean> = {
     codex: true,
     claudeAgent: true,

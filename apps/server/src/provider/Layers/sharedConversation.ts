@@ -136,6 +136,8 @@ export const DEFAULT_SHARED_IDLE_ROTATE_BYTES = 256 * 1024;
 export const DEFAULT_SHARED_ROTATE_AFTER_TOKENS = 40_000;
 /** People who keep writing can keep a conversation open all day. Background work joins it then. */
 const MAX_WAIT_FOR_NEW_CONVERSATION_MS = 10 * 60_000;
+/** A window without a reset time never says when it is a new one. */
+const PACING_NOTICE_REPEAT_MS = 24 * 60 * 60_000;
 /** About as many tokens in tool calls, for providers that don't report the size. */
 const ROTATE_AFTER_TOOL_CALLS = 16;
 export const DEFAULT_SHARED_PARK_WAITING_AFTER_MS = 15_000;
@@ -436,7 +438,6 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
     /** Set while background work waits to save usage for people. */
     pacing: UsagePacing | null;
     readonly paced: boolean;
-    toldPacing?: string;
     /** Since when only the size of the conversation holds this background work back. */
     heldBySizeSince?: number | undefined;
     /** It has waited long enough for a new conversation. */
@@ -452,6 +453,8 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   let peopleInARow = 0;
   /** Chats whose current request Solla started by itself. */
   const backgroundChats = new Set<ThreadId>();
+  /** Which usage window each chat was told about, until that window is over. */
+  const toldPacing = new Map<ThreadId, { readonly window: string; readonly until: number }>();
   const activeSlotCount = () => Math.max(0, pending.size - parked.size);
   const activeBackgroundCount = () => {
     let count = 0;
@@ -1464,7 +1467,10 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   const onHostEvent = Effect.fnUntraced(function* (event: ProviderRuntimeEvent) {
     if (!host || event.threadId !== host.id) return;
     // Someone may have signed in with another account, whose usage is its own.
-    if (event.type === "account.updated") usageReadings.clear();
+    if (event.type === "account.updated") {
+      usageReadings.clear();
+      toldPacing.clear();
+    }
     if (event.type === "account.rate-limits.updated") {
       const raw = event.payload.rateLimits;
       if (saysWhichLimit(provider, raw)) {
@@ -1887,11 +1893,20 @@ export const makeSharedConversation = Effect.fn("makeSharedConversation")(functi
   );
 
   const accountNow = options?.accountSnapshot ?? Effect.succeed(undefined);
-  /** Says once per usage window, in the chat itself, why its work is paused. */
+  /**
+   * Says once per usage window, in the chat itself, why its work is paused. Kept by chat, so
+   * a message that is stopped and sent again doesn't repeat it.
+   */
   const announcePacing = Effect.fnUntraced(function* (ticket: WaitingTicket, nowMs: number) {
     const { pacing, threadId } = ticket;
-    if (!pacing || usageHold || ticket.toldPacing === pacing.window.key) return;
-    ticket.toldPacing = pacing.window.key;
+    if (!pacing || usageHold) return;
+    const told = toldPacing.get(threadId);
+    if (told?.window === pacing.window.key && told.until > nowMs) return;
+    for (const [chatId, { until }] of toldPacing) if (until <= nowMs) toldPacing.delete(chatId);
+    toldPacing.set(threadId, {
+      window: pacing.window.key,
+      until: pacing.resumeAt ?? nowMs + PACING_NOTICE_REPEAT_MS,
+    });
     yield* emit({
       ...threadBase(threadId, yield* now),
       type: "runtime.warning",

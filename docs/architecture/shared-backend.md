@@ -36,13 +36,13 @@ Weighted tokens and waits over seven workloads and three seeds, with a 60-minute
 
 |                                               | Before: six at once | Now: focused  | Separate session per chat, one at a time |
 | --------------------------------------------- | ------------------- | ------------- | ---------------------------------------- |
-| Weighted tokens, all work                     | 181.8 M / 182.3 M   | −4% / −4%     | −11% / −4%                               |
+| Weighted tokens, all work                     | 181.8 M / 182.3 M   | −4% / −4%     | −11% / −5%                               |
 | Weighted tokens, Vibe builds and reviews      | 42.7 M / 42.7 M     | −8% / −8%     | −6% / −4%                                |
 | Weighted tokens, eight-hour day               | 72.5 M / 72.5 M     | −7% / −7%     | −3% / −2%                                |
 | Weighted tokens, four chats of a person       | 4.9 M / 4.9 M       | +4% / +4%     | −25% / −4%                               |
 | Calls that only keep the design going         | 204                 | 143           | 78                                       |
-| Share of input read from the cache            | 96.6% / 96.6%       | 96.1% / 96.0% | 94.4% / 93.1%                            |
-| Person's wait during Vibe work, median / 90th | 102 s / 44 min      | 27 s / 119 s  | 12 min / 44 min                          |
+| Share of input read from the cache            | 96.6% / 96.6%       | 96.1% / 96.0% | 94.3% / 93.2%                            |
+| Person's wait during Vibe work, median / 90th | 102 s / 44 min      | 27 s / 119 s  | 9 min / 33 min                           |
 | Refusals on a small account                   | 2 to 3              | 0             | not measured                             |
 
 Separate sessions keep each chat's context small, but a person waits for the whole turn in front of them, and chats that return after the cache expired pay for their history again. They had to save 15% at both cache lifetimes to replace the conversation. The [evaluation](../operations/2026-12-24-shared-mode-architecture-evaluation.md) has the method, every workload, and the assumptions under which the result changes.
@@ -84,7 +84,7 @@ The introduction and tool-client rules that the server attaches to messages are 
 
 - The adapter keeps the newest live reading of each window and compares it with the account's stored usage. The newer one counts. An account change clears them.
 - A reading holds until the window's reset, because usage doesn't fall before that. Then the turn starts by itself. A window without a reset time only counts while its reading is fresh, and then a turn is let through to get a new one.
-- The chat is told once per window. **Start now** and **Send now** override the wait. Nothing fails or moves to another model or account because of pacing.
+- The chat is told once per window, also when its message is stopped and sent again. After a server restart it is told once more. **Start now** and **Send now** override the wait. Nothing fails or moves to another model or account because of pacing.
 - Without usage windows there is nothing to pace by. The one-job rule still applies, and a refusal is handled as below.
 
 ### What each provider supports

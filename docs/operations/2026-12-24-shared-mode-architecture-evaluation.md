@@ -40,6 +40,8 @@ single workload. If they fail only gate 3, that is recorded and the one-agent ru
 The first two run through the real shared conversation adapter, with its real prompts, queue,
 wake-ups and rotation. Only the agent behind it is scripted. Separate sessions use the same
 admission rules on a [model of the slot](../../apps/server/src/provider/testUtils/sharedArchitectureModel.ts).
+A job there gives its slot away while it waits for a long process, and lines up again afterwards.
+Ordinary tool calls keep the slot, because the provider carries on with the turn by itself.
 
 Every design gets the same seeded work: the same tasks, model calls, output and tool results.
 
@@ -72,9 +74,9 @@ sessions / 5 minutes with nothing shared.
 | 12 chats                | 13.0 M      | +1 / +1 / +2 / +2%     | −33 / −11 / −27 / +10%  |
 | 20 chats                | 22.5 M      | 0 / 0 / 0 / 0%         | −29 / −15 / −19 / +5%   |
 | Vibe builds and reviews | 42.7 M      | −8 / −8 / −5 / −5%     | −6 / −4 / −2 / +1%      |
-| Long waits              | 15.7 M      | −1 / +1 / −1 / +1%     | −22 / +7 / −17 / +14%   |
+| Long waits              | 15.7 M      | −1 / +1 / −1 / +1%     | −18 / 0 / −10 / +14%    |
 | Eight hours             | 72.5 M      | −7 / −7 / −4 / −4%     | −3 / −2 / +4 / +5%      |
-| **All**                 | **181.8 M** | **−4 / −4 / −3 / −2%** | **−11 / −4 / −5 / +5%** |
+| **All**                 | **181.8 M** | **−4 / −4 / −3 / −2%** | **−11 / −5 / −4 / +5%** |
 
 ### Where the tokens go
 
@@ -84,12 +86,12 @@ sessions / 5 minutes with nothing shared.
 | Six at once       | 5 min  | 39.3 M    | 1,111.5 M       | 5.5 M  | 96.6%                     |
 | Focused           | 60 min | 41.2 M    | 1,006.5 M       | 5.4 M  | 96.1%                     |
 | Focused           | 5 min  | 41.9 M    | 1,005.8 M       | 5.4 M  | 96.0%                     |
-| Separate sessions | 60 min | 48.0 M    | 810.7 M         | 5.2 M  | 94.4%                     |
-| Separate sessions | 5 min  | 59.5 M    | 799.2 M         | 5.2 M  | 93.1%                     |
+| Separate sessions | 60 min | 48.6 M    | 810.1 M         | 5.2 M  | 94.3%                     |
+| Separate sessions | 5 min  | 58.5 M    | 800.2 M         | 5.2 M  | 93.2%                     |
 
 New input is billed as a cache write here, as Claude does. Codex and others bill it as plain
 uncached input. Weighted that way, Focused saves 5% overall and separate sessions save 13% with a
-60-minute cache and 7% with a 5-minute one, so the decision is the same.
+60-minute cache and 8% with a 5-minute one, so the decision is the same.
 
 Reading the conversation again on every call is the largest part of the bill. Focused saves by
 keeping conversations shorter. Separate sessions keep them shortest, but pay for it when a chat
@@ -125,9 +127,9 @@ From sending a message until the agent first acts on it, median / 90th percentil
 | 12 chats                     | 7 min / 21 min  | 7 min / 21 min  | 25 min / 37 min   |
 | 20 chats                     | 31 min / 44 min | 31 min / 44 min | 47 min / 61 min   |
 | Vibe builds and reviews      | 35 s / 86 s     | 31 s / 120 s    | 11 min / 48 min   |
-| Long waits                   | 54 s / 9 min    | 29 s / 86 s     | 35 min / 45 min   |
+| Long waits                   | 54 s / 9 min    | 29 s / 86 s     | 4 min / 14 min    |
 | Eight hours                  | 12 min / 59 min | 25 s / 102 s    | 10 min / 33 min   |
-| **The three with Vibe work** | 102 s / 44 min  | 27 s / 119 s    | 12 min / 44 min   |
+| **The three with Vibe work** | 102 s / 44 min  | 27 s / 119 s    | 9 min / 33 min    |
 
 A person joins the running conversation at its next model call, so what is left of the wait is the
 tool that is running. Separate sessions make them wait for the whole turn in front of them.
@@ -138,10 +140,10 @@ tool that is running. Separate sessions make them wait for the whole turn in fro
 | ---------------------------------- | -------------------- | ----------- | ----------------- |
 | 1. Nothing lost, mixed up or stuck | Pass                 | Pass        | Pass              |
 | 2. One model loop per account      | Pass                 | Pass        | Pass              |
-| 3. People within 2 minutes         | No, 44 min           | Pass, 119 s | No, 44 min        |
+| 3. People within 2 minutes         | No, 44 min           | Pass, 119 s | No, 33 min        |
 | 4. No refusals with pacing         | No, it had no pacing | Pass        | Not measured      |
 
-Focused is the only design that passes. Separate sessions also miss the savings bar: 11% and 4%
+Focused is the only design that passes. Separate sessions also miss the savings bar: 11% and 5%
 where 15% was needed at both cache lifetimes. The one-agent rule stays as it is.
 
 The conversation limit is 40,000 tokens of growth. 20,000 saved 1% more, but a person's chat then
@@ -175,7 +177,7 @@ six at once, 60-minute cache, three seeds:
 **On new work the result holds.** The design was tuned on seeds 1 to 3, so it was run once more on
 seeds 4 to 9, which no choice had seen. Over those 1,356 requests Focused used 4% fewer tokens
 overall and 6% fewer on Vibe work with either cache lifetime, and people waited 117 s at the 90th
-percentile. Six at once made them wait 51 minutes, separate sessions 35.
+percentile. Six at once made them wait 51 minutes, separate sessions 27.
 
 - **The two-minute gate is met narrowly.** It is missed by up to 15 seconds in two of these runs. The
   other designs miss it by 13 minutes or more in the same runs.

@@ -74,7 +74,8 @@ export interface DesignResult {
   readonly misrouted: number;
   readonly modelCalls: number;
   readonly overheadCalls: number;
-  readonly peakLoops: number;
+  /** The most agents that were open for work at the same time. */
+  readonly peakAgents: number;
   readonly sessions: number;
   readonly refusals: number;
   readonly failures: ReadonlyArray<string>;
@@ -94,6 +95,8 @@ export const COMPACT_AT_TOKENS = 200_000;
 const COMPACTED_TOKENS = 12_000;
 const COMPACTION_OUTPUT_TOKENS = 2_000;
 const FINAL_TOKENS = 300;
+/** The message that tells a separate session its process is done. */
+const WAKE_TOKENS = 60;
 /** The JSON around a reply in the shared conversation, and its "working" and "waiting" lines. */
 const REPLY_FRAME_TOKENS = 45;
 /** Far longer than any workload, so a run that gets here is stuck. */
@@ -222,8 +225,9 @@ export type PaceBackground = (usage: {
 }) => number | null;
 
 /**
- * Design 3: each chat keeps its own session and one turn runs at a time. A tool keeps the slot,
- * because the turn goes on by itself when it ends.
+ * Design 3: each chat keeps its own session and one turn runs at a time. An ordinary tool keeps
+ * the slot, because the turn goes on by itself when it ends. A long process gives the slot away:
+ * the turn ends there, and the rest of the task lines up again once the process is done.
  */
 export function runSeparateSessions(input: {
   readonly workload: Workload;
@@ -245,8 +249,13 @@ export function runSeparateSessions(input: {
     readonly background: boolean;
     readonly urgent: false;
     readonly paced: boolean;
+    /** Steps done before the slot was given away. */
+    readonly done: number;
+    /** What the session has to read first. */
+    readonly unread: number;
   }
   let waiting: Waiting[] = [];
+  let asleep: Array<{ readonly wakesAt: number; readonly turn: Waiting }> = [];
   let peopleInARow = 0;
   let at = 0;
   const sentAt = (task: Task) => sendTime(task, finishedAt);
@@ -259,14 +268,22 @@ export function runSeparateSessions(input: {
         background: task.background,
         urgent: false,
         paced: false,
+        done: 0,
+        unread: task.promptTokens,
       });
     }
+    waiting.push(...asleep.filter(({ wakesAt }) => wakesAt <= at).map(({ turn }) => turn));
+    asleep = asleep.filter(({ wakesAt }) => wakesAt > at);
     const usedPercent = allowance.usedPercent(at);
     const heldUntil = account
       ? (pace?.({ usedPercent, resetAt: allowance.resetAt(), windowMs: account.windowMs, at }) ??
         null)
       : null;
-    waiting = waiting.map((turn) => ({ ...turn, paced: turn.background && heldUntil !== null }));
+    // Work that has begun is never paced, as in the adapter.
+    waiting = waiting.map((turn) => ({
+      ...turn,
+      paced: turn.background && turn.done === 0 && heldUntil !== null,
+    }));
     const next = nextTurn({
       waiting,
       peopleInARow,
@@ -275,7 +292,11 @@ export function runSeparateSessions(input: {
       limits: ONE_AT_A_TIME,
     });
     if (!next) {
-      const wake = Math.min(...upcoming.map(sentAt), waiting.length > 0 ? heldUntil! : Infinity);
+      const wake = Math.min(
+        ...upcoming.map(sentAt),
+        ...asleep.map(({ wakesAt }) => wakesAt),
+        waiting.length > 0 ? heldUntil! : Infinity,
+      );
       if (!Number.isFinite(wake)) break;
       at = Math.max(at + 1, wake);
       continue;
@@ -290,8 +311,10 @@ export function runSeparateSessions(input: {
     const { task } = next;
     const session = sessions.get(task.chat) ?? new Session();
     sessions.set(task.chat, session);
-    let unread = task.promptTokens;
+    let { unread } = next;
+    let gaveSlotAway = false;
     for (const [index, step] of task.steps.entries()) {
+      if (index < next.done) continue;
       if (allowance.usedPercent(at) >= 100) {
         allowance.refusals += 1;
         at = allowance.resetAt();
@@ -300,9 +323,16 @@ export function runSeparateSessions(input: {
       meter.call(session, at, unread, step.outputTokens, false);
       at += step.modelMs;
       if (index === 0) recordWait(waits, task, at - next.since);
-      at += step.toolMs;
       unread = step.toolTokens;
+      if (step.longProcess) {
+        const turn = { ...next, done: index + 1, unread: unread + WAKE_TOKENS };
+        asleep.push({ wakesAt: at + step.toolMs, turn });
+        gaveSlotAway = true;
+        break;
+      }
+      at += step.toolMs;
     }
+    if (gaveSlotAway) continue;
     meter.call(session, at, unread, FINAL_TOKENS, false);
     at += 5_000;
     finishedAt.set(task.id, at);
@@ -315,7 +345,8 @@ export function runSeparateSessions(input: {
     misrouted: 0,
     modelCalls: meter.calls,
     overheadCalls: meter.overheadCalls,
-    peakLoops: 1,
+    // This model runs one turn to its end before the next, so there is no second one to count.
+    peakAgents: 1,
     sessions: sessions.size,
     refusals: allowance.refusals,
     failures: [],
@@ -373,6 +404,7 @@ export const runSharedConversation = Effect.fn("runSharedConversation")(function
   const asked = new Set<ThreadId>();
   const failures: string[] = [];
 
+  let peakAgents = 0;
   const fleet = yield* makeFleet({
     provider: "claudeAgent",
     shared: input.shared,
@@ -403,7 +435,8 @@ export const runSharedConversation = Effect.fn("runSharedConversation")(function
         seenAliveAt: at,
       });
     },
-    onConversation: () => {
+    onConversation: (openAgents) => {
+      peakAgents = Math.max(peakAgents, openAgents);
       session = new Session();
       sessions += 1;
       unread = 0;
@@ -644,7 +677,7 @@ export const runSharedConversation = Effect.fn("runSharedConversation")(function
     misrouted,
     modelCalls: meter.calls,
     overheadCalls: meter.overheadCalls,
-    peakLoops: 1,
+    peakAgents,
     sessions,
     refusals: allowance.refusals,
     failures,

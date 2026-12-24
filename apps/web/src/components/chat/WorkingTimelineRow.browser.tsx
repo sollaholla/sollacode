@@ -58,6 +58,15 @@ describe("WorkingTimelineRow browser geometry", () => {
       });
     };
 
+    /** Colors fade when the theme changes. A picture taken during that looks washed out. */
+    const themeSettled = () =>
+      Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+          .map((animation) => animation.finished),
+      );
+
     try {
       for (const dark of [true, false]) {
         for (const viewportWidth of [320, 375, 720]) {
@@ -130,6 +139,7 @@ describe("WorkingTimelineRow browser geometry", () => {
           expect(row!.scrollWidth).toBeLessThanOrEqual(row!.clientWidth + 1);
 
           if (import.meta.env.VITE_CAPTURE_WORKING_ROW_SHOTS === "1") {
+            await themeSettled();
             await page.screenshot({
               path: `../../../../../.solla-cache/working-row-${viewportWidth}-${dark ? "dark" : "light"}.png`,
             });
@@ -294,6 +304,7 @@ describe("WorkingTimelineRow browser geometry", () => {
             pausedRow.getBoundingClientRect().right + 1,
           );
           if (import.meta.env.VITE_CAPTURE_WORKING_ROW_SHOTS === "1") {
+            await themeSettled();
             await page.screenshot({
               path: `../../../../../.solla-cache/paused-row-${viewportWidth}-${dark ? "dark" : "light"}.png`,
             });

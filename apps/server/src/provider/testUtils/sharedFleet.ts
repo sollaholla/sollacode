@@ -61,8 +61,8 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
   readonly provider: string;
   readonly onPrompt?: (prompt: SentPrompt, turnId: TurnId) => void;
   readonly onSend?: (raw: string) => Effect.Effect<void, ProviderAdapterError>;
-  /** The adapter opened a conversation, which starts out empty. */
-  readonly onConversation?: () => void;
+  /** The adapter opened a conversation, which starts out empty. `open` counts it in. */
+  readonly onConversation?: (open: number) => void;
   readonly native?: Partial<Adapter>;
   readonly shared?: SharedConversationOptions;
 }) {
@@ -78,6 +78,8 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
   let turnSeq = 0;
   let eventSeq = 0;
   let activeTurn: TurnId | undefined;
+  /** Agents that were started and not stopped yet. */
+  const openHosts = new Set<ThreadId>();
 
   const emitHost = (
     type: ProviderRuntimeEvent["type"],
@@ -126,7 +128,8 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
       Effect.sync(() => {
         if (isSharedHost(input.threadId)) {
           hostId = input.threadId;
-          options.onConversation?.();
+          openHosts.add(input.threadId);
+          options.onConversation?.(openHosts.size);
         }
         return session(input.threadId, input.cwd);
       }),
@@ -149,7 +152,7 @@ export const makeFleet = Effect.fn("makeFleet")(function* (options: {
     interruptTurn: () => Effect.void,
     respondToRequest: () => Effect.void,
     respondToUserInput: () => Effect.void,
-    stopSession: () => Effect.void,
+    stopSession: (threadId: ThreadId) => Effect.sync(() => void openHosts.delete(threadId)),
     listSessions: () => Effect.succeed([]),
     hasSession: () => Effect.succeed(false),
     readThread: (threadId: ThreadId) => Effect.succeed({ threadId, turns: [] }),
