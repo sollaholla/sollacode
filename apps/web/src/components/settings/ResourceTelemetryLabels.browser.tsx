@@ -158,7 +158,11 @@ it.each([320, 360, 368, 375, 390, 412, 430, 1280])(
         const snapshot = sharedSnapshot([sharedTask(host, 8_100, 0), sharedTask(host, 0, 8_100)]);
         await act(async () =>
           root.render(
-            <SettingsRow key={host} title="Shared usage" description="Usage per task">
+            <SettingsRow
+              key={host}
+              title="Shared Mode Usage & Budgets"
+              description="Usage per task"
+            >
               <SharedUsageView
                 snapshot={snapshot}
                 budget={snapshot.budget}
