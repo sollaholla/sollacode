@@ -878,6 +878,13 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         SELECT worktree FROM vibe_process_sessions WHERE token=${reply}`;
       assert.equal(session?.worktree, cwd);
 
+      // A failed round looks the same from here: back with its Builder, or in round 2 elsewhere.
+      for (const lane of ["working", "reviewing"]) {
+        yield* sql`UPDATE vibe_items SET status=${lane} WHERE item_id='a'`;
+        const again = yield* first.recovery(asking);
+        assert.include(again?.text ?? "", "Review round 1 is closed", lane);
+      }
+
       // The item changing lanes does not cut the reply short.
       yield* sql`UPDATE vibe_items SET status='merging' WHERE item_id='a'`;
       yield* first.sweep;

@@ -14,6 +14,7 @@ import {
   type OrchestrationThreadShell,
   VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH,
 } from "@t3tools/contracts";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
   isUserQuestionRequestId,
   USER_QUESTION_REQUEST_ID_PREFIX,
@@ -65,6 +66,8 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
   engine: Pick<OrchestrationEngineShape, "dispatch">,
   review: VibeReviewRecord,
   chat: OrchestrationThreadShell,
+  /** Asked last: whether the provider still runs background work for the chat. */
+  providerWorksInBackground: Effect.Effect<boolean>,
 ) {
   const turn = chat.latestTurn;
   if (
@@ -75,6 +78,8 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
     (chat.pendingWork ?? null) !== null
   )
     return;
+  const now = yield* Clock.currentTimeMillis;
+  if (liveBackgroundTasks(chat, now) !== null) return;
   const threadId = review.reviewerThreadId;
   const open = yield* store.listOpenUserInputRequests(threadId);
   if (!askedAfterGrading(open, review.gradedAt)) return;
@@ -87,7 +92,7 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
     turnId: turn.turnId,
     askedAt: last.createdAt,
   });
-  const quietFor = (yield* Clock.currentTimeMillis) - Date.parse(last.createdAt);
+  const quietFor = now - Date.parse(last.createdAt);
   if (
     work.after ||
     quietFor <
@@ -96,6 +101,7 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
         : VIBE_PARKED_QUESTION_TOOL_GRACE_MS)
   )
     return;
+  if (yield* providerWorksInBackground) return;
   // An answer on its way belongs to the running turn, which is about to go on.
   for (const { requestId } of cards)
     if (yield* store.wasUserInputAnswered({ threadId, requestId })) return;

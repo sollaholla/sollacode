@@ -19856,6 +19856,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       { doing: "working beside a card", requestId: "user-question:beside", tool: null },
       { doing: "calling tools after its own card", requestId: "native-2", tool: "after" },
       { doing: "running a command beside its own card", requestId: "native-3", tool: "before" },
+      { doing: "running a background task", requestId: "native-5", tool: "background" },
     ] as const)("waits for a graded Reviewer that is still $doing", ({ requestId, tool }) => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -19876,6 +19877,14 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
                 'Tool call started', '{}', ${now})
             `;
           });
+        if (tool === "background") {
+          const at = DateTime.formatIso(yield* DateTime.now);
+          const shell = world.shells.get(review.reviewerThreadId)!;
+          world.shells.set(review.reviewerThreadId, {
+            ...shell,
+            backgroundTasks: { count: 1, startedAt: at, lastActivityAt: at },
+          });
+        }
         if (tool === "before") {
           yield* startTool("tool-command");
           yield* startTool("tool-question");

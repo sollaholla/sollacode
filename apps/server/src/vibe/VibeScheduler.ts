@@ -7024,9 +7024,13 @@ export const make = Effect.gen(function* () {
         case "busy":
           if (Option.isSome(shell)) {
             yield* syncLiveWorkerProgress(item, shell.value);
-            yield* keepProviderQuestion(store, engine, review, shell.value).pipe(
-              Effect.ignoreCause({ log: true }),
-            );
+            yield* keepProviderQuestion(
+              store,
+              engine,
+              review,
+              shell.value,
+              providerHasLiveBackgroundTasks(review.reviewerThreadId),
+            ).pipe(Effect.ignoreCause({ log: true }));
           }
           if (observed.authenticationRequired)
             yield* pauseReviewerStart(
@@ -7112,6 +7116,8 @@ export const make = Effect.gen(function* () {
           // Asked after the grades were saved, or this chat would not have settled.
           const questionStaysOpen = review.grades.length > 0 && observed.shell.hasPendingUserInput;
           if (questionStaysOpen) {
+            // Before the check below: a pause for a changed checkout leaves the
+            // item's lane too, and the question must stay visible through it.
             // A late answer is still read against the brief it was asked about.
             yield* keepOpenCards(store, item).pipe(
               Effect.mapError(storeFailure("saving the Reviewer's question")),
