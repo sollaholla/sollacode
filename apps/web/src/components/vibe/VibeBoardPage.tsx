@@ -5658,7 +5658,14 @@ export function VibeBoardPage({
     const after = tabBox.right + padding - stripBox.right;
     if (before < 0) strip.scrollLeft += before;
     else if (after > 0) strip.scrollLeft += after;
-  }, [boardLoaded, columnId, effectiveMobileColumn, hasNeedsYouTab, mobileLayout]);
+  }, [
+    boardLoaded,
+    columnId,
+    effectiveMobileColumn,
+    hasNeedsYouTab,
+    mobileLayout,
+    settingsExpanded,
+  ]);
   const attentionItems = columns.needsYou.filter(
     (item) => item.attention?.kind !== "reviewer-edit-cancelled",
   );
