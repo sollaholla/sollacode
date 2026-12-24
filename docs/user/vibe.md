@@ -8,6 +8,8 @@ The logos beside the agent count show the providers in use. When a project is id
 
 Select a project to open its board. On phones, the board header stays on a single row with navigation, project name, a tappable status indicator light (tap to open a compact status details popover), and a top-right three-dots (**Board menu**) button containing primary actions, board settings, project tools, and host status. Scroll the board vertically to reach its notices, column tabs, and items.
 
+On phones, each board reopens on the column you last chose, even after you close the app. If that was **Needs you** and nothing needs you now, it shows **Queue** until something does. At the top of any Vibe chat, on a phone or a computer, select **‹ Vibe** to go back to its board.
+
 On the dashboard, **Queue** shows ready items on the left and items that need your attention in yellow on the right. For example, **5 • 2** means five are queued and two need you. When nothing is ready to start, Queue shows only how many items need your attention. Scheduled and routing items appear separately.
 
 The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5 • 1** on the dashboard or **5/1** on the board means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.

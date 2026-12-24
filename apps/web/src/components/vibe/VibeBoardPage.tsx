@@ -396,9 +396,13 @@ import {
   isStalledEscalation,
 } from "./vibeWorkerActivity";
 import { SteppedCards, useRowsByItem, useSameWhileEqual } from "./vibeCardLists";
+import {
+  readRememberedMobileColumn,
+  writeRememberedMobileColumn,
+  type MobileColumnKey,
+} from "./vibeMobileLane";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
-type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
 
 const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
 const CUSTOM_AGENTS_VALUE = "__custom__";
@@ -3089,7 +3093,9 @@ export function VibeBoardPage({
   const [desktopFilterOpen, setDesktopFilterOpen] = useState(false);
   const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
-  const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
+  const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>(() =>
+    readRememberedMobileColumn(environmentId, projectId),
+  );
   const [modelsSettingsOpen, setModelsSettingsOpen] = useState(false);
   const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -3247,6 +3253,7 @@ export function VibeBoardPage({
     setDeployDraft(undefined);
     setShowShippedArchive(false);
     setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
+    setMobileColumn(readRememberedMobileColumn(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
     setDesktopFilterOpen(false);
     setModelsSettingsOpen(false);
@@ -5631,6 +5638,27 @@ export function VibeBoardPage({
 
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const selectMobileColumn = (next: MobileColumnKey) => {
+    setMobileColumn(next);
+    writeRememberedMobileColumn(environmentId, projectId, next);
+  };
+  const mobileTabStripRef = useRef<HTMLDivElement>(null);
+  const hasNeedsYouTab = columns.needsYou.length > 0;
+  // A remembered lane can sit past the edge of a narrow phone. Only the strip scrolls:
+  // scrollIntoView could move the board as well. The strip mounting, showing or gaining the
+  // Needs you tab moves the selected tab, so those measure again.
+  useLayoutEffect(() => {
+    const strip = mobileTabStripRef.current;
+    const tab = document.getElementById(`${columnId}-tab-${effectiveMobileColumn}`);
+    if (!strip || !tab) return;
+    const padding = 12;
+    const stripBox = strip.getBoundingClientRect();
+    const tabBox = tab.getBoundingClientRect();
+    const before = tabBox.left - padding - stripBox.left;
+    const after = tabBox.right + padding - stripBox.right;
+    if (before < 0) strip.scrollLeft += before;
+    else if (after > 0) strip.scrollLeft += after;
+  }, [boardLoaded, columnId, effectiveMobileColumn, hasNeedsYouTab, mobileLayout]);
   const attentionItems = columns.needsYou.filter(
     (item) => item.attention?.kind !== "reviewer-edit-cancelled",
   );
@@ -5651,7 +5679,7 @@ export function VibeBoardPage({
       count: columns.queued.length,
       routing: hasPendingAutoIntake,
     },
-    ...(columns.needsYou.length > 0
+    ...(hasNeedsYouTab
       ? [
           {
             key: "needs-you" as const,
@@ -7575,6 +7603,7 @@ export function VibeBoardPage({
           {/* Mobile column switcher */}
           {snapshot ? (
             <div
+              ref={mobileTabStripRef}
               role="tablist"
               aria-label="Board columns"
               onKeyDown={(event) => {
@@ -7597,7 +7626,7 @@ export function VibeBoardPage({
                 }
                 if (!next) return;
                 event.preventDefault();
-                setMobileColumn(next);
+                selectMobileColumn(next);
                 document.getElementById(`${columnId}-tab-${next}`)?.focus();
               }}
               className={cn(
@@ -7620,7 +7649,7 @@ export function VibeBoardPage({
                     title={split || undefined}
                     aria-controls={`${columnId}-panel-${tab.key}`}
                     tabIndex={active ? 0 : -1}
-                    onClick={() => setMobileColumn(tab.key)}
+                    onClick={() => selectMobileColumn(tab.key)}
                     className={cn(
                       "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
                       active

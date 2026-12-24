@@ -48,6 +48,7 @@ import {
   settle,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
+import { MOBILE_COLUMN_STORAGE_KEY } from "./vibeMobileLane";
 
 const decodeVibeBoardStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
 
@@ -972,6 +973,7 @@ describe("VibeBoardPage", () => {
     if (typeof window.localStorage?.removeItem === "function") {
       window.localStorage.removeItem("t3code:last-invoked-script-by-project");
       window.localStorage.removeItem("solla:vibe:autoIntakeModels");
+      window.localStorage.removeItem(MOBILE_COLUMN_STORAGE_KEY);
     }
     fixture.nowMs = Date.parse("2026-12-10T12:00:00.000Z");
   });
@@ -14446,6 +14448,195 @@ describe("VibeBoardPage", () => {
         delete (window as { localStorage?: Storage }).localStorage;
       }
     }
+  });
+
+  describe("remembered phone lane", () => {
+    const OTHER_ENV_ID = "env-2" as EnvironmentId;
+    let store: Map<string, string>;
+
+    beforeEach(() => {
+      store = new Map();
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      });
+      fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+    });
+
+    const openBoard = async () => {
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      return {
+        container,
+        render: board.render,
+        leave: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+    const lanes = (container: HTMLElement) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[aria-label="Board columns"] [role="tab"]'),
+      );
+    const lane = (container: HTMLElement, label: string) =>
+      lanes(container).find((tab) => tab.firstElementChild?.textContent === label)!;
+    const selected = (container: HTMLElement) =>
+      lanes(container)
+        .filter((tab) => tab.getAttribute("aria-selected") === "true")
+        .map((tab) => tab.firstElementChild?.textContent);
+    const remember = (lanesByBoard: Record<string, string>) =>
+      store.set(MOBILE_COLUMN_STORAGE_KEY, JSON.stringify(lanesByBoard));
+
+    it("returns to the lane chosen by tap or keyboard after leaving the board", async () => {
+      const first = await openBoard();
+      try {
+        expect(selected(first.container)).toEqual(["Queue"]);
+        await act(async () => lane(first.container, "In review").click());
+      } finally {
+        await first.leave();
+      }
+
+      const second = await openBoard();
+      try {
+        expect(selected(second.container)).toEqual(["In review"]);
+        await act(async () =>
+          lane(second.container, "In review").dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+          ),
+        );
+        expect(selected(second.container)).toEqual(["Staged"]);
+      } finally {
+        await second.leave();
+      }
+
+      const third = await openBoard();
+      try {
+        expect(selected(third.container)).toEqual(["Staged"]);
+      } finally {
+        await third.leave();
+      }
+    });
+
+    it("keeps each board's lane apart when the board changes in place", async () => {
+      const { container, render, leave } = await openBoard();
+      try {
+        await act(async () => lane(container, "In progress").click());
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Queue"]);
+        await act(async () => lane(container, "Staged").click());
+        await render(ENV_ID);
+        expect(selected(container)).toEqual(["In progress"]);
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Staged"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    it("shows Queue while Needs you is empty without forgetting the choice", async () => {
+      remember({ [`${ENV_ID}:${PROJECT_ID}`]: "needs-you" });
+      const before = store.get(MOBILE_COLUMN_STORAGE_KEY);
+      fixture.boardResult = AsyncResult.initial(true);
+      const { container, render, leave } = await openBoard();
+      try {
+        expect(lanes(container)).toHaveLength(0);
+        fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+        await render();
+        expect(selected(container)).toEqual(["Queue"]);
+        expect(store.get(MOBILE_COLUMN_STORAGE_KEY)).toBe(before);
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("attention", "needs-you")] }),
+        );
+        await render();
+        expect(selected(container)).toEqual(["Needs you"]);
+
+        // Choosing the lane already on screen as the fallback is still a choice.
+        fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+        await render();
+        await act(async () => lane(container, "Queue").click());
+        expect(JSON.parse(store.get(MOBILE_COLUMN_STORAGE_KEY)!)).toEqual({
+          [`${ENV_ID}:${PROJECT_ID}`]: "queue",
+        });
+      } finally {
+        await leave();
+      }
+    });
+
+    it.each([
+      ["corrupt JSON", "{"],
+      ["null", "null"],
+      ["a list", '["done"]'],
+      ["an unknown lane", `{"${ENV_ID}:${PROJECT_ID}":"archive"}`],
+      ["a lane of the wrong type", `{"${ENV_ID}:${PROJECT_ID}":{"lane":"done"}}`],
+    ])("falls back to Queue when storage holds %s", async (_, raw) => {
+      store.set(MOBILE_COLUMN_STORAGE_KEY, raw);
+      const { container, leave } = await openBoard();
+      try {
+        expect(selected(container)).toEqual(["Queue"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    it("keeps other boards' lanes when one entry is unknown", async () => {
+      remember({
+        [`${ENV_ID}:${PROJECT_ID}`]: "archive",
+        [`${OTHER_ENV_ID}:${PROJECT_ID}`]: "done",
+      });
+      const { container, render, leave } = await openBoard();
+      try {
+        await act(async () => lane(container, "In review").click());
+        await render(OTHER_ENV_ID);
+        expect(selected(container)).toEqual(["Staged"]);
+      } finally {
+        await leave();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "browser geometry brings a remembered lane into view on a narrow phone without moving the board",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(320, 700);
+        remember({ [`${ENV_ID}:${PROJECT_ID}`]: "done" });
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            items: [
+              makeItem("attention", "needs-you"),
+              ...Array.from({ length: 28 }, (_, index) => makeItem(`done-${index}`, "done")),
+            ],
+          }),
+        );
+        const { container, leave } = await openBoard();
+        try {
+          expect(selected(container)).toEqual(["Staged"]);
+          const strip = container.querySelector<HTMLElement>('[aria-label="Board columns"]')!;
+          const expectSelectedInView = () => {
+            const tab = strip.querySelector('[aria-selected="true"]')!.getBoundingClientRect();
+            const box = strip.getBoundingClientRect();
+            expect(tab.left).toBeGreaterThanOrEqual(box.left);
+            expect(tab.right).toBeLessThanOrEqual(box.right);
+          };
+          expect(strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+          expect(strip.scrollLeft).toBeGreaterThan(0);
+          expectSelectedInView();
+          expect(container.querySelector(boardScrollportSelector)!.scrollTop).toBe(0);
+
+          await act(async () => lane(container, "Queue").click());
+          expect(strip.scrollLeft).toBe(0);
+          expectSelectedInView();
+        } finally {
+          await leave();
+        }
+      },
+    );
   });
 
   it("blocks same-tick double-clicks on board Pause and Clear done controls while in flight", async () => {
