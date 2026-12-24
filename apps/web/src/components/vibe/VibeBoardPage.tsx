@@ -8970,7 +8970,7 @@ export function VibeBoardPage({
               start now{addSlotOffer?.blockedReason === null ? ", or add a slot instead" : ""}.
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="flex flex-col gap-2 py-1">
+          <DialogPanel className="flex flex-col gap-2 pt-1 pb-3">
             {swappableActiveItems.map((active) => (
               <Button
                 key={active.itemId}
