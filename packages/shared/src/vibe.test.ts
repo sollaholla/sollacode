@@ -103,6 +103,7 @@ import {
   VIBE_COMPUTER_BUSY_PREFIX,
   VIBE_RELEASE_RETEST_PREFIX,
   isVibeComputerBusyPause,
+  vibeItemCanRequeue,
   vibeItemCanReset,
 } from "./vibe.ts";
 
@@ -2740,6 +2741,23 @@ describe("merges held on purpose", () => {
     } as const;
     expect(vibeItemCanReset(queued)).toBe(true);
     expect(vibeItemCanReset({ ...queued, mergeAfter: mark })).toBe(false);
+  });
+
+  it("only requeues a paused ticket whose pause has no answer of its own", () => {
+    type Ticket = Parameters<typeof vibeItemCanRequeue>[0];
+    const paused = (kind: string, fields: Partial<Ticket> = {}) =>
+      ({
+        status: "needs-you",
+        attention: { kind, message: "Stopped.", at },
+        mergedCommit: null,
+        ...fields,
+      }) as Ticket;
+    expect(vibeItemCanRequeue(paused("no-submit"))).toBe(true);
+    expect(vibeItemCanRequeue(paused("merge-blocked"))).toBe(true);
+    expect(vibeItemCanRequeue(paused("owner-question"))).toBe(false);
+    expect(vibeItemCanRequeue(paused("reviewer-edited"))).toBe(false);
+    expect(vibeItemCanRequeue(paused("no-submit", { status: "queued" }))).toBe(false);
+    expect(vibeItemCanRequeue(paused("no-submit", { attention: null }))).toBe(false);
   });
 
   it("says why a ticket cannot be marked as contained in another one", () => {

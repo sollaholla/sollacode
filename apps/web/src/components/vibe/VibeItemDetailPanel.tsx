@@ -49,7 +49,6 @@ import {
   isVibeContained,
   isVibeContainedUnreviewedBroken,
   isVibeMergeBlockedByLocalChanges,
-  isVibeComputerBusyPause,
   isVibeMergeCancelled,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
@@ -65,6 +64,7 @@ import {
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
   vibeHoldDecisionRefusal,
+  vibeItemCanRequeue,
   vibeItemHoldVetoed,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
@@ -2907,7 +2907,7 @@ export function VibeItemDetailPanel({
                       Stash local changes &amp; retry
                     </Button>
                   ) : null}
-                  {awaitsRedeploy || isVibeComputerBusyPause(item) ? null : (
+                  {vibeItemCanRequeue(item) ? (
                     <Button
                       type="button"
                       size="xs"
@@ -2917,7 +2917,7 @@ export function VibeItemDetailPanel({
                     >
                       Move to end of queue
                     </Button>
-                  )}
+                  ) : null}
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
                     <p className="basis-full text-xs leading-relaxed text-muted-foreground">
