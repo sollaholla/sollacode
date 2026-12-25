@@ -10,6 +10,7 @@ import {
   type ProjectId,
   type ServerProvider,
   type ThreadId,
+  type VibeItem,
   type VibeItemId,
   type VibeMergeHeldItem,
 } from "@t3tools/contracts";
@@ -18,7 +19,9 @@ import {
   formatVibeQueuedBehindBlocker,
   resolveVibeAllowedTags,
   validateVibeAgentTags,
+  vibeActivationBlocker,
   vibeCanActivate,
+  vibeItemHoldsAgentSlot,
   vibeItemIdForThread,
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
@@ -33,7 +36,7 @@ import * as Option from "effect/Option";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
-import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import { VibeBoards, vibeItemTargetBranch } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { capToolCallWait, submitWorkWaitSeconds } from "../../toolWaits.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
@@ -590,6 +593,34 @@ const describeHeldItems = (heldItems: ReadonlyArray<VibeMergeHeldItem> | undefin
             `"${title}" (${describeMergeAfter({ status: "ready-to-release" }, mergeAfter)})`,
         )
         .join("; ")}.`;
+
+/** What a Staged item whose hold ended still waits for before its merge starts. */
+const describeMergeStart = Effect.fn("VibeBoardToolkit.describeMergeStart")(function* (
+  item: VibeItem,
+) {
+  const boards = yield* VibeBoards;
+  const snapshot = yield* boards
+    .snapshot(item.projectId)
+    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+  if (snapshot === null) return "It merges as soon as the board lets it.";
+  if (snapshot.board.status === "paused") {
+    return "The board is paused, so it merges when the board runs.";
+  }
+  const blocker = vibeActivationBlocker(snapshot.items);
+  if (blocker === undefined || blocker.itemId === item.itemId) {
+    return "It merges as soon as the board lets it.";
+  }
+  return formatVibeQueuedBehindBlocker(
+    {
+      itemId: blocker.itemId,
+      title: blocker.title,
+      isDeployRecovery: blocker.deployRecovery != null,
+      isCapacityHold: blocker.deployRecovery?.capacityHold === true,
+      isActive: vibeItemHoldsAgentSlot(blocker.status),
+    },
+    vibeItemTargetBranch(item, snapshot.board.targetBranch ?? null) ?? "base branch",
+  );
+});
 
 export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   input: VibeBoardToolInput,
@@ -1546,10 +1577,36 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? "It is merging now."
             : item.status === "ready-to-release"
               ? item.mergeAfter
-                ? "It merges when the board runs."
+                ? yield* describeMergeStart(item)
                 : "It waits in Staged for release approval."
               : "It carries on as usual."
         }`,
+        item,
+      };
+    }
+    case "merge_anyway": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (input.expectedHoldSetAt == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "merge_anyway needs expectedHoldSetAt: mergeAfter.setAt from get_item_detail, for the hold you told the owner about. Use it only when the owner asked to merge without waiting.",
+        });
+      }
+      const item = yield* boards
+        .mergeAnyway(
+          { itemId, expectedSetAt: input.expectedHoldSetAt },
+          yield* callingChat(threadId),
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          item.status === "done"
+            ? `"${item.title}" is already merged.`
+            : item.status === "merging"
+              ? `Merging "${item.title}" without waiting. It still goes through the normal release check.`
+              : `Approved "${item.title}" to merge without waiting. ${yield* describeMergeStart(item)}`,
         item,
       };
     }

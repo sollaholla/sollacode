@@ -1077,8 +1077,9 @@ export function isVibeMergeHeld(item: Partial<Pick<VibeItem, "mergeAfter">>): bo
 }
 
 /**
- * True when a ticket's merge hold can no longer be met, because a ticket it waited for was
- * deleted or given up, and that is what it needs the owner for. Retry ends the hold.
+ * True when a ticket needs the owner because of its merge hold: a ticket it waited for was deleted
+ * or given up, or the hold ended (`metAt` is set) and the merge could not start. Retry ends the
+ * hold and starts the merge.
  */
 export function isVibeMergeAfterBroken(
   item: Pick<VibeItem, "status" | "attention"> & Partial<Pick<VibeItem, "mergeAfter">>,
@@ -1900,7 +1901,8 @@ export function findVibeStuckWaits(input: {
           return item.releaseApprovedAt ? null : stoppedAt(item, "release-approval");
         }
         if (!isVibeMergeHeld(item)) {
-          return input.boardStatus === "paused" ? stoppedAt(item, "board-paused") : null;
+          if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
+          return holder ? next(holder) : null;
         }
         switch (item.mergeAfter.condition.kind) {
           case "items":
@@ -1970,6 +1972,16 @@ function vibeMergesAfterStuck(item: VibeStuckWaiter, stuck: VibeStuckWait): bool
   );
 }
 
+/** Whether only the merge is left and nothing on purpose holds it any more. */
+export function vibeWaitsToMerge(
+  item: Pick<VibeItem, "status"> & Partial<Pick<VibeItem, "mergeAfter">>,
+): boolean {
+  return (
+    item.status === "merging" ||
+    (item.status === "ready-to-release" && item.mergeAfter?.metAt !== undefined)
+  );
+}
+
 /** Whether the stuck ticket is the one this ticket's merge wait names. */
 function vibeStuckOnTarget(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
   return (
@@ -1987,7 +1999,7 @@ export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWai
   const cause = `${stuck.title}, which ${VIBE_STUCK_COPY[stuck.reason].clause}.`;
   if (vibeMergesAfterStuck(item, stuck)) return `Merges after ${cause}`;
   if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
-  if (item.status === "merging") return `Waiting to merge, held up by ${cause}`;
+  if (vibeWaitsToMerge(item)) return `Waiting to merge, held up by ${cause}`;
   if (item.status === "waiting-merge" && item.mergeWait?.state === "waiting") {
     return `${formatVibeMergeWaitLabel(item.mergeWait)}. It is held up by ${cause}`;
   }
@@ -2008,7 +2020,7 @@ export function formatVibeStuckBadge(
   if (vibeMergesAfterStuck(item, stuck)) return { lead: `Merges after ${stuck.title}`, need };
   if (vibeStuckOnTarget(item, stuck)) return { lead: `Waiting on ${stuck.title}`, need };
   return {
-    lead: `${item.status === "merging" ? "Waiting to merge behind" : "Held up by"} ${stuck.title}`,
+    lead: `${vibeWaitsToMerge(item) ? "Waiting to merge behind" : "Held up by"} ${stuck.title}`,
     need,
   };
 }

@@ -560,6 +560,18 @@ describe("vibe columns", () => {
       expect(
         words(after({ kind: "release" }, { metAt: at }), [], { boardStatus: "paused" }),
       ).toEqual(["Ready to merge, but the board is paused.", "Ready to merge · Board paused"]);
+      // Once the hold is over, a stopped priority ticket is what keeps the merge waiting.
+      const over = after({ kind: "release" }, { metAt: at });
+      expect(words(over, [blocker])).toEqual([
+        "Waiting to merge, held up by Ticket C, which is queued and needs Start.",
+        "Waiting to merge behind Ticket C · Needs Start",
+      ]);
+      expect(words(over, [blocker], { boardStatus: "paused" })).toEqual([
+        "Ready to merge, but the board is paused.",
+        "Ready to merge · Board paused",
+      ]);
+      expect(words(over, [])).toBeNull();
+      expect(words(after({ kind: "release" }), [blocker])).toBeNull();
     });
 
     it("puts it into words, and leaves an ordinary wait's wording alone", () => {

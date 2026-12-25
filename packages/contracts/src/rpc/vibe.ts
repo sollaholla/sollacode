@@ -42,6 +42,7 @@ import {
   VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemMergeAnywayInput,
   VibeItemSetMergeAfterInput,
   VibeItemStartInput,
   VibeItemHoldDecisionInput,
@@ -162,6 +163,13 @@ export const WsVibeItemSetMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemSetMergeAf
 /** Ends a merge hold now, as if its condition had been met. */
 export const WsVibeItemLiftMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemLiftMergeAfter, {
   payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Ends a merge hold, approves the release and starts the normal merge, all in one step. */
+export const WsVibeItemMergeAnywayRpc = Rpc.make(WS_METHODS.vibeItemMergeAnyway, {
+  payload: VibeItemMergeAnywayInput,
   success: VibeItem,
   error: VibeRpcError,
 });

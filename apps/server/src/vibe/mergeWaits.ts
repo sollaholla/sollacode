@@ -18,8 +18,10 @@ import {
 import {
   formatVibeMergeAfterLabel,
   formatVibeTitles,
+  isVibeMergeAfterBroken,
   vibeRecoveryAwaitsRedeploy,
 } from "@t3tools/shared/vibe";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -31,6 +33,24 @@ import type {
   VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
 import { extractQueuedSteeringSection } from "./vibePrompts.ts";
+
+/**
+ * How long a merge may fail to get going, on something that should clear by itself, before its
+ * ticket goes to Needs you with Retry merge.
+ */
+export const VIBE_MERGE_STALL_MS = 30 * 60_000;
+
+/** The reason a merge failed, in one short line for the owner. */
+export const describeMergeFailure = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+  const detail =
+    typeof error === "object" && error !== null && "detail" in error
+      ? String(error.detail)
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return detail.replace(/\s+/gu, " ").slice(0, 400);
+};
 
 function clipTitle(title: string): string {
   return title.length > VIBE_ITEM_TITLE_MAX_LENGTH
@@ -334,6 +354,8 @@ const reconcileHeldItem = (input: {
       );
       return true;
     }
+    // It waits for the owner, whose Retry merge still needs the hold to start the merge.
+    if (isVibeMergeAfterBroken(item)) return false;
     const staged = item.status === "ready-to-release";
     const next = yield* advanceMergeAfter(item.mergeAfter, now, load);
     if (next.metAt !== undefined) {

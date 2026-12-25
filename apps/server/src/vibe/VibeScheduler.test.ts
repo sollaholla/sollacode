@@ -64,9 +64,12 @@ import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQues
 import { VIBE_WORKTREE_QUESTION_NOTE } from "@t3tools/shared/userMessagePresentation";
 import {
   VIBE_COMPUTER_BUSY_PREFIX,
+  describeVibeStuckWait,
+  findVibeStuckWaits,
   isVibeComputerBusyPause,
   isVibeMergeCancelled,
 } from "@t3tools/shared/vibe";
+import { ticketWaitsFor } from "../voice/voiceWorkspace.ts";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import {
@@ -33730,6 +33733,399 @@ describe("VibeScheduler merges held on purpose", () => {
           assert.isNull(ordinary.mergeAfter ?? null);
           assert.strictEqual((yield* boards.overview).boards[0]?.counts.readyToRelease, 1);
           assert.strictEqual((yield* getItem(approved.itemId)).status, "done");
+        }),
+      ),
+    ),
+  );
+
+  /** A Staged ticket held until another one, still being built, lands. */
+  const heldBehind = Effect.fn("test.heldBehind")(function* (world: World) {
+    const boards = yield* VibeBoards;
+    const { itemId } = yield* startItem(world, "Add new field");
+    const target = yield* startItem(world, "Add shared schema");
+    const { mergeAfter } = yield* boards.setMergeAfter(
+      {
+        itemId,
+        condition: { kind: "items", itemIds: [target.itemId] },
+        reason: "needs the new field.",
+      },
+      owner,
+    );
+    assert.ok(mergeAfter);
+    yield* passReview(world, itemId);
+    return { itemId, targetId: target.itemId, expectedSetAt: mergeAfter.setAt };
+  });
+
+  const refusalOf = <A, E>(attempt: Effect.Effect<A, E, Services>) =>
+    Effect.map(Effect.flip(attempt), (error) =>
+      typeof error === "object" && error !== null && "detail" in error ? String(error.detail) : "",
+    );
+
+  for (const releaseApproval of ["manual", "auto"] as const) {
+    it.effect(
+      `merges a held ticket anyway after the Release Agent's check, with ${releaseApproval} release`,
+      () =>
+        heldMerges(releaseApproval, (world, boot) =>
+          boot(
+            Effect.gen(function* () {
+              const boards = yield* VibeBoards;
+              const store = yield* VibeStore;
+              yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+              const { itemId, targetId, expectedSetAt } = yield* heldBehind(world);
+              yield* passes;
+              yield* assertHeld(world, itemId);
+              // Main moved on, so the merged result has to be audited.
+              git(world.workspaceRoot, "commit", "--allow-empty", "--message", "Unrelated work");
+
+              const merging = yield* boards.mergeAnyway({ itemId, expectedSetAt }, owner);
+              assert.strictEqual(merging.status, "merging");
+              assert.ok(merging.releaseApprovedAt);
+              assert.isNull(merging.mergeAfter ?? null);
+              // The owner approved it, not the board.
+              const [release] = yield* store.listRecentAndActiveReleases(projectId, 5);
+              assert.isFalse(release?.autoApproved);
+              assert.include(
+                (yield* notesOf(itemId)).join("\n"),
+                "Merge approved by the owner, without waiting. It was held: Merges after Add shared schema: needs the new field.",
+              );
+              // Asking twice changes nothing.
+              const notes = (yield* notesOf(itemId)).length;
+              yield* boards.mergeAnyway({ itemId, expectedSetAt }, owner);
+              assert.lengthOf(yield* notesOf(itemId), notes);
+
+              yield* passes;
+              const audited = yield* getItem(itemId);
+              assert.strictEqual(audited.status, "merging");
+              assert.ok(audited.releaseThreadId);
+              assert.isFalse(landedOnMain(world, itemId));
+              yield* boards.submitReleaseDecision({
+                threadId: audited.releaseThreadId,
+                verdict: "approve",
+                summary: "Checked the merged result.",
+              });
+              yield* passes;
+              assert.strictEqual((yield* getItem(itemId)).status, "done");
+              assert.isTrue(landedOnMain(world, itemId));
+              assert.strictEqual((yield* getItem(targetId)).status, "working");
+              const done = yield* boards.mergeAnyway({ itemId, expectedSetAt }, owner);
+              assert.strictEqual(done.status, "done");
+            }),
+          ),
+        ),
+    );
+  }
+
+  it.effect("sends a failed release check after Merge anyway back to the Builder", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+          const held = yield* heldBehind(world);
+          git(world.workspaceRoot, "commit", "--allow-empty", "--message", "Unrelated work");
+          yield* boards.mergeAnyway(held, owner);
+          yield* passes;
+          const { releaseThreadId } = yield* getItem(held.itemId);
+          assert.ok(releaseThreadId);
+          yield* boards.submitReleaseDecision({
+            threadId: releaseThreadId,
+            verdict: "request_changes",
+            summary: "The page fails without the schema.",
+          });
+          yield* passes;
+          assert.strictEqual((yield* getItem(held.itemId)).status, "working");
+          assert.isFalse(landedOnMain(world, held.itemId));
+        }),
+      ),
+    ),
+  );
+
+  it.effect("sends a conflict after Merge anyway to the Builder, as for any shipped ticket", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const held = yield* heldBehind(world);
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, `${held.itemId}.txt`),
+            "Another version\n",
+          );
+          git(world.workspaceRoot, "add", "--all");
+          git(world.workspaceRoot, "commit", "--message", "Write the same file");
+          const head = git(world.workspaceRoot, "rev-parse", "main");
+          yield* boards.mergeAnyway(held, owner);
+          yield* passes;
+          const conflicted = yield* getItem(held.itemId);
+          assert.strictEqual(conflicted.status, "working");
+          // The approval outlasts the conflict fix.
+          assert.ok(conflicted.releaseApprovedAt);
+          assert.strictEqual(git(world.workspaceRoot, "rev-parse", "main"), head);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("keeps the hold when Merge anyway cannot be saved", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const sql = yield* SqlClient.SqlClient;
+          const held = yield* heldBehind(world);
+          const before = yield* getItem(held.itemId);
+          // The note is the last thing that is saved.
+          yield* sql`CREATE TEMP TRIGGER deny_notes BEFORE INSERT ON vibe_item_notes
+            BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`;
+          yield* Effect.flip(boards.mergeAnyway(held, owner));
+          yield* sql`DROP TRIGGER deny_notes`;
+          assert.deepStrictEqual(yield* getItem(held.itemId), before);
+          yield* passes;
+          const still = yield* assertHeld(world, held.itemId);
+          assert.isFalse(still.mergeAfter?.mergeWhenMet);
+          assert.isNull(still.releaseApprovedAt);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("never merges on a hold that changed, and simply merges when it ended", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const held = yield* heldBehind(world);
+          yield* TestClock.adjust(Duration.minutes(1));
+          const changed = yield* boards.setMergeAfter(
+            { itemId: held.itemId, condition: { kind: "release" }, reason: "launch day" },
+            chat,
+          );
+          assert.include(
+            yield* refusalOf(boards.mergeAnyway(held, owner)),
+            "nothing was merged. It now says: Merge held until released: launch day.",
+          );
+          assert.deepStrictEqual(
+            (yield* assertHeld(world, held.itemId)).mergeAfter,
+            changed.mergeAfter,
+          );
+
+          // Lifted, it waits for approval as ever: only Merge anyway gives that.
+          const lifted = yield* boards.liftMergeAfter(held.itemId, owner);
+          assert.strictEqual(lifted.status, "ready-to-release");
+          yield* passes;
+          const plain = yield* getItem(held.itemId);
+          assert.strictEqual(plain.status, "ready-to-release");
+          assert.isNull(plain.releaseApprovedAt);
+          assert.isNull(plain.mergeAfter ?? null);
+
+          yield* boards.mergeAnyway(held, owner);
+          yield* passes;
+          assert.strictEqual((yield* getItem(held.itemId)).status, "done");
+          assert.isTrue(landedOnMain(world, held.itemId));
+        }),
+      ),
+    ),
+  );
+
+  it.effect("keeps the approval of Merge anyway on a paused board across a restart", () =>
+    heldMerges("manual", (world, boot) =>
+      Effect.gen(function* () {
+        const itemId = yield* boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const held = yield* heldBehind(world);
+            yield* boards.updateBoard({ projectId, status: "paused" });
+            const approved = yield* boards.mergeAnyway(held, chat);
+            assert.strictEqual(approved.status, "ready-to-release");
+            assert.ok(approved.mergeAfter?.metAt);
+            assert.include(
+              (yield* notesOf(held.itemId)).join("\n"),
+              'Merge approved by the chat "Plan the spring release", without waiting.',
+            );
+            return held.itemId;
+          }),
+        );
+        yield* boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* passes;
+            assert.isFalse(landedOnMain(world, itemId));
+            yield* boards.updateBoard({ projectId, status: "running" });
+            yield* passes;
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("offers Merge anyway only for a ticket that has nothing left but its merge", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const building = yield* startItem(world, "Building work");
+          const other = yield* startItem(world, "Other work");
+          const queued = yield* queue("Queued work");
+          for (const { itemId } of [building, queued]) {
+            const { mergeAfter } = yield* boards.setMergeAfter(
+              { itemId, condition: { kind: "release" } },
+              owner,
+            );
+            assert.include(
+              yield* refusalOf(
+                boards.mergeAnyway({ itemId, expectedSetAt: mergeAfter!.setAt }, owner),
+              ),
+              "nothing left but its merge",
+            );
+            assert.deepStrictEqual((yield* getItem(itemId)).mergeAfter, mergeAfter);
+          }
+          const running = yield* getItem(other.itemId);
+          yield* store.saveItem({
+            ...running,
+            status: "needs-you",
+            attention: { kind: "turn-failed", message: "It stopped.", at: running.updatedAt },
+          });
+          assert.include(
+            yield* refusalOf(
+              boards.mergeAnyway({ itemId: other.itemId, expectedSetAt: running.updatedAt }, owner),
+            ),
+            "nothing left but its merge",
+          );
+        }),
+      ),
+    ),
+  );
+
+  it.effect("asks the owner when a merge cannot start for 30 minutes after its hold ended", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const sql = yield* SqlClient.SqlClient;
+          const held = yield* heldBehind(world);
+          yield* sql`CREATE TEMP TRIGGER deny_releases BEFORE INSERT ON vibe_releases
+            BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`;
+          yield* boards.mergeAnyway(held, owner);
+          const waited = Effect.fn("test.waited")(function* (millis: number) {
+            yield* TestClock.adjust(Duration.millis(millis));
+            yield* boards.reconcileMergeWaits(projectId);
+            return yield* getItem(held.itemId);
+          });
+          assert.strictEqual(
+            (yield* waited(VIBE_MERGE_STALL_MS - 60_000)).status,
+            "ready-to-release",
+          );
+          // A pause is an ordinary wait, so the time before it no longer counts.
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          yield* waited(VIBE_MERGE_STALL_MS);
+          yield* boards.updateBoard({ projectId, status: "running" });
+          yield* waited(0);
+          assert.strictEqual(
+            (yield* waited(VIBE_MERGE_STALL_MS - 60_000)).status,
+            "ready-to-release",
+          );
+
+          const stopped = yield* waited(60_000);
+          assert.strictEqual(stopped.status, "needs-you");
+          assert.strictEqual(stopped.attention?.kind, "merge-blocked");
+          assert.match(
+            stopped.attention?.message ?? "",
+            /^The merge hold ended, but the merge could not start for 30 minutes: .+\. Nothing landed\. Retry merge, or delete the item\.$/u,
+          );
+          assert.include(
+            (yield* notesOf(held.itemId)).join("\n"),
+            "Needs you: The merge hold ended",
+          );
+          assert.isFalse(landedOnMain(world, held.itemId));
+          // Later passes leave it with the owner.
+          assert.deepStrictEqual((yield* waited(60_000)).attention, stopped.attention);
+
+          // The approval came with the hold, so Retry merge needs nothing else.
+          yield* sql`DROP TRIGGER deny_releases`;
+          const retried = yield* boards.retryItem(held.itemId, "front");
+          assert.strictEqual(retried.status, "merging");
+          yield* passes;
+          assert.strictEqual((yield* getItem(held.itemId)).status, "done");
+          assert.lengthOf(yield* store.listRecentAndActiveReleases(projectId, 5), 1);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("retries or lifts a merge that could not start without approving it", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          for (const end of [
+            (itemId: VibeItemId) => boards.retryItem(itemId, "front"),
+            (itemId: VibeItemId) => boards.liftMergeAfter(itemId, owner),
+          ]) {
+            const { itemId } = yield* stagedItem(world, "Announce the sale");
+            yield* boards.setMergeAfter({ itemId, condition: { kind: "release" } }, owner);
+            const item = yield* getItem(itemId);
+            const at = item.updatedAt;
+            yield* store.saveItem({
+              ...item,
+              status: "needs-you",
+              attention: { kind: "merge-blocked", message: "It could not start.", at },
+            });
+            yield* store.setMergeAfter(itemId, { ...item.mergeAfter!, metAt: at, brokenAt: at });
+            yield* passes;
+            assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
+            const ended = yield* end(itemId);
+            assert.strictEqual(ended.status, "ready-to-release");
+            assert.isNull(ended.attention);
+            assert.isNull(ended.mergeAfter ?? null);
+            assert.isNull((yield* getItem(itemId)).releaseApprovedAt);
+          }
+        }),
+      ),
+    ),
+  );
+
+  it.effect("names the stopped priority ticket a merge waits for once its hold is over", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const held = yield* heldBehind(world);
+          const priority = yield* startItem(world, "Repair the build");
+          const running = yield* getItem(priority.itemId);
+          yield* store.saveItem({
+            ...running,
+            mergePriority: true,
+            status: "needs-you",
+            attention: { kind: "turn-failed", message: "It stopped.", at: running.updatedAt },
+          });
+          const waiting = yield* boards.mergeAnyway(held, owner);
+          assert.strictEqual(waiting.status, "ready-to-release");
+          yield* TestClock.adjust(Duration.hours(2));
+          yield* passes;
+          assert.strictEqual((yield* getItem(held.itemId)).status, "ready-to-release");
+          const wait = Effect.gen(function* () {
+            const { board, items } = yield* boards.snapshot(projectId);
+            const stuck = findVibeStuckWaits({
+              items,
+              boardStatus: board.status,
+              autoDequeue: true,
+              nowMs: yield* Clock.currentTimeMillis,
+            }).get(held.itemId);
+            const item = items.find((entry) => entry.itemId === held.itemId);
+            assert.ok(stuck && item);
+            return [describeVibeStuckWait(item, stuck), ticketWaitsFor(item, stuck)];
+          });
+          const named = "Waiting to merge, held up by Repair the build, which needs you.";
+          assert.deepStrictEqual(yield* wait, [named, named]);
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          assert.deepStrictEqual(yield* wait, [
+            "Ready to merge, but the board is paused.",
+            "Merges when the board runs: needs the new field.",
+          ]);
         }),
       ),
     ),
