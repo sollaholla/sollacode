@@ -17,7 +17,7 @@ describe("process shutdown latch", () => {
   });
 
   it("latches on a termination signal", () => {
-    const unwatch = watchProcessShutdown();
+    const unwatch = watchProcessShutdown("darwin");
     try {
       process.emit("SIGTERM");
       expect(isProcessShuttingDown()).toBe(true);
@@ -26,9 +26,28 @@ describe("process shutdown latch", () => {
     }
   });
 
+  it.each([
+    ["darwin", false],
+    ["linux", false],
+    // Windows ends the process shortly after its console closes.
+    ["win32", true],
+  ] as const)("on %s, a hang-up counts as a shutdown: %s", (platform, expected) => {
+    const before = process.listenerCount("SIGHUP");
+    const unwatch = watchProcessShutdown(platform);
+    try {
+      // Without a listener, Node would exit and take the server with it.
+      expect(process.listenerCount("SIGHUP")).toBe(before + 1);
+      process.emit("SIGHUP");
+      expect(isProcessShuttingDown()).toBe(expected);
+    } finally {
+      unwatch();
+    }
+    expect(process.listenerCount("SIGHUP")).toBe(before);
+  });
+
   it("stops listening when told to, and removes only its own listener", () => {
     const before = process.listenerCount("SIGTERM");
-    const unwatch = watchProcessShutdown();
+    const unwatch = watchProcessShutdown("darwin");
     expect(process.listenerCount("SIGTERM")).toBe(before + 1);
     unwatch();
     expect(process.listenerCount("SIGTERM")).toBe(before);

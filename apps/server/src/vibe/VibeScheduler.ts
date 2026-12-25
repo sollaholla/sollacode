@@ -9179,6 +9179,8 @@ export const make = Effect.gen(function* () {
   const stepItem = (record: VibeItemRecord, resolved: VibeResolvedDirectories) =>
     Effect.gen(function* () {
       // Quitting ends every chat. Read as a stop, that would lose the item its place.
+      // Quitting the Windows desktop app is a forced kill that never sets this. Recovery at
+      // the next start does all the work there, so it must not rely on this guard.
       if (isProcessShuttingDown()) return;
       if (record.status !== "merging") {
         mergeWaits.delete(record.itemId);
@@ -12758,8 +12760,10 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
-      yield* Effect.acquireRelease(Effect.sync(watchProcessShutdown), (unwatch) =>
-        Effect.sync(unwatch),
+      const platform = yield* HostProcessPlatform;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => watchProcessShutdown(platform)),
+        (unwatch) => Effect.sync(unwatch),
       );
       yield* boards.rememberConfiguredBackupWorktreesDir;
       if (store.processes)

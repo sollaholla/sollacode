@@ -19,6 +19,7 @@ import {
   type ProviderRuntimeEvent,
   type ThreadId,
 } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -150,7 +151,7 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
   };
   // Held for the adapter's lifetime and released with it, so repeated builds
   // in a test run cannot accumulate signal listeners.
-  const unwatchShutdown = watchProcessShutdown();
+  const unwatchShutdown = watchProcessShutdown(yield* HostProcessPlatform);
   yield* Effect.addFinalizer(() => Effect.sync(unwatchShutdown));
   const runtimeEventQueue = yield* Queue.unbounded<ProviderRuntimeEvent>();
 

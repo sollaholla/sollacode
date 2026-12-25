@@ -176,6 +176,7 @@ import {
 import {
   markProcessShuttingDown,
   resetProcessShutdownForTesting,
+  watchProcessShutdown,
 } from "../provider/processShutdown.ts";
 import { restartCutMessage } from "./restartCut.ts";
 
@@ -5154,6 +5155,25 @@ describe("Vibe after a restart", () => {
       },
     );
   }
+
+  it.effect(
+    "keeps the board going after a terminal hang-up, which leaves the server running",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => watchProcessShutdown("linux")),
+          (unwatch) => Effect.sync(unwatch),
+        );
+        process.emit("SIGHUP");
+        const { itemId } = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        yield* drainSettled;
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+      }).pipe(Effect.scoped, Effect.provide(makeLayer(world)));
+    },
+  );
 
   it.effect("sends nothing while the chat's own startup resume is on its way", () => {
     const world = newWorld();

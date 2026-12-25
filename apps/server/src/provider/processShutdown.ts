@@ -16,9 +16,15 @@
  * `SIGTERM` listener exists, so this would be a hazard in a process with no
  * other handler — `NodeRuntime.runMain` installs its own for graceful shutdown,
  * which is what the flag is describing in the first place.
+ *
+ * A hang-up (`SIGHUP`, a closed terminal or SSH session) is different. Nothing
+ * ends the server on it, and the listener here cancels Node's own exit, so
+ * `t3 serve` carries on. It must not set the flag, or everything that pauses
+ * for a shutdown would stay paused. Windows is the exception: it ends the
+ * process itself about ten seconds after its console closes.
  */
 
-const TERMINATION_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+const TERMINATION_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 let shuttingDown = false;
 
@@ -43,16 +49,21 @@ export function resetProcessShutdownForTesting(): void {
  * the listener it added, so a layer that is built and torn down repeatedly —
  * every test suite that constructs an adapter — cannot leak them.
  */
-export function watchProcessShutdown(): () => void {
+export function watchProcessShutdown(platform: NodeJS.Platform): () => void {
   const onSignal = () => {
     shuttingDown = true;
+  };
+  const onHangUp = () => {
+    if (platform === "win32") shuttingDown = true;
   };
   for (const signal of TERMINATION_SIGNALS) {
     process.on(signal, onSignal);
   }
+  process.on("SIGHUP", onHangUp);
   return () => {
     for (const signal of TERMINATION_SIGNALS) {
       process.off(signal, onSignal);
     }
+    process.off("SIGHUP", onHangUp);
   };
 }
