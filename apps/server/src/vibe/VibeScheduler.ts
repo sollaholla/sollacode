@@ -228,6 +228,7 @@ import {
   quotedTitles,
   type MergeGroupState,
 } from "./mergeGroups.ts";
+import { withMergedWork } from "./mergedWork.ts";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
@@ -289,6 +290,7 @@ import {
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
+  branchHasCommit,
   buildVibeGroupCandidate,
   cleanUpPartialVibeWorktree,
   cleanUpVibeItemDetailed,
@@ -6376,6 +6378,7 @@ export const make = Effect.gen(function* () {
         );
         if (saved.status === "ready-to-release") {
           yield* settleDoneItemThreads(saved);
+          if (saved.mergedWork?.length) yield* boards.holdForMergedWork(item.itemId);
           // Its hold may have ended during the review, or its group may be complete now.
           if (saved.mergeAfter || saved.mergeGroupId != null)
             yield* boards.reconcileMergeWaits(item.projectId);
@@ -7665,15 +7668,6 @@ export const make = Effect.gen(function* () {
   /** Groups whose Release Agent changed the combined checkout in its last check. */
   const editedGroupChecks = new Set<VibeMergeGroupId>();
 
-  /** Whether `targetBranch` contains `commit`, or `null` when Git cannot answer. */
-  const targetHasCommit = (root: string, targetBranch: string, commit: string) =>
-    boards.git
-      .run(root, ["merge-base", "--is-ancestor", commit, `refs/heads/${targetBranch}`])
-      .pipe(
-        Effect.map(({ exitCode }) => (exitCode === 0 ? true : exitCode === 1 ? false : null)),
-        Effect.orElseSucceed(() => null),
-      );
-
   /** The group's candidate in the shape of a single ticket's prepared merge. */
   const preparedGroupMerge = (candidate: VibeMergeGroupCandidate) =>
     boards.git
@@ -7844,7 +7838,8 @@ export const make = Effect.gen(function* () {
             yield* boards.removeGroupCheckout(candidate);
             return;
           }
-          const landed = yield* targetHasCommit(
+          const landed = yield* branchHasCommit(
+            boards.git,
             candidate.repositoryRoot,
             candidate.targetBranch,
             candidate.commit,
@@ -8449,18 +8444,20 @@ export const make = Effect.gen(function* () {
               `Merge conflict with ${targetBranch} in ${files}; the Builder is automatically resolving it. The tickets it merges together with wait, and nothing landed.`,
             );
           } else {
-            const earlier = members.slice(0, index);
+            const earlier = members.slice(0, index).map((other) => ({
+              item: other,
+              title: other.title,
+              commit: commits.find(({ itemId }) => itemId === other.itemId)?.commit ?? "",
+            }));
+            // Saved first: once its Builder has the commits, the branch can contain them.
+            yield* store
+              .setMergedWork(member.itemId, withMergedWork(member, earlier))
+              .pipe(Effect.mapError(storeFailure("saving the merged work")));
             yield* routeMergeConflictToBuilder(
               member,
               result.files,
               `Conflicts with ${quotedTitles(earlier)} in ${files}. They merge together, so the Builder is automatically fitting this ticket to that work. Nothing landed.`,
-              describeGroupConflict({
-                files: result.files,
-                earlier: earlier.map((other) => ({
-                  title: other.title,
-                  commit: commits.find(({ itemId }) => itemId === other.itemId)?.commit ?? "",
-                })),
-              }),
+              describeGroupConflict({ files: result.files, earlier }),
             );
           }
           if (member.itemId !== item.itemId) yield* boards.admitGroupMerge(item.itemId);
@@ -8597,7 +8594,12 @@ export const make = Effect.gen(function* () {
             return;
           }
           // Git may have failed after it moved the branch, so only the branch can tell.
-          const contained = yield* targetHasCommit(repositoryRoot, targetBranch, candidate.commit);
+          const contained = yield* branchHasCommit(
+            boards.git,
+            repositoryRoot,
+            targetBranch,
+            candidate.commit,
+          );
           if (contained === null) return;
           if (contained) {
             yield* recordGroupLanding(group, candidate, { commit: candidate.commit });
@@ -9906,6 +9908,14 @@ export const make = Effect.gen(function* () {
       // Retry merge and other ways back into merging do not end a hold on that merge.
       if (record.status === "merging" && record.mergeAfter) {
         return yield* boards.parkHeldMerge(record.itemId);
+      }
+      // Nor does a branch land work of another ticket that has not landed with it.
+      if (
+        record.status === "merging" &&
+        (record.mergeGroupId != null || (record.mergedWork?.length ?? 0) > 0) &&
+        (yield* boards.holdForMergedWork(record.itemId))
+      ) {
+        return;
       }
       // Neither do they let one ticket of a group merge without the others.
       if (record.status === "merging" && record.mergeGroupId != null) {

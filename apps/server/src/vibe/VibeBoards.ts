@@ -240,6 +240,7 @@ import {
   isMergeGroupMemberReady,
   isMergeGroupReady,
   listMergeGroupStates,
+  groupCommits,
   loadMergeGroup,
   loseMergeGroupMemberTx,
   mergeGroupCandidateCovers,
@@ -251,6 +252,13 @@ import {
   resolveMergeGroupMembers,
   type MergeGroupState,
 } from "./mergeGroups.ts";
+import {
+  acceptMergedWork,
+  holdForMergedWorkTx,
+  holdWithinGroup,
+  inspectMergedWork,
+  withMergedWork,
+} from "./mergedWork.ts";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
 import { boardUpdates, VibeBoardChangeLogs } from "./boardUpdates.ts";
@@ -446,6 +454,7 @@ import {
   type VibeMergeWaitRow,
   type VibeMergeGroupCandidate,
   type VibeMergeGroupRecord,
+  type VibeMergedWork,
   type VibeReleaseRecord,
   type VibeReleaseVersionRow,
   type VibeReviewRecord,
@@ -1047,6 +1056,12 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     by: VibeActor,
   ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Holds the merge of an item, or of its merge group, whose branch contains work of a ticket that
+   * does not land with it. That can happen after the group was undone or changed, because its
+   * Builder merges that work in while it fits the ticket to the others. `true` when it is held.
+   */
+  readonly holdForMergedWork: (itemId: VibeItemId) => Effect.Effect<boolean, VibeError>;
   /**
    * Whether a merging item of a merge group may carry the group's merge now. When the rest is
    * not ready, whatever brought the item to merging, it goes back to Staged and waits for them.
@@ -11040,6 +11055,7 @@ export const make = Effect.gen(function* () {
           : { ...item, updatedAt: now };
         yield* store.saveItem(next);
         yield* store.setMergeAfter(item.itemId, mergeAfter);
+        yield* store.setMergedWork(item.itemId, acceptMergedWork(item, hold));
         yield* addLeaseSystemNote(item, note);
         return { ...next, mergeAfter };
       }),
@@ -11352,6 +11368,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(storeFailure("saving the merge group")));
           return { releaseTurns: [], candidate: null };
         }
+        const work = yield* inspectGroupWork(previous?.members ?? []);
         const releaseTurns = yield* Effect.forEach(
           [...members, ...removed].filter(({ status }) => status === "merging"),
           runningReleaseTurn,
@@ -11367,7 +11384,7 @@ export const make = Effect.gen(function* () {
                     : { ...member, updatedAt: now };
                 yield* store.saveItem(freed);
                 yield* leaveSharedReleases(freed, ids, now);
-                yield* releaseFromMergeGroupTx({ store, now, item: freed, by });
+                yield* store.setMergeGroup(member.itemId, null);
                 yield* addLeaseSystemNote(
                   freed,
                   `Taken out of its merge group by ${who}. It merges on its own.`,
@@ -11382,12 +11399,26 @@ export const make = Effect.gen(function* () {
                     ? yield* parkMerge(member, now)
                     : { ...member, updatedAt: now };
                 yield* store.saveItem(next);
-                if (broken) yield* store.setMergeAfter(member.itemId, null);
+                yield* store.setMergeAfter(
+                  member.itemId,
+                  broken ? null : holdWithinGroup(member, ids),
+                );
                 yield* store.setMergeGroup(member.itemId, group.groupId);
                 yield* addLeaseSystemNote(
                   next,
                   `Merges together with ${mergeGroupOthers({ members }, member)}, set by ${who}. They land in one step, or none of them does.`,
                 );
+              }
+              yield* holdSeparatedWorkTx({
+                members: previous?.members ?? [],
+                work,
+                together: ids,
+                by,
+                now,
+              });
+              for (const member of removed) {
+                const freed = Option.getOrNull(yield* store.getItem(member.itemId));
+                if (freed) yield* releaseFromMergeGroupTx({ store, now, item: freed, by });
               }
             }),
           )
@@ -11404,52 +11435,126 @@ export const make = Effect.gen(function* () {
       Effect.andThen(settledItem(input.itemId)),
     );
 
-  /**
-   * A ticket fixed to fit another one of its group can contain that ticket's commits. On its own
-   * it would land them too, so it then waits for that ticket. Returns who waits for whom.
-   */
-  const containedGroupWork = Effect.fn("VibeBoards.containedGroupWork")(function* (
-    state: MergeGroupState,
+  /** What the branch of `item` contains of other tickets' work, `mates` included. */
+  const inspectItemMergedWork = Effect.fn("VibeBoards.inspectItemMergedWork")(function* (
+    item: VibeItemRecord,
+    mates: ReadonlyArray<VibeItemRecord> = [],
   ) {
-    const heads = new Map<VibeItemId, string>();
-    for (const { itemId, branch, worktreePath } of state.members) {
-      if (branch === null || worktreePath === null) continue;
-      const head = yield* git
-        .run(worktreePath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])
-        .pipe(Effect.orElseSucceed(() => null));
-      if (head?.exitCode === 0) heads.set(itemId, head.stdout.trim());
-    }
-    const contained = new Map<VibeItemId, ReadonlyArray<VibeItemRecord>>();
-    const plan = yield* groupMergePlan(state);
-    const contains = (outer: string, inner: string) =>
-      git
-        .run(plan.repositoryRoot ?? plan.context.workspaceRoot, [
-          "merge-base",
-          "--is-ancestor",
-          inner,
-          outer,
-        ])
-        .pipe(
-          Effect.map(({ exitCode }) => exitCode === 0),
-          Effect.orElseSucceed(() => false),
-        );
-    for (const { itemId } of state.members) {
-      const own = heads.get(itemId);
-      if (own === undefined) continue;
-      const inside: Array<VibeItemRecord> = [];
-      for (const other of state.members) {
-        const head = heads.get(other.itemId);
-        if (other.itemId === itemId || head === undefined || head === own) continue;
-        if (!(yield* contains(own, head))) continue;
-        if (plan.targetBranch && (yield* contains(`refs/heads/${plan.targetBranch}`, head))) {
-          continue;
-        }
-        inside.push(other);
-      }
-      if (inside.length > 0) contained.set(itemId, inside);
-    }
-    return contained;
+    if (mates.length === 0 && !item.mergedWork?.length) return [];
+    const board = yield* ensureBoard(item.projectId);
+    const context = yield* requireProject(item.projectId);
+    const { repositoryRoot, targetBranch } = yield* plannedMergeTarget(item, board, context);
+    return yield* inspectMergedWork(git, {
+      repositoryRoot: repositoryRoot ?? context.workspaceRoot,
+      targetBranch,
+      item,
+      mates,
+    }).pipe(
+      Effect.mapError(({ operation, detail }) => new VibeOperationError({ operation, detail })),
+    );
   });
+
+  /**
+   * After a group changed: every one of its former tickets whose branch contains work of one that it
+   * no longer lands with waits for that one. The newest is held first, so of two that contain
+   * each other's work the newer one waits and the owner is asked about the older one. Runs inside
+   * the caller's transaction.
+   */
+  const holdSeparatedWorkTx = (input: {
+    readonly members: ReadonlyArray<VibeItemRecord>;
+    readonly work: ReadonlyMap<VibeItemId, ReadonlyArray<VibeMergedWork>>;
+    /** The tickets that still merge together. */
+    readonly together: ReadonlySet<VibeItemId>;
+    readonly by: VibeActor;
+    readonly now: string;
+  }) =>
+    Effect.gen(function* () {
+      const newestFirst = input.members.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+      for (const { itemId } of newestFirst) {
+        const item = Option.getOrNull(yield* store.getItem(itemId));
+        if (item === null) continue;
+        yield* holdForMergedWorkTx({
+          store,
+          now: input.now,
+          item,
+          work: input.work.get(itemId) ?? [],
+          together: input.together.has(itemId) ? input.together : new Set(),
+          by: input.by,
+          park: parkMerge,
+          addSystemNote: addLeaseSystemNote,
+        });
+      }
+    });
+
+  /**
+   * The same for every ticket of a group that is about to change. When Git cannot answer it keeps
+   * what is recorded, because `holdForMergedWork` checks that again before anything merges.
+   */
+  const inspectGroupWork = (members: ReadonlyArray<VibeItemRecord>) =>
+    Effect.map(
+      Effect.forEach(members, (member) =>
+        Effect.map(
+          inspectItemMergedWork(member, members).pipe(
+            Effect.catch((error) =>
+              Effect.as(
+                Effect.logWarning("vibe.merge-group.inspect-failed", {
+                  itemId: member.itemId,
+                  detail: error.message,
+                }),
+                member.mergedWork ?? [],
+              ),
+            ),
+          ),
+          (work) => [member.itemId, work] as const,
+        ),
+      ),
+      (entries) => new Map(entries),
+    );
+
+  const holdForMergedWork: VibeBoardsShape["holdForMergedWork"] = (itemId) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        const state = yield* mergeGroupState(item);
+        if (state !== null && isMergeGroupLanding(state)) return null;
+        const members = state?.members ?? [item];
+        const together = new Set(members.map((member) => member.itemId));
+        const releaseTurn = yield* runningReleaseTurn(item);
+        const held: Array<boolean> = [];
+        for (const member of members) {
+          if (!member.mergedWork?.length) continue;
+          const work = yield* inspectItemMergedWork(member);
+          const now = yield* nowIso;
+          held.push(
+            yield* store
+              .withTransaction(
+                holdForMergedWorkTx({
+                  store,
+                  now,
+                  item: member,
+                  work,
+                  together,
+                  park: parkMerge,
+                  addSystemNote: addLeaseSystemNote,
+                }),
+              )
+              .pipe(Effect.mapError(storeFailure("holding the merge"))),
+          );
+        }
+        return held.includes(true) ? { projectId: item.projectId, releaseTurn } : null;
+      }),
+    ).pipe(
+      Effect.flatMap((held) =>
+        held === null
+          ? Effect.succeed(false)
+          : Effect.gen(function* () {
+              yield* interruptReleaseTurn(held.releaseTurn);
+              yield* reconcileMergeWaits(held.projectId);
+              yield* finishChange(held.projectId);
+              return true;
+            }),
+      ),
+    );
 
   const clearMergeGroup: VibeBoardsShape["clearMergeGroup"] = (itemId, by) =>
     withLock(
@@ -11463,7 +11568,7 @@ export const make = Effect.gen(function* () {
         }
         yield* refuseWhileGroupLands(item);
         const now = yield* nowIso;
-        const contained = yield* containedGroupWork(state);
+        const work = yield* inspectGroupWork(state.members);
         const releaseTurns = yield* Effect.forEach(
           state.members.filter(({ status }) => status === "merging"),
           runningReleaseTurn,
@@ -11479,44 +11584,23 @@ export const make = Effect.gen(function* () {
                     : { ...member, updatedAt: now };
                 yield* store.saveItem(freed);
                 yield* leaveSharedReleases(freed, ids, now);
-                const inside = contained.get(member.itemId) ?? [];
-                const held = member.mergeAfter;
-                const mergeAfter: VibeMergeAfter | null =
-                  inside.length === 0 || (held != null && held.condition.kind !== "items")
-                    ? (held ?? null)
-                    : {
-                        ...(held ?? { setBy: by }),
-                        condition: {
-                          kind: "items",
-                          targets: [
-                            ...(held?.condition.kind === "items" ? held.condition.targets : []),
-                            ...inside.map((other) => ({
-                              itemId: other.itemId,
-                              title: clipTitle(other.title),
-                              state: "waiting" as const,
-                            })),
-                          ],
-                        },
-                        mergeWhenMet:
-                          held?.mergeWhenMet === true || freed.releaseApprovedAt != null,
-                        setAt: now,
-                      };
-                if (inside.length > 0) yield* store.setMergeAfter(member.itemId, mergeAfter);
-                yield* releaseFromMergeGroupTx({ store, now, item: { ...freed, mergeAfter }, by });
                 yield* addLeaseSystemNote(
                   freed,
-                  `Merge group undone by ${formatVibeActor(by, "the owner")}. It merges on its own.${
-                    inside.length > 0
-                      ? ` Its branch contains the work of ${quotedTitles(inside)}, so ${
-                          held != null && held.condition.kind !== "items"
-                            ? "ship that first"
-                            : "it waits until that has landed"
-                        }.`
-                      : ""
-                  }`,
+                  `Merge group undone by ${formatVibeActor(by, "the owner")}. It merges on its own.`,
                 );
               }
               yield* store.deleteMergeGroup(state.group.groupId);
+              yield* holdSeparatedWorkTx({
+                members: state.members,
+                work,
+                together: new Set(),
+                by,
+                now,
+              });
+              for (const member of state.members) {
+                const freed = Option.getOrNull(yield* store.getItem(member.itemId));
+                if (freed) yield* releaseFromMergeGroupTx({ store, now, item: freed, by });
+              }
             }),
           )
           .pipe(Effect.mapError(storeFailure("undoing the merge group")));
@@ -11877,6 +11961,7 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({
             detail: "Cancel the active durable verification job before deleting this item.",
           });
+        const groupWork = yield* inspectGroupWork(group?.members ?? []);
         const record = yield* deletionRecord(item);
         const itemReviews = yield* store
           .listItemReviews(itemId)
@@ -11898,6 +11983,9 @@ export const make = Effect.gen(function* () {
               }
               if (record) yield* store.rememberDeletedWorktree(record);
               if (group !== null) {
+                for (const [memberId, work] of groupWork) {
+                  yield* store.setMergedWork(memberId, work);
+                }
                 yield* loseMergeGroupMemberTx({
                   store,
                   now,
@@ -18826,6 +18914,9 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               yield* store.saveItem(kickedBack);
+              if (group !== null) {
+                yield* store.setMergedWork(item.itemId, withMergedWork(item, groupCommits(group)));
+              }
               yield* parkOpenReleasesForItem(item);
               if (item.itemId !== lead.itemId) {
                 const parked = yield* parkMerge(lead, now);
@@ -21000,6 +21091,7 @@ export const make = Effect.gen(function* () {
     parkHeldMerge,
     setMergeGroup,
     clearMergeGroup,
+    holdForMergedWork,
     admitGroupMerge,
     saveGroupCandidate,
     beginGroupLanding,

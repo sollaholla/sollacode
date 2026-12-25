@@ -1,4 +1,4 @@
-import { describeVibeMergeGroup, VibeGroupedItemList } from "./VibeMergeGroup";
+import { VibeGroupedItemList } from "./VibeMergeGroup";
 import { VibeHeldItemList, VibeMergeAnywayDialog } from "./VibeMergeHold";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import { VibeSharedProvider } from "./VibeSharedProvider";
@@ -35,6 +35,7 @@ import {
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
+  describeVibeMergeGroup,
   buildLatestActiveDeployByScope,
   buildLatestDeployedByScope,
   findNewerActiveDeployFromMap,

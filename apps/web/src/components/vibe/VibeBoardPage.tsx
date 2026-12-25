@@ -88,6 +88,7 @@ import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/sha
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
+  describeVibeMergeGroup,
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   describeVibeBoardHold,
@@ -309,7 +310,6 @@ import {
 } from "./VibeMergeHold";
 import {
   describeVibeGroupedItems,
-  describeVibeMergeGroup,
   vibeItemCanGroupMerge,
   vibeMergeGroupActions,
   VibeMergeGroupDialog,

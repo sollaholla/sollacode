@@ -125,12 +125,27 @@ export const VibeItemResetState = Schema.Struct({
 });
 export type VibeItemResetState = typeof VibeItemResetState.Type;
 
+/** Another ticket's commit that a ticket's branch may contain; see `vibe/mergedWork.ts`. */
+export const VibeMergedWork = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.String,
+  commit: Schema.String,
+  /**
+   * `offered`: its Builder was told it may merge the commit. `contained`: the branch has it.
+   * `told`: the branch has it, and its card says so.
+   */
+  state: Schema.Literals(["offered", "contained", "told"]),
+});
+export type VibeMergedWork = typeof VibeMergedWork.Type;
+
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   /** Written only by `saveItemReset`; `saveItem` never changes it. */
   reset: Schema.optionalKey(VibeItemResetState),
   /** The merge group the item is in. Written only by `setMergeGroup`; see `saveItem`. */
   mergeGroupId: Schema.optionalKey(Schema.NullOr(VibeMergeGroupId)),
+  /** Written only by `setMergedWork`; see `saveItem`. */
+  mergedWork: Schema.optionalKey(Schema.Array(VibeMergedWork)),
   inspection: Schema.optionalKey(Inspection),
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   /**
@@ -913,9 +928,9 @@ export interface VibeStoreShape {
   >;
   readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   /**
-   * Never changes the item's merge hold or merge group, so a record read earlier cannot bring an
-   * ended one back; only landing the item clears them here. See `setMergeAfter` and
-   * `setMergeGroup`.
+   * Never changes the item's merge hold, merge group or merged work, so a record read earlier
+   * cannot bring an ended one back; only landing the item clears them here. See `setMergeAfter`,
+   * `setMergeGroup` and `setMergedWork`.
    */
   readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   /** The only way to set, change or (with `null`) end an item's merge hold. */
@@ -931,6 +946,11 @@ export interface VibeStoreShape {
   readonly setMergeGroup: (
     itemId: VibeItemId,
     groupId: VibeMergeGroupId | null,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** The only way to change which other tickets' work an item's branch may contain. */
+  readonly setMergedWork: (
+    itemId: VibeItemId,
+    work: ReadonlyArray<VibeMergedWork>,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Every item in a merge group, oldest first, across boards unless one is named. */
   readonly listMergeGroupItems: (

@@ -6,13 +6,12 @@ import {
   type IsoDateTime,
   type ProjectId,
   type VibeError,
-  type VibeItem,
   type VibeItemId,
   type VibeItemSetMergeGroupInput,
   type VibeMergeAfter,
   type VibeMergeGroup,
 } from "@t3tools/contracts";
-import { formatVibeMergeGroupLabel, vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
+import { vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -90,6 +89,13 @@ export const mergeGroupOthers = (
   item: Pick<VibeItemRecord, "itemId">,
 ) => quotedTitles(members.filter(({ itemId }) => itemId !== item.itemId));
 
+/** The commit each ticket contributed to the group's candidate. */
+export const groupCommits = ({ group, members }: MergeGroupState) =>
+  members.flatMap((item) => {
+    const merged = group.candidate?.members.find(({ itemId }) => itemId === item.itemId);
+    return merged === undefined ? [] : [{ item, commit: merged.commit }];
+  });
+
 /** Tells a Builder which commits its ticket was checked with, so it can reproduce a problem. */
 export const describeGroupMates = (
   { group, members }: MergeGroupState,
@@ -143,12 +149,6 @@ export const toVibeMergeGroup = ({ group, members }: MergeGroupState): VibeMerge
     ? { merging: true }
     : {}),
 });
-
-/** The merge group in one line for chats and calls, with its reason. */
-export const describeMergeGroup = (
-  item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },
-) =>
-  `${formatVibeMergeGroupLabel(item)}${item.mergeGroup.reason ? `: ${item.mergeGroup.reason}` : ""}`;
 
 /** Every grouped ticket's client-facing group, by ticket. */
 export const mergeGroupsByItem = (states: ReadonlyArray<MergeGroupState>) =>

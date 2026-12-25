@@ -1172,6 +1172,14 @@ export function formatVibeMergeGroupLabel(
   )}`;
 }
 
+/** The same with the reason, such as "Merges together with Add login: one release". */
+export function describeVibeMergeGroup(
+  item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },
+): string {
+  const label = formatVibeMergeGroupLabel(item);
+  return item.mergeGroup.reason ? `${label}: ${item.mergeGroup.reason}` : label;
+}
+
 /** Validates and deduplicates owner-configured device resource definitions for an execution device. */
 export function normalizeVibeHostResources(
   resources: ReadonlyArray<{

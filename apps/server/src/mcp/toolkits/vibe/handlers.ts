@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
+  describeVibeMergeGroup,
   formatVibeQueuedBehindBlocker,
   resolveVibeAllowedTags,
   validateVibeAgentTags,
@@ -36,7 +37,6 @@ import * as Option from "effect/Option";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
-import { describeMergeGroup } from "../../../vibe/mergeGroups.ts";
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import { VibeBoards, vibeItemTargetBranch } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -602,7 +602,7 @@ const describeGroupedItems = (groupedItems: ReadonlyArray<VibeMergeGroupedItem> 
   groupedItems === undefined || groupedItems.length === 0
     ? ""
     : ` Left out until their whole merge group is ready: ${groupedItems
-        .map((item) => `"${item.title}" (${describeMergeGroup(item)})`)
+        .map((item) => `"${item.title}" (${describeVibeMergeGroup(item)})`)
         .join("; ")}.`;
 
 /** What a Staged item whose hold ended still waits for before its merge starts. */
@@ -1615,7 +1615,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `${item.mergeGroup ? `"${item.title}": ${describeMergeGroup({ ...item, mergeGroup: item.mergeGroup })}. ` : ""}They are checked as one and land in one step once all have passed and are approved, or none lands. Nobody is alerted while they wait.`,
+        detail: `${item.mergeGroup ? `"${item.title}": ${describeVibeMergeGroup({ ...item, mergeGroup: item.mergeGroup })}. ` : ""}They are checked as one and land in one step once all have passed and are approved, or none lands. Nobody is alerted while they wait.`,
         item,
       };
     }

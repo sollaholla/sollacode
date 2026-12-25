@@ -47,7 +47,10 @@ it.layer(
       const before = yield* read(a);
       yield* store.setMergeGroup(a, groupId);
       yield* store.setMergeGroup(b, groupId);
+      const work = [{ itemId: b, title: "Icons", commit: "abc", state: "offered" as const }];
+      yield* store.setMergedWork(a, work);
       yield* store.saveItem({ ...before, title: "Shared icons" });
+      assert.deepStrictEqual((yield* read(a)).mergedWork, work);
       assert.strictEqual((yield* read(a)).mergeGroupId, groupId);
       assert.deepStrictEqual(yield* store.listMergeGroups(projectId), [group]);
 

@@ -74,7 +74,7 @@ export function isVibeItemCancelled(
 }
 
 /** Whether work that waits on this item's merge can go ahead. */
-const hasLanded = (item: VibeItemRecord) =>
+export const hasLanded = (item: VibeItemRecord) =>
   item.status === "done" || vibeRecoveryAwaitsRedeploy(item);
 
 /** A UTC time for notes and chats, which have no viewer whose time zone could be used. */
@@ -124,9 +124,9 @@ export const listMergeWaitGraph = (
   grouping: ReadonlyArray<MergeWaitNode> = [],
 ) =>
   Effect.gen(function* () {
-    const edges = yield* listMergeWaitEdges(store, projectId);
-    const groups = new Map<string, Array<MergeWaitNode>>([["", [...grouping]]]);
     const joining = new Set(grouping.map(({ itemId }) => itemId));
+    const edges = yield* listMergeWaitEdges(store, projectId, joining);
+    const groups = new Map<string, Array<MergeWaitNode>>([["", [...grouping]]]);
     for (const item of yield* store.listMergeGroupItems(projectId)) {
       if (item.mergeGroupId == null || joining.has(item.itemId)) continue;
       const group = groups.get(item.mergeGroupId);
@@ -155,14 +155,32 @@ export const listMergeWaitGraph = (
     };
   });
 
-const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
+/** Whether `item` waits for this ticket because its own branch contains that ticket's work. */
+export const isWaitForMergedWork = (item: VibeItemRecord, targetItemId: VibeItemId) =>
+  item.mergedWork?.some(({ itemId, state }) => itemId === targetItemId && state === "told") ===
+  true;
+
+const listMergeWaitEdges = (
+  store: VibeStoreShape,
+  projectId: ProjectId,
+  joining: ReadonlySet<VibeItemId>,
+) =>
   Effect.gen(function* () {
     const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
-    for (const { itemId, mergeAfter } of yield* store.listMergeAfterItems(projectId)) {
+    for (const item of yield* store.listMergeAfterItems(projectId)) {
+      const { itemId, mergeAfter } = item;
       if (mergeAfter?.condition.kind !== "items") continue;
       // A ticket that was given up can be retried, and is then waited for again.
       for (const target of mergeAfter.condition.targets) {
         if (target.state === "landed") continue;
+        // Landing in one step ends this wait; see `holdWithinGroup`.
+        if (
+          joining.has(itemId) &&
+          joining.has(target.itemId) &&
+          isWaitForMergedWork(item, target.itemId)
+        ) {
+          continue;
+        }
         edges.push({
           itemId,
           targetItemId: target.itemId,
@@ -433,7 +451,24 @@ const reconcileHeldItem = (input: {
       const lead = next.mergedTogether
         ? `This ticket was to merge together with ${names}`
         : `This merge was held until ${names} landed`;
-      const message = `${lead}, but ${goneTargets.length === 1 ? "that ticket was" : "those tickets were"} deleted or given up. Nothing landed. Retry merge to go on without ${goneTargets.length === 1 ? "it" : "them"}, set a new hold, or delete the item.`;
+      const inside = goneTargets.filter(({ itemId }) =>
+        item.mergedWork?.some((work) => work.itemId === itemId && work.state !== "offered"),
+      );
+      const advice =
+        inside.length > 0
+          ? `This ticket's branch took in the work of ${formatVibeTitles(inside.map(({ title }) => `"${title}"`))}, so Retry merge lands that work too. To leave it out, ask the Builder to take it out first`
+          : `Retry merge to go on without ${goneTargets.length === 1 ? "it" : "them"}`;
+      const message = `${lead}, but ${goneTargets.length === 1 ? "that ticket was" : "those tickets were"} deleted or given up. Nothing landed. ${advice}, set a new hold, or delete the item.`;
+      if (inside.length > 0) {
+        yield* store.setMergedWork(
+          item.itemId,
+          item.mergedWork!.map((work) =>
+            inside.some(({ itemId }) => itemId === work.itemId) && work.state === "contained"
+              ? { ...work, state: "told" as const }
+              : work,
+          ),
+        );
+      }
       yield* save(
         { ...next, brokenAt: now },
         { status: "needs-you", attention: { kind: "merge-blocked", message, at: now } },

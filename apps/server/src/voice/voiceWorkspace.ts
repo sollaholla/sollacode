@@ -16,6 +16,7 @@ import {
   type NamedThread,
 } from "@t3tools/shared/threadRouting";
 import {
+  describeVibeMergeGroup,
   describeVibeStuckWait,
   findVibeStuckWaits,
   isVibeMergeHeld,
@@ -32,7 +33,6 @@ import type {
   WorkspaceConsultInput,
   WorkspaceConsultResult,
 } from "../mcp/toolkits/consult/types.ts";
-import { describeMergeGroup } from "../vibe/mergeGroups.ts";
 import { describeMergeAfter } from "../vibe/mergeWaits.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
 
@@ -82,7 +82,7 @@ export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | 
       200,
     );
   }
-  if (isVibeWaitingForMergeGroup(item)) return clip(describeMergeGroup(item), 200);
+  if (isVibeWaitingForMergeGroup(item)) return clip(describeVibeMergeGroup(item), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
   return item.spaceWait === undefined ? null : "free disk space";

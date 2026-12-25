@@ -4,14 +4,13 @@ import {
   type EnvironmentId,
   type VibeItem,
   type VibeItemId,
-  type VibeMergeGroup,
   type VibeMergeGroupedItem,
   type VibeReleaseApprovalMode,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  describeVibeMergeGroup,
   formatVibeActor,
-  formatVibeMergeGroupLabel,
   sameVibeWorkspacePath,
   vibeMergeGroupMates,
 } from "@t3tools/shared/vibe";
@@ -46,14 +45,6 @@ import {
   type VibeMergeHoldAction,
 } from "./VibeMergeHold";
 import { VibeTicketPicker } from "./VibeTicketPicker";
-
-type VibeGroupedItem = Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup };
-
-/** Who a ticket merges with and why, in one line, such as "Merges together with Add login: …". */
-export function describeVibeMergeGroup(item: VibeGroupedItem): string {
-  const label = formatVibeMergeGroupLabel(item);
-  return item.mergeGroup.reason ? `${label}: ${item.mergeGroup.reason}` : label;
-}
 
 /** Says which staged tickets a release leaves out until their group is ready, or `null`. */
 export function describeVibeGroupedItems(

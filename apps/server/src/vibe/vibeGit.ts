@@ -2218,6 +2218,27 @@ export type VibeGroupCandidateResult =
   | { readonly kind: "blocked"; readonly detail: string };
 
 /**
+ * Whether `branch` contains `commit`, or `null` when Git cannot tell. A branch or commit that does
+ * not exist is a clear no: whatever a branch contains is there.
+ */
+export const branchHasCommit = (
+  git: VibeGitRunner,
+  root: string,
+  branch: string,
+  commit: string,
+): Effect.Effect<boolean | null> =>
+  Effect.gen(function* () {
+    const ref = `refs/heads/${branch}`;
+    const { exitCode } = yield* git.run(root, ["merge-base", "--is-ancestor", commit, ref]);
+    if (exitCode === 0 || exitCode === 1) return exitCode === 0;
+    for (const name of [ref, commit]) {
+      const found = yield* git.run(root, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
+      if (found.exitCode === 1) return false;
+    }
+    return null;
+  }).pipe(Effect.orElseSucceed(() => null));
+
+/**
  * Builds the commit that lands a merge group: `targetBranch` with every member's commit merged
  * in, in the order given. It only writes objects, so no branch, checkout or index changes and an
  * interruption leaves nothing to clean up. The messages are fixed because titles are private.

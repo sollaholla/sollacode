@@ -128,6 +128,7 @@ import {
   type VibeItemRecord,
   VibeMergeGroupCandidate,
   VibeMergeGroupRecord,
+  VibeMergedWork,
   type DeletedWorktree,
   type VibeSavedWork,
   type VibeLatestDeployedRelease,
@@ -471,6 +472,7 @@ const ItemDbRow = Schema.Struct({
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   mergeAfter: NullableString,
   mergeGroupId: Schema.NullOr(VibeMergeGroupId),
+  mergedWork: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeMergedWork))),
   mergeStoppedBy: NullableString,
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   inspection: Schema.NullOr(Schema.fromJsonString(Inspection)),
@@ -708,6 +710,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
         : null,
     ...(mergeAfter === null ? {} : { mergeAfter }),
     ...(row.mergeGroupId === null ? {} : { mergeGroupId: row.mergeGroupId }),
+    ...(row.mergedWork === null ? {} : { mergedWork: row.mergedWork }),
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
     ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
     ...(row.ownerAcceptedFingerprint
@@ -835,6 +838,7 @@ const ITEM_COLUMNS = `
   reviewer_edit_pause_json AS "reviewerEditPause",
   merge_after_json AS "mergeAfter",
   merge_group_id AS "mergeGroupId",
+  merged_work_json AS "mergedWork",
   merge_stopped_by_json AS "mergeStoppedBy",
   release_audit_json AS "releaseAudit",
   inspection_json AS "inspection",
@@ -2001,6 +2005,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             merge_group_id = CASE
               WHEN ${values.status} = 'done' OR NULLIF(${values.mergedCommit}, '') IS NOT NULL THEN NULL
               ELSE merge_group_id
+            END,
+            merged_work_json = CASE
+              WHEN ${values.status} = 'done' OR NULLIF(${values.mergedCommit}, '') IS NOT NULL THEN NULL
+              ELSE merged_work_json
             END,
             release_audit_json = ${values.releaseAudit},
             inspection_json = ${values.inspection},
@@ -3719,6 +3727,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         sql`UPDATE vibe_items SET merge_group_id = ${groupId} WHERE item_id = ${itemId}`.pipe(
           Effect.asVoid,
           Effect.mapError(mapStoreError("VibeStore.setMergeGroup")),
+        ),
+      setMergedWork: (itemId, work) =>
+        sql`UPDATE vibe_items SET merged_work_json = ${work.length === 0 ? null : JSON.stringify(work)}
+          WHERE item_id = ${itemId}`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.setMergedWork")),
         ),
       listMergeGroupItems: (projectId) =>
         listMergeGroupItemRows(projectId).pipe(
