@@ -36,6 +36,8 @@ Snoozing only tidies the dashboard. The board keeps working, still notifies you,
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+Long columns load only the cards near the part you are looking at, so a board with hundreds of items scrolls smoothly on a phone. Your browser's **Find in page** therefore only finds cards near the screen.
+
 For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.
 
 ### Reading a board from a chat
