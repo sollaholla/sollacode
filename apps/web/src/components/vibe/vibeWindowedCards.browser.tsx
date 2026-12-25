@@ -287,6 +287,74 @@ describe("WindowedCards in a browser", () => {
     },
   );
 
+  // One by one the new cards take up the empty space above, which is a screen or more high.
+  it.each([6, 12, 20].flatMap((count) => [700, 1_200, 9_000].map((step) => ({ count, step }))))(
+    "reaches the first card after $count arrive above, $step px a frame, and goes on from there",
+    async ({ count, step }) => {
+      let items = cards(200);
+      await render(items);
+      await scrollTo(8_000);
+      const before = topsOnScreen();
+      const old = items;
+      const added = cards(count, "new").toReversed();
+      for (let index = count - 1; index >= 0; index -= 1) {
+        items = [...added.slice(index), ...old];
+        await render(items);
+        await frames();
+      }
+      expectSameTops(before);
+      while (scroller.scrollTop > 0) await scrollTo(Math.max(0, scroller.scrollTop - step));
+      expect(topOf(items[0]!.itemId)).toBe(0);
+      expectScreenFilled();
+      for (const top of [200, 1_400, 6_000, 0]) {
+        await scrollTo(top);
+        expectScreenFilled();
+      }
+      expect(topOf(items[0]!.itemId)).toBe(0);
+    },
+  );
+
+  it.each([10, 40, 57])(
+    "holds the cards on screen still when all %i or so above them leave at once",
+    async (count) => {
+      const items = cards(200);
+      await render(items);
+      await scrollTo(8_000);
+      const before = topsOnScreen();
+      const onScreen = items.findIndex(({ itemId }) => before.has(itemId));
+      expect(onScreen).toBeGreaterThan(57);
+      await render(items.slice(count));
+      expectSameTops(before);
+      await render(items);
+      expectSameTops(before);
+      await render(items.slice(onScreen));
+      expectSameTops(before);
+      await frames();
+      expectSameTops(before);
+    },
+  );
+
+  // Fewer and more than are mounted below the screen.
+  it.each([1, 30])(
+    "puts the next card where the first on screen was when that and %i more leave as well",
+    async (more) => {
+      const items = cards(200);
+      for (const inSecondList of [false, true]) {
+        const show = (next: typeof items) =>
+          inSecondList ? renderTwo(cards(5, "above"), next) : render(next);
+        await show(items);
+        await scrollTo(9_000);
+        const before = [...topsOnScreen()];
+        const next = items.findIndex(({ itemId }) => itemId === before.at(-1)![0]) + more;
+        await show(items.slice(next));
+        expect(Math.abs(topOf(items[next]!.itemId)! - before[0]![1])).toBeLessThan(1);
+        await frames();
+        expect(Math.abs(topOf(items[next]!.itemId)! - before[0]![1])).toBeLessThan(1);
+        await act(async () => root.render(null));
+      }
+    },
+  );
+
   it("does not follow a card on screen that moves to the end of the lane", async () => {
     const items = cards(200);
     await render(items);

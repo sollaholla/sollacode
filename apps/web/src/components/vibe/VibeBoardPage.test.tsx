@@ -9924,6 +9924,64 @@ describe("VibeBoardPage", () => {
         },
       );
 
+      defineTest.runIf(inBrowser).each([375, 1280])(
+        "reaches the first ticket after many arrived at the top of the Queue, at %i px",
+        async (width) => {
+          await setup(width, 760);
+          const queue = varied("queue", "queued", 200);
+          let items: ReadonlyArray<VibeItem> = queue;
+          const show = () => {
+            fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+          };
+          show();
+          const board = await openBoard();
+          const { container } = board;
+          const scroller = scrollerOf(rowsOf(container, "queue")[0]!);
+          const scrollTo = async (top: number) => {
+            scroller.scrollTop = top;
+            await frames();
+          };
+          const expectCards = () => {
+            const view = scroller.getBoundingClientRect();
+            const onScreen = rowsOf(container, "queue").filter((row) => {
+              const box = row.getBoundingClientRect();
+              return box.bottom > view.top && box.top < view.bottom;
+            });
+            expect(onScreen.length).toBeGreaterThan(1);
+          };
+          try {
+            // At once, as the Home key does, and with a fast flick.
+            for (const step of [Infinity, 1_200]) {
+              for (const count of [6, 12, 20]) {
+                items = queue;
+                show();
+                await board.render();
+                await scrollTo(10_000);
+                for (let index = 0; index < count; index += 1) {
+                  items = [
+                    { ...makeItem(`queue-new-${index}`, "queued"), position: -1 - index },
+                    ...items,
+                  ];
+                  show();
+                  await board.render();
+                }
+                while (scroller.scrollTop > 0) {
+                  await scrollTo(Math.max(0, scroller.scrollTop - step));
+                }
+                expect(cardsIn(container, "queue")[0]).toBe(`queue-new-${count - 1}`);
+                expect(rowsOf(container, "queue")[0]!.previousElementSibling).toBeNull();
+                for (const top of [200, 1_000, 5_000]) {
+                  await scrollTo(top);
+                  expectCards();
+                }
+              }
+            }
+          } finally {
+            await board.close();
+          }
+        },
+      );
+
       defineTest.runIf(inBrowser)(
         "opens a ticket far down the lane and uses its menu on a phone",
         async () => {
@@ -19297,6 +19355,54 @@ describe("VibeBoardPage", () => {
           expect(ui.selected()).not.toContain("q59");
         } finally {
           await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser).each([
+      { width: 1280, height: 760 },
+      { width: 1440, height: 1_000 },
+    ])(
+      "stays at the same tickets when those above are deleted, at $width by $height px",
+      async ({ width, height }) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, height);
+        const items = fullQueue(200);
+        // The server collects the deletions, so they arrive in groups.
+        for (const groups of [[11, 23, 7], [41], [41, 60]]) {
+          const ui = await openBoard(items);
+          try {
+            await ui.press(ui.toggle("queue")!);
+            await ui.press(ui.card("q0"));
+            const body = ui.card("q0").closest<HTMLElement>('[class~="md:overflow-y-auto"]')!;
+            const topOf = (itemId: string) => box(ui.card(itemId)).top - box(body).top;
+            await vi.waitFor(async () => {
+              // Just past the last one to go, so nothing has to move even when all above are gone.
+              body.scrollTop += ui.card("q41") ? topOf("q41") + 20 : 400;
+              await settle(20);
+              expect(topOf("q41")).toBeCloseTo(-20, 0);
+            });
+            await ui.press(ui.card("q40"), { shiftKey: true });
+            expect(ui.count()).toBe("41 selected");
+            await ui.inBar("Delete…");
+            await ui.press(
+              ui.buttonIn(document.querySelector('[role="alertdialog"]')!, "Delete 41 tickets"),
+            );
+            await settle(20);
+            const before = topOf("q41");
+            let gone = 0;
+            for (const group of groups) {
+              gone += group;
+              await ui.update(items.slice(gone));
+              await settle(20);
+              // When it goes as well, the next ticket takes its place.
+              const itemId = `q${Math.max(41, gone)}`;
+              expect(Math.abs(topOf(itemId) - before), itemId).toBeLessThan(2);
+            }
+          } finally {
+            await ui.close();
+          }
         }
       },
     );

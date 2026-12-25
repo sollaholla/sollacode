@@ -53,7 +53,13 @@ export function visibleRows({
   return { first, last };
 }
 
+interface ListItem {
+  readonly itemId: VibeItemId;
+}
+
 interface ListLayout {
+  /** The cards that `first` and `last` count. */
+  readonly items: ReadonlyArray<ListItem>;
   readonly first: number;
   readonly last: number;
   /** Card heights only hold for the width they were measured at. */
@@ -65,12 +71,13 @@ interface ListLayout {
   /**
    * How much the empty space above the mounted cards gives up, so that those on screen stay still
    * when the cards above turn out taller than expected, or a new one arrives there. Scrolling the
-   * page from code instead would stop a flick on an iPhone.
+   * page from code instead would stop a flick on an iPhone. Never more than that space has.
    */
   readonly slack: number;
 }
 
 const UNMEASURED: ListLayout = {
+  items: [],
   first: 0,
   last: FIRST_CARDS,
   width: 0,
@@ -79,6 +86,46 @@ const UNMEASURED: ListLayout = {
   estimate: 0,
   slack: 0,
 };
+
+/**
+ * The layout for `items`, with the same cards mounted wherever they are in the lane by now. Without
+ * this, many cards leaving above the screen would unmount all those on it.
+ */
+function followItems(layout: ListLayout, items: ReadonlyArray<ListItem>): ListLayout {
+  const { items: before, first, last } = layout;
+  if (layout.width === 0 || before === items) return layout;
+  if (
+    before.length === items.length &&
+    before.every((item, index) => item.itemId === items[index]!.itemId)
+  ) {
+    return layout;
+  }
+  // The list is out of reach, and stays above or below the screen.
+  if (first >= last) {
+    const end = first === 0 ? 0 : items.length;
+    return { ...layout, items, first: end, last: end };
+  }
+  const indexes = new Map(items.map((item, index) => [item.itemId, index]));
+  const shifts = before.slice(first, last).flatMap((item, offset) => {
+    const index = indexes.get(item.itemId);
+    return index === undefined ? [] : [index - (first + offset)];
+  });
+  let shift: number;
+  if (shifts.length > 0) {
+    // The middle one, as a single card can move anywhere.
+    shift = shifts.toSorted((left, right) => left - right)[Math.floor(shifts.length / 2)]!;
+  } else {
+    // All of them left, so the cards that came after them take their place.
+    const next = before.slice(last).find((item) => indexes.has(item.itemId));
+    shift = (next ? indexes.get(next.itemId)! : items.length) - Math.floor((first + last) / 2);
+  }
+  return {
+    ...layout,
+    items,
+    first: Math.min(items.length, Math.max(0, first + shift)),
+    last: Math.min(items.length, Math.max(0, last + shift)),
+  };
+}
 
 function mountedRows(list: HTMLElement): ReadonlyArray<HTMLElement> {
   return Array.from(list.children).filter(
@@ -89,8 +136,10 @@ function mountedRows(list: HTMLElement): ReadonlyArray<HTMLElement> {
 /** Reads the page. Returns `previous` itself while nothing changed or the list is not shown. */
 function measureLayout(
   list: HTMLElement,
-  items: ReadonlyArray<{ readonly itemId: VibeItemId }>,
+  items: ReadonlyArray<ListItem>,
   previous: ListLayout,
+  /** What the space above gives up on the page right now. */
+  given: number,
 ): ListLayout {
   const box = list.getBoundingClientRect();
   if (box.width === 0) return previous;
@@ -110,7 +159,7 @@ function measureLayout(
       ? previous.estimate
       : [...heights.values()].reduce((sum, height) => sum + height, 0) / heights.size;
   const gap = Number.parseFloat(getComputedStyle(list).rowGap) || 0;
-  const top = previous.slack - box.top;
+  const top = given - box.top;
   const { first, last } = visibleRows({
     heights: items.map((item) => heights.get(item.itemId) ?? estimate),
     gap,
@@ -118,18 +167,19 @@ function measureLayout(
     bottom: top + window.innerHeight,
     overscan: window.innerHeight,
   });
+  // With no space left above there is nothing to give it back from.
+  const slack = first === 0 ? 0 : given;
   if (
     !remeasured &&
     first === previous.first &&
     last === previous.last &&
     gap === previous.gap &&
-    estimate === previous.estimate
+    estimate === previous.estimate &&
+    slack === previous.slack
   ) {
     return previous;
   }
-  // With no space left above there is nothing to give it back from.
-  const slack = first === 0 ? 0 : previous.slack;
-  return { first, last, width: box.width, gap, heights, estimate, slack };
+  return { items, first, last, width: box.width, gap, heights, estimate, slack };
 }
 
 function scrollParent(element: HTMLElement): HTMLElement | null {
@@ -156,6 +206,9 @@ interface Mark {
 interface Held {
   readonly scrollTop: number;
   readonly marks: ReadonlyArray<Mark>;
+  /** The list of the first card on screen, and that card and all after it. */
+  readonly list: HTMLElement | null;
+  readonly itemIds: ReadonlyArray<VibeItemId>;
 }
 
 /**
@@ -163,6 +216,9 @@ interface Held {
  * a change in one moves the cards of the next, and correcting that twice would move them again.
  */
 const heldByScroller = new WeakMap<HTMLElement, Held>();
+
+/** The cards of each list when it last settled. */
+const itemsByList = new WeakMap<HTMLElement, ReadonlyArray<ListItem>>();
 
 /** Scrolling does not change this. */
 function offsetWithin(scroller: HTMLElement, element: HTMLElement, edge: Mark["edge"]): number {
@@ -185,6 +241,8 @@ function holdScreen(scroller: HTMLElement) {
     offset: offsetWithin(scroller, element, edge),
   });
   let marks: ReadonlyArray<Mark> = [];
+  let list: HTMLElement | null = null;
+  let itemIds: ReadonlyArray<VibeItemId> = [];
   // Otherwise whatever is above the lists is on screen too, and that should not move either.
   if (lastAbove) {
     const onScreen = lists.flatMap(mountedRows).filter((row) => {
@@ -193,21 +251,41 @@ function holdScreen(scroller: HTMLElement) {
     });
     marks =
       onScreen.length > 0 ? onScreen.map((row) => mark(row, "top")) : [mark(lastAbove, "bottom")];
+    const [topRow] = onScreen;
+    if (topRow) {
+      list = topRow.parentElement;
+      const ids = ((list && itemsByList.get(list)) ?? []).map((item) => item.itemId);
+      const start = ids.indexOf(topRow.dataset.itemId as VibeItemId);
+      itemIds = start === -1 ? [] : ids.slice(start);
+    }
   }
-  heldByScroller.set(scroller, { scrollTop: scroller.scrollTop, marks });
+  heldByScroller.set(scroller, { scrollTop: scroller.scrollTop, marks, list, itemIds });
+}
+
+/** When every card on screen left, the first one after them that is still there. */
+function successor({ list, itemIds }: Held): HTMLElement | undefined {
+  if (!list || list.getBoundingClientRect().width === 0) return undefined;
+  const rows = new Map(mountedRows(list).map((row) => [row.dataset.itemId, row]));
+  const itemId = itemIds.find((candidate) => rows.has(candidate));
+  return itemId && rows.get(itemId);
 }
 
 /**
  * How far the cards on screen moved on it since {@link holdScreen}, other than by scrolling. Cards
  * can move apart, when one of them is dragged away or grows, so this follows the one that moved
- * least.
+ * least. When none of them is left, the next card takes the place of the first.
  */
 function screenMovement(scroller: HTMLElement): number {
   const held = heldByScroller.get(scroller);
-  if (!held || scroller.scrollTop === 0) return 0;
+  // Below 0 while an iPhone bounces at the top.
+  if (!held || scroller.scrollTop <= 0) return 0;
   const movements = held.marks
     .filter(({ element }) => element.isConnected && element.getBoundingClientRect().width > 0)
     .map(({ element, edge, offset }) => offsetWithin(scroller, element, edge) - offset);
+  if (movements.length === 0) {
+    const next = successor(held);
+    if (next) movements.push(offsetWithin(scroller, next, "top") - held.marks[0]!.offset);
+  }
   let moved = movements.toSorted((left, right) => Math.abs(left) - Math.abs(right))[0] ?? 0;
   if (moved < 0) {
     // When the content gets too short for where it was scrolled to, the browser scrolls up to the
@@ -298,7 +376,8 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
   readonly className?: string;
   readonly children: (item: T, index: number) => ReactNode;
 }) {
-  const [layout, setLayout] = useState(UNMEASURED);
+  const [settled, setLayout] = useState(UNMEASURED);
+  const layout = followItems(settled, items);
   const [kept, setKept] = useState<ReadonlySet<VibeItemId>>(() => new Set());
   const [focusedId, setFocusedId] = useState<VibeItemId | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -362,10 +441,9 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
   });
   addSpace(items.length);
   const { at, height } = spaceAbove ?? { at: -1, height: 0 };
+  const slack = at === -1 ? 0 : Math.min(layout.slack, height);
   if (at !== -1) {
-    rows[at] = (
-      <Space key={`space-${at}`} ref={spaceAboveRef} height={Math.max(0, height - layout.slack)} />
-    );
+    rows[at] = <Space key={`space-${at}`} ref={spaceAboveRef} height={height - slack} />;
   }
 
   const watching = active && rows.length > 0;
@@ -376,6 +454,7 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
     if (!watching || !list) return;
     // Hidden, by the phone's settings for example. Everything is still there when it comes back.
     if (list.getBoundingClientRect().width === 0) return;
+    itemsByList.set(list, items);
     const scroller = scrollParent(list);
     if (scroller) {
       const moved = screenMovement(scroller);
@@ -391,15 +470,17 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
         // At once, so that the scroller's other lists find everything in place again.
         space.style.height = `${spaceBox.height - moved}px`;
         holdScreen(scroller);
-        setLayout({ ...layout, slack: layout.slack + moved });
+        setLayout({ ...layout, slack: slack + moved });
         return;
       }
       if (moved !== 0) scroller.scrollTop += moved;
       holdScreen(scroller);
     }
     if (!windowed) return;
-    const next = measureLayout(list, items, layout);
-    if (next !== layout) setLayout(next);
+    // The top of the page is the top of the lane, so nothing may be missing there.
+    const given = scroller && scroller.scrollTop <= 0 ? 0 : slack;
+    const next = measureLayout(list, items, layout, given);
+    if (next !== settled) setLayout(next);
   });
 
   // Before the paint, so opening a lane that is already scrolled down never shows a blank.
