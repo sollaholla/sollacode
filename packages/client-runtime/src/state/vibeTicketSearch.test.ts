@@ -192,6 +192,12 @@ describe("searchVibeTickets", () => {
     expect(find([ticket("b", "検索 を直す")], "検索")).toEqual(["b"]);
   });
 
+  it("searches a ticket without tags", () => {
+    const { tags: _, ...untagged } = ticket("a", "Add login");
+    expect(find([untagged], "login")).toEqual(["a"]);
+    expect(find([untagged], "mobile")).toEqual([]);
+  });
+
   it("reads a changed ticket again, and ignores what is typed past the limit", () => {
     const before = ticket("a", "Add login");
     expect(find([before], "logout")).toEqual([]);

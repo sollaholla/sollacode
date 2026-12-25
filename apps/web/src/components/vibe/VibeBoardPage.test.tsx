@@ -17480,7 +17480,7 @@ describe("VibeBoardPage", () => {
       }
     });
 
-    it("keeps a steer note being written through every search, until it is empty", async () => {
+    it("keeps a steer note being written through every search, until it is given up", async () => {
       const board = await open(
         Array.from({ length: 60 }, (_, index) =>
           named(`t${index}`, "queued", index === 45 ? "Needle" : `Ticket ${index}`, {
@@ -17515,7 +17515,10 @@ describe("VibeBoardPage", () => {
         expect(board.count("Queue")).toBe("1 of 60 tickets match");
         expect(note()?.value).toBe("Use the new colors");
 
+        // Emptying the note doesn't take the card away from under the cursor. Closing it does.
         await write("");
+        expect(board.cards()).toEqual(["t59", "t45"]);
+        await board.click(board.text("Cancel")!);
         expect(board.cards()).toEqual(["t59"]);
       } finally {
         await board.close();

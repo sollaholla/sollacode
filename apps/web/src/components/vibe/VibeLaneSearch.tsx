@@ -47,18 +47,18 @@ interface LaneSearchResults {
   /** `null` while nothing is searched for. */
   readonly matches: ReadonlyMap<VibeItemId, VibeTicketMatch> | null;
   readonly total: number;
-  /** Tickets with an unsent note in their card. They stay in the list, or the note would be lost. */
-  readonly unsent: ReadonlySet<VibeItemId>;
+  /** Tickets someone is steering. They stay in the list, or the note in their card would be lost. */
+  readonly kept: ReadonlySet<VibeItemId>;
   readonly clear: () => void;
 }
 
-type SetUnsent = (itemId: VibeItemId, unsent: boolean) => void;
+type SetKept = (itemId: VibeItemId, kept: boolean) => void;
 
 const LaneSearchBarContext = createContext<LaneSearchBar | null>(null);
 const LaneSearchResultsContext = createContext<LaneSearchResults | null>(null);
 /** Never changes, so that a card can use it without redrawing for every search. */
-const LaneSetUnsentContext = createContext<SetUnsent | null>(null);
-const NO_UNSENT: ReadonlySet<VibeItemId> = new Set();
+const LaneSetKeptContext = createContext<SetKept | null>(null);
+const NONE_KEPT: ReadonlySet<VibeItemId> = new Set();
 
 function useLaneSearchBar(): LaneSearchBar {
   const bar = useContext(LaneSearchBarContext);
@@ -89,11 +89,11 @@ function LaneSearchProvider({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const query = useDeferredValue(text);
-  const [unsent, setUnsentItems] = useState(NO_UNSENT);
-  const setUnsent = useCallback<SetUnsent>((itemId, isUnsent) => {
-    setUnsentItems((before) => {
+  const [kept, setKeptItems] = useState(NONE_KEPT);
+  const setKept = useCallback<SetKept>((itemId, keep) => {
+    setKeptItems((before) => {
       const next = new Set(before);
-      if (isUnsent) next.add(itemId);
+      if (keep) next.add(itemId);
       else next.delete(itemId);
       return next;
     });
@@ -124,36 +124,40 @@ function LaneSearchProvider({
     }),
     [fieldId, lane, open, text],
   );
+  const matches = useMemo(
+    () => searchVibeTickets(searchItems, query, tagStyles),
+    [query, searchItems, tagStyles],
+  );
   const results = useMemo<LaneSearchResults>(
     () => ({
       query,
-      matches: searchVibeTickets(searchItems, query, tagStyles),
+      matches,
       total: searchItems.length,
-      unsent,
+      kept,
       clear: () => {
         setText("");
         inputRef.current?.focus();
       },
     }),
-    [query, searchItems, tagStyles, unsent],
+    [kept, matches, query, searchItems.length],
   );
   return (
-    <LaneSetUnsentContext value={setUnsent}>
+    <LaneSetKeptContext value={setKept}>
       <LaneSearchBarContext value={bar}>
         <LaneSearchResultsContext value={results}>{children}</LaneSearchResultsContext>
       </LaneSearchBarContext>
-    </LaneSetUnsentContext>
+    </LaneSetKeptContext>
   );
 }
 
-/** Keeps a card in its lane, whatever is searched for, while it holds a note that is not sent yet. */
-export function useKeepUnsentWhileSearching(itemId: VibeItemId, unsent: boolean): void {
-  const setUnsent = useContext(LaneSetUnsentContext);
+/** Keeps a card in its lane, whatever is searched for, while `keep` is set. */
+export function useKeepWhileSearching(itemId: VibeItemId, keep: boolean): void {
+  const setKept = useContext(LaneSetKeptContext);
   useEffect(() => {
-    if (!unsent || setUnsent === null) return;
-    setUnsent(itemId, true);
-    return () => setUnsent(itemId, false);
-  }, [itemId, setUnsent, unsent]);
+    if (!keep || setKept === null) return;
+    setKept(itemId, true);
+    return () => setKept(itemId, false);
+  }, [itemId, keep, setKept]);
 }
 
 /**
@@ -281,7 +285,7 @@ export function VibeLaneSearchField() {
 
 /**
  * Hands `children` the tickets of `items` to show: all of them, or the matches with the best first
- * while a search is on. Tickets with an unsent note follow the matches, and `keep` tells them apart.
+ * while a search is on. Tickets being steered follow the matches, and `keep` tells them apart.
  * `query` is empty without a search, and new for every new set of results.
  */
 export function VibeLaneMatches({
@@ -295,7 +299,7 @@ export function VibeLaneMatches({
     keep: (item: VibeItem) => boolean,
   ) => ReactNode;
 }) {
-  const { matches, query, unsent } = useLaneSearchResults();
+  const { matches, query, kept } = useLaneSearchResults();
   const shown = useMemo(() => {
     if (matches === null) return items;
     const rank = (item: VibeItem) => matches.get(item.itemId)!.rank;
@@ -303,10 +307,10 @@ export function VibeLaneMatches({
       ...items
         .filter((item) => matches.has(item.itemId))
         .toSorted((left, right) => rank(left) - rank(right)),
-      ...items.filter((item) => unsent.has(item.itemId) && !matches.has(item.itemId)),
+      ...items.filter((item) => kept.has(item.itemId) && !matches.has(item.itemId)),
     ];
-  }, [items, matches, unsent]);
-  return children(shown, matches === null ? "" : query, (item) => unsent.has(item.itemId));
+  }, [items, matches, kept]);
+  return children(shown, matches === null ? "" : query, (item) => kept.has(item.itemId));
 }
 
 /** Says that a search found nothing in this lane, and offers the way back. */
