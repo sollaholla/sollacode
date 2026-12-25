@@ -3110,8 +3110,73 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
 const NEW_COMMIT_REFLOG_SUBJECT =
   /^(?:commit(?: \([a-z -]+\))?|cherry-pick|revert): |: Merge made by /u;
 
+/** A finished rebase on a branch, with the commit it was rebased onto. */
+const REBASED_REFLOG_SUBJECT = /\(finish\): refs\/heads\/.+ onto ([0-9a-f]{40,64})$/u;
+
 /** Newest commits made on an item branch that the landed check looks at. */
 const LANDED_CHECK_MAX_COMMITS = 16;
+
+/** Whether `commit` is `tip` or one of its ancestors, or `null` when Git cannot tell. */
+const isCommitIn = (git: VibeGitRunner, root: string, tip: string, commit: string) =>
+  git
+    .run(root, ["merge-base", "--is-ancestor", commit, tip])
+    .pipe(Effect.map(({ exitCode }) => (exitCode === 0 ? true : exitCode === 1 ? false : null)));
+
+/**
+ * Whether `head` holds a commit that was made on `branch` itself, or `null` when Git cannot tell. A branch that was only created, reset or fast-forwarded has none, and neither has one
+ * whose rebase left nothing on top of the other branch.
+ */
+const hasOwnCommits = Effect.fn("vibeGit.hasOwnCommits")(function* (
+  git: VibeGitRunner,
+  input: { readonly root: string; readonly branch: string; readonly head: string },
+) {
+  const reflog = yield* git.run(input.root, [
+    "reflog",
+    "show",
+    "--format=%H%x09%gs",
+    `refs/heads/${input.branch}`,
+    "--",
+  ]);
+  if (reflog.exitCode !== 0) return null;
+  // Newest first. A commit later reset away is not in HEAD and proves nothing.
+  const made = new Set<string>();
+  for (const line of reflog.stdout.split(/\r?\n/u)) {
+    const tab = line.indexOf("\t");
+    if (tab <= 0) continue;
+    const commit = line.slice(0, tab);
+    const subject = line.slice(tab + 1);
+    const rebasedOnto = REBASED_REFLOG_SUBJECT.exec(subject)?.[1];
+    if (
+      rebasedOnto === undefined ? !NEW_COMMIT_REFLOG_SUBJECT.test(subject) : rebasedOnto === commit
+    ) {
+      continue;
+    }
+    made.add(commit);
+    if (made.size === LANDED_CHECK_MAX_COMMITS) break;
+  }
+  let certain = true;
+  for (const commit of made) {
+    const inHead = yield* isCommitIn(git, input.root, input.head, commit);
+    if (inHead) return true;
+    if (inHead === null) certain = false;
+  }
+  return certain ? false : null;
+});
+
+/** Whether a checkout has uncommitted or untracked files, or `null` when Git cannot tell. */
+const isCheckoutDirty = Effect.fn("vibeGit.isCheckoutDirty")(function* (
+  git: VibeGitRunner,
+  worktree: string,
+) {
+  yield* ensureVibeScratchExcluded(git, worktree);
+  const status = yield* git.run(worktree, [
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+  ]);
+  return status.exitCode === 0 ? status.stdout.trim().length > 0 : null;
+});
 
 /**
  * Returns the item's worktree HEAD when a merge already put the item's own work
@@ -3140,48 +3205,99 @@ export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(fu
   if (head.exitCode !== 0 || itemHead.length === 0) return null;
   const targetHead = yield* localBranchHead(git, input.root, input.targetBranch);
   if (targetHead === null) return null;
-  /** True when `commit` is `tip` or one of its ancestors. */
-  const contains = (tip: string, commit: string) =>
-    git
-      .run(input.root, ["merge-base", "--is-ancestor", commit, tip])
-      .pipe(Effect.map((result) => result.exitCode === 0));
-  if (!(yield* contains(targetHead, itemHead))) return null;
-
-  const reflog = yield* git.run(input.root, [
-    "reflog",
-    "show",
-    "--format=%H%x09%gs",
-    `refs/heads/${input.branch}`,
-    "--",
-  ]);
-  if (reflog.exitCode !== 0) return null;
-  // Newest first. A commit later reset away is not in HEAD and proves nothing.
-  const made = new Set<string>();
-  for (const line of reflog.stdout.split(/\r?\n/u)) {
-    const tab = line.indexOf("\t");
-    if (tab > 0 && NEW_COMMIT_REFLOG_SUBJECT.test(line.slice(tab + 1))) {
-      made.add(line.slice(0, tab));
-      if (made.size === LANDED_CHECK_MAX_COMMITS) break;
-    }
-  }
-  let ownWorkLanded = false;
-  for (const commit of made) {
-    if (yield* contains(itemHead, commit)) {
-      ownWorkLanded = true;
-      break;
-    }
-  }
-  if (!ownWorkLanded) return null;
-
-  yield* ensureVibeScratchExcluded(git, input.worktree);
-  const status = yield* git.run(input.worktree, [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-  ]);
-  return status.exitCode === 0 && status.stdout.trim().length === 0 ? itemHead : null;
+  if (!(yield* isCommitIn(git, input.root, targetHead, itemHead))) return null;
+  const own = { root: input.root, branch: input.branch, head: itemHead };
+  if (!(yield* hasOwnCommits(git, own))) return null;
+  return (yield* isCheckoutDirty(git, input.worktree)) === false ? itemHead : null;
 });
+
+/** What Git says about a ticket whose work should have landed with another ticket. */
+export type VibeContainmentCheck =
+  /** `exact` when its own commits landed, not the same change under other commit ids. */
+  | { readonly kind: "contained"; readonly head: string; readonly exact: boolean }
+  | { readonly kind: "missing" | "uncommitted" | "no-own-commits" }
+  /** Git could not answer, which says nothing about the work. */
+  | { readonly kind: "unknown"; readonly detail: string };
+
+/**
+ * Checks that all work on an item's branch is in `landedCommit`, the commit another item landed on
+ * `targetBranch`. The branch's commits count when they are ancestors of it, or, after a squash or
+ * a cherry-pick, when merging the branch into it would change nothing. Commits that undo each
+ * other leave no change to look for and count as missing, like anything else that is in doubt.
+ *
+ * Never fails: a missing folder, a timeout or an unexpected answer from Git is `unknown`.
+ *
+ * Side effect: adds Vibe's scratch folder to the worktree's `info/exclude`.
+ */
+export const checkVibeContainment = Effect.fn("vibeGit.checkVibeContainment")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly root: string;
+      readonly worktree: string;
+      readonly branch: string;
+      readonly targetBranch: string;
+      readonly landedCommit: string;
+    },
+  ): Effect.fn.Return<VibeContainmentCheck, VibeGitError> {
+    const { root, worktree, branch, landedCommit } = input;
+    const unknown = (detail: string) => ({ kind: "unknown", detail }) as const;
+    const head = yield* git.run(worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    const itemHead = firstLine(head.stdout);
+    if (head.exitCode !== 0 || itemHead.length === 0) return unknown(brief(head));
+    const branchHead = yield* localBranchHead(git, root, branch);
+    if (branchHead === null) return unknown(`Git could not read the branch ${branch}.`);
+    const dirty = yield* isCheckoutDirty(git, worktree);
+    if (dirty === null) return unknown("Git could not read the worktree's status.");
+    // A checkout that left its branch can hold work the branch does not have, and the reverse.
+    if (dirty || branchHead !== itemHead) return { kind: "uncommitted" };
+
+    const targetHead = yield* localBranchHead(git, root, input.targetBranch);
+    if (targetHead === null) return unknown(`Git could not read ${input.targetBranch}.`);
+    const landed = yield* isCommitIn(git, root, targetHead, landedCommit);
+    if (landed === null) return unknown(`Git could not find the commit ${landedCommit}.`);
+    if (!landed) return { kind: "missing" };
+
+    const own = yield* hasOwnCommits(git, { root, branch, head: itemHead });
+    if (own === null) return unknown(`Git could not read the history of ${branch}.`);
+    if (!own) return { kind: "no-own-commits" };
+    const exact = yield* isCommitIn(git, root, landedCommit, itemHead);
+    if (exact === null) return unknown("Git could not compare the two tickets.");
+    if (exact) return { kind: "contained", head: itemHead, exact };
+
+    const base = yield* git.run(root, ["merge-base", landedCommit, itemHead]);
+    if (base.exitCode === 1) return { kind: "missing" };
+    if (base.exitCode !== 0) return unknown(brief(base));
+    const trees = yield* git.run(root, [
+      "rev-parse",
+      `${firstLine(base.stdout)}^{tree}`,
+      `${itemHead}^{tree}`,
+      `${landedCommit}^{tree}`,
+    ]);
+    const [baseTree, itemTree, landedTree] = trees.stdout.trim().split(/\r?\n/u);
+    if (trees.exitCode !== 0 || !landedTree) return unknown(brief(trees));
+    if (baseTree === itemTree) return { kind: "missing" };
+    // Attributes are ignored, since a `merge=ours` file would hide a change that did not land.
+    const emptyTree = yield* git.run(root, ["hash-object", "-w", "-t", "tree", "--stdin"], {
+      stdin: "",
+    });
+    if (emptyTree.exitCode !== 0) return unknown(brief(emptyTree));
+    const merged = yield* git.run(
+      root,
+      ["merge-tree", "--write-tree", "--no-messages", landedCommit, itemHead],
+      { env: { GIT_ATTR_SOURCE: firstLine(emptyTree.stdout) } },
+    );
+    // Exit 1 is a conflict; anything above is a failure.
+    if (merged.exitCode > 1 || merged.exitCode < 0) return unknown(brief(merged));
+    return merged.exitCode === 0 && firstLine(merged.stdout) === landedTree
+      ? { kind: "contained", head: itemHead, exact }
+      : { kind: "missing" };
+  },
+  (check) =>
+    Effect.catch(check, (error) =>
+      Effect.succeed<VibeContainmentCheck>({ kind: "unknown", detail: error.detail }),
+    ),
+);
 
 export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
   git: VibeGitRunner,

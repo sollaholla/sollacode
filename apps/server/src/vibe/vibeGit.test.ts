@@ -38,6 +38,7 @@ import {
   isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
   isReleasePrepOnlyCheckout,
+  checkVibeContainment,
   classifyVibeMergeResolution,
   isVibeNoOpAgainstTarget,
   isVibeWorktreeOfRepository,
@@ -4439,6 +4440,198 @@ describe("classifyVibeMergeResolution", () => {
         git(other, "merge", "--no-edit", "--no-ff", "side");
         expect(yield* classify(other, reviewed)).toMatchObject({ kind: "edited" });
       }),
+  );
+});
+
+describe("checkVibeContainment", () => {
+  const branch = "vibe/item-1";
+  const commit = (dir: string, files: Record<string, string>, message = "change") => {
+    for (const [file, text] of Object.entries(files)) write(dir, file, text);
+    git(dir, "add", "--all");
+    git(dir, "commit", "--message", message);
+    return git(dir, "rev-parse", "HEAD");
+  };
+  const lines = (first: string, last: string) =>
+    `${first}\n${Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join("")}${last}\n`;
+  /** An item with two commits of its own, over a repository with one shared file. */
+  const setUp = () => {
+    initRepo();
+    commit(repo, { "shared.txt": lines("top", "bottom") }, "shared");
+    const worktree = makeItemWorktree();
+    const first = commit(worktree, { "one.txt": "one\n" }, "first");
+    const second = commit(worktree, { "shared.txt": lines("item top", "bottom") }, "second");
+    return { worktree, first, second };
+  };
+  const check = (
+    worktree: string,
+    landedCommit = git(repo, "rev-parse", "main"),
+    runWith: VibeGitRunner = runner,
+  ) =>
+    checkVibeContainment(runWith, {
+      root: repo,
+      worktree,
+      branch,
+      targetBranch: "main",
+      landedCommit,
+    });
+
+  it.effect("accepts a merge of the item's branch, also after the target moved on", () =>
+    Effect.gen(function* () {
+      const { worktree, second } = setUp();
+      commit(repo, { "app.txt": "main\n" });
+      git(repo, "merge", "--no-edit", branch);
+      const landed = git(repo, "rev-parse", "HEAD");
+      commit(repo, { "shared.txt": lines("rewritten later", "bottom") });
+      write(worktree, "note.txt", "");
+      NodeFS.rmSync(NodePath.join(worktree, "note.txt"));
+      NodeFS.mkdirSync(NodePath.join(worktree, ".solla-cache"));
+      write(worktree, ".solla-cache/run.log", "scratch\n");
+      expect(yield* check(worktree, landed)).toEqual({
+        kind: "contained",
+        head: second,
+        exact: true,
+      });
+    }),
+  );
+
+  it.effect("accepts the same change under other commit ids", () =>
+    Effect.gen(function* () {
+      for (const bringOver of [
+        (first: string, second: string) => git(repo, "cherry-pick", first, second),
+        () => {
+          git(repo, "merge", "--squash", branch);
+          git(repo, "commit", "--message", "squashed");
+        },
+      ]) {
+        const { worktree, first, second } = setUp();
+        commit(repo, { "app.txt": "main\n" });
+        bringOver(first, second);
+        // The other item changed the same file elsewhere as well.
+        commit(repo, { "shared.txt": lines("item top", "container bottom") });
+        expect(yield* check(worktree)).toEqual({ kind: "contained", head: second, exact: false });
+        NodeFS.rmSync(scratch, { recursive: true, force: true });
+        NodeFS.mkdirSync(scratch);
+      }
+    }),
+  );
+
+  it.effect("still finds an item's own commits after a rebase", () =>
+    Effect.gen(function* () {
+      const { worktree } = setUp();
+      commit(repo, { "app.txt": "main\n" });
+      git(worktree, "rebase", "main");
+      git(repo, "merge", "--ff-only", branch);
+      expect(yield* check(worktree)).toMatchObject({ kind: "contained", exact: true });
+    }),
+  );
+
+  it.effect("calls work missing when any of it is not in the landed commit", () =>
+    Effect.gen(function* () {
+      const { worktree, first, second } = setUp();
+      expect(yield* check(worktree)).toEqual({ kind: "missing" });
+      // Keeps the picked commits' ids apart from the item's own.
+      commit(repo, { "app.txt": "main\n" });
+      git(repo, "cherry-pick", first);
+      expect(yield* check(worktree)).toEqual({ kind: "missing" });
+      // Both came along, and one was taken out again before it landed.
+      git(repo, "cherry-pick", second);
+      git(repo, "revert", "--no-edit", "HEAD");
+      expect(yield* check(worktree)).toEqual({ kind: "missing" });
+      // The same lines were changed in another way.
+      commit(repo, { "shared.txt": lines("container top", "bottom") });
+      expect(yield* check(worktree)).toEqual({ kind: "missing" });
+      // Later commits of the target branch are not what the other item landed.
+      const landed = git(repo, "rev-parse", "HEAD");
+      git(repo, "merge", "--strategy=recursive", "-Xtheirs", "--no-edit", branch);
+      expect(yield* check(worktree, landed)).toEqual({ kind: "missing" });
+      expect(yield* check(worktree)).toMatchObject({ kind: "contained", exact: true });
+      // A landing that was taken off the target branch again brought nothing.
+      const taken = git(repo, "rev-parse", "HEAD");
+      git(repo, "reset", "--hard", landed);
+      expect(yield* check(worktree, taken)).toEqual({ kind: "missing" });
+    }),
+  );
+
+  it.effect("does not let commits that undo each other, or merge attributes, hide lost work", () =>
+    Effect.gen(function* () {
+      const { worktree } = setUp();
+      git(worktree, "revert", "--no-edit", "HEAD", "HEAD~1");
+      expect(yield* check(worktree)).toEqual({ kind: "missing" });
+
+      NodeFS.rmSync(scratch, { recursive: true, force: true });
+      NodeFS.mkdirSync(scratch);
+      initRepo();
+      git(repo, "config", "merge.ours.driver", "true");
+      commit(repo, { ".gitattributes": "app.txt merge=ours\n" });
+      const other = makeItemWorktree();
+      commit(other, { "app.txt": "item\n" });
+      commit(repo, { "app.txt": "container\n" });
+      expect(yield* check(other)).toEqual({ kind: "missing" });
+    }),
+  );
+
+  it.effect("leaves an item with uncommitted work, or none of its own, alone", () =>
+    Effect.gen(function* () {
+      const { worktree } = setUp();
+      git(repo, "merge", "--no-edit", branch);
+      write(worktree, "draft.txt", "not committed\n");
+      expect(yield* check(worktree)).toEqual({ kind: "uncommitted" });
+      NodeFS.rmSync(NodePath.join(worktree, "draft.txt"));
+      expect(yield* check(worktree)).toMatchObject({ kind: "contained" });
+      // Work that is only on a detached checkout is on no branch.
+      git(worktree, "checkout", "--detach");
+      commit(worktree, { "detached.txt": "detached\n" });
+      expect(yield* check(worktree)).toEqual({ kind: "uncommitted" });
+
+      const empty = addWorktree({ cwd: repo, baseBranch: "main~1", branch: "vibe/item-2" });
+      const checkEmpty = () =>
+        checkVibeContainment(runner, {
+          root: repo,
+          worktree: empty,
+          branch: "vibe/item-2",
+          targetBranch: "main",
+          landedCommit: git(repo, "rev-parse", "main"),
+        });
+      expect(yield* checkEmpty()).toEqual({ kind: "no-own-commits" });
+      git(empty, "merge", "--ff-only", "main");
+      expect(yield* checkEmpty()).toEqual({ kind: "no-own-commits" });
+    }),
+  );
+
+  it.effect("says it does not know when Git cannot answer, at every step", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      commit(worktree, { "one.txt": "one\n" });
+      commit(repo, { "app.txt": "main\n" });
+      git(repo, "merge", "--squash", branch);
+      git(repo, "commit", "--message", "squashed");
+      expect(yield* check(worktree)).toMatchObject({ kind: "contained", exact: false });
+      let calls = 0;
+      const counting: VibeGitRunner = {
+        ...runner,
+        run: (...args) => Effect.suspend(() => ((calls += 1), runner.run(...args))),
+      };
+      yield* check(worktree, undefined, counting);
+      const total = calls;
+      expect(total).toBeGreaterThan(8);
+      for (const failure of [
+        () => Effect.succeed({ exitCode: 128, stdout: "", stderr: "fatal: unreadable" }),
+        () => Effect.fail(new VibeGitError({ operation: "git", detail: "Git timed out." })),
+      ]) {
+        for (let failing = 0; failing < total; failing += 1) {
+          let call = 0;
+          const result = yield* check(worktree, undefined, {
+            ...runner,
+            run: (...args) =>
+              Effect.suspend(() => (call++ === failing ? failure() : runner.run(...args))),
+          });
+          expect(result.kind, `call ${failing}`).toBe("unknown");
+        }
+      }
+      NodeFS.renameSync(worktree, `${worktree}-away`);
+      expect((yield* check(worktree)).kind).toBe("unknown");
+    }),
   );
 });
 
