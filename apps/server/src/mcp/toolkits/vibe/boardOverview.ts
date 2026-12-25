@@ -9,6 +9,7 @@ import {
   findVibeStuckWaits,
   formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
+  isVibeContained,
   vibeActivationBlocker,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
@@ -118,7 +119,20 @@ function describeStuckWait(item: VibeItem, stuck: VibeStuckWait): string {
               },
             },
           }
-        : {}),
+        : mergeAfter?.condition.kind === "contained"
+          ? {
+              mergeAfter: {
+                ...mergeAfter,
+                condition: {
+                  ...mergeAfter.condition,
+                  target: {
+                    ...mergeAfter.condition.target,
+                    title: shorten(mergeAfter.condition.target.title, STUCK_TITLE_MAX_BYTES),
+                  },
+                },
+              },
+            }
+          : {}),
     },
     { ...stuck, title: shorten(stuck.title, STUCK_TITLE_MAX_BYTES) },
   );
@@ -142,6 +156,9 @@ export function describeVibeItemWait(
   const question = questions.find((entry) => entry.waitingOn === "owner") ?? questions[0];
   if (question) return describeQuestion(question);
   if (stuck) return describeStuckWait(item, stuck);
+  if (item.mergeAfter && isVibeContained(item)) {
+    return shorten(describeMergeAfter(item, item.mergeAfter));
+  }
   switch (item.status) {
     case "needs-you":
       return item.attention

@@ -44,6 +44,7 @@ import {
   isVibeWorkerThreadId,
   MessageId,
   NonNegativeInt,
+  PositiveInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ProviderSession,
   ThreadId,
@@ -186,6 +187,8 @@ import {
   type RelayedEnvironment,
   type VibeDeployComputer,
   type VibeActor,
+  type VibeItemSetContainedInInput,
+  type VibeMergeAfter,
   type VibeItemSetMergeAfterInput,
   type VibeMergeHeldItem,
 } from "@t3tools/contracts";
@@ -211,6 +214,7 @@ import {
   type ResourceLeaseStatusResult,
 } from "./hostResources.ts";
 import {
+  buildContainedIn,
   buildMergeAfter,
   buildMergeWaitResumeNote,
   clearMergeWaitForOwnerTx,
@@ -220,10 +224,12 @@ import {
   readWorkerMergeWaitStatus,
   reconcileMergeWaitsTx,
   requestMergeWaitTx,
+  stopContainedItem,
   toVibeItemMergeWait,
   type ClearMergeWaitWorkerResult,
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
+  type VibeContainedStop,
 } from "./mergeWaits.ts";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
@@ -311,10 +317,14 @@ import {
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
+  vibeContainedIn,
+  vibeContainedInRefusal,
   vibeRecoveryAwaitsRedeploy,
   vibeReleaseDeployScopeKey,
   formatVibeActor,
   formatVibeMergeStopped,
+  isVibeContained,
+  isVibeContainedUnreviewedBroken,
   isVibeMergeAfterBroken,
   isVibeMergeCancelled,
   isVibeMergeHeld,
@@ -458,6 +468,7 @@ import {
   CONTAINED_COMMITS_MAX,
   findAddedVibeDocsScreenshots,
   findContainedCommits,
+  checkVibeContainment,
   findLandedVibeCommit,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
@@ -485,6 +496,7 @@ import {
   canonicalizeMaybeMissingPath,
   pruneWorktreeRegistrationsSafely,
   workspaceFingerprint,
+  type VibeContainmentCheck,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
   type VibeGitError,
@@ -991,6 +1003,20 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     by: VibeActor,
   ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Marks an item's work as contained in another item, replacing an earlier mark, or takes the
+   * mark off. A marked item waits in Queue or Staged: nothing starts, ships or resets it.
+   */
+  readonly setContainedIn: (
+    input: VibeItemSetContainedInInput,
+    by: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Asks Git whether a contained item's work came along with the item that landed. All of it
+   * makes the item Done, without a release or a deploy; less needs the owner. When Git cannot
+   * answer, the item stays as it is and `isContainedCheckDue` says when to ask again.
+   */
+  readonly checkContainedItem: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
   /**
    * Returns a held item that reached merging by another route, such as Retry merge, to
    * Staged. A hold that is already met is dropped instead, so the merge goes ahead.
@@ -2329,6 +2355,9 @@ export function positionBefore(
 }
 
 const RESETTING_REFUSAL = "This item is being reset. Try again in a moment.";
+/** Why nothing else may be done with an item whose work is contained in another one. */
+const containedRefusal = (item: VibeItemRecord) =>
+  `This ticket is contained in "${vibeContainedIn(item)?.target.title ?? "another ticket"}" and waits for it to land. Take that mark off first.`;
 
 /** Shared field-reset bundles to keep state transitions consistent across board actions. */
 const CLEARED_PROMPT_FIELDS = {
@@ -8826,6 +8855,8 @@ export const make = Effect.gen(function* () {
         if (input.schedule !== undefined) {
           if (input.schedule === null) {
             schedulePatch = { schedule: null, nextRunAt: null };
+          } else if (isVibeContained(item)) {
+            return yield* new VibeInvalidRequestError({ detail: containedRefusal(item) });
           } else {
             const validated = validateAndNormalizeVibeItemSchedule(input.schedule, now);
             if (!validated.ok) {
@@ -10620,6 +10651,12 @@ export const make = Effect.gen(function* () {
         if (isVibeItemCancelled(item)) {
           return yield* refuse("This ticket was given up. Retry it before you hold its merge.");
         }
+        if (isVibeContained(item)) return yield* refuse(containedRefusal(item));
+        if (isVibeContainedUnreviewedBroken(item)) {
+          return yield* refuse(
+            "This ticket has not passed its review yet. Retry it before you hold its merge.",
+          );
+        }
         if (item.deployRecovery && item.mergePriority) {
           return yield* refuse(
             "This ticket repairs a failed deploy and the board waits for it, so its merge cannot be held. Cancel or veto its board hold first.",
@@ -10670,6 +10707,12 @@ export const make = Effect.gen(function* () {
         if (item.mergeAfter == null) {
           return yield* new VibeInvalidRequestError({ detail: "This ticket's merge is not held." });
         }
+        if (isVibeContained(item)) return yield* endContainment(item, by);
+        if (isVibeContainedUnreviewedBroken(item)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This ticket has no merge to go on with. Retry puts it back in the queue.",
+          });
+        }
         const now = yield* nowIso;
         if (item.mergeAfter.metAt === undefined) {
           return yield* endHold(item, now, `Merge hold lifted by ${who}.`).pipe(
@@ -10691,6 +10734,220 @@ export const make = Effect.gen(function* () {
         return item;
       }),
     ).pipe(Effect.andThen(settledItem(itemId)));
+
+  /**
+   * Takes the mark off a contained item that still waits: one from the queue waits its turn there
+   * again, and one in Staged goes on as if a hold had ended. Runs under the caller's lock.
+   */
+  const endContainment = (item: VibeItemRecord, by: VibeActor) =>
+    Effect.gen(function* () {
+      const now = yield* nowIso;
+      const title = vibeContainedIn(item)?.target.title ?? "another ticket";
+      const note = `No longer contained in "${title}": the mark was taken off by ${formatVibeActor(by, "the owner")}.`;
+      if (item.status === "ready-to-release") return yield* endHold(item, now, note);
+      return yield* store.withTransaction(
+        Effect.gen(function* () {
+          const next = { ...item, updatedAt: now };
+          yield* store.saveItem(next);
+          yield* store.setMergeAfter(item.itemId, null);
+          yield* addLeaseSystemNote(next, note);
+          return next;
+        }),
+      );
+    }).pipe(Effect.mapError(storeFailure("taking the contained mark off")));
+
+  const setContainedIn: VibeBoardsShape["setContainedIn"] = ({ itemId, containedInItemId }, by) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+        if (containedInItemId === null) {
+          if (isVibeContained(item)) return yield* endContainment(item, by);
+          return yield* refuse(
+            vibeContainedIn(item) === null
+              ? "This ticket is not marked as contained in another ticket."
+              : "This ticket no longer waits for the other one. Retry it, or mark another ticket.",
+          );
+        }
+        const refusal = vibeContainedInRefusal(item);
+        if (refusal !== null) return yield* refuse(refusal);
+        if (resettingItems.has(itemId)) return yield* refuse(RESETTING_REFUSAL);
+        const context = yield* requireProject(item.projectId);
+        if (item.workspaceKind === null && context.detection.kind !== "worktree") {
+          return yield* refuse(
+            "This board works in the project folder without Git branches, so Git cannot tell where a ticket's work landed.",
+          );
+        }
+        const now = yield* nowIso;
+        const { container, mergeAfter } = yield* buildContainedIn({
+          store,
+          item,
+          containerId: containedInItemId,
+          by,
+          now,
+        }).pipe(Effect.mapError(mapLeaseError("marking the ticket as contained")));
+        const stored = yield* ensureBoard(item.projectId);
+        const own = yield* itemMergeTarget(item, stored, context);
+        const other = yield* itemMergeTarget(container, stored, context);
+        if (
+          own.targetBranch !== other.targetBranch ||
+          !sameVibeWorkspacePath(own.repositoryRoot, other.repositoryRoot)
+        ) {
+          return yield* refuse(
+            `"${container.title}" does not merge into the same branch as this ticket, so it cannot bring this ticket's work along.`,
+          );
+        }
+        const note = `Contained in "${container.title}", marked by ${formatVibeActor(by, "the owner")}. It closes by itself once that ticket lands with all of this one's commits.`;
+        // Passed work goes back to Staged; anything else that stopped goes back to the queue.
+        if (
+          item.status === "needs-you" &&
+          (item.attention?.kind !== "merge-blocked" ||
+            isVibeReleaseRetestPause(item.attention) ||
+            isVibeContainedUnreviewedBroken(item))
+        ) {
+          const queued = yield* retryItemLocked(itemId, "end", { mergeAfter });
+          yield* addNoteAfterSave({ item: queued, kind: "system", text: note });
+          return queued;
+        }
+        return yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              const next =
+                item.status === "needs-you"
+                  ? yield* parkMerge(item, now)
+                  : { ...item, updatedAt: now };
+              yield* store.saveItem(next);
+              yield* store.setMergeAfter(itemId, mergeAfter);
+              yield* addLeaseSystemNote(item, note);
+              return next;
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("marking the ticket as contained")));
+      }),
+    ).pipe(Effect.andThen(settledItem(itemId)));
+
+  /** What Git says about a contained item, or why the question makes no sense for it. */
+  const askGitAboutContainment = Effect.fn("VibeBoards.askGitAboutContainment")(function* (
+    item: VibeItemRecord,
+    landed: { readonly commit: string; readonly branch: string },
+  ): Effect.fn.Return<VibeContainmentCheck | { readonly kind: "other-branch" }, VibeError> {
+    const { worktreePath, branch } = item;
+    if (worktreePath === null || branch === null) return { kind: "no-own-commits" };
+    const context = yield* requireProject(item.projectId);
+    const { repositoryRoot, targetBranch } = yield* itemMergeTarget(
+      item,
+      yield* ensureBoard(item.projectId),
+      context,
+    );
+    if (!repositoryRoot || !targetBranch) {
+      return { kind: "unknown", detail: "The branch this ticket merges into is not known." };
+    }
+    if (targetBranch !== landed.branch) return { kind: "other-branch" };
+    return yield* checkVibeContainment(git, {
+      root: repositoryRoot,
+      worktree: worktreePath,
+      branch,
+      targetBranch,
+      landedCommit: landed.commit,
+    });
+  });
+
+  const checkContainedItem: VibeBoardsShape["checkContainedItem"] = Effect.fn(
+    "VibeBoards.checkContainedItem",
+  )(function* (itemId) {
+    const asked = yield* requireItem(itemId);
+    const landed = isVibeContained(asked) ? vibeContainedIn(asked)?.landed : undefined;
+    if (landed === undefined) return;
+    // Git runs outside the board lock, so a slow repository holds nothing else up.
+    const check = yield* askGitAboutContainment(asked, landed).pipe(
+      Effect.catch((error) => Effect.succeed({ kind: "unknown", detail: error.message } as const)),
+    );
+    const settled = yield* withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        const { mergeAfter } = item;
+        const contained = isVibeContained(item) ? vibeContainedIn(item) : null;
+        // The answer is about another mark or another checkout by now. A later pass asks again.
+        if (
+          mergeAfter == null ||
+          contained?.landed?.commit !== landed.commit ||
+          mergeAfter.setAt !== asked.mergeAfter?.setAt ||
+          item.status !== asked.status ||
+          item.branch !== asked.branch ||
+          item.worktreePath !== asked.worktreePath
+        ) {
+          return false;
+        }
+        const now = yield* nowIso;
+        const { title } = contained.target;
+        const save = Effect.mapError(storeFailure("checking a contained ticket"));
+        if (check.kind === "contained") {
+          const context = yield* requireProject(item.projectId);
+          const legacyScope = yield* releaseLegacyScope(
+            yield* ensureBoard(item.projectId),
+            context,
+          );
+          const redeploy = yield* prepareRecoveryRedeploy(itemId);
+          yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* recordLandedItem(
+                  item,
+                  { targetBranch: landed.branch, commit: landed.commit, noChanges: true, redeploy },
+                  now,
+                  legacyScope,
+                );
+                yield* addLeaseSystemNote(
+                  item,
+                  `Done: "${title}" brought this ticket's work into ${landed.branch} at ${landed.commit.slice(0, 10)}. ${
+                    check.exact
+                      ? "Git found every commit of this ticket there."
+                      : "Git found the same changes there under other commits, so this ticket's branch and worktree may be kept."
+                  }`,
+                );
+              }),
+            )
+            .pipe(save);
+          return true;
+        }
+        if (check.kind === "unknown") {
+          const attempts = PositiveInt.make((contained.checkFailed?.attempts ?? 0) + 1);
+          yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* store.saveItem({ ...item, updatedAt: now });
+                yield* store.setMergeAfter(itemId, {
+                  ...mergeAfter,
+                  condition: { ...contained, checkFailed: { at: now, attempts } },
+                });
+                if (attempts > 1) return;
+                yield* addLeaseSystemNote(
+                  item,
+                  `Git could not check yet whether this ticket's work came along with "${title}": ${clip(check.detail.replace(/\s+/gu, " "), 300)} The ticket stays open, and the check repeats by itself.`,
+                );
+              }),
+            )
+            .pipe(save);
+          return true;
+        }
+        const reason: VibeContainedStop = check.kind;
+        yield* store
+          .withTransaction(
+            stopContainedItem({
+              store,
+              now,
+              item: { ...item, mergeAfter },
+              reason,
+              addSystemNote: addLeaseSystemNote,
+            }),
+          )
+          .pipe(save);
+        return true;
+      }),
+    );
+    // A ticket that waited for this one, or is contained in it, goes on from here.
+    if (settled) yield* Effect.asVoid(settledItem(itemId));
+  });
 
   /** Applies a changed hold at once instead of on the next scheduler pass. */
   const settledItem = (itemId: VibeItemId) =>
@@ -10929,6 +11186,7 @@ export const make = Effect.gen(function* () {
         refusal: `Only queued items can be reset (status: ${formatVibeItemStatusLabel(item.status)}).`,
       };
     }
+    if (isVibeContained(item)) return { refusal: containedRefusal(item) };
     const { repositoryRoot, worktreePath, branch, baseBranch } = item;
     if (item.workspaceKind !== "worktree" || worktreePath === null) {
       return { refusal: "This item has no worktree to reset." };
@@ -11621,6 +11879,44 @@ export const make = Effect.gen(function* () {
     return next;
   });
 
+  /**
+   * Puts an item back in the queue as it was before the item that should have contained its work
+   * let it down. It was only waiting, so its chat, prompt, notes and release state still stand.
+   */
+  const requeueContained = Effect.fn("VibeBoards.requeueContained")(function* (
+    item: VibeItemRecord,
+    placement: "front" | "end",
+    mergeAfter: VibeMergeAfter | null,
+    now: string,
+  ) {
+    const bounds = yield* store
+      .queuePositionBounds(item.projectId)
+      .pipe(Effect.mapError(storeFailure("reading the queue")));
+    const next: VibeItemRecord = {
+      ...item,
+      status: "queued",
+      position: placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1,
+      attention: null,
+      workerActivityState: "queued",
+      lastWorkerActivityAt: now,
+      updatedAt: now,
+    };
+    yield* store
+      .withTransaction(
+        Effect.andThen(store.saveItem(next), store.setMergeAfter(item.itemId, mergeAfter)),
+      )
+      .pipe(Effect.mapError(storeFailure("retrying the item")));
+    yield* addNoteAfterSave({
+      item: next,
+      kind: "system",
+      text:
+        placement === "front"
+          ? "Retried: back at the front of the queue."
+          : "Moved to the end of the queue.",
+    });
+    return next;
+  });
+
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
   // Notes written after a save use `addNoteAfterSave`, so they cannot fail the saved retry.
   const retryItemLocked = (
@@ -11630,6 +11926,8 @@ export const make = Effect.gen(function* () {
       readonly stashTargetChanges?: boolean;
       /** Escalate retries a vetoed hold and lifts the veto only once the retry succeeded. */
       readonly allowVetoed?: boolean;
+      /** Saved with the item, which then waits in the queue even if its prompt was delivered. */
+      readonly mergeAfter?: VibeMergeAfter;
     },
   ) =>
     Effect.suspend(() =>
@@ -11668,6 +11966,9 @@ export const make = Effect.gen(function* () {
         }
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
+        if (isVibeContainedUnreviewedBroken(item)) {
+          return yield* requeueContained(item, placement, options?.mergeAfter ?? null, now);
+        }
         // The ticket it waited for is gone: retrying goes on without it, under the usual
         // approval rules. `retryItem` starts the merge.
         if (isVibeMergeAfterBroken(item) && placement === "front") {
@@ -11835,6 +12136,7 @@ export const make = Effect.gen(function* () {
         // under the board lock before it can send another one.
         if (
           !migrateFolder &&
+          options?.mergeAfter === undefined &&
           (board.autoDequeue !== false || placement !== "front" || options?.allowVetoed === true) &&
           (yield* hasBuilderDelivery(store, item).pipe(
             Effect.mapError(storeFailure("checking builder delivery")),
@@ -11989,7 +12291,8 @@ export const make = Effect.gen(function* () {
                 yield* abandonActiveReview(item, now);
               }
               yield* store.saveItem(next);
-              if (isVibeMergeAfterBroken(item)) yield* store.setMergeAfter(item.itemId, null);
+              if (options?.mergeAfter) yield* store.setMergeAfter(item.itemId, options.mergeAfter);
+              else if (isVibeMergeAfterBroken(item)) yield* store.setMergeAfter(item.itemId, null);
               else if (cancellingRelease) yield* withdrawHeldApproval(item);
               if (cancellingRelease) {
                 yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
@@ -12105,6 +12408,9 @@ export const make = Effect.gen(function* () {
           }
           if (vibeItemHoldVetoed(item)) {
             return yield* new VibeInvalidRequestError({ detail: VETOED_HOLD_REFUSAL });
+          }
+          if (isVibeContained(item)) {
+            return yield* new VibeInvalidRequestError({ detail: containedRefusal(item) });
           }
           const board = yield* ensureBoard(item.projectId);
           if (board.status !== "running") {
@@ -16414,6 +16720,9 @@ export const make = Effect.gen(function* () {
             detail: "Only items staged in Release can be sent back for revisions.",
           });
         }
+        if (isVibeContained(item)) {
+          return yield* new VibeInvalidRequestError({ detail: containedRefusal(item) });
+        }
         yield* requireActivation(item.projectId, item.itemId);
         const now = yield* nowIso;
         const trimmedFeedback = input.feedback?.trim() ?? "";
@@ -19774,6 +20083,8 @@ export const make = Effect.gen(function* () {
     cancelMerge,
     setMergeAfter,
     liftMergeAfter,
+    setContainedIn,
+    checkContainedItem,
     parkHeldMerge,
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,

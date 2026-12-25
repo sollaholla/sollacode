@@ -1109,7 +1109,59 @@ export function vibeContainedIn(
  * came along. Nothing may start, ship or reset it until then.
  */
 export function isVibeContained(item: Partial<Pick<VibeItem, "mergeAfter">>): boolean {
-  return vibeContainedIn(item) !== null && item.mergeAfter?.brokenAt === undefined;
+  return (
+    vibeContainedIn(item) !== null &&
+    item.mergeAfter?.brokenAt === undefined &&
+    item.mergeAfter?.metAt === undefined
+  );
+}
+
+/**
+ * Why a ticket cannot be marked as contained in another one right now, or `null` when the ticket
+ * itself allows it. The server also checks the board and the other ticket.
+ */
+export function vibeContainedInRefusal(
+  item: Pick<
+    VibeItem,
+    "status" | "attention" | "mergePriority" | "workspaceKind" | "mergedCommit" | "deployRecovery"
+  > &
+    Partial<Pick<VibeItem, "mergeAfter" | "schedule">>,
+): string | null {
+  if (item.status === "done" || vibeRecoveryAwaitsRedeploy(item)) {
+    return "This ticket is already merged or done.";
+  }
+  if (item.workspaceKind === "folder") {
+    return "This ticket works in the project folder without a Git branch, so Git cannot tell where its work landed.";
+  }
+  if (item.deployRecovery) {
+    return "This ticket repairs a failed deploy, so another ticket cannot close it.";
+  }
+  if (item.schedule != null) return "This ticket runs on a schedule. Remove the schedule first.";
+  if (isVibeMergeHeld(item) && vibeContainedIn(item) === null && !isVibeMergeAfterBroken(item)) {
+    return "This ticket's merge is held. Lift the hold first.";
+  }
+  switch (item.status) {
+    case "queued":
+    case "ready-to-release":
+      return null;
+    case "merging":
+      return "This ticket is merging. Cancel its merge first.";
+    case "needs-you":
+      if (item.attention?.kind === "reviewer-edit-cancelled") {
+        return "This ticket was given up. Retry it first.";
+      }
+      if (item.attention?.kind === "owner-question") {
+        return "Answer the question in the agent's chat first.";
+      }
+      if (vibeItemAwaitsReviewerEditDecision(item) || vibeItemHasBlockedCheckoutCommit(item)) {
+        return "Resolve the paused checkout first.";
+      }
+      return isVibeComputerBusyPause(item)
+        ? "This ticket's work is finished and waits for a check. Choose Retry now first."
+        : null;
+    default:
+      return "An agent is on this ticket. Move it back to Queue first.";
+  }
 }
 
 /**

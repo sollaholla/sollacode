@@ -15,6 +15,7 @@ import {
   resolveThreadReference,
   type NamedThread,
 } from "@t3tools/shared/threadRouting";
+import { isVibeContained } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -65,7 +66,7 @@ export function ticketWaitsFor(item: VibeItem): string | null {
     return "an answer from the person";
   if (item.attention !== null) return clip(item.attention.message, 200);
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
-  if (item.mergeAfter && item.status === "ready-to-release")
+  if (item.mergeAfter && (item.status === "ready-to-release" || isVibeContained(item)))
     return clip(describeMergeAfter(item, item.mergeAfter), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;

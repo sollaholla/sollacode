@@ -386,6 +386,25 @@ describe("what a row says an item is waiting on", () => {
       },
       "Merges 2026-12-28 14:00 UTC: launch day",
     ],
+    [
+      "the item that contains its work, while queued",
+      {
+        status: "queued",
+        mergeAfter: {
+          condition: {
+            kind: "contained",
+            target: {
+              itemId: VibeItemId.make("item-9"),
+              title: "Add shared schema",
+              state: "waiting",
+            },
+          },
+          mergeWhenMet: false,
+          setAt: at,
+        },
+      },
+      "Contained in Add shared schema",
+    ],
     ["its release", { status: "ready-to-release", releaseApprovedAt: at }, "Its release to start"],
     [
       "its next run",

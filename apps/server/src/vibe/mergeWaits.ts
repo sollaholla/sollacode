@@ -18,6 +18,9 @@ import {
 import {
   formatVibeMergeAfterLabel,
   formatVibeTitles,
+  isVibeContained,
+  isVibeMergeAfterBroken,
+  vibeContainedIn,
   vibeRecoveryAwaitsRedeploy,
 } from "@t3tools/shared/vibe";
 import * as DateTime from "effect/DateTime";
@@ -57,6 +60,25 @@ export function isVibeItemCancelled(
 const hasLanded = (item: VibeItemRecord) =>
   item.status === "done" || vibeRecoveryAwaitsRedeploy(item);
 
+/** What a landed item merged and where, or `null` when it finished without merging anything. */
+const landedCommitOf = ({ mergedCommit, baseBranch }: VibeItemRecord) =>
+  mergedCommit && baseBranch ? { commit: mergedCommit, branch: baseBranch } : null;
+
+/** How long to wait after Git failed to check a contained ticket: 1 to 30 minutes. */
+const containedCheckDelayMs = (attempts: number) =>
+  Math.min(30, 2 ** Math.min(attempts - 1, 5)) * 60_000;
+
+/** Whether Git should check a contained ticket now: the other ticket landed, and no wait is on. */
+export function isContainedCheckDue(item: VibeItemRecord, nowMs: number): boolean {
+  const contained = isVibeContained(item) ? vibeContainedIn(item) : null;
+  if (!contained?.landed) return false;
+  const { checkFailed } = contained;
+  return (
+    checkFailed === undefined ||
+    nowMs >= Date.parse(checkFailed.at) + containedCheckDelayMs(checkFailed.attempts)
+  );
+}
+
 /** A UTC time for notes and chats, which have no viewer whose time zone could be used. */
 export const formatUtcMinute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 
@@ -95,10 +117,17 @@ type MergeWaitEdge = Pick<
 const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
   Effect.gen(function* () {
     const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
-    for (const { itemId, mergeAfter } of yield* store.listMergeAfterItems(projectId)) {
-      if (mergeAfter?.condition.kind !== "items") continue;
+    for (const item of yield* store.listMergeAfterItems(projectId)) {
+      const { itemId, mergeAfter } = item;
+      const contained = isVibeContained(item) ? vibeContainedIn(item) : null;
+      const targets =
+        mergeAfter?.condition.kind === "items"
+          ? mergeAfter.condition.targets
+          : contained
+            ? [contained.target]
+            : [];
       // A ticket that was given up can be retried, and is then waited for again.
-      for (const target of mergeAfter.condition.targets) {
+      for (const target of targets) {
         if (target.state === "landed") continue;
         edges.push({
           itemId,
@@ -301,13 +330,7 @@ const describeHoldEnd = ({ condition }: VibeMergeAfter) => {
   }
 };
 
-/**
- * Brings one held item up to date. A hold that is met before the item's review has passed is
- * dropped, unless it also stands for the release approval; a met hold on a Staged item is left
- * for `VibeBoards` to merge. A hold that can no longer be met needs the owner, once the merge is
- * all that is left. Returns whether anything changed.
- */
-const reconcileHeldItem = (input: {
+interface HeldItemInput {
   readonly store: VibeStoreShape;
   readonly now: IsoDateTime;
   readonly item: VibeItemRecord & { readonly mergeAfter: VibeMergeAfter };
@@ -318,7 +341,156 @@ const reconcileHeldItem = (input: {
     item: VibeItemRecord,
     text: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-}) =>
+}
+
+/** Why a contained ticket was not closed, as its own sentence about the ticket `title`. */
+export type VibeContainedStop =
+  | "deleted"
+  | "given-up"
+  | "not-merged"
+  | "other-branch"
+  | "missing"
+  | "uncommitted"
+  | "no-own-commits";
+
+const describeContainedStop = (reason: VibeContainedStop, title: string) => {
+  switch (reason) {
+    case "deleted":
+      return `"${title}", which contains this ticket's work, was deleted before it landed.`;
+    case "given-up":
+      return `"${title}", which contains this ticket's work, was given up before it landed.`;
+    case "not-merged":
+      return `"${title}", which contains this ticket's work, finished without merging anything.`;
+    case "other-branch":
+      return `"${title}" landed on another branch than the one this ticket merges into.`;
+    case "missing":
+      return `"${title}" landed, but part of this ticket's work did not come along.`;
+    case "uncommitted":
+      return `"${title}" landed, but this ticket's worktree has work that is not committed on its branch.`;
+    case "no-own-commits":
+      return `"${title}" landed, but this ticket has no commits of its own to look for.`;
+  }
+};
+
+/**
+ * Moves a contained ticket to Needs you, because the ticket that contains it did not bring its
+ * work along. Its branch, worktree, review and release approval stay. Retry merges a ticket that
+ * was in Staged, and puts one from the queue back there. Runs in the caller's transaction.
+ */
+export const stopContainedItem = (
+  input: Pick<HeldItemInput, "store" | "now" | "item" | "addSystemNote"> & {
+    readonly reason: VibeContainedStop;
+  },
+) =>
+  Effect.gen(function* () {
+    const { store, now, item, reason, addSystemNote } = input;
+    const contained = vibeContainedIn(item);
+    if (contained === null) return;
+    const gone = reason === "deleted" || reason === "given-up" || reason === "not-merged";
+    const staged = item.status === "ready-to-release";
+    const message = `${describeContainedStop(reason, contained.target.title)} Nothing was closed or deleted. ${
+      staged
+        ? "Retry merge to merge this ticket as usual"
+        : "Retry puts this ticket back in the queue"
+    }, or delete it if it is no longer needed.`;
+    yield* store.saveItem({
+      ...item,
+      status: "needs-you",
+      attention: {
+        kind: "merge-blocked",
+        message,
+        at: now,
+        resumeStatus: staged ? "merging" : "queued",
+      },
+      updatedAt: now,
+    });
+    yield* store.setMergeAfter(item.itemId, {
+      ...item.mergeAfter,
+      condition: gone
+        ? { ...contained, target: { ...contained.target, state: "gone" } }
+        : contained,
+      brokenAt: now,
+    });
+    yield* addSystemNote(item, `Needs you: ${message}`);
+  });
+
+/**
+ * Brings a contained ticket up to date with the ticket that contains it. Once that one landed,
+ * its commit is kept here for `VibeBoards.checkContainedItem`, which asks Git. Returns whether
+ * anything changed.
+ */
+const reconcileContainedItem = (input: HeldItemInput) =>
+  Effect.gen(function* () {
+    const { store, now, item, load, addSystemNote } = input;
+    const contained = vibeContainedIn(item);
+    if (contained === null || isVibeMergeAfterBroken(item)) return false;
+    const save = (mergeAfter: VibeMergeAfter | null) =>
+      Effect.andThen(
+        store.saveItem({ ...item, updatedAt: now }),
+        store.setMergeAfter(item.itemId, mergeAfter),
+      );
+    // It only waits in the queue or in Staged. Anywhere else, its own work goes on again.
+    if (
+      item.mergeAfter.brokenAt !== undefined ||
+      (item.status !== "queued" && item.status !== "ready-to-release")
+    ) {
+      yield* save(null);
+      yield* addSystemNote(
+        item,
+        `No longer contained in "${contained.target.title}": this ticket's own work goes on.`,
+      );
+      return true;
+    }
+    if (contained.landed !== undefined) return false;
+    const live = yield* load(contained.target.itemId);
+    const title = live === null ? contained.target.title : clipTitle(live.title);
+    const renamed: HeldItemInput["item"] = {
+      ...item,
+      mergeAfter: {
+        ...item.mergeAfter,
+        condition: { ...contained, target: { ...contained.target, title } },
+      },
+    };
+    const landed = live !== null && hasLanded(live) ? landedCommitOf(live) : undefined;
+    const reason =
+      live === null
+        ? "deleted"
+        : isVibeItemCancelled(live)
+          ? "given-up"
+          : landed === null
+            ? "not-merged"
+            : null;
+    if (reason !== null) {
+      yield* stopContainedItem({ store, now, item: renamed, reason, addSystemNote });
+      return true;
+    }
+    if (landed) {
+      yield* save({
+        ...item.mergeAfter,
+        condition: {
+          ...contained,
+          target: { ...contained.target, title, state: "landed" },
+          landed,
+        },
+      });
+      yield* addSystemNote(
+        item,
+        `"${title}" landed on ${landed.branch} at ${landed.commit.slice(0, 10)}. Checking that all of this ticket's work came along.`,
+      );
+      return true;
+    }
+    if (title === contained.target.title) return false;
+    yield* save(renamed.mergeAfter);
+    return true;
+  });
+
+/**
+ * Brings one held item up to date. A hold that is met before the item's review has passed is
+ * dropped, unless it also stands for the release approval; a met hold on a Staged item is left
+ * for `VibeBoards` to merge. A hold that can no longer be met needs the owner, once the merge is
+ * all that is left. Returns whether anything changed.
+ */
+const reconcileHeldItem = (input: HeldItemInput) =>
   Effect.gen(function* () {
     const { store, now, item, load, addSystemNote } = input;
     const save = (mergeAfter: VibeMergeAfter | null, patch: Partial<VibeItemRecord> = {}) =>
@@ -333,6 +505,9 @@ const reconcileHeldItem = (input: {
         "Ended the merge hold: this ticket now repairs a failed deploy, and the board waits for it.",
       );
       return true;
+    }
+    if (item.mergeAfter.condition.kind === "contained" && item.mergeAfter.metAt === undefined) {
+      return yield* reconcileContainedItem(input);
     }
     const staged = item.status === "ready-to-release";
     const next = yield* advanceMergeAfter(item.mergeAfter, now, load);
@@ -743,6 +918,93 @@ export const requestMergeWaitTx = (input: {
     };
   });
 
+/** The other ticket a hold or a containment names, refused when this item could never wait for it. */
+const requireMergeTarget = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly edges: ReadonlyArray<MergeWaitEdge>;
+  readonly itemId: VibeItemId;
+  readonly verb: "merge after" | "be contained in";
+}): Effect.Effect<VibeItemRecord, VibeError | ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, item, edges, itemId, verb } = input;
+    const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+    if (itemId === item.itemId) return yield* refuse(`A ticket cannot ${verb} itself.`);
+    const target = Option.getOrNull(yield* store.getItem(itemId));
+    if (target === null) {
+      return yield* new VibeNotFoundError({
+        detail: `Target item "${itemId}" was not found on this board.`,
+      });
+    }
+    if (target.projectId !== item.projectId) {
+      return yield* refuse(
+        `"${target.title}" is on another board. A ticket can only ${verb} tickets on its own board.`,
+      );
+    }
+    if (isVibeItemCancelled(target)) {
+      return yield* refuse(
+        `"${target.title}" was given up and will not land unless it is retried. Choose another ticket.`,
+      );
+    }
+    if (!hasLanded(target)) {
+      yield* refuseMergeWaitCycle(
+        edges,
+        item,
+        target,
+        "Two tickets cannot wait for each other. Lift the other hold first, or choose another ticket.",
+      );
+    }
+    return target;
+  });
+
+/**
+ * Checks the ticket that is said to contain `item` and builds the mark to save. One that already
+ * landed is allowed: Git checks it right away.
+ */
+export const buildContainedIn = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly containerId: VibeItemId;
+  readonly by: VibeActor;
+  readonly now: IsoDateTime;
+}): Effect.Effect<
+  { readonly container: VibeItemRecord; readonly mergeAfter: VibeMergeAfter },
+  VibeError | ProjectionRepositoryError
+> =>
+  Effect.gen(function* () {
+    const { store, item, containerId, by, now } = input;
+    const container = yield* requireMergeTarget({
+      store,
+      item,
+      edges: yield* listMergeWaitEdges(store, item.projectId),
+      itemId: containerId,
+      verb: "be contained in",
+    });
+    const landed = hasLanded(container) ? landedCommitOf(container) : undefined;
+    if (landed === null || container.workspaceKind === "folder") {
+      return yield* new VibeInvalidRequestError({
+        detail: `"${container.title}" ${landed === null ? "finished without merging anything" : "works in the project folder without a Git branch"}, so it cannot bring this ticket's work along. Choose another ticket.`,
+      });
+    }
+    return {
+      container,
+      mergeAfter: {
+        condition: {
+          kind: "contained",
+          target: {
+            itemId: containerId,
+            title: clipTitle(container.title),
+            state: landed ? "landed" : "waiting",
+          },
+          ...(landed ? { landed } : {}),
+        },
+        mergeWhenMet: false,
+        setBy: by,
+        setAt: now,
+      },
+    };
+  });
+
 /**
  * Checks a requested merge hold and builds what to save. A target that already landed counts as
  * met; a hold whose targets have all landed comes back with `metAt` set.
@@ -784,36 +1046,11 @@ export const buildMergeAfter = (input: {
     const edges = yield* listMergeWaitEdges(store, item.projectId);
     const targets: Array<VibeMergeAfterTarget> = [];
     for (const itemId of new Set(condition.itemIds)) {
-      if (itemId === item.itemId) return yield* refuse("A ticket cannot merge after itself.");
-      const target = Option.getOrNull(yield* store.getItem(itemId));
-      if (target === null) {
-        return yield* new VibeNotFoundError({
-          detail: `Target item "${itemId}" was not found on this board.`,
-        });
-      }
-      if (target.projectId !== item.projectId) {
-        return yield* refuse(
-          `"${target.title}" is on another board. A ticket can only merge after tickets on its own board.`,
-        );
-      }
-      if (isVibeItemCancelled(target)) {
-        return yield* refuse(
-          `"${target.title}" was given up and will not land unless it is retried. Choose another ticket.`,
-        );
-      }
-      const landed = hasLanded(target);
-      if (!landed) {
-        yield* refuseMergeWaitCycle(
-          edges,
-          item,
-          target,
-          "Two tickets cannot wait for each other. Lift the other hold first, or choose another ticket.",
-        );
-      }
+      const target = yield* requireMergeTarget({ store, item, edges, itemId, verb: "merge after" });
       targets.push({
         itemId,
         title: clipTitle(target.title),
-        state: landed ? "landed" : "waiting",
+        state: hasLanded(target) ? "landed" : "waiting",
       });
     }
     return {

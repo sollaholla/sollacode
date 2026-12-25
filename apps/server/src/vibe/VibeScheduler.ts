@@ -135,6 +135,7 @@ import {
   vibeReviewPasses,
   resolveVibeFastMode,
   isVibeComputerBusyPause,
+  isVibeContained,
   isVibeMergeCancelled,
   VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
@@ -214,6 +215,7 @@ import {
   buildMergeWaitResumeNote,
   buildMergeWaitResumeSystemNote,
   describeMergeAfter,
+  isContainedCheckDue,
 } from "./mergeWaits.ts";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -9438,9 +9440,11 @@ export const make = Effect.gen(function* () {
             yield* boards.syncQueuedSpaceWaits(projectId, new Map());
             continue;
           }
-          const queued = yield* store
-            .listProjectItemsByStatus(projectId, ["queued"])
-            .pipe(Effect.orElseSucceed(() => null));
+          const queued = yield* store.listProjectItemsByStatus(projectId, ["queued"]).pipe(
+            // A contained item starts nothing, so it needs no room and waits for none.
+            Effect.map((items) => items.filter((item) => !isVibeContained(item))),
+            Effect.orElseSucceed(() => null),
+          );
           if (queued === null) continue;
           const queuedIds = new Set(queued.map((item) => item.itemId));
           for (const [itemId, retry] of spaceRetries)
@@ -9868,7 +9872,7 @@ export const make = Effect.gen(function* () {
               nextId === queuedNext?.itemId
                 ? queuedNext
                 : Option.getOrNull(yield* store.getItem(nextId));
-            if (next === null || next.status !== "queued") continue;
+            if (next === null || next.status !== "queued" || isVibeContained(next)) continue;
             // Pausing can requeue an item while its merge step is still landing. Let that
             // step finish first; it wakes the scheduler when it does.
             if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;
@@ -12391,21 +12395,42 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /** Registers one item's step, so no other step or claim runs for it at the same time. */
+  const itemStep = (item: VibeItemRecord) => ({
+    step: { phase: "item" as const, itemId: item.itemId, itemStatus: item.status },
+    tryAcquire: Ref.modify(inFlightItems, (active) => {
+      if (active.has(item.itemId)) return [false, active] as const;
+      const next = new Set(active);
+      next.add(item.itemId);
+      return [true, next] as const;
+    }),
+    release: Ref.update(inFlightItems, (active) => {
+      if (!active.has(item.itemId)) return active;
+      const next = new Set(active);
+      next.delete(item.itemId);
+      return next;
+    }),
+  });
+
+  /** Closes contained items whose work landed with another item, or hands them to the owner. */
+  const checkContainedItems = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const item of yield* inStep({ phase: "load" }, store.listMergeAfterItems())) {
+      if (!isContainedCheckDue(item, nowMs)) continue;
+      yield* runIsolatedStep({
+        ...itemStep(item),
+        effect: boards.checkContainedItem(item.itemId).pipe(Effect.ignoreCause({ log: true })),
+        onTimeout: Effect.logWarning("vibe.scheduler.contained-check-timed-out", {
+          itemId: item.itemId,
+          projectId: item.projectId,
+        }),
+      });
+    }
+  }).pipe(Effect.ignoreCause({ log: true }));
+
   const stepItemNow = (item: VibeItemRecord, resolved: VibeResolvedDirectories) =>
     runIsolatedStep({
-      step: { phase: "item", itemId: item.itemId, itemStatus: item.status },
-      tryAcquire: Ref.modify(inFlightItems, (active) => {
-        if (active.has(item.itemId)) return [false, active] as const;
-        const next = new Set(active);
-        next.add(item.itemId);
-        return [true, next] as const;
-      }),
-      release: Ref.update(inFlightItems, (active) => {
-        if (!active.has(item.itemId)) return active;
-        const next = new Set(active);
-        next.delete(item.itemId);
-        return next;
-      }),
+      ...itemStep(item),
       effect: stepItem(item, resolved),
       ...(item.status === "merging"
         ? {
@@ -12605,6 +12630,7 @@ export const make = Effect.gen(function* () {
     for (const item of priorityRunMergesFirst(active)) yield* stepItemNow(item, resolved);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
+    yield* checkContainedItems;
     yield* inStep({ phase: "claim" }, boards.reconcileSchedules());
     yield* stepPhaseNow("claim", claim(resolved).pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.

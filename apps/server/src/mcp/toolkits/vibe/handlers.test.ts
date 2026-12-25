@@ -403,6 +403,12 @@ it.effect(
           { action: "ship_release" as const },
           { action: "set_merge_after" as const, itemId, mergeUntilReleased: true },
           { action: "lift_merge_after" as const, itemId },
+          {
+            action: "set_contained_in" as const,
+            itemId,
+            containedInItemId: VibeItemId.make("item-9"),
+          },
+          { action: "clear_contained_in" as const, itemId },
           { action: "deploy_release" as const },
           { action: "clear_done" as const },
           { action: "cleanup_storage" as const },
@@ -521,6 +527,12 @@ it.effect(
           mergeUntilReleased: true,
         },
         { action: "lift_merge_after" as const, itemId: VibeItemId.make("item-2") },
+        {
+          action: "set_contained_in" as const,
+          itemId: VibeItemId.make("item-1"),
+          containedInItemId: VibeItemId.make("item-2"),
+        },
+        { action: "clear_contained_in" as const, itemId: VibeItemId.make("item-1") },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
         { action: "check_verification_config" as const },
@@ -2605,6 +2617,28 @@ it.effect("a chat that manages the board holds, releases and stops merges under 
             calls.push([id, actor]);
             return itemWith({ status: "merging" });
           }),
+        setContainedIn: (input, actor) =>
+          Effect.sync(() => {
+            calls.push([input, actor]);
+            return input.containedInItemId === null
+              ? itemWith({ status: "queued" })
+              : itemWith({
+                  status: "queued",
+                  mergeAfter: {
+                    condition: {
+                      kind: "contained",
+                      target: {
+                        itemId: input.containedInItemId,
+                        title: "Add shared schema",
+                        state: "waiting",
+                      },
+                    },
+                    mergeWhenMet: false,
+                    setBy: actor,
+                    setAt: at,
+                  },
+                });
+          }),
         cancelMerge: (id, actor) =>
           Effect.sync(() => {
             calls.push([id, actor]);
@@ -2671,5 +2705,17 @@ it.effect("a chat that manages the board holds, releases and stops merges under 
       assert.include(refused.message, "exactly one of");
     }
     assert.lengthOf(calls, 3);
+
+    const containedInItemId = VibeItemId.make("item-9");
+    const marked = yield* act({ action: "set_contained_in", itemId, containedInItemId });
+    assert.include(marked.detail, "Contained in Add shared schema");
+    yield* act({ action: "clear_contained_in", itemId });
+    assert.deepStrictEqual(calls.slice(3), [
+      [{ itemId, containedInItemId }, by],
+      [{ itemId, containedInItemId: null }, by],
+    ]);
+    const nameless = yield* Effect.flip(act({ action: "set_contained_in", itemId }));
+    assert.include(nameless.message, "needs containedInItemId");
+    assert.lengthOf(calls, 5);
   }),
 );

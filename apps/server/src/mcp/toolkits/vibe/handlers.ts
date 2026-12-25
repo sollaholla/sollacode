@@ -1553,6 +1553,36 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         item,
       };
     }
+    case "set_contained_in": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const { containedInItemId } = input;
+      if (containedInItemId == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "set_contained_in needs containedInItemId, the item that brings this one's work along. Use clear_contained_in to take the mark off.",
+        });
+      }
+      const item = yield* boards
+        .setContainedIn({ itemId, containedInItemId }, yield* callingChat(threadId))
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `"${item.title}" waits without an agent slot${item.mergeAfter ? `. ${describeMergeAfter(item, item.mergeAfter)}` : ""}. It becomes Done by itself if that item lands with all of its commits, and needs the owner otherwise.`,
+        item,
+      };
+    }
+    case "clear_contained_in": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .setContainedIn({ itemId, containedInItemId: null }, yield* callingChat(threadId))
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `"${item.title}" is no longer contained in another item and goes on as usual (${item.status}).`,
+        item,
+      };
+    }
   }
 });
 

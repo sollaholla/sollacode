@@ -643,6 +643,13 @@ const MERGE_HELD =
   "(merge_after_json IS NOT NULL AND (CASE WHEN json_valid(merge_after_json)" +
   " THEN json_extract(merge_after_json, '$.metAt') END) IS NULL)";
 
+/** SQL for `isVibeContained`: work another ticket brings along, so nothing may start it. */
+const CONTAINED =
+  "(merge_after_json IS NOT NULL AND json_valid(merge_after_json)" +
+  " AND json_extract(merge_after_json, '$.condition.kind') = 'contained'" +
+  " AND json_extract(merge_after_json, '$.brokenAt') IS NULL" +
+  " AND json_extract(merge_after_json, '$.metAt') IS NULL)";
+
 const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
   const attentionMessage = attentionText(row);
   const mergeAfter = mergeAfterOf(row);
@@ -3034,6 +3041,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE project_id = ${projectId}
               AND status = 'queued'
               AND ${notHoldVetoed}
+              AND NOT ${sql.literal(CONTAINED)}
               AND item_id NOT IN (SELECT value FROM json_each(${JSON.stringify([...(skip ?? [])])}))
               AND (
                 started_at IS NOT NULL
