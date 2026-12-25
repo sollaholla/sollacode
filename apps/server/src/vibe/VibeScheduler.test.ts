@@ -33230,6 +33230,74 @@ describe("VibeScheduler merges held on purpose", () => {
       ),
   );
 
+  it.effect(
+    "puts a ticket through the Release Agent's check after its hold, and stops one under way",
+    () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+            const waiting = yield* startItem(world, "Show the new field");
+            const first = yield* startItem(world, "Add shared schema");
+            yield* boards.setMergeAfter(
+              { itemId: waiting.itemId, condition: { kind: "items", itemIds: [first.itemId] } },
+              owner,
+            );
+            yield* passReview(world, waiting.itemId);
+            yield* passes;
+            assert.isNull((yield* assertHeld(world, waiting.itemId)).releaseThreadId);
+
+            yield* passReview(world, first.itemId);
+            yield* passes;
+            assert.strictEqual((yield* getItem(first.itemId)).status, "done");
+            // The target branch moved, so the ticket that waited is audited before it lands.
+            const audited = yield* getItem(waiting.itemId);
+            assert.strictEqual(audited.status, "merging");
+            assert.ok(audited.releaseThreadId);
+            assert.isFalse(landedOnMain(world, waiting.itemId));
+
+            // Holding it again stops that check without asking anything of the owner.
+            const interrupts = () =>
+              world.commands.filter(
+                (command) =>
+                  command.type === "thread.turn.interrupt" &&
+                  command.threadId === audited.releaseThreadId,
+              ).length;
+            yield* settleTurn(world, {
+              threadId: audited.releaseThreadId,
+              messageId: audited.releasePromptMessageId!,
+              state: "running",
+            });
+            assert.strictEqual(interrupts(), 0);
+            yield* boards.setMergeAfter(
+              { itemId: waiting.itemId, condition: { kind: "release" } },
+              chat,
+            );
+            assert.strictEqual(interrupts(), 1);
+            yield* passes;
+            yield* assertHeld(world, waiting.itemId);
+
+            yield* boards.liftMergeAfter(waiting.itemId, owner);
+            yield* passes;
+            const again = yield* getItem(waiting.itemId);
+            assert.strictEqual(again.status, "merging");
+            assert.ok(again.releaseThreadId);
+            yield* boards.submitReleaseDecision({
+              threadId: again.releaseThreadId,
+              verdict: "approve",
+              summary: "Checked the merged result.",
+            });
+            yield* passes;
+            const merged = yield* getItem(waiting.itemId);
+            assert.strictEqual(merged.status, "done");
+            assert.strictEqual(merged.reviewRound, audited.reviewRound);
+            assert.isTrue(landedOnMain(world, waiting.itemId));
+          }),
+        ),
+      ),
+  );
+
   it.effect("merges after a time that passed while the app was closed", () =>
     heldMerges("auto", (world, boot) =>
       Effect.gen(function* () {
