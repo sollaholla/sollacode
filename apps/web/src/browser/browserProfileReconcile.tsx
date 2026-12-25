@@ -1,20 +1,19 @@
 "use client";
 
+import { useAtomValue } from "@effect/atom-react";
+import { browserProfileOwnersKey } from "@t3tools/client-runtime/preview/browser-profile-owners";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { type EnvironmentId } from "@t3tools/contracts";
-import { useEffect, useMemo } from "react";
+import * as Option from "effect/Option";
+import { useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { isDesktopOwnedConnectionTarget } from "~/connection/desktopLocal";
-import {
-  useAllEnvironmentShellsBootstrapped,
-  useProjects,
-  useThreadShells,
-} from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { orchestrationEnvironment } from "~/state/orchestration";
+import { environmentShell } from "~/state/shell";
 
 import { buildBrowserProfileInventory } from "./browserProfileInventory";
 
@@ -39,15 +38,21 @@ export function useBrowserProfilesReady(): ReadonlySet<string> {
  * environment's old per-thread folders, and later ones let it retire the profile
  * of a project or agent that has gone. Archived threads count: an archived agent
  * can come back, and its logins should still be there.
+ *
+ * It reads only its own environment. Waiting for every saved computer re-sent the
+ * same report each time an unreachable one retried its connection.
  */
 function EnvironmentProfileReconciler(props: {
   readonly environmentId: EnvironmentId;
   readonly hostedEnvironmentIds: ReadonlyArray<EnvironmentId>;
 }) {
   const { environmentId, hostedEnvironmentIds } = props;
-  const threadShells = useThreadShells();
-  const projects = useProjects();
-  const bootstrapped = useAllEnvironmentShellsBootstrapped();
+  const shell = useAtomValue(environmentShell.stateValueAtom(environmentId));
+  const snapshot = Option.getOrNull(shell.snapshot);
+  const projects = snapshot?.projects;
+  const threads = snapshot?.threads;
+  // A cached list can miss a new project or agent, whose profile would be retired.
+  const live = shell.status === "live";
   const archivedAtom = useMemo(
     () => orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
     [environmentId],
@@ -58,17 +63,13 @@ function EnvironmentProfileReconciler(props: {
   const markReady = useReadyStore((state) => state.markReady);
 
   const inventory = useMemo(() => {
-    if (!bootstrapped || (archivedThreads === undefined && !archivedFailed)) return null;
+    if (!live || projects === undefined || threads === undefined) return null;
+    if (archivedThreads === undefined && !archivedFailed) return null;
     return buildBrowserProfileInventory({
       environmentId,
       hostedEnvironmentIds,
-      projectIds: projects
-        .filter((project) => project.environmentId === environmentId)
-        .map((project) => project.id),
-      threads: [
-        ...threadShells.filter((shell) => shell.environmentId === environmentId),
-        ...(archivedThreads ?? []),
-      ],
+      projectIds: projects.map((project) => project.id),
+      threads: [...threads, ...(archivedThreads ?? [])],
       isAgentsProject: isAgentsProjectId,
       // Without the archived list, a live project or agent could look deleted.
       complete: !archivedFailed,
@@ -76,47 +77,44 @@ function EnvironmentProfileReconciler(props: {
   }, [
     archivedFailed,
     archivedThreads,
-    bootstrapped,
     environmentId,
     hostedEnvironmentIds,
+    live,
     projects,
-    threadShells,
+    threads,
   ]);
   // Thread lists change constantly; only the set of owners matters after the fold.
-  const ownersKey = inventory
-    ? JSON.stringify([
-        inventory.projects.map((project) => project.projectId),
-        inventory.agentRootThreadIds,
-      ])
-    : null;
+  const ownersKey = inventory ? browserProfileOwnersKey(inventory) : null;
+  const reportedOwnersKey = useRef<string | null>(null);
+  // The archived list could not be read: guests still have to attach, and an
+  // unfolded project just starts signed out until the next launch.
+  const attachWithoutReport = archivedFailed && snapshot !== null;
 
   useEffect(() => {
     if (ownersKey === null || inventory === null) {
-      // The archived list could not be read: guests still have to attach, and
-      // an unfolded project just starts signed out until the next launch.
-      if (bootstrapped && archivedFailed) markReady(environmentId);
+      if (attachWithoutReport) markReady(environmentId);
       return;
     }
+    // A reconnect clears the key and brings the same one back.
+    if (reportedOwnersKey.current === ownersKey) return;
     const bridge = previewBridge;
     if (!bridge) {
       markReady(environmentId);
       return;
     }
-    let cancelled = false;
+    reportedOwnersKey.current = ownersKey;
+    // Not cancelled when the effect re-runs: the re-run skips this same report, so
+    // this call is the only one left to let the environment's guests attach.
     void bridge
       .reconcileBrowserProfiles(inventory)
       .catch((error: unknown) => {
+        if (reportedOwnersKey.current === ownersKey) reportedOwnersKey.current = null;
         console.error("Could not reconcile browser profiles.", error);
       })
-      .finally(() => {
-        if (!cancelled) markReady(environmentId);
-      });
-    return () => {
-      cancelled = true;
-    };
+      .finally(() => markReady(environmentId));
     // `inventory` is read for its value at the moment the owners last changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archivedFailed, bootstrapped, environmentId, markReady, ownersKey]);
+  }, [attachWithoutReport, environmentId, markReady, ownersKey]);
 
   return null;
 }

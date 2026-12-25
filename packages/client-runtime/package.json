@@ -167,6 +167,10 @@
       "types": "./src/preview/accountSummary.ts",
       "default": "./src/preview/accountSummary.ts"
     },
+    "./preview/browser-profile-owners": {
+      "types": "./src/preview/browserProfileOwners.ts",
+      "default": "./src/preview/browserProfileOwners.ts"
+    },
     "./devices/device-logic": {
       "types": "./src/devices/deviceLogic.ts",
       "default": "./src/devices/deviceLogic.ts"

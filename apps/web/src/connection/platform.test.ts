@@ -1,11 +1,23 @@
 import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+  ConnectionTransientError,
+  type PlatformConnectionRegistration,
+  PrimaryConnectionRegistration,
+  PrimaryConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import {
   AuthStandardClientScopes,
   EnvironmentId,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopBridge,
+  type DesktopEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,13 +25,16 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
+import { createDesktopLocalTopologyReader, desktopLocalConnectionId } from "./desktopLocal.ts";
 import {
   type BrowserConnectivityEnvironment,
   canRetainCachedPlatformRegistrationAfterRefreshFailure,
   canReuseCachedPlatformRegistration,
   createBrowserConnectivity,
   createBrowserWakeups,
+  createPlatformConnectionSource,
   primaryRegistrationToRetainAfterTopologyRead,
   provisionDesktopSshEnvironment,
   readPrimaryEnvironmentTargetResult,
@@ -189,7 +204,7 @@ describe("desktop-local bearer cache", () => {
     expect(
       secondaryRegistrationsToRetainAfterTopologyRead(
         previous,
-        { _tag: "Success", bootstraps: [] },
+        { _tag: "Success", primary: null, bootstraps: [] },
         10_000,
       ),
     ).toEqual(new Map());
@@ -231,6 +246,256 @@ describe("primary topology cache", () => {
       }),
     ).toBeUndefined();
   });
+});
+
+function deferredReply() {
+  let resolve!: (value: ReadonlyArray<DesktopEnvironmentBootstrap>) => void;
+  let reject!: (cause: unknown) => void;
+  const promise = new Promise<ReadonlyArray<DesktopEnvironmentBootstrap>>(
+    (resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
+      reject = rejectPromise;
+    },
+  );
+  return { promise, resolve, reject };
+}
+
+describe("platform topology poll", () => {
+  type Bootstraps = ReadonlyArray<DesktopEnvironmentBootstrap>;
+
+  const PRIMARY: DesktopEnvironmentBootstrap = {
+    id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+    label: "Local environment",
+    httpBaseUrl: "http://127.0.0.1:3773",
+    wsBaseUrl: "ws://127.0.0.1:3773",
+  };
+  const SECONDARY: DesktopEnvironmentBootstrap = {
+    id: "wsl:Ubuntu",
+    label: "WSL: Ubuntu",
+    httpBaseUrl: "http://127.0.0.1:4000",
+    wsBaseUrl: "ws://127.0.0.1:4000",
+    bootstrapToken: "bootstrap-token",
+  };
+  const PRIMARY_URL = "http://127.0.0.1:3773/";
+  const WINDOW_URL = "http://127.0.0.1:5733/";
+  const SECONDARY_ID = desktopLocalConnectionId(SECONDARY.id);
+  const SECONDARY_LIFETIME_MS = 60_000;
+
+  const readSync = vi.fn((): Bootstraps => []);
+
+  beforeEach(() => {
+    readSync.mockClear();
+    // The dev window origin differs from the primary, so resolving a target
+    // after a failed read would show up as a moved primary. The global bridge
+    // catches a blocking read made outside the injected reader.
+    vi.stubGlobal("window", {
+      location: new URL(WINDOW_URL),
+      desktopBridge: { getLocalEnvironmentBootstraps: readSync },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    expect(readSync).not.toHaveBeenCalled();
+  });
+
+  /** The primary's address, then each secondary's connection id. */
+  const summarize = (registrations: ReadonlyArray<PlatformConnectionRegistration>) =>
+    registrations.map((registration) =>
+      registration.target._tag === "PrimaryConnectionTarget"
+        ? registration.target.httpBaseUrl
+        : registration.target.connectionId,
+    );
+
+  /** Runs the real poll and reader over a fake bridge, on the test clock. */
+  const startPoll = Effect.fnUntraced(function* (respond: (call: number) => Promise<Bootstraps>) {
+    const readAsync = vi.fn(() => respond(readAsync.mock.calls.length));
+    const primaryLoads: string[] = [];
+    const reader = createDesktopLocalTopologyReader(() => ({
+      getLocalEnvironmentBootstraps: readSync,
+      getLocalEnvironmentBootstrapsAsync: readAsync,
+    }));
+    const source = yield* createPlatformConnectionSource({
+      readTopology: reader.readTopology,
+      loadPrimary: (resolved) =>
+        Effect.sync(() => {
+          primaryLoads.push(resolved.target.httpBaseUrl);
+          return new PrimaryConnectionRegistration({
+            target: new PrimaryConnectionTarget({
+              environmentId: EnvironmentId.make("environment-primary"),
+              label: "Local environment",
+              ...resolved.target,
+            }),
+          });
+        }),
+      loadSecondary: Effect.fnUntraced(function* (entry) {
+        if (entry.httpBaseUrl === null || entry.wsBaseUrl === null) {
+          return yield* new ConnectionTransientError({
+            reason: "endpoint-unavailable",
+            detail: "Not ready.",
+          });
+        }
+        const expiresAtEpochMs = (yield* Clock.currentTimeMillis) + SECONDARY_LIFETIME_MS;
+        const connectionId = desktopLocalConnectionId(entry.id);
+        const environmentId = EnvironmentId.make("environment-wsl");
+        return {
+          registration: new BearerConnectionRegistration({
+            target: new BearerConnectionTarget({ environmentId, label: entry.label, connectionId }),
+            profile: new BearerConnectionProfile({
+              connectionId,
+              environmentId,
+              label: entry.label,
+              httpBaseUrl: entry.httpBaseUrl,
+              wsBaseUrl: entry.wsBaseUrl,
+            }),
+            credential: new BearerConnectionCredential({ token: "bearer-token" }),
+          }),
+          expiresAtEpochMs,
+          refreshAtEpochMs: expiresAtEpochMs,
+        };
+      }),
+    });
+    const published = yield* Queue.unbounded<ReadonlyArray<string>>();
+    yield* source.registrations.pipe(
+      Stream.runForEach((registrations) => Queue.offer(published, summarize(registrations))),
+      Effect.forkScoped,
+    );
+    return { readAsync, primaryLoads, published };
+  });
+
+  it.effect("makes one non-blocking read per tick and reuses its registrations", () =>
+    Effect.gen(function* () {
+      const poll = yield* startPoll(async () => [PRIMARY, SECONDARY]);
+
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+      for (let tick = 2; tick <= 4; tick += 1) {
+        yield* TestClock.adjust("3 seconds");
+        expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+        expect(poll.readAsync).toHaveBeenCalledTimes(tick);
+      }
+
+      expect(poll.primaryLoads).toEqual([PRIMARY_URL]);
+    }),
+  );
+
+  it.effect("keeps connected environments through a failed read until one succeeds", () =>
+    Effect.gen(function* () {
+      const poll = yield* startPoll(async (call) => {
+        if (call === 1) return [PRIMARY, SECONDARY];
+        if (call === 2) throw new Error("IPC unavailable");
+        return [PRIMARY];
+      });
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL]);
+
+      // The primary was never re-resolved to the window origin.
+      expect(poll.primaryLoads).toEqual([PRIMARY_URL]);
+    }),
+  );
+
+  it.effect("uses the window origin without a blocking read when no primary is reported", () =>
+    Effect.gen(function* () {
+      const poll = yield* startPoll(async () => []);
+
+      expect(yield* Queue.take(poll.published)).toEqual([WINDOW_URL]);
+      expect(poll.readAsync).toHaveBeenCalledTimes(1);
+      expect(readSync).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("fails only the primary when its bootstrap is incomplete", () =>
+    Effect.gen(function* () {
+      const poll = yield* startPoll(async (call) =>
+        call === 1 ? [PRIMARY] : [{ ...PRIMARY, wsBaseUrl: null }, SECONDARY],
+      );
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL]);
+
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+      expect(poll.primaryLoads).toEqual([PRIMARY_URL]);
+    }),
+  );
+
+  it.effect("does not start another read while one is still running", () =>
+    Effect.gen(function* () {
+      const slow = deferredReply();
+      const slowStarted = yield* Deferred.make<void>();
+      const poll = yield* startPoll((call) => {
+        if (call !== 2) return Promise.resolve([PRIMARY]);
+        Deferred.doneUnsafe(slowStarted, Exit.void);
+        return slow.promise;
+      });
+      yield* Queue.take(poll.published);
+
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(slowStarted);
+      yield* TestClock.adjust("9 seconds");
+      expect(poll.readAsync).toHaveBeenCalledTimes(2);
+      expect(yield* Queue.size(poll.published)).toBe(0);
+
+      slow.resolve([PRIMARY, SECONDARY]);
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+      expect(poll.readAsync).toHaveBeenCalledTimes(2);
+
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL]);
+      expect(poll.readAsync).toHaveBeenCalledTimes(3);
+    }),
+  );
+
+  it.effect("gives up on a read that never answers and tries again", () =>
+    Effect.gen(function* () {
+      const stuckStarted = yield* Deferred.make<void>();
+      const poll = yield* startPoll((call) => {
+        if (call !== 2) return Promise.resolve([PRIMARY, SECONDARY]);
+        Deferred.doneUnsafe(stuckStarted, Exit.void);
+        return new Promise(() => {});
+      });
+      yield* Queue.take(poll.published);
+
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(stuckStarted);
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+      expect(poll.readAsync).toHaveBeenCalledTimes(2);
+
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL, SECONDARY_ID]);
+      expect(poll.readAsync).toHaveBeenCalledTimes(3);
+      expect(poll.primaryLoads).toEqual([PRIMARY_URL]);
+    }),
+  );
+
+  it.effect("judges expiry when a slow failed read ends, not when it started", () =>
+    Effect.gen(function* () {
+      const slow = deferredReply();
+      const slowStarted = yield* Deferred.make<void>();
+      const lastFreshCall = SECONDARY_LIFETIME_MS / 3_000;
+      const poll = yield* startPoll((call) => {
+        if (call < lastFreshCall) return Promise.resolve([PRIMARY, SECONDARY]);
+        Deferred.doneUnsafe(slowStarted, Exit.void);
+        return slow.promise;
+      });
+      yield* Queue.take(poll.published);
+      for (let call = 2; call < lastFreshCall; call += 1) {
+        yield* TestClock.adjust("3 seconds");
+        yield* Queue.take(poll.published);
+      }
+
+      // Starts 3 seconds before the credential expires and fails 6 seconds later.
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(slowStarted);
+      yield* TestClock.adjust("6 seconds");
+      slow.reject(new Error("IPC unavailable"));
+
+      expect(yield* Queue.take(poll.published)).toEqual([PRIMARY_URL]);
+    }),
+  );
 });
 
 function createFakeBrowserEnvironment(initial?: {

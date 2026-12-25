@@ -41,6 +41,7 @@ import {
   CodeSurfaceBottomPanel,
   CodeSurfaceConflictBanner,
   CodeSurfaceDesktopStatusBar,
+  CodeSurfaceTabBar,
   SaveStatusBadge,
 } from "./surface/CodeSurfaceChrome";
 
@@ -662,6 +663,94 @@ describe("CodeIdeSidebar", () => {
       document.removeEventListener("keydown", outerSheetEscapeSpy);
       rectSpy.mockRestore();
       outerPortal.remove();
+    }
+  });
+
+  it("locks the selection toolbar and open-file tabs to sideways scrolling", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const noop = () => {};
+
+    try {
+      await act(async () => {
+        root.render(
+          <>
+            <CodeSelectionToolbar
+              compactMobile={true}
+              floatingSelection={{
+                top: 20,
+                left: 20,
+                startLine: 1,
+                endLine: 3,
+                selectedText: "const x = 1;",
+              }}
+              relativePath="src/index.ts"
+              noteMode={false}
+              noteText=""
+              interactingWithSelectionBarRef={{ current: false }}
+              onNoteTextChange={noop}
+              onToggleNoteMode={noop}
+              onCloseNoteMode={noop}
+              onDismissMobileSelection={noop}
+              onClearSelection={noop}
+              onClearSelectionAndNote={noop}
+              onReferenceInChat={noop}
+              onInsertMentionInChat={noop}
+            />
+            <CodeSurfaceTabBar
+              environmentId={ENV_ID}
+              primaryEnvironmentId={null}
+              effectiveCwd="/Users/me/acme"
+              resolvedTheme="dark"
+              openTabs={["src/index.ts", "src/router.ts"]}
+              activeTabPath="src/index.ts"
+              dirtyPaths={new Set()}
+              sidebarOpen={true}
+              bottomPanelOpen={false}
+              blameEnabled={false}
+              effectiveWordWrap={false}
+              activeSaveStatus={{ kind: "idle" }}
+              enclosingSymbol={null}
+              keybindings={[]}
+              availableEditors={[]}
+              onToggleSidebar={noop}
+              onSelectTab={noop}
+              onCloseTab={noop}
+              onCloseOtherTabs={noop}
+              onCloseAllTabs={noop}
+              onOpenQuickOpen={noop}
+              onOpenSymbols={noop}
+              onToggleBottomPanel={noop}
+              onSaveNow={noop}
+              onRetrySave={noop}
+              onReferenceWholeFile={noop}
+              onToggleBlame={noop}
+              onToggleWordWrap={noop}
+            />
+          </>,
+        );
+      });
+
+      const selectionStrip = container.querySelector(
+        '[aria-label="Dismiss selection actions"]',
+      )?.parentElement;
+      const tabStrip = container.querySelector('[title="src/index.ts"]')?.parentElement;
+      for (const strip of [selectionStrip, tabStrip]) {
+        expect([...(strip?.classList ?? [])]).toEqual(
+          expect.arrayContaining([
+            "flex-nowrap",
+            "overflow-x-auto",
+            "overflow-y-hidden",
+            "overscroll-x-contain",
+            "overscroll-y-none",
+            "touch-pan-x",
+          ]),
+        );
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
   });
 

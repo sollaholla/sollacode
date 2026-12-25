@@ -9,7 +9,11 @@ import type * as Path from "effect/Path";
 
 import { GitCommandError, type VcsRef } from "@t3tools/contracts";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
-import { parseRemoteNames, parseRemoteRefWithRemoteNames } from "../../git/remoteRefs.ts";
+import {
+  parseRemoteNames,
+  parseRemoteNamesInGitOrder,
+  parseRemoteRefWithRemoteNames,
+} from "../../git/remoteRefs.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import type { GitCommandExecutor } from "./execution.ts";
 import {
@@ -33,7 +37,7 @@ const LIST_REFS_SNAPSHOT_CACHE_TTL = Duration.minutes(2);
 const LIST_REFS_REFRESH_COALESCE_TTL = Duration.seconds(5);
 const LIST_REFS_REFRESH_FAILURE_COOLDOWN = Duration.seconds(30);
 const STATUS_DEFAULT_BRANCH_CACHE_TTL = Duration.minutes(5);
-const STATUS_ORIGIN_EXISTS_CACHE_TTL = Duration.minutes(5);
+const STATUS_REMOTE_CACHE_TTL = Duration.minutes(5);
 
 class GitRefsSnapshotCacheKey extends Data.Class<{
   gitCommonDir: string;
@@ -53,7 +57,7 @@ export interface RepositoryCacheDeps {
 
 export const makeRepositoryCache = Effect.fnUntraced(function* (deps: RepositoryCacheDeps) {
   const { fileSystem, path, executor } = deps;
-  const { executeGit, executeGitWithStableDiagnostics } = executor;
+  const { executeGit, executeGitWithStableDiagnostics, runGitStdout } = executor;
 
   const resolveRepositoryPathsUncached = Effect.fn("resolveRepositoryPathsUncached")(function* (
     cwd: string,
@@ -255,7 +259,7 @@ export const makeRepositoryCache = Effect.fnUntraced(function* (deps: Repository
     {
       capacity: 2_048,
       timeToLive: Exit.match({
-        onSuccess: () => STATUS_ORIGIN_EXISTS_CACHE_TTL,
+        onSuccess: () => STATUS_REMOTE_CACHE_TTL,
         onFailure: () => Duration.zero,
       }),
     },
@@ -263,6 +267,35 @@ export const makeRepositoryCache = Effect.fnUntraced(function* (deps: Repository
 
   const getOriginExistsCached = (gitCommonDir: string) =>
     Cache.get(originExistsCache, gitCommonDir);
+
+  const firstRemoteNameCache = yield* Cache.makeWith(
+    (gitCommonDir: string) => {
+      const fetchCwd =
+        path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
+      return runGitStdout("GitVcsDriver.statusDetails.firstRemoteName", fetchCwd, [
+        "--git-dir",
+        gitCommonDir,
+        "remote",
+      ]).pipe(Effect.map((stdout) => parseRemoteNamesInGitOrder(stdout)[0] ?? null));
+    },
+    {
+      capacity: 2_048,
+      timeToLive: Exit.match({
+        onSuccess: () => STATUS_REMOTE_CACHE_TTL,
+        onFailure: () => Duration.zero,
+      }),
+    },
+  );
+
+  /**
+   * The primary remote as status polls see it: a remote changed outside the driver shows up
+   * within `STATUS_REMOTE_CACHE_TTL`. Actions such as a push use `findPrimaryRemoteName`.
+   */
+  const getPrimaryRemoteNameCached = Effect.fnUntraced(function* (gitCommonDir: string) {
+    return (yield* getOriginExistsCached(gitCommonDir))
+      ? "origin"
+      : yield* Cache.get(firstRemoteNameCache, gitCommonDir);
+  });
 
   const invalidateStatusStaticCaches = (cwd: string) =>
     Effect.gen(function* () {
@@ -272,6 +305,7 @@ export const makeRepositoryCache = Effect.fnUntraced(function* (deps: Repository
       const cacheKey = repositoryPaths?.gitCommonDir ?? normalizeRepositoryPathsCacheKey(cwd);
       yield* Cache.invalidate(defaultBranchCache, cacheKey);
       yield* Cache.invalidate(originExistsCache, cacheKey);
+      yield* Cache.invalidate(firstRemoteNameCache, cacheKey);
     });
 
   const resolveGitCommonDir = Effect.fn("resolveGitCommonDir")(function* (cwd: string) {
@@ -623,6 +657,7 @@ export const makeRepositoryCache = Effect.fnUntraced(function* (deps: Repository
     resolveGitCommonDir,
     readOriginDefaultBranch,
     getOriginExistsCached,
+    getPrimaryRemoteNameCached,
     invalidateStatusStaticCaches,
     invalidateListRefsSnapshot,
     invalidateInitRepoCaches,

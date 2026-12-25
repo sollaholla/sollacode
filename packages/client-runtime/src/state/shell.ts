@@ -22,7 +22,11 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/unstable/reactivity";
 
 import { EnvironmentRegistry } from "../connection/registry.ts";
-import { connectionProjectionPhase, type SupervisorConnectionState } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  connectionProjectionPhase,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -567,6 +571,74 @@ export function createEnvironmentShellSummaryAtom(input: {
     previousSummary = next;
     return previousSummary;
   }).pipe(Atom.withLabel("environment-shell-summary"));
+}
+
+/** Failed attempts startup waits through; one more and it goes on without that chat list. */
+const FIRST_CONNECTION_ATTEMPTS = 2;
+
+function ranOutOfFirstRetries(connection: SupervisorConnectionState): boolean {
+  return (
+    connection.phase === "blocked" ||
+    (connection.phase === "backoff" && connection.attempt > FIRST_CONNECTION_ATTEMPTS)
+  );
+}
+
+function isStillStarting(connection: SupervisorConnectionState): boolean {
+  return (
+    connectionProjectionPhase(connection) !== "disconnected" ||
+    (connection.phase === "backoff" &&
+      connection.desired &&
+      connection.attempt <= FIRST_CONNECTION_ATTEMPTS)
+  );
+}
+
+/**
+ * True once every registered environment has its chat list or has proved
+ * unreachable. An environment that ran out of its first retries, or was refused,
+ * is not waited for again until it connects, so its later retries leave this
+ * alone. Once it connects it is judged like any other: a drop before its list
+ * loads ends the wait at once on a late attempt, but not on one of the first.
+ * Removing it and adding it again also starts over.
+ */
+export function createAllEnvironmentShellsBootstrappedAtom(input: {
+  readonly catalogAtom: Atom.Atom<AsyncResult.AsyncResult<EnvironmentCatalogState, unknown>>;
+  readonly connectionStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
+  readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+}) {
+  // Kept here because the connection state cannot tell: its attempt count
+  // starts over after the device was offline or a connection held for a while.
+  let gaveUp: ReadonlySet<EnvironmentId> = new Set();
+  return Atom.make((get) => {
+    const catalog = AsyncResult.value(get(input.catalogAtom));
+    if (Option.isNone(catalog)) {
+      return false;
+    }
+    const nextGaveUp = new Set<EnvironmentId>();
+    let ready = true;
+    // Visits every environment even once one is not ready, so that another
+    // giving up meanwhile is not missed.
+    for (const environmentId of catalog.value.entries.keys()) {
+      if (Option.isSome(get(input.shellStateValueAtom(environmentId)).snapshot)) {
+        continue;
+      }
+      const connection = Option.getOrElse(
+        AsyncResult.value(get(input.connectionStateAtom(environmentId))),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+      if (
+        ranOutOfFirstRetries(connection) ||
+        (gaveUp.has(environmentId) && connection.phase !== "connected")
+      ) {
+        nextGaveUp.add(environmentId);
+      } else if (isStillStarting(connection)) {
+        ready = false;
+      }
+    }
+    gaveUp = nextGaveUp;
+    return ready;
+  }).pipe(Atom.withLabel("all-environment-shells-bootstrapped"));
 }
 
 export function createEnvironmentServerConfigsAtom(input: {

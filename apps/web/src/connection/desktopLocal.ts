@@ -50,9 +50,12 @@ export function desktopLocalBackendId(target: ConnectionTarget): string | null {
     : null;
 }
 
-export type DesktopSecondaryBootstrapsRead =
+/** One read of the desktop's local backends: the primary plus any secondaries. */
+export type DesktopLocalTopologyRead =
   | {
       readonly _tag: "Success";
+      readonly primary: DesktopEnvironmentBootstrap | null;
+      /** Secondary backends only; the primary is never in this list. */
       readonly bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>;
     }
   | {
@@ -60,73 +63,64 @@ export type DesktopSecondaryBootstrapsRead =
       readonly cause: unknown;
     };
 
-export interface DesktopSecondaryBootstrapsReader {
-  readonly readResult: () => DesktopSecondaryBootstrapsRead;
-  readonly readSnapshot: () => ReadonlyArray<DesktopEnvironmentBootstrap>;
+export interface DesktopLocalTopologyReader {
+  /** Never rejects: a failed bridge read resolves to `Failure`. */
+  readonly readTopology: () => Promise<DesktopLocalTopologyRead>;
   readonly readSnapshotAsync: () => Promise<ReadonlyArray<DesktopEnvironmentBootstrap>>;
 }
 
 /**
- * Build a topology reader whose snapshot advances only after successful bridge
- * reads. A successful empty read is authoritative; a thrown read preserves the
- * previous snapshot so UI consumers cannot temporarily disagree with the
- * platform's retained registrations.
+ * Build a topology reader whose snapshot of the secondaries advances only after
+ * successful bridge reads. A successful empty read is authoritative; a failed
+ * read preserves the previous snapshot so UI consumers cannot temporarily
+ * disagree with the platform's retained registrations.
+ *
+ * Several consumers read at once, so replies can arrive out of order. A reply
+ * never replaces a snapshot taken from a read that started later.
  */
-export function createDesktopSecondaryBootstrapsReader(
+export function createDesktopLocalTopologyReader(
   resolveBridge: () =>
     | Pick<DesktopBridge, "getLocalEnvironmentBootstraps" | "getLocalEnvironmentBootstrapsAsync">
     | undefined,
-): DesktopSecondaryBootstrapsReader {
+): DesktopLocalTopologyReader {
   let snapshot: ReadonlyArray<DesktopEnvironmentBootstrap> = [];
+  let lastStartedRead = 0;
+  let snapshotRead = 0;
 
-  const readResult = (): DesktopSecondaryBootstrapsRead => {
-    const bridge = resolveBridge();
-    if (bridge === undefined) {
-      snapshot = [];
-      return { _tag: "Success", bootstraps: snapshot };
-    }
+  const readTopology = async (): Promise<DesktopLocalTopologyRead> => {
+    lastStartedRead += 1;
+    const read = lastStartedRead;
     try {
-      snapshot = bridge
-        .getLocalEnvironmentBootstraps()
-        .filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
-      return { _tag: "Success", bootstraps: snapshot };
+      const bridge = resolveBridge();
+      // Desktop shells that predate the async channel only have the blocking one.
+      const entries =
+        bridge === undefined
+          ? []
+          : typeof bridge.getLocalEnvironmentBootstrapsAsync === "function"
+            ? await bridge.getLocalEnvironmentBootstrapsAsync()
+            : bridge.getLocalEnvironmentBootstraps();
+      const primary = entries.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID) ?? null;
+      const bootstraps = entries.filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
+      if (read > snapshotRead) {
+        snapshotRead = read;
+        snapshot = bootstraps;
+      }
+      return { _tag: "Success", primary, bootstraps };
     } catch (cause) {
       return { _tag: "Failure", cause };
     }
   };
 
-  const readSnapshotAsync = async (): Promise<ReadonlyArray<DesktopEnvironmentBootstrap>> => {
-    const bridge = resolveBridge();
-    if (bridge === undefined) {
-      snapshot = [];
-      return snapshot;
-    }
-    if (typeof bridge.getLocalEnvironmentBootstrapsAsync === "function") {
-      try {
-        const entries = await bridge.getLocalEnvironmentBootstrapsAsync();
-        snapshot = entries.filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
-        return snapshot;
-      } catch {
-        return snapshot;
-      }
-    }
-    const result = readResult();
-    return result._tag === "Success" ? result.bootstraps : snapshot;
-  };
-
   return {
-    readResult,
-    readSnapshot: () => {
-      const result = readResult();
-      return result._tag === "Success" ? result.bootstraps : snapshot;
+    readTopology,
+    readSnapshotAsync: async () => {
+      await readTopology();
+      return snapshot;
     },
-    readSnapshotAsync,
   };
 }
 
-const desktopSecondaryBootstrapsReader = createDesktopSecondaryBootstrapsReader(
-  () => window.desktopBridge,
-);
+const desktopLocalTopologyReader = createDesktopLocalTopologyReader(() => window.desktopBridge);
 
 const bootstrapChangeListeners = new Set<() => void>();
 
@@ -144,19 +138,14 @@ export function onDesktopLocalBootstrapsChanged(listener: () => void): () => voi
   };
 }
 
-/** Read the topology while preserving failures for platform cache policy. */
-export function readDesktopSecondaryBootstrapsResult(): DesktopSecondaryBootstrapsRead {
-  return desktopSecondaryBootstrapsReader.readResult();
+/** Read the primary and secondaries without blocking, keeping failures for platform cache policy. */
+export function readDesktopLocalTopology(): Promise<DesktopLocalTopologyRead> {
+  return desktopLocalTopologyReader.readTopology();
 }
 
-/** Read the latest successful topology snapshot for renderer consumers. */
-export function readDesktopSecondaryBootstraps(): ReadonlyArray<DesktopEnvironmentBootstrap> {
-  return desktopSecondaryBootstrapsReader.readSnapshot();
-}
-
-/** Non-blocking async topology read for steady-state Electron renderer consumers. */
+/** Read the latest successful snapshot of the secondaries for renderer consumers. */
 export function readDesktopSecondaryBootstrapsAsync(): Promise<
   ReadonlyArray<DesktopEnvironmentBootstrap>
 > {
-  return desktopSecondaryBootstrapsReader.readSnapshotAsync();
+  return desktopLocalTopologyReader.readSnapshotAsync();
 }

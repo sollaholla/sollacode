@@ -30,6 +30,8 @@ Completed spans are written as NDJSON records to `serverTracePath` (`~/.solla-co
 
 Spans that fire per streamed message, per projected event, or once a second per running turn (the list is `HIGH_FREQUENCY_LOCAL_SPANS` in `apps/server/src/observability/Layers/Observability.ts`, which also covers `sql.execute`) are written only when they fail or take 100 ms or longer. They were about 88% of the file, which cut the rotated window to minutes; they still reach an OTLP collector when one is configured.
 
+The desktop app's main process writes its own `desktop.trace.ndjson` beside that file. Its two routine polls, the local environment read and the admin-prompt check, are written only when they fail, take a second or longer, or carry a log event (`shouldPersistDesktopEffectSpan` in `apps/desktop/src/app/DesktopObservability.ts`). They were about 70% of the file. Blocking startup reads (`desktop.ipc.invokeSync`) are always written.
+
 Important fields in each record:
 
 - `name`: span name

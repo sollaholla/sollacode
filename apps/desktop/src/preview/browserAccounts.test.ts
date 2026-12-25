@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercises the real account log on disk.
+// @effect-diagnostics globalDate:off - Reads the fake clock the tracker runs on.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -21,6 +22,7 @@ import {
   type BrowserAccountTracker,
 } from "./browserAccounts.ts";
 import type { BrowserAccountLink } from "./browserProfiles.ts";
+import { BrowserAccountSyncThrottledError } from "./browserSessionErrors.ts";
 
 type ChangedListener = (event: unknown, cookie: Cookie, cause: string, removed: boolean) => void;
 
@@ -621,46 +623,6 @@ describe("linked accounts", () => {
     await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(2));
   });
 
-  it("throttles pathological oscillating cookie updates and recovers after the window", async () => {
-    let clock = 100_000;
-    const a = fakeSession();
-    const b = fakeSession();
-    const failures: Array<string> = [];
-    const tracker = makeBrowserAccountTracker({
-      logPath: NodePath.join(logDirectory, "accounts.ndjson"),
-      ownerOf: () => OWNER,
-      linksOf: () => links,
-      addLink: (link) => links.push(link),
-      removeLink: () => undefined,
-      openSession: async () => null,
-      onEvent: () => undefined,
-      onFailure: (operation) => failures.push(operation),
-      now: () => clock,
-    });
-    tracker.attach("a", a.session);
-    tracker.attach("b", b.session);
-    links = [{ provider: "google", profiles: ["a", "b"] }];
-
-    for (let i = 0; i < COOKIE_SYNC_MAX_WRITES_PER_WINDOW + 10; i += 1) {
-      a.emit(
-        cookie({ name: "SIDCC", domain: ".google.com", value: `val-${i}` }),
-        "explicit",
-        false,
-      );
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-
-    expect(b.raw.cookies.set).toHaveBeenCalledTimes(COOKIE_SYNC_MAX_WRITES_PER_WINDOW);
-    expect(failures).toEqual(["sync linked account"]);
-
-    // After the sliding window passes, syncing resumes normally.
-    clock += COOKIE_SYNC_WINDOW_MS + 1;
-    a.emit(cookie({ name: "SIDCC", domain: ".google.com", value: "recovered" }), "explicit", false);
-    await vi.waitFor(() =>
-      expect(b.raw.cookies.set).toHaveBeenCalledTimes(COOKIE_SYNC_MAX_WRITES_PER_WINDOW + 1),
-    );
-  });
-
   it("expires unconsumed own-write markers after OWN_WRITE_TTL_MS", async () => {
     let clock = 50_000;
     const a = fakeSession();
@@ -711,6 +673,274 @@ describe("linked accounts", () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(b.raw.cookies.set).not.toHaveBeenCalled();
+  });
+});
+
+describe("linked cookies that change faster than the limit", () => {
+  const LIMIT = COOKIE_SYNC_MAX_WRITES_PER_WINDOW;
+  /** `SIDCC` rather than `SID`, whose changes also start the account refresh timer. */
+  const sidcc = (value: string) => cookie({ name: "SIDCC", domain: ".google.com", value });
+
+  let failures: Array<{ operation: string; cause: unknown }>;
+
+  // One fake clock drives both `Date.now()` and the timers. `vi.waitFor` is avoided
+  // here because it moves fake time forward by itself.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    failures = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const valuesOf = (fake: ReturnType<typeof fakeSession>, name = "SIDCC") =>
+    fake.raw.cookies.set.mock.calls
+      .map(([details]) => details)
+      .filter((details) => details.name === name)
+      .map((details) => details.value);
+
+  /** Profiles linked in a chain, on a tracker that collects failures instead of throwing. */
+  function linkedProfiles<const Name extends string>(...names: ReadonlyArray<Name>) {
+    const fakes = Object.fromEntries(names.map((name) => [name, fakeSession()])) as Record<
+      Name,
+      ReturnType<typeof fakeSession>
+    >;
+    const tracker = makeBrowserAccountTracker({
+      logPath: NodePath.join(logDirectory, "accounts.ndjson"),
+      ownerOf: () => OWNER,
+      linksOf: () => links,
+      addLink: (link) => links.push(link),
+      removeLink: (provider, directory) => {
+        links = links.filter(
+          (link) => link.provider !== provider || !link.profiles.includes(directory),
+        );
+      },
+      openSession: async () => null,
+      onEvent: (event) => events.push(event),
+      onFailure: (operation, cause) => failures.push({ operation, cause }),
+    });
+    for (const name of names) tracker.attach(name, fakes[name].session);
+    links = names.slice(1).map((name, index) => ({
+      provider: "google" as const,
+      profiles: [names[index] as string, name] as const,
+    }));
+    return { tracker, ...fakes };
+  }
+
+  /** Changes a cookie `count` times, letting each change reach the linked profiles. */
+  async function burst(fake: ReturnType<typeof fakeSession>, count = 30) {
+    for (let i = 0; i < count; i += 1) {
+      fake.emit(sidcc(`v${i}`), "explicit", false);
+      await settle();
+    }
+  }
+
+  it("throttles a burst, then leaves every linked profile on the newest value", async () => {
+    const { a, b, c } = linkedProfiles("a", "b", "c");
+    await burst(a);
+
+    for (const target of [b, c]) {
+      expect(valuesOf(target)).toHaveLength(LIMIT);
+      expect(valuesOf(target).at(-1)).toBe(`v${LIMIT - 1}`);
+    }
+    // One warning per profile, and one timer per profile rather than per change.
+    expect(failures).toHaveLength(2);
+    for (const failure of failures) {
+      expect(failure.operation).toBe("sync linked account");
+      expect(failure.cause).toBeInstanceOf(BrowserAccountSyncThrottledError);
+    }
+    expect(vi.getTimerCount()).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS - 1);
+    expect(valuesOf(b)).toHaveLength(LIMIT);
+    expect(valuesOf(c)).toHaveLength(LIMIT);
+
+    await vi.advanceTimersByTimeAsync(1);
+    for (const target of [b, c]) {
+      expect(valuesOf(target)).toHaveLength(LIMIT + 1);
+      expect(valuesOf(target).at(-1)).toBe("v29");
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(a.raw.cookies.set).not.toHaveBeenCalled();
+  });
+
+  it("never exceeds the limit in any window while a cookie keeps changing", async () => {
+    const { a, b } = linkedProfiles("a", "b");
+    const started = Date.now();
+    const writesByWindow = new Map<number, number>();
+    b.raw.cookies.set.mockImplementation(async () => {
+      const window = Math.floor((Date.now() - started) / COOKIE_SYNC_WINDOW_MS);
+      writesByWindow.set(window, (writesByWindow.get(window) ?? 0) + 1);
+    });
+
+    for (let i = 0; i < 300; i += 1) {
+      a.emit(sidcc(`v${i}`), "explicit", false);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect([...writesByWindow.values()]).toEqual([LIMIT, LIMIT, LIMIT, 1]);
+    expect(valuesOf(b).at(-1)).toBe("v299");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("writes other cookies straight away while one waits", async () => {
+    const { a, b } = linkedProfiles("a", "b");
+    await burst(a);
+
+    a.emit(cookie({ name: "NID", domain: ".google.com", value: "n1" }), "explicit", false);
+    await settle();
+    expect(valuesOf(b, "NID")).toEqual(["n1"]);
+    expect(valuesOf(b)).toHaveLength(LIMIT);
+
+    await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS);
+    expect(valuesOf(b).at(-1)).toBe("v29");
+  });
+
+  it("delivers each waiting cookie when its own window ends", async () => {
+    const { a, b } = linkedProfiles("a", "b");
+    await burst(a);
+    await vi.advanceTimersByTimeAsync(4_000);
+    for (let i = 0; i < 30; i += 1) {
+      a.emit(cookie({ name: "NID", domain: ".google.com", value: `n${i}` }), "explicit", false);
+      await settle();
+    }
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(valuesOf(b).at(-1)).toBe("v29");
+    expect(valuesOf(b, "NID")).toHaveLength(LIMIT);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(valuesOf(b, "NID").at(-1)).toBe("n29");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("still delivers when the computer's clock is set back", async () => {
+    const { a, b } = linkedProfiles("a", "b");
+    await burst(a);
+    vi.setSystemTime(Date.now() - 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS);
+    expect(valuesOf(b).at(-1)).toBe("v29");
+  });
+
+  describe("never writes a waiting value after", () => {
+    it("the profile signs out from the Accounts page", async () => {
+      const { a, b, tracker } = linkedProfiles("a", "b");
+      await burst(a);
+      await tracker.signOut("google", "b");
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+    });
+
+    it("the profile it came from signs out, even if the two are linked again", async () => {
+      const { a, b, tracker } = linkedProfiles("a", "b");
+      await burst(a);
+      await tracker.signOut("google", "a");
+      expect(vi.getTimerCount()).toBe(0);
+      await tracker.link("google", "b", "a");
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+    });
+
+    it("the link is removed", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a);
+      links = [];
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("the profile signs out on the website", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a);
+      b.emit(SID, "expired-overwrite", true);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("a website sign-out elsewhere is carried to the profile", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      const signedOutBefore: Array<string> = [];
+      b.raw.cookies.remove.mockImplementation(async (_url: string, name: string) => {
+        signedOutBefore.push(name);
+      });
+      await burst(a);
+      // A throttled removal is part of the sign-out, so it must survive it.
+      for (let i = 0; i < 30; i += 1) {
+        a.emit(cookie({ name: "NID", domain: ".google.com", value: `n${i}` }), "explicit", false);
+        await settle();
+      }
+      a.emit(cookie({ name: "NID", domain: ".google.com" }), "explicit", true);
+      a.emit(SID, "explicit", true);
+      await settle();
+      expect(signedOutBefore).toEqual(["SID"]);
+
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(signedOutBefore).toEqual(["SID", "NID"]);
+    });
+  });
+
+  describe("lets the newest change win when", () => {
+    it("the cookie flips back to what the profile already has", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a, LIMIT + 1);
+      a.emit(sidcc(`v${LIMIT - 1}`), "explicit", false);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(valuesOf(b).at(-1)).toBe(`v${LIMIT - 1}`);
+    });
+
+    it("the profile changes the cookie itself", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a);
+      b.emit(sidcc("own"), "explicit", false);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(valuesOf(a)).toEqual(["own"]);
+    });
+
+    it("the cookie is removed while a value waits", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a);
+      a.emit(sidcc("v29"), "explicit", true);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS);
+      expect(valuesOf(b)).toHaveLength(LIMIT);
+      expect(b.raw.cookies.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it("the profile is linked to a different sign-in", async () => {
+      const { a, b, tracker } = linkedProfiles("a", "b");
+      const fresh = fakeSession([sidcc("fresh")]);
+      tracker.attach("fresh", fresh.session);
+      await burst(a);
+      await tracker.link("google", "fresh", "b");
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS * 2);
+      expect(valuesOf(b)).toHaveLength(LIMIT + 1);
+      expect(valuesOf(b).at(-1)).toBe("fresh");
+    });
+
+    it("a profile is linked to one that is still waiting for it", async () => {
+      const { a, b, tracker } = linkedProfiles("a", "b");
+      const late = fakeSession();
+      tracker.attach("late", late.session);
+      await burst(a);
+      await tracker.link("google", "b", "late");
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS);
+      expect(valuesOf(b).at(-1)).toBe("v29");
+      expect(valuesOf(late).at(-1)).toBe("v29");
+    });
+
+    it("the profile's older copy runs out", async () => {
+      const { a, b } = linkedProfiles("a", "b");
+      await burst(a);
+      b.emit(sidcc(`v${LIMIT - 1}`), "expired", true);
+      await vi.advanceTimersByTimeAsync(COOKIE_SYNC_WINDOW_MS);
+      expect(valuesOf(b).at(-1)).toBe("v29");
+    });
   });
 });
 

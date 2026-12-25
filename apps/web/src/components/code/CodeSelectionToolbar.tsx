@@ -118,7 +118,7 @@ export function CodeSelectionToolbar({
           }
         }}
       >
-        <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-caption font-medium text-muted-foreground">
             {selectionRangeLabel}
           </span>

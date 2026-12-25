@@ -59,6 +59,12 @@ function statusUpstreamRefreshFailureCooldown(consecutiveFailures: number): Dura
   return Duration.min(Duration.millis(cooldownMs), STATUS_UPSTREAM_REFRESH_FAILURE_MAX_COOLDOWN);
 }
 
+/**
+ * Where a base-branch lookup reads the primary remote from. Status polls accept `cached`;
+ * anything that acts on the answer, such as a push, needs `fresh`.
+ */
+type RemoteLookup = "fresh" | "cached";
+
 export interface StatusAndRemotesDeps {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
@@ -74,6 +80,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     resolveGitCommonDir,
     readOriginDefaultBranch,
     getOriginExistsCached,
+    getPrimaryRemoteNameCached,
   } = repoCache;
 
   const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> =>
@@ -328,9 +335,8 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
 
   /**
    * The remote to treat as upstream, or null when the repository has none. A
-   * local-only repository is normal, so it is an answer rather than an error:
-   * status polling asks this every refresh, and a failed span per poll filled
-   * the trace diagnostics with noise.
+   * local-only repository is normal, so it is an answer rather than an error.
+   * Always asks Git; status polls use `findPrimaryRemoteNameForStatus`.
    */
   const findPrimaryRemoteName = Effect.fn("findPrimaryRemoteName")(function* (cwd: string) {
     if (yield* originRemoteExists(cwd)) {
@@ -338,6 +344,16 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     }
     const [firstRemote] = yield* listRemoteNames(cwd);
     return firstRemote ?? null;
+  });
+
+  /** `findPrimaryRemoteName`, read through the status caches. */
+  const findPrimaryRemoteNameForStatus = Effect.fnUntraced(function* (cwd: string) {
+    const repositoryPaths = yield* resolveRepositoryPaths(cwd).pipe(
+      Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
+    );
+    return repositoryPaths === null
+      ? yield* findPrimaryRemoteName(cwd)
+      : yield* getPrimaryRemoteNameCached(repositoryPaths.gitCommonDir);
   });
 
   const resolvePrimaryRemoteName = Effect.fn("resolvePrimaryRemoteName")(function* (cwd: string) {
@@ -430,6 +446,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
   const resolveBaseBranchForNoUpstream = Effect.fn("resolveBaseBranchForNoUpstream")(function* (
     cwd: string,
     refName: string,
+    remoteLookup: RemoteLookup = "fresh",
   ) {
     const configuredBaseBranch = yield* runGitStdout(
       "GitVcsDriver.resolveBaseBranchForNoUpstream.config",
@@ -438,9 +455,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
 
-    const primaryRemoteName = yield* findPrimaryRemoteName(cwd).pipe(
-      Effect.orElseSucceed(() => null),
-    );
+    const primaryRemoteName = yield* (
+      remoteLookup === "cached" ? findPrimaryRemoteNameForStatus(cwd) : findPrimaryRemoteName(cwd)
+    ).pipe(Effect.orElseSucceed(() => null));
     const defaultBranch =
       primaryRemoteName === null
         ? null
@@ -487,8 +504,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
   const computeAheadCountAgainstBase = Effect.fn("computeAheadCountAgainstBase")(function* (
     cwd: string,
     refName: string,
+    remoteLookup: RemoteLookup,
   ) {
-    const baseRef = yield* resolveBaseBranchForNoUpstream(cwd, refName);
+    const baseRef = yield* resolveBaseBranchForNoUpstream(cwd, refName, remoteLookup);
     if (!baseRef) {
       return 0;
     }
@@ -560,7 +578,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     const aheadCount = upstream
       ? upstream.aheadCount
       : branch
-        ? yield* computeAheadCountAgainstBase(cwd, branch).pipe(Effect.orElseSucceed(() => 0))
+        ? yield* computeAheadCountAgainstBase(cwd, branch, "cached").pipe(
+            Effect.orElseSucceed(() => 0),
+          )
         : 0;
 
     const defaultBranch = yield* resolveOriginDefaultBranchName(cwd);
@@ -572,7 +592,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
       branch && !isDefaultBranch
         ? upstreamRef === null
           ? aheadCount
-          : yield* computeAheadCountAgainstBase(cwd, branch).pipe(Effect.orElseSucceed(() => 0))
+          : yield* computeAheadCountAgainstBase(cwd, branch, "cached").pipe(
+              Effect.orElseSucceed(() => 0),
+            )
         : 0;
 
     return {
@@ -669,7 +691,10 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
       Effect.orElseSucceed(() => null),
     );
 
-  const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (cwd: string) {
+  const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
+    cwd: string,
+    remoteLookup: RemoteLookup,
+  ) {
     const indexResult = yield* executeGitWithStableDiagnostics(
       "GitVcsDriver.statusDetails.indexPath",
       cwd,
@@ -858,7 +883,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
 
     const fallbackAheadCount =
       !upstreamRef && refName
-        ? yield* computeAheadCountAgainstBase(cwd, refName).pipe(Effect.orElseSucceed(() => 0))
+        ? yield* computeAheadCountAgainstBase(cwd, refName, remoteLookup).pipe(
+            Effect.orElseSucceed(() => 0),
+          )
         : null;
 
     if (fallbackAheadCount !== null) {
@@ -874,7 +901,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
       aheadOfDefaultCount =
         fallbackAheadCount !== null
           ? fallbackAheadCount
-          : yield* computeAheadCountAgainstBase(cwd, refName).pipe(Effect.orElseSucceed(() => 0));
+          : yield* computeAheadCountAgainstBase(cwd, refName, remoteLookup).pipe(
+              Effect.orElseSucceed(() => 0),
+            );
     }
 
     const numstatEntries = parseNumstatEntries(numstatStdout);
@@ -921,14 +950,14 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
   const statusDetailsLocal: GitVcsDriver.GitVcsDriver["Service"]["statusDetailsLocal"] = Effect.fn(
     "statusDetailsLocal",
   )(function* (cwd) {
-    return yield* readStatusDetailsLocal(cwd);
+    return yield* readStatusDetailsLocal(cwd, "cached");
   });
 
   const statusDetails: GitVcsDriver.GitVcsDriver["Service"]["statusDetails"] = Effect.fn(
     "statusDetails",
   )(function* (cwd) {
     yield* ignoreStatusRefreshFailure(refreshStatusUpstreamIfStale(cwd));
-    return yield* readStatusDetailsLocal(cwd);
+    return yield* readStatusDetailsLocal(cwd, "fresh");
   });
 
   const readStatusDetailsRemoteStepwise = Effect.fnUntraced(function* (
