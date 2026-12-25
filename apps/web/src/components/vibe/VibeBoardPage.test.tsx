@@ -12970,7 +12970,11 @@ describe("VibeBoardPage", () => {
       workspaceKind: "worktree",
     };
     const landed: VibeItem = { ...makeItem("landed", "done"), title: "Landed work" };
-    const open = async (snapshot: Parameters<typeof makeSnapshot>[0], supported = true) => {
+    const open = async (
+      snapshot: Parameters<typeof makeSnapshot>[0],
+      supported = true,
+      containedSupported = supported,
+    ) => {
       fixture.configs = new Map([
         [
           ENV_ID,
@@ -12978,7 +12982,7 @@ describe("VibeBoardPage", () => {
             providers: [],
             environment: { label: "Studio Mac" },
             vibeMergeAfter: supported,
-            vibeContainedIn: supported,
+            vibeContainedIn: containedSupported,
           },
         ],
       ]);
@@ -13384,6 +13388,18 @@ describe("VibeBoardPage", () => {
           expect(await menu(board, "inside")).toEqual(["Merge after…", "Contained in…"]);
         } finally {
           await board.close();
+        }
+
+        // A computer on an older version can hold merges, but does not know the mark.
+        const older = await open(
+          { items: [{ ...queuedInside, mergeAfter: null }, schema] },
+          true,
+          false,
+        );
+        try {
+          expect(await menu(older, "inside")).toEqual(["Merge after…"]);
+        } finally {
+          await older.close();
         }
       });
 
