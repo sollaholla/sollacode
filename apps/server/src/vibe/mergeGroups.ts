@@ -6,12 +6,17 @@ import {
   type IsoDateTime,
   type ProjectId,
   type VibeError,
+  type VibeItem,
   type VibeItemId,
   type VibeItemSetMergeGroupInput,
   type VibeMergeAfter,
   type VibeMergeGroup,
 } from "@t3tools/contracts";
-import { vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
+import {
+  formatVibeMergeGroupLabel,
+  vibeMergeGroupMates,
+  vibeRecoveryAwaitsRedeploy,
+} from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -142,6 +147,20 @@ export const toVibeMergeGroup = ({ group, members }: MergeGroupState): VibeMerge
     ? { merging: true }
     : {}),
 });
+
+/** The merge group in one line for chats and calls, with its reason. */
+export const describeMergeGroup = (
+  item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },
+) =>
+  `${formatVibeMergeGroupLabel(item)}${item.mergeGroup.reason ? `: ${item.mergeGroup.reason}` : ""}`;
+
+/** Whether a staged ticket waits for its group, not for approval: another one is not ready yet. */
+export const isWaitingForMergeGroup = (
+  item: VibeItem,
+): item is VibeItem & { readonly mergeGroup: VibeMergeGroup } =>
+  item.status === "ready-to-release" &&
+  item.mergeGroup != null &&
+  (item.mergeGroup.merging === true || vibeMergeGroupMates(item).some(({ ready }) => !ready));
 
 /** Every grouped ticket's client-facing group, by ticket. */
 export const mergeGroupsByItem = (states: ReadonlyArray<MergeGroupState>) =>

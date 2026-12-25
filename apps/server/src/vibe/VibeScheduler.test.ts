@@ -58,6 +58,7 @@ import {
   type VibeTag,
   type VibeDeployDrain,
   type VibeRestartImpactEntry,
+  type VibeError,
 } from "@t3tools/contracts";
 import { VibeConnectedComputers } from "./connectedDeploys.ts";
 import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
@@ -34009,7 +34010,7 @@ describe("VibeScheduler merges held on purpose", () => {
     );
     assert.lengthOf(shipped, 1);
     assert.sameMembers([...shipped[0]!.itemIds], [ids.first, ids.second]);
-    assert.deepStrictEqual(shipped[0]!.landedCommits, [first.mergedCommit]);
+    assert.deepStrictEqual([...(shipped[0]!.landedCommits ?? [])], [mainHead(world)]);
     assert.lengthOf(yield* store.listMergeGroups(projectId), 0);
     assert.isTrue(first.mergeGroupId == null && second.mergeGroupId == null);
   });

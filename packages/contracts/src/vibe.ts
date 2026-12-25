@@ -469,7 +469,7 @@ export type VibeMergeHeldItem = typeof VibeMergeHeldItem.Type;
 export const VibeMergeGroupMember = Schema.Struct({
   itemId: VibeItemId,
   title: Schema.String,
-  /** It passed its review, is approved to merge, and only the group keeps it from merging. */
+  /** It passed its review and has no merge hold of its own, so it is ready to land. */
   ready: Schema.Boolean,
 });
 export type VibeMergeGroupMember = typeof VibeMergeGroupMember.Type;

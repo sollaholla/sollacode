@@ -5,6 +5,8 @@ import {
   ThreadId,
   VibeInvalidRequestError,
   VibeItemId,
+  type VibeMergeGroup,
+  VibeMergeGroupId,
   VibeReviewId,
   type VibeItem,
 } from "@t3tools/contracts";
@@ -403,6 +405,12 @@ it.effect(
           { action: "ship_release" as const },
           { action: "set_merge_after" as const, itemId, mergeUntilReleased: true },
           { action: "lift_merge_after" as const, itemId },
+          {
+            action: "set_merge_group" as const,
+            itemId,
+            mergeWithItemIds: [VibeItemId.make("item-2")],
+          },
+          { action: "clear_merge_group" as const, itemId },
           { action: "deploy_release" as const },
           { action: "clear_done" as const },
           { action: "cleanup_storage" as const },
@@ -521,6 +529,12 @@ it.effect(
           mergeUntilReleased: true,
         },
         { action: "lift_merge_after" as const, itemId: VibeItemId.make("item-2") },
+        {
+          action: "set_merge_group" as const,
+          itemId: VibeItemId.make("item-1"),
+          mergeWithItemIds: [VibeItemId.make("item-2")],
+        },
+        { action: "clear_merge_group" as const, itemId: VibeItemId.make("item-2") },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
         { action: "check_verification_config" as const },
@@ -1728,6 +1742,7 @@ it.effect(
       const decodedString = yield* decodeReleaseDecisionInput({
         verdict: "request_changes",
         summary: "Single string issue.",
+        itemId: "item-2",
         issues: "Fix merge conflict in docs/user/vibe.md.",
         blocker: false,
       });
@@ -1742,6 +1757,7 @@ it.effect(
           threadId: releaseThreadId,
           verdict: "request_changes",
           summary: "Merge conflict in docs/user/vibe.md.",
+          itemId: undefined,
           issues:
             "- Preserve both documentation sections before Quick Start.\n- Re-run targeted docs check.",
           blocker: true,
@@ -1751,6 +1767,7 @@ it.effect(
           threadId: releaseThreadId,
           verdict: "request_changes",
           summary: "Single string issue.",
+          itemId: "item-2",
           issues: "Fix merge conflict in docs/user/vibe.md.",
           blocker: false,
           releaseVersion: undefined,
@@ -2671,5 +2688,91 @@ it.effect("a chat that manages the board holds, releases and stops merges under 
       assert.include(refused.message, "exactly one of");
     }
     assert.lengthOf(calls, 3);
+  }),
+);
+
+it.effect("a chat that manages the board sets and undoes a merge group under its own name", () =>
+  Effect.gen(function* () {
+    const chatId = ThreadId.make("chat-spring-release");
+    const itemId = VibeItemId.make("item-1");
+    const mate = VibeItemId.make("item-2");
+    const by = { kind: "chat", threadId: chatId, title: "Plan the spring release" } as const;
+    const calls: Array<unknown> = [];
+    const mergeGroup: VibeMergeGroup = {
+      groupId: VibeMergeGroupId.make("group-1"),
+      members: [
+        { itemId, title: "Show the new field", ready: true },
+        { itemId: mate, title: "Add shared schema", ready: false },
+      ],
+      reason: "one release",
+      setBy: by,
+      setAt: "2026-12-28T14:00:00.000Z",
+    };
+    const item = { itemId, title: "Show the new field", status: "ready-to-release" } as VibeItem;
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: chatId,
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+        issuedAt: 1_700_000_000_000,
+      }),
+      Layer.mock(ProjectionSnapshotQuery)({
+        getThreadShellById: () =>
+          Effect.succeed(
+            Option.some({ projectId: ProjectId.make("project-acme"), title: by.title } as never),
+          ),
+      }),
+      Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(VibeBoards)({
+        store: {} as VibeBoardsShape["store"],
+        git: {} as VibeBoardsShape["git"],
+        setMergeGroup: (input, actor) =>
+          Effect.sync(() => {
+            calls.push([input, actor]);
+            return { ...item, mergeGroup };
+          }),
+        clearMergeGroup: (id, actor) =>
+          Effect.sync(() => {
+            calls.push([id, actor]);
+            return item;
+          }),
+        releasePreview: () =>
+          Effect.succeed({
+            stagedItems: [],
+            shippingItems: [],
+            targetBranch: "main",
+            releaseApproval: "manual",
+            groupedItems: [{ itemId, title: item.title, mergeGroup }],
+          } as never),
+      }),
+    );
+    const act = (input: Parameters<typeof handleVibeBoard>[0]) =>
+      handleVibeBoard(input).pipe(Effect.provide(layer));
+
+    const grouped = yield* act({
+      action: "set_merge_group",
+      itemId,
+      mergeWithItemIds: [mate],
+      mergeGroupReason: "one release",
+    });
+    assert.include(grouped.detail, "Merges together with Add shared schema: one release");
+    assert.include(
+      (yield* act({ action: "preview_release" })).detail,
+      'Left out until their whole merge group is ready: "Show the new field"',
+    );
+    yield* act({ action: "clear_merge_group", itemId });
+    assert.deepStrictEqual(calls, [
+      [{ itemId, itemIds: [mate], reason: "one release" }, by],
+      [itemId, by],
+    ]);
+    for (const mergeWithItemIds of [undefined, null, []]) {
+      const refused = yield* Effect.flip(
+        act({ action: "set_merge_group", itemId, mergeWithItemIds }),
+      );
+      assert.include(refused.message, "needs mergeWithItemIds");
+    }
+    assert.lengthOf(calls, 2);
   }),
 );

@@ -11,6 +11,7 @@ import {
   type ServerProvider,
   type ThreadId,
   type VibeItemId,
+  type VibeMergeGroupedItem,
   type VibeMergeHeldItem,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
@@ -32,6 +33,7 @@ import * as Option from "effect/Option";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { describeMergeGroup } from "../../../vibe/mergeGroups.ts";
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -166,6 +168,7 @@ export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitRele
         verdict: input.verdict,
         summary: input.summary,
         issues: normalizeReleaseDecisionIssues(input.issues),
+        itemId: input.itemId ?? undefined,
         blocker: input.blocker ?? undefined,
         releaseVersion: input.releaseVersion ?? undefined,
       })
@@ -176,7 +179,7 @@ export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitRele
       detail:
         input.verdict === "approve"
           ? "Release approved. Solla will finish merging; end your turn with AGENT_STOP."
-          : "Changes requested. Solla sent the item back to the Builder with priority; end your turn with AGENT_STOP.",
+          : "Changes requested. Solla sent the work back, or asks the owner when a merge group's problem has no ticket named; end your turn with AGENT_STOP.",
     };
   },
 );
@@ -589,6 +592,14 @@ const describeHeldItems = (heldItems: ReadonlyArray<VibeMergeHeldItem> | undefin
           ({ title, mergeAfter }) =>
             `"${title}" (${describeMergeAfter({ status: "ready-to-release" }, mergeAfter)})`,
         )
+        .join("; ")}.`;
+
+/** Names staged items left out of a release because the items they merge with are not ready. */
+const describeGroupedItems = (groupedItems: ReadonlyArray<VibeMergeGroupedItem> | undefined) =>
+  groupedItems === undefined || groupedItems.length === 0
+    ? ""
+    : ` Left out until their whole merge group is ready: ${groupedItems
+        .map((item) => `"${item.title}" (${describeMergeGroup(item)})`)
         .join("; ")}.`;
 
 export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
@@ -1335,7 +1346,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const releasePreview = yield* boards.releasePreview(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).${describeHeldItems(releasePreview.heldItems)}`,
+        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).${describeHeldItems(releasePreview.heldItems)}${describeGroupedItems(releasePreview.groupedItems)}`,
         releasePreview,
       };
     }
@@ -1360,7 +1371,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).${describeHeldItems(releaseShip.heldItems)}`,
+        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).${describeHeldItems(releaseShip.heldItems)}${describeGroupedItems(releaseShip.groupedItems)}`,
         releaseShip,
       };
     }
@@ -1550,6 +1561,41 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
                 : "It waits in Staged for release approval."
               : "It carries on as usual."
         }`,
+        item,
+      };
+    }
+    case "set_merge_group": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (!input.mergeWithItemIds?.length) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "set_merge_group needs mergeWithItemIds: the other items to merge together with.",
+        });
+      }
+      const item = yield* boards
+        .setMergeGroup(
+          {
+            itemId,
+            itemIds: input.mergeWithItemIds,
+            ...(input.mergeGroupReason != null ? { reason: input.mergeGroupReason } : {}),
+          },
+          yield* callingChat(threadId),
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `${item.mergeGroup ? `"${item.title}": ${describeMergeGroup({ ...item, mergeGroup: item.mergeGroup })}. ` : ""}They are checked as one and land in one step once all have passed and are approved, or none lands. Nobody is alerted while they wait.`,
+        item,
+      };
+    }
+    case "clear_merge_group": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .clearMergeGroup(itemId, yield* callingChat(threadId))
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Undid the merge group of "${item.title}". Each of its items merges on its own again, under the board's normal approval.`,
         item,
       };
     }
