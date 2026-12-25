@@ -232,6 +232,17 @@ interface KnownAccount {
   readonly live: boolean;
 }
 
+/** A cookie change waiting to be written to one linked profile. */
+interface PendingWrite {
+  readonly provider: PreviewAccountProvider;
+  /** Profile the change came from; the write is only good while the two are linked. */
+  readonly source: string;
+  readonly cookie: Cookie;
+  readonly removed: boolean;
+  readonly idKey: string;
+  readonly stateValue: string;
+}
+
 export interface BrowserAccountTracker {
   readonly attach: (directory: string, session: Session) => void;
   readonly refresh: (directory: string) => Promise<void>;
@@ -288,23 +299,17 @@ export function makeBrowserAccountTracker(
   const ownRemovalsByName = new Map<string, number>();
   /** Last observed or synced cookie state per `(directory, canonicalCookieId)`. */
   const knownCookieState = new Map<string, string>();
-  /** Per-target coalescing queue drained asynchronously so `changed` never recurses into `set`. */
-  const pendingWritesByTarget = new Map<
-    string,
-    Map<
-      string,
-      {
-        readonly provider: PreviewAccountProvider;
-        readonly cookie: Cookie;
-        readonly removed: boolean;
-        readonly idKey: string;
-        readonly stateValue: string;
-      }
-    >
-  >();
+  /**
+   * Newest change per cookie waiting for each profile, drained asynchronously so
+   * `changed` never recurses into `set`. A throttled write waits in this same slot,
+   * so a newer change always replaces it.
+   */
+  const pendingWritesByTarget = new Map<string, Map<string, PendingWrite>>();
+  /** One timer per profile whose remaining writes are all throttled. */
+  const throttleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const drainingTargets = new Set<string>();
   const scheduledTargets = new Set<string>();
-  /** Per-cookie sliding window rate limiter that bounds any unforeseen oscillation. */
+  /** Per-cookie fixed window rate limiter that bounds any unforeseen oscillation. */
   const syncBudgetByCookie = new Map<
     string,
     { windowStart: number; count: number; warned: boolean }
@@ -507,12 +512,13 @@ export function makeBrowserAccountTracker(
     knownCookieState.set(key, stateValue);
   };
 
+  /** Milliseconds until this cookie may be written again, or 0 after spending one write. */
   const consumeSyncBudget = (
     target: string,
     provider: PreviewAccountProvider,
     idKey: string,
     timestamp: number,
-  ): boolean => {
+  ): number => {
     const key = `${target}\u0000${provider}\u0000${idKey}`;
     if (syncBudgetByCookie.size >= MAX_SYNC_BUDGET_KEYS && !syncBudgetByCookie.has(key)) {
       for (const [entryKey, entry] of syncBudgetByCookie) {
@@ -526,10 +532,12 @@ export function makeBrowserAccountTracker(
       }
     }
     const existing = syncBudgetByCookie.get(key);
-    if (!existing || timestamp - existing.windowStart >= COOKIE_SYNC_WINDOW_MS) {
+    const elapsed = existing ? timestamp - existing.windowStart : 0;
+    // A negative age means the computer's clock was set back; start over.
+    if (!existing || elapsed < 0 || elapsed >= COOKIE_SYNC_WINDOW_MS) {
       syncBudgetByCookie.delete(key);
       syncBudgetByCookie.set(key, { windowStart: timestamp, count: 1, warned: false });
-      return true;
+      return 0;
     }
     if (existing.count >= COOKIE_SYNC_MAX_WRITES_PER_WINDOW) {
       if (!existing.warned) {
@@ -539,71 +547,120 @@ export function makeBrowserAccountTracker(
           new BrowserAccountSyncThrottledError({ provider }),
         );
       }
-      return false;
+      return COOKIE_SYNC_WINDOW_MS - elapsed;
     }
     existing.count += 1;
-    return true;
+    return 0;
+  };
+
+  const clearThrottleTimer = (target: string) => {
+    clearTimeout(throttleTimers.get(target));
+    throttleTimers.delete(target);
+  };
+
+  const dropPendingWrites = (target: string, matches: (write: PendingWrite) => boolean) => {
+    const pending = pendingWritesByTarget.get(target);
+    if (!pending) return;
+    for (const [idKey, write] of pending) {
+      if (matches(write)) pending.delete(idKey);
+    }
+    if (pending.size === 0) {
+      pendingWritesByTarget.delete(target);
+      clearThrottleTimer(target);
+    }
+  };
+
+  /**
+   * Remove and return the next write that may go to `target` now, passing over
+   * throttled ones. When only those are left, returns null and sets the timer that
+   * resumes the drain. The caller must send the write without awaiting first, or a
+   * sign-out could slip in between.
+   */
+  const takeReadyWrite = (target: string): PendingWrite | null => {
+    dropPendingWrites(
+      target,
+      (write) =>
+        signingOut.has(`${target}\u0000${write.provider}`) ||
+        knownCookieState.get(knownStateKey(target, write.idKey)) === write.stateValue ||
+        !linkedProfilesFor(options.linksOf(), write.provider, target).includes(write.source),
+    );
+    const pending = pendingWritesByTarget.get(target);
+    if (!pending) return null;
+    let shortestWaitMs = COOKIE_SYNC_WINDOW_MS;
+    for (const [idKey, write] of pending) {
+      const waitMs = consumeSyncBudget(target, write.provider, idKey, now());
+      if (waitMs === 0) {
+        pending.delete(idKey);
+        return write;
+      }
+      shortestWaitMs = Math.min(shortestWaitMs, waitMs);
+    }
+    clearThrottleTimer(target);
+    throttleTimers.set(
+      target,
+      setTimeout(() => {
+        throttleTimers.delete(target);
+        scheduleDrain(target);
+      }, shortestWaitMs),
+    );
+    return null;
+  };
+
+  const sendWrite = async (
+    session: Session,
+    target: string,
+    { provider, cookie, removed, idKey, stateValue }: PendingWrite,
+  ): Promise<void> => {
+    const timestamp = now();
+    const key = writeKey(target, cookie, removed);
+    const nameKey = removalNameKey(target, provider, cookie.name);
+    recordOwnWrite(key, timestamp);
+    if (removed) {
+      ownRemovalsByName.set(nameKey, timestamp + OWN_WRITE_TTL_MS);
+    } else {
+      ownRemovalsByName.delete(nameKey);
+    }
+    setKnownCookieState(target, idKey, stateValue);
+    try {
+      if (removed) {
+        await session.cookies.remove(cookieUrl(cookie), cookie.name);
+        ownRemovalsByName.set(nameKey, now() + OWN_REMOVAL_SETTLE_TTL_MS);
+      } else {
+        await session.cookies.set(cookieSetDetails(cookie));
+      }
+    } catch (cause) {
+      releaseOwnWrite(key);
+      if (removed) ownRemovalsByName.delete(nameKey);
+      knownCookieState.delete(knownStateKey(target, idKey));
+      throw cause;
+    }
   };
 
   const drainTarget = async (target: string): Promise<void> => {
-    if (drainingTargets.has(target)) return;
+    if (drainingTargets.has(target) || !pendingWritesByTarget.has(target)) return;
     drainingTargets.add(target);
     try {
-      while (true) {
-        const pending = pendingWritesByTarget.get(target);
-        if (!pending || pending.size === 0) {
-          pendingWritesByTarget.delete(target);
-          break;
-        }
-        const firstEntry = pending.entries().next().value;
-        if (!firstEntry) break;
-        const [idKey, write] = firstEntry;
-        pending.delete(idKey);
-
+      const session = sessions.get(target) ?? (await options.openSession(target));
+      if (!session) {
+        dropPendingWrites(target, () => true);
+        return;
+      }
+      // `scheduleDrain` does nothing during a drain, so nothing may be awaited
+      // between the last take and leaving, or a write queued then would be stranded.
+      let write = takeReadyWrite(target);
+      while (write !== null) {
         try {
-          if (signingOut.has(`${target}\u0000${write.provider}`)) continue;
-          const session = sessions.get(target) ?? (await options.openSession(target));
-          if (!session) continue;
-          if (signingOut.has(`${target}\u0000${write.provider}`)) continue;
-          if (knownCookieState.get(knownStateKey(target, idKey)) === write.stateValue) {
-            continue;
-          }
-          const timestamp = now();
-          if (!consumeSyncBudget(target, write.provider, idKey, timestamp)) {
-            continue;
-          }
-          const key = writeKey(target, write.cookie, write.removed);
-          const nameKey = removalNameKey(target, write.provider, write.cookie.name);
-          recordOwnWrite(key, timestamp);
-          if (write.removed) {
-            ownRemovalsByName.set(nameKey, timestamp + OWN_WRITE_TTL_MS);
-          } else {
-            ownRemovalsByName.delete(nameKey);
-          }
-          setKnownCookieState(target, idKey, write.stateValue);
-          try {
-            if (write.removed) {
-              await session.cookies.remove(cookieUrl(write.cookie), write.cookie.name);
-              ownRemovalsByName.set(nameKey, now() + OWN_REMOVAL_SETTLE_TTL_MS);
-            } else {
-              await session.cookies.set(cookieSetDetails(write.cookie));
-            }
-          } catch (cause) {
-            releaseOwnWrite(key);
-            if (write.removed) ownRemovalsByName.delete(nameKey);
-            knownCookieState.delete(knownStateKey(target, idKey));
-            throw cause;
-          }
+          await sendWrite(session, target, write);
         } catch (cause) {
           options.onFailure("sync linked account", cause);
         }
+        write = takeReadyWrite(target);
       }
+    } catch (cause) {
+      dropPendingWrites(target, () => true);
+      options.onFailure("sync linked account", cause);
     } finally {
       drainingTargets.delete(target);
-      const remaining = pendingWritesByTarget.get(target);
-      if (remaining && remaining.size > 0) {
-        scheduleDrain(target);
-      }
     }
   };
 
@@ -616,13 +673,39 @@ export function makeBrowserAccountTracker(
     });
   };
 
-  const cancelPendingWrites = (provider: PreviewAccountProvider, directory: string) => {
-    const pending = pendingWritesByTarget.get(directory);
-    if (!pending) return;
-    for (const [idKey, write] of pending) {
-      if (write.provider === provider) pending.delete(idKey);
+  const queueWrite = (target: string, write: PendingWrite) => {
+    let pending = pendingWritesByTarget.get(target);
+    if (!pending) {
+      pending = new Map();
+      pendingWritesByTarget.set(target, pending);
     }
-    if (pending.size === 0) pendingWritesByTarget.delete(directory);
+    pending.delete(write.idKey);
+    if (pending.size >= MAX_PENDING_WRITES_PER_TARGET) {
+      const oldest = pending.keys().next().value;
+      if (oldest !== undefined) pending.delete(oldest);
+    }
+    pending.set(write.idKey, write);
+    scheduleDrain(target);
+  };
+
+  /**
+   * Drop what a newer change to `cookie` makes stale for `target`: the write waiting
+   * for that cookie and, when the change is a sign-out, every waiting value of the
+   * session that just ended. Waiting removals stay, since they finish the sign-out.
+   */
+  const dropSupersededWrites = (
+    target: string,
+    provider: PreviewAccountProvider,
+    cookie: Cookie,
+    removed: boolean,
+  ) => {
+    const idKey = cookieIdKey(cookie);
+    const signedOut = removed && isProviderSessionCookie(provider, cookie);
+    dropPendingWrites(
+      target,
+      (write) =>
+        write.idKey === idKey || (signedOut && write.provider === provider && !write.removed),
+    );
   };
 
   const applyToLinkedProfiles = (
@@ -631,30 +714,15 @@ export function makeBrowserAccountTracker(
     cookie: Cookie,
     removed: boolean,
   ) => {
-    const targets = linkedProfilesFor(options.linksOf(), provider, directory);
-    if (targets.length === 0) return;
     const idKey = cookieIdKey(cookie);
     const stateValue = cookieStateValue(cookie, removed);
-    const staleTargets = targets.filter(
-      (target) =>
-        !signingOut.has(`${target}\u0000${provider}`) &&
-        knownCookieState.get(knownStateKey(target, idKey)) !== stateValue,
-    );
-    if (staleTargets.length === 0) return;
-
-    for (const other of staleTargets) {
-      let pending = pendingWritesByTarget.get(other);
-      if (!pending) {
-        pending = new Map();
-        pendingWritesByTarget.set(other, pending);
-      }
-      pending.delete(idKey);
-      if (pending.size >= MAX_PENDING_WRITES_PER_TARGET) {
-        const oldest = pending.keys().next().value;
-        if (oldest !== undefined) pending.delete(oldest);
-      }
-      pending.set(idKey, { provider, cookie, removed, idKey, stateValue });
-      scheduleDrain(other);
+    for (const target of linkedProfilesFor(options.linksOf(), provider, directory)) {
+      // Before the check below: a cookie that flips back to what the target already
+      // has must still clear the older value waiting for it.
+      dropSupersededWrites(target, provider, cookie, removed);
+      if (signingOut.has(`${target}\u0000${provider}`)) continue;
+      if (knownCookieState.get(knownStateKey(target, idKey)) === stateValue) continue;
+      queueWrite(target, { provider, source: directory, cookie, removed, idKey, stateValue });
     }
   };
 
@@ -675,6 +743,11 @@ export function makeBrowserAccountTracker(
       setKnownCookieState(directory, idKey, cookieStateValue(cookie, removed));
       const echoed = consumeOwnWrite(directory, provider, cookie, removed, timestamp);
       if (!echoed) {
+        // This profile's own change is newer than anything waiting for it. A cookie
+        // that only ran out is not: the waiting value may be its renewal.
+        if (!removed || (cause !== "expired" && cause !== "evicted")) {
+          dropSupersededWrites(directory, provider, cookie, removed);
+        }
         // An expiry is each profile's own business: the other may have renewed.
         if (!removed || cause === "explicit") {
           applyToLinkedProfiles(directory, provider, cookie, removed);
@@ -777,7 +850,13 @@ export function makeBrowserAccountTracker(
       const session = sessions.get(directory) ?? (await options.openSession(directory));
       if (!session) return;
       options.removeLink(provider, directory);
-      cancelPendingWrites(provider, directory);
+      for (const target of pendingWritesByTarget.keys()) {
+        dropPendingWrites(
+          target,
+          (write) =>
+            write.provider === provider && (target === directory || write.source === directory),
+        );
+      }
       const definition = ACCOUNT_PROVIDERS[provider];
       const key = `${directory}\u0000${provider}`;
       signingOut.add(key);
@@ -807,6 +886,8 @@ export function makeBrowserAccountTracker(
       const to = sessions.get(toDirectory) ?? (await options.openSession(toDirectory));
       if (!from || !to) throw new Error("A browser profile for this account is not available.");
       const definition = ACCOUNT_PROVIDERS[provider];
+      // Anything still waiting belongs to the sign-in this one replaces.
+      dropPendingWrites(toDirectory, (write) => write.provider === provider);
       const cookies = (await from.cookies.get({})).filter((cookie) =>
         definition.groups.has(cookieSiteGroup(cookie.domain ?? "")),
       );
@@ -826,6 +907,10 @@ export function makeBrowserAccountTracker(
       }
       await to.cookies.flushStore();
       options.addLink({ provider, profiles: [fromDirectory, toDirectory] });
+      // The copy above has the source's older value for any cookie still throttled there.
+      for (const write of pendingWritesByTarget.get(fromDirectory)?.values() ?? []) {
+        if (write.provider === provider) queueWrite(toDirectory, write);
+      }
       await refresh(toDirectory);
     },
   };
