@@ -216,13 +216,17 @@ describe("WindowedCards in a browser", () => {
     expectScreenFilled();
   });
 
-  const renderTwo = (above: ReturnType<typeof cards>, below: ReturnType<typeof cards>) =>
+  const renderTwo = (
+    above: ReturnType<typeof cards>,
+    below: ReturnType<typeof cards>,
+    aboveWindowed = true,
+  ) =>
     act(async () =>
       root.render(
         <>
           {[above, below].map((items, index) => (
             <div key={index === 0 ? "above" : "below"} style={{ paddingBottom: 40 }}>
-              <WindowedCards items={items} active>
+              <WindowedCards items={items} active windowed={index === 1 || aboveWindowed}>
                 {(item) => <Card itemId={item.itemId} />}
               </WindowedCards>
             </div>
@@ -251,6 +255,31 @@ describe("WindowedCards in a browser", () => {
       const withoutLast = start < 60 ? above.slice(0, -1) : above;
       for (const next of [[...cards(1, "new"), ...above], above.slice(1), withoutLast, above]) {
         await renderTwo(next, below);
+        expectSameTops(before);
+        await frames();
+        expectSameTops(before);
+      }
+    },
+  );
+
+  it.each(
+    [0, 40].flatMap((fromEnd) => [
+      { fromEnd, count: 5, windowed: true },
+      { fromEnd, count: 60, windowed: true },
+      { fromEnd, count: 5, windowed: false },
+    ]),
+  )(
+    "holds a second list $fromEnd px from the end still while the $count cards above it change (windowed: $windowed)",
+    async ({ fromEnd, count, windowed }) => {
+      const above = cards(count, "above");
+      const below = cards(60, "below");
+      await renderTwo(above, below, windowed);
+      for (let pass = 0; pass < 3; pass += 1) {
+        await scrollTo(scroller.scrollHeight - 700 - fromEnd);
+      }
+      const before = topsOnScreen();
+      for (const next of [above.slice(1), above, [...cards(1, "new"), ...above], above]) {
+        await renderTwo(next, below, windowed);
         expectSameTops(before);
         await frames();
         expectSameTops(before);

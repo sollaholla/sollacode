@@ -9898,6 +9898,17 @@ describe("VibeBoardPage", () => {
               await expectStill("shipped", [...queue, added, ...staged, ...shipped]);
               await expectStill("shipped", [...queue, ...staged.slice(1), ...shipped]);
             }
+            // At or near the end the browser scrolls up by itself as well.
+            for (const fromEnd of [0, 40]) {
+              show([...queue, ...staged, ...shipped]);
+              await board.render();
+              const scroller = scrollerOf(rowsOf(container, "shipped")[0]!);
+              for (let pass = 0; pass < 3; pass += 1) {
+                scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - fromEnd;
+                await frames();
+              }
+              await expectStill("shipped", [...queue, ...staged.slice(1), ...shipped]);
+            }
           } finally {
             await board.close();
           }
