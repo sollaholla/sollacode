@@ -22,6 +22,7 @@ import {
   parseGoogleAccountList,
   type BrowserAccountLink,
 } from "./browserProfiles.ts";
+import { BrowserAccountSyncThrottledError } from "./browserSessionErrors.ts";
 
 /**
  * Who is signed in to which browser profile, and when that changes.
@@ -535,7 +536,7 @@ export function makeBrowserAccountTracker(
         existing.warned = true;
         options.onFailure(
           "sync linked account",
-          new Error(`Throttled rapid linked cookie updates for ${provider}.`),
+          new BrowserAccountSyncThrottledError({ provider }),
         );
       }
       return false;

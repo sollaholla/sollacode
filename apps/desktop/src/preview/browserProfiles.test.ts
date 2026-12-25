@@ -7,8 +7,10 @@ import * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import type { Session } from "electron";
 
@@ -40,6 +42,7 @@ import {
   type BrowserProfileInventory,
   type GoogleSessionProbe,
 } from "./browserProfiles.ts";
+import { ACCOUNT_FAILURE_REPORT_INTERVAL_MS } from "./browserAccountFailures.ts";
 import { makeBrowserSessionProfiles } from "./browserSessionProfiles.ts";
 
 const ENVIRONMENT = "env-1";
@@ -582,6 +585,104 @@ describe("planProfileSweep", () => {
         }
       }),
   );
+});
+
+describe("account check failures", () => {
+  effectIt.effect("logs a readable, private reason once an hour while it repeats", () => {
+    const directory = projectDirectory("project-a");
+    const secrets = [
+      "cookie-value-abc123",
+      "ya29.made-up-token",
+      "ada@example.com",
+      "https://mail.example.com",
+      directory,
+    ];
+    const cause = Object.assign(new Error(`${secrets.join(" ")} is not valid JSON`), {
+      code: "ENOENT",
+      syscall: "open",
+      path: `/Users/me/Partitions/${directory}/Cookies`,
+    });
+    const session = {
+      cookies: {
+        on: () => undefined,
+        get: async () => {
+          throw cause;
+        },
+      },
+    } as unknown as Session;
+
+    const logged: Array<unknown> = [];
+    const captureLogs = Logger.make(({ message }) => {
+      logged.push(message);
+    });
+    const spans: Array<Tracer.NativeSpan> = [];
+    const recordingTracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const failureSpans = () =>
+      spans.filter((span) => span.name === "BrowserSession.accountCheckFailed");
+
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const started: Array<Effect.Effect<void>> = [];
+      const manager = yield* makeBrowserSessionProfiles({
+        logDir: partitionsDir,
+        serverSettingsPath: NodePath.join(partitionsDir, "settings.json"),
+        runFork: (effect) => started.push(effect),
+        sessionsRef: SynchronizedRef.makeUnsafe<ReadonlyMap<string, Session>>(new Map()),
+        directoryOfPartition: (partition) => partition,
+        openSession: () => Effect.succeed(session),
+      });
+      manager.accounts.attach(directory, session);
+      const check = Effect.gen(function* () {
+        yield* Effect.promise(() => manager.accounts.refresh(directory));
+        yield* Effect.all(started.splice(0));
+        return { logged: logged.splice(0), spans: failureSpans().length };
+      });
+      const report = (provider: string, repeatsSinceLastReport: number) => [
+        "A browser account check failed.",
+        {
+          operation: `refresh ${provider}`,
+          errorName: "Error",
+          errorMessage: "ENOENT open",
+          repeatsSinceLastReport,
+        },
+      ];
+      const providers = ["google", "github", "microsoft", "apple"];
+
+      expect(yield* check).toEqual({
+        logged: providers.map((provider) => report(provider, 0)),
+        spans: providers.length,
+      });
+      // Held back: no log line, and no empty span written to the trace file either.
+      expect(yield* check).toEqual({ logged: [], spans: providers.length });
+      yield* TestClock.adjust(ACCOUNT_FAILURE_REPORT_INTERVAL_MS - 1);
+      expect(yield* check).toEqual({ logged: [], spans: providers.length });
+      yield* TestClock.adjust(1);
+      expect(yield* check).toEqual({
+        logged: providers.map((provider) => report(provider, 2)),
+        spans: providers.length * 2,
+      });
+
+      // The trace file stores the line as the text of a span event.
+      const traced = failureSpans().flatMap((span) => span.events.map(([name]) => name));
+      expect(traced).toHaveLength(providers.length * 2);
+      expect(traced[0]).toContain("ENOENT open");
+      const everything = encodeJsonSync(
+        failureSpans().map((span) => [span.name, [...span.attributes], span.events.map(String)]),
+      );
+      for (const secret of secrets) expect(everything).not.toContain(secret);
+    }).pipe(
+      Effect.provide(
+        Logger.layer([captureLogs, Logger.tracerLogger], { mergeWithExisting: false }),
+      ),
+      Effect.withTracer(recordingTracer),
+    );
+  });
 });
 
 describe("cookie verification helpers", () => {

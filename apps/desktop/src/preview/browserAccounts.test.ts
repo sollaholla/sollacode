@@ -21,6 +21,7 @@ import {
   type BrowserAccountTracker,
 } from "./browserAccounts.ts";
 import type { BrowserAccountLink } from "./browserProfiles.ts";
+import { BrowserAccountSyncThrottledError } from "./browserSessionErrors.ts";
 
 type ChangedListener = (event: unknown, cookie: Cookie, cause: string, removed: boolean) => void;
 
@@ -625,7 +626,7 @@ describe("linked accounts", () => {
     let clock = 100_000;
     const a = fakeSession();
     const b = fakeSession();
-    const failures: Array<string> = [];
+    const failures: Array<{ operation: string; cause: unknown }> = [];
     const tracker = makeBrowserAccountTracker({
       logPath: NodePath.join(logDirectory, "accounts.ndjson"),
       ownerOf: () => OWNER,
@@ -634,7 +635,7 @@ describe("linked accounts", () => {
       removeLink: () => undefined,
       openSession: async () => null,
       onEvent: () => undefined,
-      onFailure: (operation) => failures.push(operation),
+      onFailure: (operation, cause) => failures.push({ operation, cause }),
       now: () => clock,
     });
     tracker.attach("a", a.session);
@@ -651,7 +652,13 @@ describe("linked accounts", () => {
     }
 
     expect(b.raw.cookies.set).toHaveBeenCalledTimes(COOKIE_SYNC_MAX_WRITES_PER_WINDOW);
-    expect(failures).toEqual(["sync linked account"]);
+    expect(failures).toEqual([
+      {
+        operation: "sync linked account",
+        cause: new BrowserAccountSyncThrottledError({ provider: "google" }),
+      },
+    ]);
+    expect(failures[0]?.cause).toBeInstanceOf(BrowserAccountSyncThrottledError);
 
     // After the sliding window passes, syncing resumes normally.
     clock += COOKIE_SYNC_WINDOW_MS + 1;

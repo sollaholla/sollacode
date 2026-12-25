@@ -11,6 +11,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import type { PreviewAccountEvent, ThreadId } from "@t3tools/contracts";
 
+import { makeAccountFailureLog } from "./browserAccountFailures.ts";
 import { makeBrowserAccountTracker, rewriteStoredCookies } from "./browserAccounts.ts";
 import { previewBrowserProfileScope } from "./browserProfileScope.ts";
 import {
@@ -116,6 +117,7 @@ export const makeBrowserSessionProfiles = (options: {
           });
     };
 
+    const reportableFailure = makeAccountFailureLog();
     const accounts = makeBrowserAccountTracker({
       logPath: NodePath.join(logDir, "browser-accounts.ndjson"),
       ownerOf: (directory) => manifest().profiles[directory] ?? null,
@@ -157,9 +159,15 @@ export const makeBrowserSessionProfiles = (options: {
       },
       onFailure: (operation, cause) => {
         runFork(
-          Effect.logWarning("A browser account check failed.", { operation, cause }).pipe(
-            Effect.withSpan("BrowserSession.accountCheckFailed"),
-          ),
+          Effect.gen(function* () {
+            const report = reportableFailure(operation, cause, yield* Clock.currentTimeMillis);
+            if (report === null) return;
+            // The span is what carries this line into the trace file, and it wraps only
+            // the line so a held-back repeat writes nothing at all.
+            yield* Effect.logWarning("A browser account check failed.", report).pipe(
+              Effect.withSpan("BrowserSession.accountCheckFailed"),
+            );
+          }),
         );
       },
     });
