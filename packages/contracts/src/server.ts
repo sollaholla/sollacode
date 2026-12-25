@@ -226,6 +226,15 @@ export const ServerProviderRuntimeCapabilities = Schema.Struct({
 });
 export type ServerProviderRuntimeCapabilities = typeof ServerProviderRuntimeCapabilities.Type;
 
+/** One shared Claude file that an account folder keeps its own version of. */
+export const ServerProviderSeparateAccountFile = Schema.Struct({
+  /** Name only ("CLAUDE.md"), never a path. */
+  file: TrimmedNonEmptyString,
+  /** When this difference began; the same until it is resolved. */
+  since: IsoDateTime,
+});
+export type ServerProviderSeparateAccountFile = typeof ServerProviderSeparateAccountFile.Type;
+
 export const ServerProvider = Schema.Struct({
   // Routing key for the configured instance this snapshot represents. This
   // is the only stable identity consumers may use for provider routing.
@@ -264,6 +273,11 @@ export const ServerProvider = Schema.Struct({
    * capability kept being told to go and run a terminal command.
    */
   supportsAccountSwitch: Schema.optional(Schema.Boolean),
+  /**
+   * Files this account no longer takes from the shared Claude folder, because
+   * they were edited in the account's own folder. Omitted when there are none.
+   */
+  separateAccountFiles: Schema.optionalKey(Schema.Array(ServerProviderSeparateAccountFile)),
   accountUsageStatus: Schema.optional(
     Schema.Struct({
       state: Schema.Literals(["available", "unavailable", "unsupported", "error"]),

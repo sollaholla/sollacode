@@ -36,6 +36,26 @@ describe("ServerProvider", () => {
     expect(parsed.updateState).toBeUndefined();
   });
 
+  it("decodes the files an account keeps for itself, and their absence", () => {
+    const snapshot = {
+      instanceId: "claude_account_2",
+      driver: "claudeAgent",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-04-10T00:00:00.000Z",
+      models: [],
+    };
+    const separateAccountFiles = [{ file: "CLAUDE.md", since: "2026-04-09T00:00:00.000Z" }];
+
+    expect(decodeServerProvider(snapshot)).not.toHaveProperty("separateAccountFiles");
+    expect(
+      decodeServerProvider({ ...snapshot, separateAccountFiles }).separateAccountFiles,
+    ).toEqual(separateAccountFiles);
+  });
+
   it("defaults one-click update support when decoding older advisory snapshots", () => {
     const parsed = decodeServerProvider({
       instanceId: "codex",

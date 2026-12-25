@@ -35,6 +35,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { DriverOption } from "./providerDriverMeta";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
+import { separateAccountFilesText } from "../ClaudeAccountFilesNotification.logic";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { ProviderEnvironmentSection } from "./ProviderEnvironmentSection";
@@ -257,6 +258,7 @@ export function ProviderInstanceCard({
     !liveProvider && !enabled
       ? { headline: "Off", detail: "Turn it on to check this provider." }
       : getProviderSummary(liveProvider);
+  const separateFiles = separateAccountFilesText(liveProvider?.separateAccountFiles ?? []);
   const authEmail = liveProvider?.auth.email;
   const hasAuthenticatedEmail =
     liveProvider?.auth.status === "authenticated" && Boolean(authEmail?.trim());
@@ -566,6 +568,11 @@ export function ProviderInstanceCard({
               {titleTailNode}
             </div>
             {authRowNode}
+            {separateFiles ? (
+              <p className="min-w-0 wrap-anywhere text-body leading-[1.45] text-muted-foreground">
+                {separateFiles}
+              </p>
+            ) : null}
             {updateOutcome?.tone === "error" ? (
               <p role="alert" className="text-body leading-[1.45] text-destructive">
                 <RedactedInlineText text={updateOutcome.text} />

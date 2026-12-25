@@ -92,7 +92,7 @@ If two logins turn out to be the same Claude account, the second one is marked "
 
 Switching is always yours to make: Solla Code does not move a chat between logins by itself.
 
-Each login has its own folder under `~/.claude-accounts`, holding only its credentials and account
+Each login has its own folder under `~/.claude-accounts`, holding its credentials and account
 state. Conversations, settings, skills, and plugins are shared with your main Claude folder, so a chat
 continues with its full history on the other login. The prompt cache does not carry over, so the
 first message after a switch costs more. Sonnet and Haiku 5.5 sign their thinking per account, so a
@@ -100,6 +100,28 @@ chat with that history may need to compact or restart on the new login. MCP serv
 Claude's user scope stay with the main login. Removing a login leaves its folder on disk. A newly added login gets its own credential folder.
 
 Phones can pick any login from the model picker and use the same account control in the browser.
+
+#### Shared instructions and settings files
+
+`CLAUDE.md`, `settings.json`, `settings.local.json` and `keybindings.json` belong to your main Claude
+folder (usually `~/.claude`), and every login uses them. How they get into a login's folder depends on
+the system:
+
+- **macOS and Linux:** the login's file is a link to the main one, so an edit in either place reaches
+  every login. If you put a separate file there yourself, Solla Code leaves it alone.
+- **Windows:** the login gets a copy, because file links need a special permission there. The copy is
+  brought up to date when Solla Code starts, so edit the file in your main Claude folder. If the
+  login's own copy was edited, by you, an agent, or Claude itself, Solla Code keeps it as it is and
+  stops updating it.
+
+When a login on Windows keeps its own version of a file, Solla Code tells you once on each device,
+and the login's entry in the account list and in **Settings → Providers** names the file for as long
+as the two differ. To share it again, copy anything you want to keep into the main file, then delete
+the file from the login's folder. Solla Code puts the shared one back at its next check of that login,
+or right away when you refresh the provider status in Settings.
+
+The first start after updating to this version may name files that already differed. Nothing is
+overwritten in that case. Sign-in files are never shared or copied between logins.
 
 ### Model choice across devices
 

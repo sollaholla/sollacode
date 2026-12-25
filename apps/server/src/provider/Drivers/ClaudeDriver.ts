@@ -74,6 +74,7 @@ import {
   makeClaudeEnvironment,
   materializeClaudeShadowHome,
   resolveClaudeHomeLayout,
+  syncClaudeAccountFiles,
 } from "./ClaudeHome.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -117,15 +118,21 @@ const withInstanceIdentity =
     readonly displayName: string | undefined;
     readonly accentColor: string | undefined;
     readonly continuationGroupKey: string;
+    /** Read for each snapshot: a kept file can be shared again while running. */
+    readonly separateAccountFiles: () => NonNullable<ServerProvider["separateAccountFiles"]>;
   }) =>
-  (snapshot: ServerProviderDraft): ServerProvider => ({
-    ...snapshot,
-    instanceId: input.instanceId,
-    driver: DRIVER_KIND,
-    ...(input.displayName ? { displayName: input.displayName } : {}),
-    ...(input.accentColor ? { accentColor: input.accentColor } : {}),
-    continuation: { groupKey: input.continuationGroupKey },
-  });
+  (snapshot: ServerProviderDraft): ServerProvider => {
+    const separateAccountFiles = input.separateAccountFiles();
+    return {
+      ...snapshot,
+      instanceId: input.instanceId,
+      driver: DRIVER_KIND,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      ...(input.accentColor ? { accentColor: input.accentColor } : {}),
+      continuation: { groupKey: input.continuationGroupKey },
+      ...(separateAccountFiles.length > 0 ? { separateAccountFiles } : {}),
+    };
+  };
 
 /**
  * Puts the cached usage reading on a health-check snapshot, dated when it was
@@ -181,7 +188,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         instanceId,
       });
       const homeLayout = yield* resolveClaudeHomeLayout(config, processEnv);
-      yield* materializeClaudeShadowHome(homeLayout).pipe(
+      let separateAccountFiles = yield* materializeClaudeShadowHome(homeLayout).pipe(
         Effect.mapError(
           (cause) =>
             new ProviderDriverError({
@@ -210,7 +217,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         displayName,
         accentColor,
         continuationGroupKey,
+        separateAccountFiles: () => separateAccountFiles,
       });
+      // Only while something is listed, so ordinary checks read no extra files.
+      const recheckSeparateAccountFiles = Effect.suspend(() =>
+        separateAccountFiles.length === 0
+          ? Effect.void
+          : syncClaudeAccountFiles(homeLayout).pipe(
+              Effect.map((files) => {
+                separateAccountFiles = files;
+              }),
+            ),
+      );
 
       let cliVersion: string | null = null;
       let discoveredModels: ReadonlyArray<ServerProvider["models"][number]> = [];
@@ -294,6 +312,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
                 )
             : Effect.succeed(next),
         ),
+        Effect.tap(() => recheckSeparateAccountFiles),
         Effect.map((next) => {
           if (next.status === "ready") discoveredModels = next.models;
           // Retain the last model list during a transient probe failure, scoped

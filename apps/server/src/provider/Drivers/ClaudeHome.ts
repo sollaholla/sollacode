@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ClaudeSettings } from "@t3tools/contracts";
+import type { ClaudeSettings, ServerProviderSeparateAccountFile } from "@t3tools/contracts";
 import { claudeConfigDirEnvironment } from "@t3tools/shared/claudeEnvironment";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
@@ -12,6 +12,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { expandHomePath } from "../../pathExpansion.ts";
+import { syncAccountFileCopies } from "./ClaudeAccountFileCopies.ts";
 
 export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
@@ -172,11 +173,6 @@ async function linkSharedFile(name: string, layout: ResolvedShadowLayout) {
   const target = NodePath.join(layout.sharedConfigPath, name);
   const link = NodePath.join(layout.shadowConfigPath, name);
   if ((await lstatOrUndefined(target)) === undefined) return;
-  if (layout.isWindows) {
-    // File symlinks need a privilege on Windows, so the account gets a copy.
-    await NodeFSP.copyFile(target, link);
-    return;
-  }
   const existing = await lstatOrUndefined(link);
   if (existing?.isSymbolicLink()) {
     if (await isLinkedTo(link, target)) return;
@@ -223,12 +219,46 @@ async function resolveSharedConfigRoot(sharedConfigPath: string): Promise<string
   }
 }
 
-/** Create the account folder and link what its login shares with the others. */
+const copySharedFiles = Effect.fn("copySharedFiles")(function* (folders: {
+  readonly sharedConfigPath: string;
+  readonly shadowConfigPath: string;
+}): Effect.fn.Return<ReadonlyArray<ServerProviderSeparateAccountFile>> {
+  const { separate, failures } = yield* Effect.promise(() =>
+    syncAccountFileCopies(SHARED_FILES, folders),
+  );
+  for (const failure of failures) {
+    // Name and code only: a path names the person, and contents are theirs.
+    yield* Effect.logWarning("Could not sync a shared Claude file with an account folder", failure);
+  }
+  return separate;
+});
+
+/**
+ * On Windows, bring the account's copies of the shared files up to date and
+ * list the ones it keeps for itself because they were edited there. Empty on
+ * other systems, where the files are links.
+ */
+export const syncClaudeAccountFiles = Effect.fn("syncClaudeAccountFiles")(function* (
+  layout: ClaudeHomeLayout,
+): Effect.fn.Return<ReadonlyArray<ServerProviderSeparateAccountFile>> {
+  const { shadowConfigPath } = layout;
+  if (shadowConfigPath === undefined || (yield* HostProcessPlatform) !== "win32") return [];
+  const sharedConfigPath = yield* Effect.promise(() =>
+    resolveSharedConfigRoot(layout.sharedConfigPath),
+  );
+  if (shadowConfigPath === sharedConfigPath) return [];
+  return yield* copySharedFiles({ sharedConfigPath, shadowConfigPath });
+});
+
+/**
+ * Create the account folder and link what its login shares with the others.
+ * Returns the shared files the account keeps its own version of.
+ */
 export const materializeClaudeShadowHome = Effect.fn("materializeClaudeShadowHome")(function* (
   layout: ClaudeHomeLayout,
-): Effect.fn.Return<void, ClaudeShadowHomeError> {
+): Effect.fn.Return<ReadonlyArray<ServerProviderSeparateAccountFile>, ClaudeShadowHomeError> {
   const { shadowConfigPath } = layout;
-  if (shadowConfigPath === undefined) return;
+  if (shadowConfigPath === undefined) return [];
   const sharedConfigPath = yield* Effect.promise(() =>
     resolveSharedConfigRoot(layout.sharedConfigPath),
   );
@@ -243,7 +273,8 @@ export const materializeClaudeShadowHome = Effect.fn("materializeClaudeShadowHom
     try: async () => {
       await NodeFSP.mkdir(shadowConfigPath, { recursive: true, mode: 0o700 });
       for (const name of SHARED_DIRECTORIES) await linkSharedDirectory(name, resolved);
-      for (const name of SHARED_FILES) await linkSharedFile(name, resolved);
+      // File symlinks need a privilege on Windows, so the account gets copies.
+      if (!isWindows) for (const name of SHARED_FILES) await linkSharedFile(name, resolved);
     },
     catch: (cause) =>
       new ClaudeShadowHomeError({
@@ -253,4 +284,5 @@ export const materializeClaudeShadowHome = Effect.fn("materializeClaudeShadowHom
         cause,
       }),
   });
+  return isWindows ? yield* copySharedFiles(resolved) : [];
 });
