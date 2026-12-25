@@ -5334,25 +5334,27 @@ export const make = Effect.gen(function* () {
   /** Merges that keep failing to start after their hold ended, and since when. */
   const holdStartFailures = new Map<
     VibeItemId,
-    { readonly metAt: string | undefined; readonly sinceMs: number }
+    { readonly metAt: string; readonly sinceMs: number }
   >();
 
   /** Tries again on the next pass, and asks the owner once it has failed for too long. */
   const holdStartFailed = (item: VibeItemRecord, cause: Cause.Cause<unknown>) =>
     Effect.gen(function* () {
-      if (Cause.hasInterruptsOnly(cause)) return "waiting" as const;
-      yield* Effect.logWarning("vibe.merge-hold.release-failed", { itemId: item.itemId, cause });
       const metAt = item.mergeAfter?.metAt;
+      if (metAt === undefined || Cause.hasInterruptsOnly(cause)) return "waiting" as const;
+      yield* Effect.logWarning("vibe.merge-hold.release-failed", { itemId: item.itemId, cause });
       const nowMs = yield* Clock.currentTimeMillis;
       const prior = holdStartFailures.get(item.itemId);
-      const failing = prior?.metAt === metAt ? prior : { metAt, sinceMs: nowMs };
+      const failing =
+        prior !== undefined && prior.metAt === metAt ? prior : { metAt, sinceMs: nowMs };
       holdStartFailures.set(item.itemId, failing);
       const waitedMs = nowMs - failing.sinceMs;
       if (waitedMs < VIBE_MERGE_STALL_MS) return "waiting" as const;
       const asked = yield* store.withTransaction(
         Effect.gen(function* () {
           const current = Option.getOrNull(yield* store.getItem(item.itemId));
-          if (current?.status !== "ready-to-release" || current.mergeAfter?.metAt !== metAt) {
+          const hold = current?.mergeAfter;
+          if (current?.status !== "ready-to-release" || hold == null || hold.metAt !== metAt) {
             return false;
           }
           const now = yield* nowIso;
@@ -5364,7 +5366,7 @@ export const make = Effect.gen(function* () {
             updatedAt: now,
           });
           // Retry merge takes the merge up from its hold, with any approval that came with it.
-          yield* store.setMergeAfter(item.itemId, { ...current.mergeAfter, brokenAt: now });
+          yield* store.setMergeAfter(item.itemId, { ...hold, brokenAt: now });
           yield* addLeaseSystemNote(current, `Needs you: ${message}`);
           return true;
         }),
