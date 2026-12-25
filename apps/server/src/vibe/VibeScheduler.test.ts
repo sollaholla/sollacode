@@ -34607,6 +34607,18 @@ describe("VibeScheduler merges held on purpose", () => {
             yield* passes;
             yield* assertWaits(staged.itemId, "ready-to-release");
             yield* assertWaits(requeued.itemId, "queued");
+
+            // Passed work that lost its container can be approved and merged in one step.
+            yield* boards.deleteItem(next.itemId);
+            yield* passes;
+            const { mergeAfter } = yield* assertNeedsYou(staged, "was deleted before it landed");
+            yield* boards.mergeAnyway(
+              { itemId: staged.itemId, expectedSetAt: mergeAfter!.setAt },
+              owner,
+            );
+            yield* passes;
+            assert.strictEqual((yield* getItem(staged.itemId)).status, "done");
+            assert.isTrue(landedOnMain(world, staged.itemId));
           }),
         ),
       ),
