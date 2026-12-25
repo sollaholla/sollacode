@@ -5,6 +5,7 @@ import {
   type VibeItem,
   type VibeItemId,
   type VibeItemSetMergeAfterInput,
+  type VibeMergeAfter,
   type VibeMergeHeldItem,
   type VibeReleaseApprovalMode,
 } from "@t3tools/contracts";
@@ -30,11 +31,21 @@ import {
 import { EllipsisIcon, GitMergeIcon, PackageIcon, type LucideIcon } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vibeEnvironment } from "../../state/vibe";
 import { getTimestampFormatOptions, parseTimestampDate } from "../../timestampFormat";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -49,6 +60,7 @@ import {
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Radio, RadioGroup } from "../ui/radio-group";
+import { toastManager } from "../ui/toast";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VIBE_CARD_INTERACTIVE_CONTROL_CLASS } from "./vibeCardControls";
 import {
@@ -89,6 +101,34 @@ export function describeVibeMergeHold(
   return item.mergeAfter.reason ? `${label}: ${item.mergeAfter.reason}` : label;
 }
 
+const TITLE_LIST = new Intl.ListFormat("en", { type: "conjunction" });
+
+/**
+ * What a held ticket waits for and why, to follow its title: "waits for Add shared schema: needs
+ * the new field." Names every ticket, because someone decides on it.
+ */
+export function describeVibeHoldReason(
+  { condition, reason }: VibeMergeAfter,
+  timestampFormat: TimestampFormat,
+): string {
+  const open =
+    condition.kind === "items"
+      ? condition.targets.filter((target) => target.state !== "landed").map(({ title }) => title)
+      : [];
+  const what =
+    condition.kind === "time"
+      ? `is held until ${formatVibeMergeTime(condition.at, timestampFormat)}`
+      : condition.kind === "release"
+        ? "is held until someone releases it"
+        : condition.kind === "contained"
+          ? `is contained in ${condition.target.title}`
+          : open.length > 0
+            ? `waits for ${TITLE_LIST.format(open)}`
+            : "is held on purpose";
+  const text = reason ? `${what}: ${reason}` : what;
+  return /[.!?]$/u.test(text) ? text : `${text}.`;
+}
+
 /** Says which held tickets a release leaves out, or `null` when it leaves none. */
 export function describeVibeHeldItems(
   heldItems: ReadonlyArray<Pick<VibeMergeHeldItem, "title" | "mergeAfter">> | undefined,
@@ -126,6 +166,14 @@ function canLiftVibeMergeHold(item: VibeItem): boolean {
   );
 }
 
+/**
+ * Whether a ticket has nothing left but a merge that is held, so it can be merged anyway. One
+ * contained in another ticket is not: its mark comes off first.
+ */
+export function canMergeVibeAnyway(item: VibeHeldItem): boolean {
+  return item.status === "ready-to-release" && isVibeMergeHeld(item) && !isVibeContained(item);
+}
+
 /** The quiet line a card shows while its merge is held, or while another ticket contains it. */
 export function VibeMergeHoldLine({ item }: { readonly item: VibeItem }) {
   const { timestampFormat } = useClientSettings();
@@ -147,22 +195,50 @@ export function VibeMergeHoldLine({ item }: { readonly item: VibeItem }) {
 /** Held tickets a release leaves out, each with what holds it. */
 export function VibeHeldItemList({
   heldItems,
+  blockerTitle,
+  onMergeAnyway,
 }: {
   readonly heldItems: ReadonlyArray<VibeMergeHeldItem>;
+  /** The priority ticket that holds a running board, which a ticket whose hold is over waits for. */
+  readonly blockerTitle?: string | undefined;
+  /** Absent when this board's computer cannot merge a held ticket. */
+  readonly onMergeAnyway?: ((held: VibeMergeHeldItem, trigger: HTMLElement) => void) | undefined;
 }) {
   const { timestampFormat } = useClientSettings();
   return (
     <ul className="flex flex-col divide-y divide-border/60 rounded-xl border border-border/75 bg-muted/20">
-      {heldItems.map(({ itemId, title, mergeAfter }) => (
-        <li key={itemId} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
-          <span className="wrap-anywhere text-xs font-medium leading-snug text-foreground">
-            {title}
-          </span>
-          <span className="wrap-anywhere text-xs leading-relaxed tabular-nums text-muted-foreground">
-            {describeVibeMergeHold({ status: "ready-to-release", mergeAfter }, timestampFormat)}
-          </span>
-        </li>
-      ))}
+      {heldItems.map((held) => {
+        const item = { status: "ready-to-release", mergeAfter: held.mergeAfter } as const;
+        return (
+          <li
+            key={held.itemId}
+            className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2"
+          >
+            <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
+              <span className="wrap-anywhere text-xs font-medium leading-snug text-foreground">
+                {held.title}
+              </span>
+              <span className="wrap-anywhere text-xs leading-relaxed tabular-nums text-muted-foreground">
+                {blockerTitle !== undefined && !isVibeMergeHeld(item)
+                  ? `Waiting to merge behind ${blockerTitle}`
+                  : describeVibeMergeHold(item, timestampFormat)}
+              </span>
+            </div>
+            {onMergeAnyway && canMergeVibeAnyway(item) ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="shrink-0"
+                aria-label={`Merge ${held.title} anyway`}
+                onClick={(event) => onMergeAnyway(held, event.currentTarget)}
+              >
+                Merge anyway
+              </Button>
+            ) : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -171,6 +247,8 @@ export function VibeHeldItemList({
 export interface VibeMergeHoldHandlers {
   readonly edit: (itemId: VibeItemId) => void;
   readonly lift: (item: VibeItem) => void;
+  /** Absent when this board's computer cannot merge a held ticket. */
+  readonly mergeAnyway?: ((held: VibeMergeHeldItem) => void) | undefined;
   /** Absent when this board's computer cannot mark tickets as contained in one another. */
   readonly editContainedIn?: ((itemId: VibeItemId) => void) | undefined;
   readonly undoContainedIn: (item: VibeItem) => void;
@@ -186,9 +264,15 @@ export interface VibeMergeHoldAction {
 /** The hold entries for a card's menu. */
 export function vibeMergeHoldActions(
   item: VibeItem,
-  handlers: { readonly edit: () => void; readonly lift: () => void },
+  handlers: {
+    readonly edit: () => void;
+    readonly lift: () => void;
+    readonly mergeAnyway?: ((held: VibeMergeHeldItem) => void) | undefined;
+  },
 ): ReadonlyArray<VibeMergeHoldAction> {
-  if (item.mergeAfter == null || vibeContainedIn(item) !== null) {
+  const { itemId, title, mergeAfter } = item;
+  const { mergeAnyway } = handlers;
+  if (mergeAfter == null || vibeContainedIn(item) !== null) {
     return [
       { id: "merge-after", icon: GitMergeIcon, label: "Merge after…", onSelect: handlers.edit },
     ];
@@ -202,6 +286,16 @@ export function vibeMergeHoldActions(
             icon: GitMergeIcon,
             label: "Lift merge hold",
             onSelect: handlers.lift,
+          },
+        ]
+      : []),
+    ...(mergeAnyway && canMergeVibeAnyway({ ...item, mergeAfter })
+      ? [
+          {
+            id: "merge-anyway",
+            icon: GitMergeIcon,
+            label: "Merge anyway…",
+            onSelect: () => mergeAnyway({ itemId, title, mergeAfter }),
           },
         ]
       : []),
@@ -256,18 +350,23 @@ export function VibeMergeHoldSection({
   item,
   releaseApproval,
   disabled,
+  behindTicket = false,
   onEdit,
   onLift,
+  onMergeAnyway,
 }: {
   readonly item: VibeItem;
   readonly releaseApproval: VibeReleaseApprovalMode;
   readonly disabled: boolean;
+  /** The board runs, but a priority ticket holds it, which the details name elsewhere. */
+  readonly behindTicket?: boolean | undefined;
   /** Absent when this board's computer cannot change holds. */
   readonly onEdit?: ((trigger: HTMLElement) => void) | undefined;
   readonly onLift?: (() => void) | undefined;
+  readonly onMergeAnyway?: ((held: VibeMergeHeldItem, trigger: HTMLElement) => void) | undefined;
 }) {
   const { timestampFormat } = useClientSettings();
-  const { mergeAfter } = item;
+  const { itemId, title, mergeAfter } = item;
   if (mergeAfter == null || vibeContainedIn(item) !== null) return null;
   const { reason: _reason, ...withoutReason } = mergeAfter;
   const mergesByItself =
@@ -276,7 +375,10 @@ export function VibeMergeHoldSection({
     item.mergePriority === true ||
     mergeAfter.mergeWhenMet;
   const broken = isVibeMergeAfterBroken(item);
+  // The hold is over and the merge could not start, which its attention message explains.
+  if (broken && mergeAfter.metAt !== undefined) return null;
   const staged = item.status === "ready-to-release";
+  const over = staged && mergeAfter.metAt !== undefined && behindTicket;
   return (
     <section
       aria-label="Merge hold"
@@ -290,10 +392,12 @@ export function VibeMergeHoldSection({
         />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="wrap-anywhere text-xs font-medium leading-relaxed text-foreground">
-            {describeVibeMergeHold(
-              { status: item.status, mergeAfter: withoutReason },
-              timestampFormat,
-            )}
+            {over
+              ? "The merge hold has ended"
+              : describeVibeMergeHold(
+                  { status: item.status, mergeAfter: withoutReason },
+                  timestampFormat,
+                )}
           </p>
           {mergeAfter.reason ? (
             <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
@@ -304,15 +408,17 @@ export function VibeMergeHoldSection({
             {mergeAfter.setBy ? `Set by ${formatVibeActor(mergeAfter.setBy, "you")}. ` : null}
             {broken
               ? "Retry merge goes on without it."
-              : `${staged ? "" : "Its work and review carry on. "}${
-                  mergesByItself
-                    ? "Once the hold ends, it merges by itself."
-                    : "Once the hold ends, it waits in Staged for your approval."
-                }`}
+              : over
+                ? "It merges by itself once nothing else holds the board."
+                : `${staged ? "" : "Its work and review carry on. "}${
+                    mergesByItself
+                      ? "Once the hold ends, it merges by itself."
+                      : "Once the hold ends, it waits in Staged for your approval."
+                  }`}
           </p>
         </div>
       </div>
-      {onEdit || onLift ? (
+      {onEdit || onLift || onMergeAnyway ? (
         <div className="flex flex-wrap items-center gap-1.5">
           {onEdit ? (
             <Button
@@ -328,6 +434,17 @@ export function VibeMergeHoldSection({
           {onLift && canLiftVibeMergeHold(item) ? (
             <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={onLift}>
               Lift hold
+            </Button>
+          ) : null}
+          {onMergeAnyway && canMergeVibeAnyway({ ...item, mergeAfter }) ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={disabled}
+              onClick={(event) => onMergeAnyway({ itemId, title, mergeAfter }, event.currentTarget)}
+            >
+              Merge anyway
             </Button>
           ) : null}
         </div>
@@ -609,5 +726,149 @@ export function VibeMergeAfterDialog({
         </form>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/**
+ * Asks before a held ticket is merged without waiting, showing why it was held. Mount it while it
+ * is open. It confirms the hold it shows: when that one is replaced meanwhile, nobody can merge
+ * before they have seen the new one.
+ */
+export function VibeMergeAnywayDialog({
+  environmentId,
+  held,
+  live,
+  boardPaused,
+  blockerTitle,
+  finalFocus,
+  onClose,
+  onSettled,
+}: {
+  readonly environmentId: EnvironmentId;
+  /** The ticket and its hold as they were when this was opened. */
+  readonly held: VibeMergeHeldItem;
+  /** The same ticket now, from the board. */
+  readonly live: VibeItem | undefined;
+  readonly boardPaused: boolean;
+  /** The priority ticket that holds the board, if there is one. */
+  readonly blockerTitle?: string | undefined;
+  readonly finalFocus?: (() => HTMLElement | null) | undefined;
+  readonly onClose: () => void;
+  /** Runs after the server answered, whether it merged or refused. */
+  readonly onSettled?: (() => void) | undefined;
+}) {
+  const mergeAnyway = useAtomCommand(vibeEnvironment.mergeAnyway, { reportFailure: false });
+  const { timestampFormat } = useClientSettings();
+  const guard = usePendingActionGuard();
+  const [shown, setShown] = useState(held.mergeAfter);
+  const [error, setError] = useState<string | null>(null);
+  const pending = guard.hasAnyPending;
+
+  const liveHold = live?.mergeAfter && isVibeMergeHeld(live) ? live.mergeAfter : null;
+  const ended = live !== undefined && liveHold === null;
+  const replacement = liveHold !== null && liveHold.setAt !== shown.setAt ? liveHold : null;
+  const latestReplacement = useLatestRef(replacement);
+
+  const showReplacement = (next: VibeMergeAfter) => {
+    setShown(next);
+    setError(null);
+  };
+  const confirm = () =>
+    void guard.run("merge", async () => {
+      setError(null);
+      const result = await mergeAnyway({
+        environmentId,
+        input: { itemId: held.itemId, expectedSetAt: shown.setAt },
+      });
+      onSettled?.();
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        if (latestReplacement.current) setShown(latestReplacement.current);
+        setError(
+          failure instanceof Error && failure.message.trim().length > 0
+            ? failure.message
+            : "Could not merge this ticket. Check your connection and try again.",
+        );
+        return;
+      }
+      onClose();
+      toastManager.add({
+        type: "success",
+        title:
+          result.value.status === "ready-to-release"
+            ? `Approved "${held.title}"`
+            : `Merging "${held.title}"`,
+        description:
+          result.value.status === "ready-to-release"
+            ? "It merges by itself as soon as the board lets it."
+            : "It goes through its normal release check first.",
+      });
+    });
+
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !guard.hasAnyPending) onClose();
+      }}
+    >
+      <AlertDialogPopup
+        data-testid="vibe-merge-anyway-dialog"
+        className="sm:max-w-md"
+        {...(finalFocus ? { finalFocus: () => finalFocus() ?? true } : {})}
+      >
+        <AlertDialogHeader className="pb-3">
+          <AlertDialogTitle className="text-base leading-snug">
+            Merge without waiting?
+          </AlertDialogTitle>
+          <AlertDialogDescription className="wrap-anywhere text-sm leading-relaxed">
+            <span className="font-medium text-foreground">{held.title}</span>{" "}
+            {ended
+              ? "was held, but its hold has ended."
+              : describeVibeHoldReason(shown, timestampFormat)}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="space-y-2 overflow-y-auto px-6 pb-5 text-xs leading-relaxed text-muted-foreground">
+          <p>
+            This approves its release. The normal release check still runs, and a failed check or a
+            conflict stops the merge.
+          </p>
+          {boardPaused ? (
+            <p>The board is paused, so it merges once the board runs again.</p>
+          ) : blockerTitle !== undefined ? (
+            <p className="wrap-anywhere">
+              {blockerTitle} holds the board, so it merges after that ticket.
+            </p>
+          ) : null}
+          <p role="alert" className={cn(VIBE_FIELD_ERROR_CLASS, "wrap-anywhere empty:hidden")}>
+            {error ??
+              (replacement
+                ? "This hold was changed while you were reading. See what it waits for now before you merge."
+                : null)}
+          </p>
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogClose
+            render={<Button type="button" size="sm" variant="outline" />}
+            disabled={pending}
+          >
+            Cancel
+          </AlertDialogClose>
+          <Button
+            type="button"
+            size="sm"
+            disabled={pending}
+            onClick={(event) => {
+              // The second click of a double click must not confirm what the first one revealed.
+              if (event.detail > 1) return;
+              if (replacement) showReplacement(replacement);
+              else confirm();
+            }}
+          >
+            {replacement ? "Show new hold" : pending ? "Merging…" : "Merge anyway"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
   );
 }

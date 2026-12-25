@@ -463,8 +463,9 @@ export const VibeMergeAfter = Schema.Struct({
   /** When the condition was met, while the merge still waits for its review or for the board. */
   metAt: Schema.optionalKey(IsoDateTime),
   /**
-   * When the ticket moved to Needs you because a ticket it waited for is gone, or landed without
-   * all the work it was said to contain.
+   * When the ticket moved to Needs you over this hold: a ticket it waits for is gone, or landed
+   * without all the work it was said to contain, or, with `metAt` set, the hold ended but the
+   * merge could not start.
    */
   brokenAt: Schema.optionalKey(IsoDateTime),
 });
@@ -2013,6 +2014,13 @@ export const VibeItemSetContainedInInput = Schema.Struct({
   containedInItemId: Schema.NullOr(VibeItemId),
 });
 export type VibeItemSetContainedInInput = typeof VibeItemSetContainedInInput.Type;
+
+export const VibeItemMergeAnywayInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** `setAt` of the hold the person was shown. Any other hold is refused, so they read it first. */
+  expectedSetAt: IsoDateTime,
+});
+export type VibeItemMergeAnywayInput = typeof VibeItemMergeAnywayInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,

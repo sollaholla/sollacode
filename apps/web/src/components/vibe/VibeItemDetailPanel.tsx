@@ -19,6 +19,7 @@ import {
   type VibeHostResourceConfig,
   type VibeHostResourceState,
   type VibeItem,
+  type VibeMergeHeldItem,
   type VibeItemImage,
   type VibeItemPriority,
   type VibeItemType,
@@ -67,6 +68,7 @@ import {
   vibeItemHoldVetoed,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
+  vibeWaitsToMerge,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -893,6 +895,7 @@ export function VibeItemDetailPanel({
   onUnblock,
   onEditMergeAfter,
   onEditContainedIn,
+  onMergeAnyway,
   acceptHold,
   releaseApproval = "auto",
   targetBranch,
@@ -935,6 +938,8 @@ export function VibeItemDetailPanel({
   readonly onEditMergeAfter?: ((trigger: HTMLElement) => void) | undefined;
   /** Opens the "Contained in" dialog. Absent when this ticket cannot be marked right now. */
   readonly onEditContainedIn?: ((trigger: HTMLElement) => void) | undefined;
+  /** Asks to merge this held ticket without waiting. Absent when this board cannot. */
+  readonly onMergeAnyway?: ((held: VibeMergeHeldItem, trigger: HTMLElement) => void) | undefined;
   readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
@@ -2868,8 +2873,13 @@ export function VibeItemDetailPanel({
             item={item}
             releaseApproval={releaseApproval}
             disabled={saving}
+            behindTicket={
+              Boolean(activationHold) &&
+              (stuckWait === undefined || stuckWait.itemId !== item.itemId)
+            }
             onEdit={onEditMergeAfter}
             onLift={onEditMergeAfter ? () => void handleLiftMergeAfter() : undefined}
+            onMergeAnyway={onMergeAnyway}
           />
           <VibeContainedInSection
             item={item}
@@ -2900,8 +2910,8 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {activationHold &&
-          !(stuckWait && item.status === "merging") &&
-          (canStartNow || canAcceptAsIs || item.status === "merging" || mergeBlocked) ? (
+          !(stuckWait && vibeWaitsToMerge(item)) &&
+          (canStartNow || canAcceptAsIs || vibeWaitsToMerge(item) || mergeBlocked) ? (
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 

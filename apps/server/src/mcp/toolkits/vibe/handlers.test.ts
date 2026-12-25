@@ -409,6 +409,11 @@ it.effect(
             containedInItemId: VibeItemId.make("item-9"),
           },
           { action: "clear_contained_in" as const, itemId },
+          {
+            action: "merge_anyway" as const,
+            itemId,
+            expectedHoldSetAt: "2026-12-10T00:00:00.000Z",
+          },
           { action: "deploy_release" as const },
           { action: "clear_done" as const },
           { action: "cleanup_storage" as const },
@@ -533,6 +538,11 @@ it.effect(
           containedInItemId: VibeItemId.make("item-2"),
         },
         { action: "clear_contained_in" as const, itemId: VibeItemId.make("item-1") },
+        {
+          action: "merge_anyway" as const,
+          itemId: VibeItemId.make("item-2"),
+          expectedHoldSetAt: "2026-12-10T00:00:00.000Z",
+        },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
         { action: "check_verification_config" as const },
@@ -2569,6 +2579,85 @@ it.effect("vibe_report_deploy_eta forwards active deploy ETA updates and surface
     }).pipe(Effect.provide(layer), Effect.flip);
     assert.include(rejected.detail, "Invalid estimatedCompletionAt");
   }),
+);
+
+it.effect(
+  "a chat that manages the board merges a held item anyway, and says what it waits for",
+  () =>
+    Effect.gen(function* () {
+      const chatId = ThreadId.make("chat-spring-release");
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const at = "2026-12-28T14:00:00.000Z";
+      const by = { kind: "chat", threadId: chatId, title: "Plan the spring release" } as const;
+      const calls: Array<unknown> = [];
+      const approved = {
+        itemId,
+        projectId,
+        title: "Add new field",
+        status: "ready-to-release",
+        baseBranch: "main",
+        mergeAfter: { condition: { kind: "release" }, mergeWhenMet: true, setAt: at, metAt: at },
+      } as VibeItem;
+      let result = approved;
+      let board = { status: "running" };
+      let items: ReadonlyArray<VibeItem> = [approved];
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: chatId,
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () =>
+            Effect.succeed(Option.some({ projectId, title: by.title } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          mergeAnyway: (input, actor) =>
+            Effect.sync(() => {
+              calls.push([input, actor]);
+              return result;
+            }),
+          liftMergeAfter: () => Effect.sync(() => result),
+          snapshot: () => Effect.sync(() => ({ board, items }) as never),
+        }),
+      );
+      const act = (input: Parameters<typeof handleVibeBoard>[0]) =>
+        handleVibeBoard(input).pipe(Effect.provide(layer));
+      const merge = act({ action: "merge_anyway", itemId, expectedHoldSetAt: at });
+
+      const unread = yield* Effect.flip(act({ action: "merge_anyway", itemId }));
+      assert.include(unread.message, "needs expectedHoldSetAt");
+      assert.lengthOf(calls, 0);
+
+      result = { ...approved, status: "merging", mergeAfter: null };
+      assert.include((yield* merge).detail, 'Merging "Add new field" without waiting.');
+      assert.deepStrictEqual(calls, [[{ itemId, expectedSetAt: at }, by]]);
+
+      result = approved;
+      items = [
+        approved,
+        {
+          ...approved,
+          itemId: VibeItemId.make("item-9"),
+          title: "Repair the build",
+          status: "needs-you",
+          mergePriority: true,
+          mergeAfter: null,
+        },
+      ];
+      const behind = "into main automatically once priority merge Repair the build (item-9) lands";
+      assert.include((yield* merge).detail, behind);
+      assert.include((yield* act({ action: "lift_merge_after", itemId })).detail, behind);
+      board = { status: "paused" };
+      assert.include((yield* merge).detail, "it merges when the board runs");
+    }),
 );
 
 it.effect("a chat that manages the board holds, releases and stops merges under its own name", () =>

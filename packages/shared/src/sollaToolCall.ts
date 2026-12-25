@@ -962,6 +962,8 @@ export function describeSollaToolCall(
           return described("task", "Marked a Vibe ticket as contained in another");
         case "clear_contained_in":
           return described("task", "Took a contained mark off a Vibe ticket");
+        case "merge_anyway":
+          return described("task", "Merged a held Vibe ticket without waiting");
         case "clear_merge_wait":
           return described("task", "Cleared a merge wait");
         case "check_verification_config":

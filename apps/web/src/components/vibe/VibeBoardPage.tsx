@@ -66,6 +66,7 @@ import {
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
+  type VibeMergeHeldItem,
   type VibeItemPriority,
   type VibeItemType,
   type VibeKeptWorktreeDetail,
@@ -117,6 +118,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
+  vibeWaitsToMerge,
   type VibeItemWorkflowChats,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -305,6 +307,7 @@ import {
   VibeCardMoreMenu,
   vibeItemCanHoldMerge,
   VibeMergeAfterDialog,
+  VibeMergeAnywayDialog,
   vibeMergeHoldActions,
   VibeMergeHoldLine,
   type VibeMergeHoldHandlers,
@@ -1373,6 +1376,7 @@ function VibeItemCard({
             ? vibeMergeHoldActions(item, {
                 edit: () => mergeHold.edit(item.itemId),
                 lift: () => mergeHold.lift(item),
+                mergeAnyway: mergeHold.mergeAnyway,
               })
             : []),
           ...(editContainedIn && vibeItemCanBeContained(item)
@@ -1384,6 +1388,9 @@ function VibeItemCard({
         ];
   // Passed work that only waits for its hold: that is the one thing its card has to say.
   const mergeHeld = item.status === "ready-to-release" && item.mergeAfter != null;
+  const waitSaidElsewhere =
+    (mergeHeld && Boolean(stuckWait || mergeHoldTooltip)) ||
+    (isVibeContained(item) && Boolean(stuckWait));
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
   const canUnblock = Boolean(onUnblock && stuckWait && vibeUnblockLabel(item, stuckWait) !== null);
   const hasQuickAction =
@@ -1487,7 +1494,8 @@ function VibeItemCard({
             <CompassIcon className="size-2.5 shrink-0" />
             Advisor
           </span>
-        ) : mergeHeld ? null : item.status === "ready-to-release" ? (
+        ) : mergeHeld && !mergeHoldTooltip ? null : item.status === "ready-to-release" &&
+          !mergeHeld ? (
           <span
             className={cn(
               VIBE_CARD_STATUS_BADGE_CLASS,
@@ -1497,7 +1505,7 @@ function VibeItemCard({
             <RocketIcon className="size-2.5 shrink-0" />
             Ready to release
           </span>
-        ) : item.status === "merging" ? (
+        ) : item.status === "merging" || mergeHeld ? (
           mergeHoldTooltip ? (
             <span
               title={mergeHoldTooltip}
@@ -1818,7 +1826,7 @@ function VibeItemCard({
         </p>
       ) : null}
 
-      {stuckWait && (mergeHeld || isVibeContained(item)) ? null : <VibeMergeHoldLine item={item} />}
+      {waitSaidElsewhere ? null : <VibeMergeHoldLine item={item} />}
 
       {hasMetadataRow && !hasFooterRow ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -3292,6 +3300,7 @@ export function VibeBoardPage({
     readonly itemId: VibeItemId;
   } | null>(null);
   const mergeDialogTriggerRef = useRef<HTMLElement | null>(null);
+  const [mergeAnywayHeld, setMergeAnywayHeld] = useState<VibeMergeHeldItem | null>(null);
   const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
     () => new Set<VibeItemId>(),
   );
@@ -3545,6 +3554,7 @@ export function VibeBoardPage({
 
   const canHoldMerges = config?.vibeMergeAfter === true && snapshot?.usesWorktrees === true;
   const canMarkContained = canHoldMerges && config?.vibeContainedIn === true;
+  const canMergeAnyway = canHoldMerges && config?.vibeMergeAnyway === true;
   const mergeDialogItem = mergeDialog
     ? (snapshot?.items.find((item) => item.itemId === mergeDialog.itemId) ?? null)
     : null;
@@ -5193,12 +5203,6 @@ export function VibeBoardPage({
     }
   }
 
-  /** Where focus goes when the dialog closes: what opened it, or the ticket's card. */
-  const mergeDialogFocus = () =>
-    mergeDialogTriggerRef.current?.isConnected
-      ? mergeDialogTriggerRef.current
-      : mergeDialogItem && document.getElementById(vibeItemCardFocusId(mergeDialogItem.itemId));
-
   function openMergeDialog(
     kind: "merge-after" | "contained-in",
     itemId: VibeItemId,
@@ -5207,6 +5211,17 @@ export function VibeBoardPage({
     mergeDialogTriggerRef.current = trigger;
     setMergeDialog({ kind, itemId });
   }
+
+  function openMergeAnyway(held: VibeMergeHeldItem, trigger: HTMLElement | null = null) {
+    mergeDialogTriggerRef.current = trigger;
+    setMergeAnywayHeld(held);
+  }
+
+  /** Where the focus goes after one of the merge dialogs: what opened it, or the ticket's card. */
+  const mergeDialogFocus = (itemId: VibeItemId) => () =>
+    mergeDialogTriggerRef.current?.isConnected
+      ? mergeDialogTriggerRef.current
+      : document.getElementById(vibeItemCardFocusId(itemId));
 
   async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
     if (pendingItemIds.has(item.itemId) || pendingItemIdsRef.current.has(item.itemId)) return;
@@ -5581,6 +5596,7 @@ export function VibeBoardPage({
       lift: (item) => void handleLiftMergeAfter(item),
       editContainedIn: (itemId) => openMergeDialog("contained-in", itemId),
       undoContainedIn: (item) => void handleUndoContainedIn(item),
+      mergeAnyway: (held) => openMergeAnyway(held),
     },
   });
   // One object until the computer's features change, so passing it to a card never makes the card redraw.
@@ -5601,9 +5617,12 @@ export function VibeBoardPage({
           ? (...args) => latestCardActions.current.mergeHold.editContainedIn?.(...args)
           : undefined,
         undoContainedIn: (...args) => latestCardActions.current.mergeHold.undoContainedIn(...args),
+        mergeAnyway: canMergeAnyway
+          ? (...args) => latestCardActions.current.mergeHold.mergeAnyway?.(...args)
+          : undefined,
       },
     }),
-    [canMarkContained, latestCardActions],
+    [canMarkContained, canMergeAnyway, latestCardActions],
   );
   // A provider or settings change reaches every card at once, so the long lists follow in the background.
   const listRoleModelConfig = useDeferredValue(itemRoleModelConfig);
@@ -6105,6 +6124,24 @@ export function VibeBoardPage({
     if (readyToReleaseItems.length === 0) return;
     await boardActionGuard.run("quick-ship", async () => {
       setQuickShipping(true);
+      const heldItems = (snapshot?.items ?? []).flatMap(
+        ({ title, status, mergeAfter, repositoryRoot }) =>
+          status === "ready-to-release" &&
+          mergeAfter != null &&
+          sameVibeWorkspacePath(repositoryRoot, snapshot?.repositoryRoot)
+            ? [{ title, mergeAfter }]
+            : [],
+      );
+      // The release window lists what was left out, with Merge anyway for each.
+      const showHeld =
+        heldItems.length > 0
+          ? {
+              actionProps: {
+                children: "Show held",
+                onClick: () => openReleaseDialog("current"),
+              },
+            }
+          : {};
       try {
         const result = await shipRelease({
           environmentId,
@@ -6120,6 +6157,7 @@ export function VibeBoardPage({
             type: "error",
             title: "Could not ship release",
             description: failure instanceof Error ? failure.message : String(failure),
+            ...showHeld,
           });
         } else {
           toastManager.add({
@@ -6127,19 +6165,11 @@ export function VibeBoardPage({
             title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
             description: [
               "Merging sequentially with automatic conflict resolution.",
-              describeVibeHeldItems(
-                (snapshot?.items ?? []).flatMap(({ title, status, mergeAfter, repositoryRoot }) =>
-                  status === "ready-to-release" &&
-                  mergeAfter != null &&
-                  sameVibeWorkspacePath(repositoryRoot, snapshot?.repositoryRoot)
-                    ? [{ title, mergeAfter }]
-                    : [],
-                ),
-                timestampFormat,
-              ),
+              describeVibeHeldItems(heldItems, timestampFormat),
             ]
               .filter(Boolean)
               .join(" "),
+            ...showHeld,
           });
         }
       } finally {
@@ -8971,9 +9001,7 @@ export function VibeBoardPage({
                           actions={cardActions}
                           canSteer
                           mergeHoldTooltip={
-                            item.status === "merging" && heldByBlocker(item)
-                              ? namedHoldMessage
-                              : null
+                            vibeWaitsToMerge(item) && heldByBlocker(item) ? namedHoldMessage : null
                           }
                           stuckWait={stuckWaits.get(item.itemId)}
                           scheduleNowMs={scheduleClockMs}
@@ -9155,6 +9183,7 @@ export function VibeBoardPage({
               ? (trigger) => openMergeDialog("contained-in", selectedItem.itemId, trigger)
               : undefined
           }
+          onMergeAnyway={canMergeAnyway ? openMergeAnyway : undefined}
           acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
@@ -9807,7 +9836,7 @@ export function VibeBoardPage({
             environmentId={environmentId}
             item={mergeDialogItem}
             items={snapshot?.items ?? []}
-            finalFocus={mergeDialogFocus}
+            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
         ) : (
@@ -9817,10 +9846,23 @@ export function VibeBoardPage({
             item={mergeDialogItem}
             items={snapshot?.items ?? []}
             releaseApproval={releaseApproval}
-            finalFocus={mergeDialogFocus}
+            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
         )
+      ) : null}
+
+      {mergeAnywayHeld ? (
+        <VibeMergeAnywayDialog
+          key={mergeAnywayHeld.itemId}
+          environmentId={environmentId}
+          held={mergeAnywayHeld}
+          live={snapshot?.items.find((item) => item.itemId === mergeAnywayHeld.itemId)}
+          boardPaused={board?.status === "paused"}
+          blockerTitle={blocker?.title}
+          finalFocus={mergeDialogFocus(mergeAnywayHeld.itemId)}
+          onClose={() => setMergeAnywayHeld(null)}
+        />
       ) : null}
 
       {snapshot ? (
@@ -9836,6 +9878,7 @@ export function VibeBoardPage({
               : undefined
           }
           onOpenChange={setReleaseOpen}
+          canMergeAnyway={canMergeAnyway}
           onCloseComplete={handleReleaseCloseComplete}
           environmentId={environmentId}
           projectId={projectId}
