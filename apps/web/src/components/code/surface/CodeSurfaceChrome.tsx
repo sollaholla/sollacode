@@ -293,7 +293,7 @@ export function CodeSurfaceTabBar({
           <TooltipPopup>Toggle Sidebar (⌘B)</TooltipPopup>
         </Tooltip>
 
-        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain overscroll-y-none touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {openTabs.map((tabPath) => {
             const isActive = tabPath === activeTabPath;
             const isDirty = dirtyPaths.has(tabPath);
