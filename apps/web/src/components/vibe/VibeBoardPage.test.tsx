@@ -17478,7 +17478,7 @@ describe("VibeBoardPage", () => {
       }
     });
 
-    it("keeps a steer note being written when the search that found its ticket is cleared", async () => {
+    it("keeps a steer note being written through every search, until it is empty", async () => {
       const board = await open(
         Array.from({ length: 60 }, (_, index) =>
           named(`t${index}`, "queued", index === 45 ? "Needle" : `Ticket ${index}`, {
@@ -17494,16 +17494,27 @@ describe("VibeBoardPage", () => {
         await board.type("Queue", "needle");
         expect(board.cards()).toEqual(["t45"]);
         await board.click(board.button("Steer Needle")!);
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-            note(),
-            "Use the new colors",
-          );
-          note()!.dispatchEvent(new Event("input", { bubbles: true }));
-        });
+        const write = (text: string) =>
+          act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              note(),
+              text,
+            );
+            note()!.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        await write("Use the new colors");
         await board.type("Queue", "");
         expect(board.cards()).toEqual(Array.from({ length: 60 }, (_, index) => `t${index}`));
         expect(note()?.value).toBe("Use the new colors");
+
+        // A search that finds other tickets lists them first and does not count this one.
+        await board.type("Queue", "ticket 59");
+        expect(board.cards()).toEqual(["t59", "t45"]);
+        expect(board.count("Queue")).toBe("1 of 60 tickets match");
+        expect(note()?.value).toBe("Use the new colors");
+
+        await write("");
+        expect(board.cards()).toEqual(["t59"]);
       } finally {
         await board.close();
       }

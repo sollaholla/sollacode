@@ -8,8 +8,10 @@ import { SearchIcon, SearchXIcon, XIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
+  useCallback,
   useContext,
   useDeferredValue,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -45,11 +47,18 @@ interface LaneSearchResults {
   /** `null` while nothing is searched for. */
   readonly matches: ReadonlyMap<VibeItemId, VibeTicketMatch> | null;
   readonly total: number;
+  /** Tickets with an unsent note in their card. They stay in the list, or the note would be lost. */
+  readonly unsent: ReadonlySet<VibeItemId>;
   readonly clear: () => void;
 }
 
+type SetUnsent = (itemId: VibeItemId, unsent: boolean) => void;
+
 const LaneSearchBarContext = createContext<LaneSearchBar | null>(null);
 const LaneSearchResultsContext = createContext<LaneSearchResults | null>(null);
+/** Never changes, so that a card can use it without redrawing for every search. */
+const LaneSetUnsentContext = createContext<SetUnsent | null>(null);
+const NO_UNSENT: ReadonlySet<VibeItemId> = new Set();
 
 function useLaneSearchBar(): LaneSearchBar {
   const bar = useContext(LaneSearchBarContext);
@@ -80,6 +89,15 @@ function LaneSearchProvider({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const query = useDeferredValue(text);
+  const [unsent, setUnsentItems] = useState(NO_UNSENT);
+  const setUnsent = useCallback<SetUnsent>((itemId, isUnsent) => {
+    setUnsentItems((before) => {
+      const next = new Set(before);
+      if (isUnsent) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const fieldId = useId();
@@ -111,18 +129,31 @@ function LaneSearchProvider({
       query,
       matches: searchVibeTickets(searchItems, query, tagStyles),
       total: searchItems.length,
+      unsent,
       clear: () => {
         setText("");
         inputRef.current?.focus();
       },
     }),
-    [query, searchItems, tagStyles],
+    [query, searchItems, tagStyles, unsent],
   );
   return (
-    <LaneSearchBarContext value={bar}>
-      <LaneSearchResultsContext value={results}>{children}</LaneSearchResultsContext>
-    </LaneSearchBarContext>
+    <LaneSetUnsentContext value={setUnsent}>
+      <LaneSearchBarContext value={bar}>
+        <LaneSearchResultsContext value={results}>{children}</LaneSearchResultsContext>
+      </LaneSearchBarContext>
+    </LaneSetUnsentContext>
   );
+}
+
+/** Keeps a card in its lane, whatever is searched for, while it holds a note that is not sent yet. */
+export function useKeepUnsentWhileSearching(itemId: VibeItemId, unsent: boolean): void {
+  const setUnsent = useContext(LaneSetUnsentContext);
+  useEffect(() => {
+    if (!unsent || setUnsent === null) return;
+    setUnsent(itemId, true);
+    return () => setUnsent(itemId, false);
+  }, [itemId, setUnsent, unsent]);
 }
 
 /**
@@ -250,7 +281,7 @@ export function VibeLaneSearchField() {
 
 /**
  * Hands `children` the tickets of `items` to show: all of them, or the matches with the best first
- * while a search is on. `query` is empty without a search, and new for every new set of results.
+ * while a search is on, then any with an unsent note. `query` is empty without a search, and new for every new set of results.
  */
 export function VibeLaneMatches({
   items,
@@ -259,14 +290,17 @@ export function VibeLaneMatches({
   readonly items: ReadonlyArray<VibeItem>;
   readonly children: (shown: ReadonlyArray<VibeItem>, query: string) => ReactNode;
 }) {
-  const { matches, query } = useLaneSearchResults();
+  const { matches, query, unsent } = useLaneSearchResults();
   const shown = useMemo(() => {
     if (matches === null) return items;
     const rank = (item: VibeItem) => matches.get(item.itemId)!.rank;
-    return items
-      .filter((item) => matches.has(item.itemId))
-      .toSorted((left, right) => rank(left) - rank(right));
-  }, [items, matches]);
+    return [
+      ...items
+        .filter((item) => matches.has(item.itemId))
+        .toSorted((left, right) => rank(left) - rank(right)),
+      ...items.filter((item) => unsent.has(item.itemId) && !matches.has(item.itemId)),
+    ];
+  }, [items, matches, unsent]);
   return children(shown, matches === null ? "" : query);
 }
 

@@ -46,6 +46,7 @@ Select the magnifying glass at the top of a lane to search only that lane. The b
 - Small typos and shortened words still match, such as `serach` or `srch` for "search". In descriptions, only typos are forgiven.
 - In **Staged**, the search also looks through the shipped archive and opens it for you.
 - Select **×** or press Escape to clear the search, and again to close it. When nothing matches, **Clear search** brings the whole lane back. Each lane keeps its own search until you open another board.
+- A ticket with a steer note you haven't sent stays at the end of the list, so the note isn't lost.
 
 While **Queue** is searched, cards can't be dragged, because the order on screen is not the queue's order. **Start** still works, and on a phone the card's menu still has **Move to top** and **Move to bottom**, which count the whole queue.
 

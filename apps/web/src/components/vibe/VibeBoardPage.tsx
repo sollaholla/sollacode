@@ -344,6 +344,7 @@ import {
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 import {
+  useKeepUnsentWhileSearching,
   VibeLaneBody,
   VibeLaneMatches,
   VibeLaneNoMatches,
@@ -1357,6 +1358,10 @@ function VibeItemCard({
     environmentId,
     onSteer: isOverlay ? undefined : onSteer,
   });
+  useKeepUnsentWhileSearching(
+    item.itemId,
+    steer.sending || steer.draft.trim() !== "" || steer.attachments.length > 0,
+  );
   const nowMs = scheduleNowMs ?? Date.now();
   const scheduleInfo = getVibeItemSchedulePresentation(item, nowMs);
   const workerActivity = formatWorkerActivityPresentation(item, nowMs);
