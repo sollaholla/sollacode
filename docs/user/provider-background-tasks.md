@@ -16,7 +16,7 @@ The provider session that ran a task ends with Solla Code, but a command it star
 - **No longer running** means the process has gone. The task is marked **Stopped** with "Solla Code restarted before this task finished", and its result was not captured. A process that was merely given the same number later is not mistaken for the task, because start times are compared too.
 - **Can't be confirmed** means Solla Code didn't know which process ran the task, or couldn't read the list of processes. The task is marked **Stopped** and says so. This is always the case for Muse Code, whose chats share one process.
 
-The agent gets the same list with the next message it is sent. The list itself never starts a turn. As before, a chat whose last reply ended while it was waiting for a task is resumed after a restart, and that message carries the list. A task that is still running counts as **Working** for up to 30 minutes after the restart, like any other.
+The agent gets the same list with the next message it is sent. The list itself never starts a turn. As before, a chat whose last reply ended while it was waiting for a task is resumed after a restart, and that message carries the list. A task that is still running can keep the chat marked **Working** for up to 30 minutes after the restart, but not while the chat's session is stopped, which is how quitting usually leaves it.
 
 Solla Code keeps the process numbers and start times of open tasks for this, never their command lines. Vibe chats follow the board's [own rules](vibe.md) for jobs left behind, so their tasks are closed and no message is added.
 

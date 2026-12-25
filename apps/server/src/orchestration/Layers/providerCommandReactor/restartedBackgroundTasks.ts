@@ -27,7 +27,18 @@ function closedDetail({ task, vibe }: TaskAfterRestart): string {
 }
 
 /** Settles the background tasks a previous server left behind, and follows the ones that outlived it. */
-export function makeRestartedBackgroundTaskHandlers(ctx: ProviderCommandReactorContext) {
+export function makeRestartedBackgroundTaskHandlers(
+  ctx: Pick<
+    ProviderCommandReactorContext,
+    | "appendTaskStoppedActivity"
+    | "backgroundTaskProcesses"
+    | "orchestrationEngine"
+    | "processStartedAtEpochMs"
+    | "projectionSnapshotQuery"
+    | "serverCommandId"
+    | "serverEventId"
+  >,
+) {
   const {
     appendTaskStoppedActivity,
     backgroundTaskProcesses,
@@ -162,16 +173,19 @@ export function makeRestartedBackgroundTaskHandlers(ctx: ProviderCommandReactorC
       const { ended, remaining } = yield* backgroundTaskProcesses.recheckSurvivors;
       const createdAt = DateTime.formatIso(yield* DateTime.now);
       for (const entry of ended) {
-        yield* appendTaskStoppedActivity({
-          threadId: entry.threadId as ThreadId,
-          taskId: RuntimeTaskId.make(entry.taskId),
-          createdAt,
-          detail: "This task ended after Solla Code restarted, so its result was not captured.",
-        });
-        yield* backgroundTaskProcesses.ended(entry);
-        yield* backgroundTaskProcesses.tell(entry.threadId, [entry.task]);
+        // A task that couldn't be closed stays a survivor, so the next look tries it again.
+        yield* Effect.gen(function* () {
+          yield* appendTaskStoppedActivity({
+            threadId: entry.threadId as ThreadId,
+            taskId: RuntimeTaskId.make(entry.taskId),
+            createdAt,
+            detail: "This task ended after Solla Code restarted, so its result was not captured.",
+          });
+          yield* backgroundTaskProcesses.ended(entry);
+          yield* backgroundTaskProcesses.tell(entry.threadId, [entry.task]);
+        }).pipe(Effect.ignoreCause({ log: true }));
       }
-      if (remaining === 0) return;
+      if (ended.length + remaining === 0) return;
       yield* Effect.sleep(SURVIVOR_RECHECK_INTERVAL);
     }
   });
