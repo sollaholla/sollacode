@@ -78,7 +78,8 @@ export function useSameWhileEqual<T>(value: T): T {
 /**
  * Mounts a long list a few cards at a time, in the background, so opening it never freezes the page.
  * Every card ends up mounted. `children` should return a memoized card with a key. A new `restartKey`
- * starts over from the first cards, for a list that can grow back at once, such as a cleared search.
+ * steps through the list again, for one that can grow back at once, such as a cleared search. Cards
+ * on screen by then stay, along with anything typed in them.
  */
 export function SteppedCards<T>({
   items,
@@ -87,17 +88,30 @@ export function SteppedCards<T>({
 }: {
   readonly items: ReadonlyArray<T>;
   readonly restartKey?: string | undefined;
-  readonly children: (item: T, index: number) => ReactNode;
+  readonly children: (item: T) => ReactNode;
 }) {
-  const [mounted, setMounted] = useState(CARDS_PER_STEP);
-  const [startedFor, setStartedFor] = useState(restartKey);
-  if (startedFor !== restartKey) {
-    setStartedFor(restartKey);
-    setMounted(CARDS_PER_STEP);
+  const shownRef = useRef<ReadonlyArray<T>>([]);
+  const [progress, setProgress] = useState<{
+    readonly restartKey: string | undefined;
+    readonly mounted: number;
+    readonly kept: ReadonlySet<T>;
+  }>(() => ({ restartKey, mounted: CARDS_PER_STEP, kept: new Set() }));
+  let current = progress;
+  if (progress.restartKey !== restartKey) {
+    current = { restartKey, mounted: CARDS_PER_STEP, kept: new Set(shownRef.current) };
+    setProgress(current);
   }
+  const { mounted, kept } = current;
   const more = mounted < items.length;
   useEffect(() => {
-    if (more) startTransition(() => setMounted((count) => count + CARDS_PER_STEP));
-  }, [more, mounted]);
-  return items.slice(0, mounted).map(children);
+    if (!more) return;
+    startTransition(() =>
+      setProgress((before) => ({ ...before, mounted: before.mounted + CARDS_PER_STEP })),
+    );
+  }, [more, mounted, restartKey]);
+  const shown = more ? items.filter((item, index) => index < mounted || kept.has(item)) : items;
+  useIsomorphicLayoutEffect(() => {
+    shownRef.current = shown;
+  });
+  return shown.map((item) => children(item));
 }

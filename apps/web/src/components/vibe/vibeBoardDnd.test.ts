@@ -6,6 +6,7 @@ import {
   applyOptimisticQueueOrder,
   DONE_DROPPABLE_ID,
   IN_PROGRESS_DROPPABLE_ID,
+  isQueueReorderLocked,
   isVibeItemSwappable,
   QUEUE_DROPPABLE_ID,
   reorderQueuedIds,
@@ -109,6 +110,15 @@ function makeBoardItem(
     itemId: asId(overrides.itemId),
   };
 }
+
+describe("isQueueReorderLocked", () => {
+  it("locks only cards of a searched queue", () => {
+    expect(isQueueReorderLocked({ kind: "queued", reorderLocked: true })).toBe(true);
+    expect(isQueueReorderLocked({ kind: "queued" })).toBe(false);
+    // A lane itself carries no card data.
+    expect(isQueueReorderLocked(undefined)).toBe(false);
+  });
+});
 
 describe("vibeBoardDnd", () => {
   describe("optimistic queue ordering", () => {

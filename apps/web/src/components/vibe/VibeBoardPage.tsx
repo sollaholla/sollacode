@@ -8931,9 +8931,11 @@ export function VibeBoardPage({
                                 />
                               </span>
                             </button>
+                            <VibeLaneSearchButton />
                           </div>
-                        ) : null}
-                        <VibeLaneSearchButton className="ml-auto" />
+                        ) : (
+                          <VibeLaneSearchButton className="ml-auto" />
+                        )}
                         <VibeLaneSearchField />
                       </div>
                     }
@@ -9224,8 +9226,9 @@ export function VibeBoardPage({
                                   <span className="inline-flex min-w-0 items-center gap-1.5">
                                     <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
                                     <span className="truncate">
-                                      Shipped archive ({query ? `${shown.length} of ` : ""}
-                                      {columns.shippedArchive.length})
+                                      {query
+                                        ? `${shown.length} of ${columns.shippedArchive.length} shipped`
+                                        : `Shipped archive (${columns.shippedArchive.length})`}
                                     </span>
                                   </span>
                                   {query ? null : (

@@ -1,6 +1,10 @@
+// @vitest-environment happy-dom
+
 import type { VibeItemId } from "@t3tools/contracts";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { groupRowsByItem, keepEqualEntries, SteppedCards } from "./vibeCardLists";
 
@@ -51,5 +55,32 @@ describe("SteppedCards", () => {
       <SteppedCards items={items}>{(item) => <i key={item} />}</SteppedCards>,
     );
     expect(html.match(/<i>/g)).toHaveLength(20);
+  });
+
+  it("steps through a list that grows back, without letting go of the cards on screen", async () => {
+    const items = Array.from({ length: 100 }, (_, index) => index);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const shown = () => [...container.querySelectorAll("i")].map((card) => Number(card.id));
+    const render = (list: ReadonlyArray<number>, restartKey: string) =>
+      flushSync(() =>
+        root.render(
+          <SteppedCards items={list} restartKey={restartKey}>
+            {(item) => <i key={item} id={String(item)} />}
+          </SteppedCards>,
+        ),
+      );
+    try {
+      render([70, 5, 90], "search");
+      const card = container.querySelector("i");
+      expect(shown()).toEqual([70, 5, 90]);
+      render(items, "");
+      // Not all 100 at once.
+      expect(shown()).toEqual([...items.slice(0, 20), 70, 90]);
+      await vi.waitFor(() => expect(shown()).toEqual(items));
+      expect(container.querySelector('[id="70"]')).toBe(card);
+    } finally {
+      root.unmount();
+    }
   });
 });

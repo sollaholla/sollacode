@@ -17392,14 +17392,14 @@ describe("VibeBoardPage", () => {
       ]);
       const archive = () =>
         [...board.container.querySelectorAll("button")].find((entry) =>
-          entry.textContent?.startsWith("Shipped archive"),
+          /^Shipped archive|of 2 shipped$/.test(entry.textContent ?? ""),
         )!;
       try {
         expect(board.cards()).toEqual(["s1", "s2"]);
         await board.type("Staged", "login");
         expect(board.cards()).toEqual(["s1", "d1"]);
         expect(board.count("Staged")).toBe("2 of 4 tickets match");
-        expect(archive().textContent).toBe("Shipped archive (1 of 2)");
+        expect(archive().textContent).toBe("1 of 2 shipped");
         expect(archive().disabled).toBe(true);
 
         // Only a shipped ticket matches: no word about an empty lane above it.
@@ -17468,12 +17468,55 @@ describe("VibeBoardPage", () => {
         expect(board.cards()).toHaveLength(100);
         expect(board.marked("t0")).toEqual(["footer"]);
         expect(fixture.boardRedraws).toBe(0);
-        // The first 20 never leave the screen. The rest are added again, a step at a time.
-        expect(fixture.redrawnCards.filter((id) => Number(id.slice(1)) < 60)).toEqual([]);
+        expect(fixture.redrawnCards).toEqual([]);
 
         await board.type("Queue", "");
         expect(board.cards()).toHaveLength(300);
         expect(fixture.boardRedraws).toBe(0);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps a steer note being written when the search that found its ticket is cleared", async () => {
+      const board = await open(
+        Array.from({ length: 60 }, (_, index) =>
+          named(`t${index}`, "queued", index === 45 ? "Needle" : `Ticket ${index}`, {
+            position: index,
+          }),
+        ),
+      );
+      const note = () =>
+        board.container.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Steering instruction for Needle"]',
+        );
+      try {
+        await board.type("Queue", "needle");
+        expect(board.cards()).toEqual(["t45"]);
+        await board.click(board.button("Steer Needle")!);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            note(),
+            "Use the new colors",
+          );
+          note()!.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await board.type("Queue", "");
+        expect(board.cards()).toEqual(Array.from({ length: 60 }, (_, index) => `t${index}`));
+        expect(note()?.value).toBe("Use the new colors");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("starts a new search at the top of the lane", async () => {
+      const board = await open(queue);
+      const lane = () => board.bar("Queue")!.parentElement!.nextElementSibling!;
+      try {
+        await board.type("Queue", "login");
+        lane().scrollTop = 200;
+        await board.type("Queue", "login r");
+        expect(lane().scrollTop).toBe(0);
       } finally {
         await board.close();
       }
@@ -17589,6 +17632,20 @@ describe("VibeBoardPage", () => {
               }
               inside(board.bar(lane)!.querySelector('[role="status"]')!, bar);
               expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              if (lane === "Staged") {
+                // The button sits with the lane's other controls, and the archive's count is readable.
+                const branch = board.container.querySelector(
+                  '[title^="Configure target merge branch"]',
+                )!;
+                expect(
+                  Math.abs(centerOf(trigger).y - centerOf(branch).y),
+                  `Staged at ${width}`,
+                ).toBeLessThanOrEqual(2);
+                const archived = [...board.container.querySelectorAll("button .truncate")].find(
+                  (entry) => entry.textContent === "120 of 120 shipped",
+                )!;
+                expect(archived.scrollWidth).toBeLessThanOrEqual(archived.clientWidth);
+              }
 
               await board.type(lane, long);
               const clear = board.text("Clear search")!;
