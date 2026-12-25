@@ -178,6 +178,7 @@ export const makeConfigAndProviderServerHandlers = (
         vibeBoards: true,
         vibeBoardSnooze: true,
         vibeMergeAfter: true,
+        vibeMergeGroups: true,
         vibeMergeAnyway: true,
         providerAccountManagement: true,
         threadResumeCompletionMarker: true,

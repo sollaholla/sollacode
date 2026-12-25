@@ -49,6 +49,8 @@ import {
   type VibeKnownItemStatus,
   type VibeMergeAfter,
   type VibeMergeAfterTarget,
+  type VibeMergeGroup,
+  type VibeMergeGroupMember,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
   type VibeRequiredResourceInput,
@@ -1143,6 +1145,41 @@ export function formatVibeMergeAfterLabel(
   }
 }
 
+/** The other tickets a ticket merges together with, oldest first; empty for an ordinary ticket. */
+export function vibeMergeGroupMates(
+  item: Pick<VibeItem, "itemId"> & Partial<Pick<VibeItem, "mergeGroup">>,
+): ReadonlyArray<VibeMergeGroupMember> {
+  return item.mergeGroup?.members.filter(({ itemId }) => itemId !== item.itemId) ?? [];
+}
+
+/** Whether a passed ticket waits for its group, not for approval: another one is not ready yet. */
+export function isVibeWaitingForMergeGroup<
+  T extends Pick<VibeItem, "itemId" | "status"> & Partial<Pick<VibeItem, "mergeGroup">>,
+>(item: T): item is T & { readonly mergeGroup: VibeMergeGroup } {
+  return (
+    item.status === "ready-to-release" &&
+    item.mergeGroup != null &&
+    (item.mergeGroup.merging === true || vibeMergeGroupMates(item).some(({ ready }) => !ready))
+  );
+}
+
+/** The one line a grouped ticket shows, such as "Merges together with Add shared schema". */
+export function formatVibeMergeGroupLabel(
+  item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },
+): string {
+  return `${item.mergeGroup.merging ? "Merging" : "Merges"} together with ${formatVibeTitles(
+    vibeMergeGroupMates(item).map(({ title }) => title),
+  )}`;
+}
+
+/** The same with the reason, such as "Merges together with Add login: one release". */
+export function describeVibeMergeGroup(
+  item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },
+): string {
+  const label = formatVibeMergeGroupLabel(item);
+  return item.mergeGroup.reason ? `${label}: ${item.mergeGroup.reason}` : label;
+}
+
 /** Validates and deduplicates owner-configured device resource definitions for an execution device. */
 export function normalizeVibeHostResources(
   resources: ReadonlyArray<{
@@ -1829,6 +1866,16 @@ function isVibeStagedBehindHold(item: VibeItem): boolean {
   );
 }
 
+/** True for a passed ticket whose merge waits for its group, or only for its paused board. */
+function isVibeStagedBehindGroup(item: VibeItem): boolean {
+  return (
+    item.status === "ready-to-release" &&
+    item.mergeAfter == null &&
+    item.mergeGroup != null &&
+    (item.releaseApprovedAt != null || vibeMergeGroupMates(item).some(({ ready }) => !ready))
+  );
+}
+
 /** True when a merge wait on this ticket is about to end, so its waiter is not stuck. */
 export function vibeItemEndsMergeWaits(item: VibeItem): boolean {
   return (
@@ -1858,7 +1905,8 @@ export function findVibeStuckWaits(input: {
       item.status === "waiting-merge" ||
       item.status === "waiting-resource" ||
       item.status === "merging" ||
-      isVibeStagedBehindHold(item),
+      isVibeStagedBehindHold(item) ||
+      isVibeStagedBehindGroup(item),
   );
   if (waiting.length === 0) return found;
 
@@ -1898,7 +1946,17 @@ export function findVibeStuckWaits(input: {
         return stoppedAt(item, "needs-you");
       case "ready-to-release": {
         if (item.mergeAfter == null) {
-          return item.releaseApprovedAt ? null : stoppedAt(item, "release-approval");
+          const unready = vibeMergeGroupMates(item).filter(({ ready }) => !ready);
+          for (const { itemId } of unready) {
+            const mate = byId.get(itemId);
+            const stuck = mate && next(mate);
+            if (stuck) return stuck;
+          }
+          if (unready.length > 0) return null;
+          if (!item.releaseApprovedAt) return stoppedAt(item, "release-approval");
+          if (!item.mergeGroup || item.mergeGroup.merging) return null;
+          if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
+          return holder ? next(holder) : null;
         }
         if (!isVibeMergeHeld(item)) {
           if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
@@ -1962,7 +2020,18 @@ const VIBE_STUCK_COPY: Record<
   "merge-held": { clause: "is held until someone releases it", badge: "Held" },
 };
 
-type VibeStuckWaiter = Pick<VibeItem, "itemId" | "status" | "mergeWait" | "mergeAfter">;
+type VibeStuckWaiter = Pick<
+  VibeItem,
+  "itemId" | "status" | "mergeWait" | "mergeAfter" | "mergeGroup"
+>;
+
+/** Whether the ticket is passed work that merges together with the stuck ticket. */
+function vibeMergesWithStuck(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
+  return (
+    item.status === "ready-to-release" &&
+    vibeMergeGroupMates(item).some(({ itemId }) => itemId === stuck.itemId)
+  );
+}
 
 /** Whether the ticket is passed work whose own merge hold names the stuck ticket. */
 function vibeMergesAfterStuck(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
@@ -1998,6 +2067,7 @@ export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWai
   }
   const cause = `${stuck.title}, which ${VIBE_STUCK_COPY[stuck.reason].clause}.`;
   if (vibeMergesAfterStuck(item, stuck)) return `Merges after ${cause}`;
+  if (vibeMergesWithStuck(item, stuck)) return `Merges together with ${cause}`;
   if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
   if (vibeWaitsToMerge(item)) return `Waiting to merge, held up by ${cause}`;
   if (item.status === "waiting-merge" && item.mergeWait?.state === "waiting") {
@@ -2018,6 +2088,9 @@ export function formatVibeStuckBadge(
     return { lead: `Ready to ${item.status === "ready-to-release" ? "merge" : "resume"}`, need };
   }
   if (vibeMergesAfterStuck(item, stuck)) return { lead: `Merges after ${stuck.title}`, need };
+  if (vibeMergesWithStuck(item, stuck)) {
+    return { lead: `Merges together with ${stuck.title}`, need };
+  }
   if (vibeStuckOnTarget(item, stuck)) return { lead: `Waiting on ${stuck.title}`, need };
   return {
     lead: `${vibeWaitsToMerge(item) ? "Waiting to merge behind" : "Held up by"} ${stuck.title}`,

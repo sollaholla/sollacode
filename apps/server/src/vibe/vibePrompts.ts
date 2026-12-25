@@ -813,18 +813,85 @@ export function vibeReviewerNudgePrompt(): string {
   return ["Your review has not been submitted yet.", reviewSubmissionPrompt].join("\n");
 }
 
+/** One ticket of a merge group, for the release check of all of them together. */
+export interface VibeReleaseGroupMember {
+  readonly itemId: string;
+  readonly title: string;
+  readonly commit: string | null;
+  readonly description?: string;
+  readonly priorReviews?: ReleasePriorReviews;
+  readonly ownerSteering?: string | null;
+  readonly ownerDecisions?: string | null;
+  /** Files whose conflicts were resolved by hand after the passed review. */
+  readonly unreviewedFiles: ReadonlyArray<string>;
+}
+
+const RELEASE_GROUP_DESCRIPTION_MAX_LENGTH = 4_000;
+const RELEASE_GROUP_FILES_SHOWN = 50;
+
+/** The other tickets of a merge group, each with its brief, owner steering and reviews. */
+const releaseGroupBlock = (group: ReadonlyArray<VibeReleaseGroupMember>): ReadonlyArray<string> =>
+  group.length === 0
+    ? []
+    : [
+        "",
+        `MERGE GROUP: this candidate holds ${group.length} tickets that land in one step under one version, or not at all. Audit the combined state: each ticket passed its own review, but nobody has checked them together yet.`,
+        ...group.map(
+          ({ itemId, title, commit }) =>
+            `- ${JSON.stringify(title)}: ticket ID \`${itemId}\`${commit ? `, commit \`${commit.slice(0, 12)}\`` : ""}`,
+        ),
+        ...group.flatMap((member) => [
+          ...(member.description === undefined
+            ? []
+            : [
+                "",
+                `## ${member.title}`,
+                "",
+                member.description.trim().slice(0, RELEASE_GROUP_DESCRIPTION_MAX_LENGTH) ||
+                  "(No further description.)",
+                "",
+                ...ownerSteeringBlock(member.ownerSteering, "release", member.ownerDecisions),
+                "Prior reviews:",
+                ...reviewHistoryLines(member.priorReviews ?? []),
+              ]),
+          ...(member.unreviewedFiles.length === 0
+            ? []
+            : [
+                "",
+                `Conflicts in ${JSON.stringify(member.title)} were resolved by hand after its review, so audit these files closely:`,
+                ...member.unreviewedFiles
+                  .slice(0, RELEASE_GROUP_FILES_SHOWN)
+                  .map((file) => `- ${file}`),
+                ...(member.unreviewedFiles.length > RELEASE_GROUP_FILES_SHOWN
+                  ? [`- …and ${member.unreviewedFiles.length - RELEASE_GROUP_FILES_SHOWN} more`]
+                  : []),
+              ]),
+        ]),
+      ];
+
+type ReleasePriorReviews = ReadonlyArray<{
+  readonly round: number;
+  readonly status: string;
+  readonly summary: string | null;
+  readonly grades: ReadonlyArray<VibeDisciplineGrade>;
+}>;
+
+const reviewHistoryLines = (reviews: ReleasePriorReviews): ReadonlyArray<string> =>
+  reviews.length > 0
+    ? reviews.flatMap((review) => [
+        `### Round ${review.round} (${review.status})`,
+        ...(review.summary ? [review.summary.trim()] : []),
+        ...findingsBlock(review.grades),
+      ])
+    : ["(No prior review records.)"];
+
 /** Final Release Agent prompt: audits candidate merge commit, conflicts, prior reviews, and release version. */
 export function vibeReleaseAgentPrompt(input: {
   readonly item: VibeItemBrief;
   readonly targetBranch: string;
   readonly conflictFiles: ReadonlyArray<string>;
   readonly diffStat: string;
-  readonly priorReviews: ReadonlyArray<{
-    readonly round: number;
-    readonly status: string;
-    readonly summary: string | null;
-    readonly grades: ReadonlyArray<VibeDisciplineGrade>;
-  }>;
+  readonly priorReviews: ReleasePriorReviews;
   readonly requestedVersion?: string | null;
   readonly latestShippedVersion?: string | null;
   readonly suggestedNextVersion?: string | null;
@@ -845,16 +912,12 @@ export function vibeReleaseAgentPrompt(input: {
   } | null;
   /** Newly added raster images under repo docs folders that do not appear requested in the brief. */
   readonly flaggedDocsScreenshots?: ReadonlyArray<string>;
+  /** Every ticket this candidate lands, when tickets merge together. */
+  readonly group?: ReadonlyArray<VibeReleaseGroupMember>;
 }): string {
+  const group = input.group ?? [];
   const resolution = input.unreviewedResolution ?? null;
-  const reviewHistory =
-    input.priorReviews.length > 0
-      ? input.priorReviews.flatMap((review) => [
-          `### Round ${review.round} (${review.status})`,
-          ...(review.summary ? [review.summary.trim()] : []),
-          ...findingsBlock(review.grades),
-        ])
-      : ["(No prior review records.)"];
+  const reviewHistory = reviewHistoryLines(input.priorReviews);
 
   const trimmedRequestedVersion = input.requestedVersion?.trim() ?? "";
   const formattedRequestedVersion =
@@ -873,11 +936,12 @@ export function vibeReleaseAgentPrompt(input: {
       : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate release version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.";
 
   return [
-    `You are the final Release Agent auditing "${input.item.title}" before merging into \`${input.targetBranch}\`.`,
+    `You are the final Release Agent auditing ${group.length > 0 ? `${group.length} tickets that merge together, "${input.item.title}" first,` : `"${input.item.title}"`} before merging into \`${input.targetBranch}\`.`,
     "",
     ...itemBlock(input.item),
+    ...releaseGroupBlock(group),
     "",
-    `Workspace: ${input.item.workspace.directory} (branch \`${input.item.workspace.branch}\`, target branch \`${input.targetBranch}\`).`,
+    `Workspace: ${input.item.workspace.directory} (${group.length > 0 ? "a disposable checkout of the combined candidate" : `branch \`${input.item.workspace.branch}\``}, target branch \`${input.targetBranch}\`).`,
     ...(input.conflictFiles.length > 0
       ? [
           "",
@@ -942,6 +1006,11 @@ export function vibeReleaseAgentPrompt(input: {
     "When finished, record your final decision via the t3-code MCP tool `vibe_submit_release_decision` (if a call is rejected by validation, fix the arguments and retry until it records):",
     '- If the final merge commit is clean and safe to ship: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
     '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` (a string or list of strings) for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',
+    ...(group.length > 0
+      ? [
+          "- When you request changes, also pass `itemId`: the ticket ID above of the ticket whose Builder has to fix it. The others keep their passed reviews. Leave `itemId` out only if you cannot tell which ticket is at fault; the owner then decides.",
+        ]
+      : []),
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
