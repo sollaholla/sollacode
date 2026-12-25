@@ -939,7 +939,6 @@ export function vibeReleaseAgentPrompt(input: {
     `You are the final Release Agent auditing ${group.length > 0 ? `${group.length} tickets that merge together, "${input.item.title}" first,` : `"${input.item.title}"`} before merging into \`${input.targetBranch}\`.`,
     "",
     ...itemBlock(input.item),
-    "",
     ...releaseGroupBlock(group),
     "",
     `Workspace: ${input.item.workspace.directory} (${group.length > 0 ? "a disposable checkout of the combined candidate" : `branch \`${input.item.workspace.branch}\``}, target branch \`${input.targetBranch}\`).`,
