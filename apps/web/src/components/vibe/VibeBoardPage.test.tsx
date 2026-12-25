@@ -19377,12 +19377,14 @@ describe("VibeBoardPage", () => {
             await ui.press(ui.card("q0"));
             const body = ui.card("q0").closest<HTMLElement>('[class~="md:overflow-y-auto"]')!;
             const topOf = (itemId: string) => box(ui.card(itemId)).top - box(body).top;
-            await vi.waitFor(async () => {
-              // Just past the last one to go, so nothing has to move even when all above are gone.
-              body.scrollTop += ui.card("q41") ? topOf("q41") + 20 : 400;
+            // Just past the last one to go, so nothing has to move even when all above are gone.
+            for (let step = 0; step < 40; step += 1) {
+              const distance = ui.card("q41") ? topOf("q41") + 20 : 400;
+              if (Math.abs(distance) < 0.5) break;
+              body.scrollTop += distance;
               await settle(20);
-              expect(topOf("q41")).toBeCloseTo(-20, 0);
-            });
+            }
+            expect(topOf("q41")).toBeCloseTo(-20, 0);
             await ui.press(ui.card("q40"), { shiftKey: true });
             expect(ui.count()).toBe("41 selected");
             await ui.inBar("Delete…");
