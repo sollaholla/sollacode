@@ -39,13 +39,17 @@ export async function createPointer() {
       await sendTouch(type, points);
     });
   }
-  function mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: Point) {
+  function mouse(
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    point: Point,
+    held = type === "mousePressed",
+  ) {
     return act(async () => {
       await session.send("Input.dispatchMouseEvent", {
         type,
         ...toTopLevel(point),
-        buttons: type === "mousePressed" ? 1 : 0,
-        ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
+        buttons: held ? 1 : 0,
+        ...(type === "mouseMoved" && !held ? {} : { button: "left", clickCount: 1 }),
       });
     });
   }
@@ -59,6 +63,19 @@ export async function createPointer() {
       return act(async () => {
         await Promise.all([sendTouch("touchStart", [point]), sendTouch("touchEnd", [])]);
       });
+    },
+    /** Drags with the button held, slowly enough for the page to follow, then lets go. */
+    async drag(from: Point, to: Point) {
+      const steps = 8;
+      await mouse("mouseMoved", from);
+      await mouse("mousePressed", from);
+      for (let step = 1; step <= steps; step += 1) {
+        const at = (start: number, end: number) => start + ((end - start) * step) / steps;
+        await mouse("mouseMoved", { x: at(from.x, to.x), y: at(from.y, to.y) }, true);
+        await settle(20);
+      }
+      await mouse("mouseReleased", to);
+      await mouse("mouseMoved", { x: 1, y: 1 });
     },
     /** Clicks, holding the button down for `holdMs`, then moves the pointer out of the way. */
     async click(point: Point, holdMs = 0) {

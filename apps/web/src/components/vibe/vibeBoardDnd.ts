@@ -14,6 +14,13 @@ export type VibeDragItemKind = "queued" | "active" | "needs-you";
 
 export interface VibeDragItemData {
   readonly kind: VibeDragItemKind;
+  /** Set on queued cards while a search decides which of them show, and in what order. */
+  readonly reorderLocked?: boolean;
+}
+
+/** Whether a dragged card, or the card it is over, is in a queue that a search has reordered. */
+export function isQueueReorderLocked(data: Record<string, unknown> | undefined): boolean {
+  return data?.reorderLocked === true;
 }
 
 export interface OptimisticQueueOrder {

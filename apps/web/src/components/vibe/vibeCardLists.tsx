@@ -77,16 +77,24 @@ export function useSameWhileEqual<T>(value: T): T {
 
 /**
  * Mounts a long list a few cards at a time, in the background, so opening it never freezes the page.
- * Every card ends up mounted. `children` should return a memoized card with a key.
+ * Every card ends up mounted. `children` should return a memoized card with a key. A new `restartKey`
+ * starts over from the first cards, for a list that can grow back at once, such as a cleared search.
  */
 export function SteppedCards<T>({
   items,
+  restartKey,
   children,
 }: {
   readonly items: ReadonlyArray<T>;
+  readonly restartKey?: string | undefined;
   readonly children: (item: T, index: number) => ReactNode;
 }) {
   const [mounted, setMounted] = useState(CARDS_PER_STEP);
+  const [startedFor, setStartedFor] = useState(restartKey);
+  if (startedFor !== restartKey) {
+    setStartedFor(restartKey);
+    setMounted(CARDS_PER_STEP);
+  }
   const more = mounted < items.length;
   useEffect(() => {
     if (more) startTransition(() => setMounted((count) => count + CARDS_PER_STEP));

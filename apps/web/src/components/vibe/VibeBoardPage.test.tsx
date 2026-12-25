@@ -872,14 +872,14 @@ function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
   return {
     root,
-    async render(environmentId = ENV_ID) {
+    async render(environmentId = ENV_ID, projectId = PROJECT_ID) {
       await act(async () => {
         fixture.publishProjectThreads();
         root.render(
           <AppAtomRegistryProvider>
             <TooltipProvider>
               <SidebarProvider className="h-full">
-                <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
+                <VibeBoardPage environmentId={environmentId} projectId={projectId} />
               </SidebarProvider>
             </TooltipProvider>
           </AppAtomRegistryProvider>,
@@ -17192,5 +17192,417 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  describe("search inside a lane", () => {
+    const named = (
+      id: string,
+      status: VibeItem["status"],
+      title: string,
+      rest: Partial<VibeItem> = {},
+    ): VibeItem => ({ ...makeItem(id, status), title, ...rest });
+    const queue = [
+      named("q0", "queued", "Rename the header"),
+      named("q1", "queued", "Fix the login redirect", { priority: "high" }),
+      named("q2", "queued", "Dark mode colors", { description: "Covers the login page." }),
+      named("q3", "queued", "Speed up the board"),
+      named("q4", "queued", "Login"),
+    ].map((item, position) => ({ ...item, position }));
+
+    async function open(items: ReadonlyArray<VibeItem>, usesWorktrees = true) {
+      const snapshot = makeSnapshot({ items, usesWorktrees });
+      fixture.boardResult = AsyncResult.success(snapshot);
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      const button = (label: string) =>
+        container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      const bar = (lane: string) =>
+        container.querySelector<HTMLElement>(`[role="search"][aria-label="Search ${lane}"]`);
+      const input = (lane: string) => bar(lane)!.querySelector("input")!;
+      return {
+        ...board,
+        snapshot,
+        container,
+        button,
+        bar,
+        input,
+        click: (element: HTMLElement) => act(async () => element.click()),
+        press: (lane: string, key: string) =>
+          act(async () => {
+            input(lane).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+          }),
+        /** Opens the lane's search when it is closed, then replaces what is typed in it. */
+        async type(lane: string, value: string) {
+          if (!bar(lane)) await act(async () => button(`Search ${lane}`)!.click());
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+              input(lane),
+              value,
+            );
+            input(lane).dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        },
+        count: (lane: string) => bar(lane)?.querySelector('[role="status"]')?.textContent,
+        cards: () =>
+          [...container.querySelectorAll('[id^="vibe-item-card-"]')].map((card) =>
+            card.id.slice("vibe-item-card-".length),
+          ),
+        marked: (id: string) =>
+          [...container.querySelectorAll(`#vibe-item-card-${id} mark`)].map(
+            (mark) => mark.textContent,
+          ),
+        text: (label: string) =>
+          [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+            (entry) => entry.textContent?.trim() === label && entry.checkVisibility?.() !== false,
+          ),
+        tab: (label: string) =>
+          [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((entry) =>
+            entry.textContent?.startsWith(label),
+          )!,
+        async close() {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    }
+
+    it("shows the best matches first, counts and marks them, and leaves the other lanes alone", async () => {
+      const board = await open([...queue, named("w", "working", "Login screen")]);
+      try {
+        expect(board.bar("Queue")).toBeNull();
+        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("false");
+        await board.click(board.button("Search Queue")!);
+        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(board.input("Queue"));
+        expect(board.count("Queue")).toBe("");
+        expect(board.cards()).toEqual(["q0", "q1", "q2", "q3", "q4", "w"]);
+
+        await board.type("Queue", "login");
+        // Exact title, word in a title, description. The working ticket is in another lane.
+        expect(board.cards()).toEqual(["q4", "q1", "q2", "w"]);
+        expect(board.count("Queue")).toBe("3 of 5 tickets match");
+        expect(board.marked("q4")).toEqual(["Login"]);
+        expect(board.marked("q1")).toEqual(["login"]);
+        expect(board.marked("q2")).toEqual([]);
+        expect(board.marked("w")).toEqual([]);
+        // The lane still says how many tickets it has.
+        expect(board.tab("Queue").textContent).toBe("Queue5");
+
+        await board.type("Queue", "high");
+        expect(board.cards()).toEqual(["q1", "w"]);
+        await board.type("Queue", "   ");
+        expect(board.cards()).toEqual(["q0", "q1", "q2", "q3", "q4", "w"]);
+        expect(board.count("Queue")).toBe("");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("searches every lane on its own, and keeps Needs you on screen when nothing in it matches", async () => {
+      const board = await open([
+        queue[0]!,
+        named("n1", "needs-you", "Pick a color"),
+        named("n2", "needs-you", "Approve the copy"),
+        named("w1", "working", "Build the menu"),
+        named("w2", "working", "Build the footer"),
+        named("r1", "reviewing", "Check the menu"),
+        named("r2", "reviewing", "Check the footer"),
+      ]);
+      try {
+        await board.type("Needs you", "copy");
+        await board.type("In progress", "footer");
+        await board.type("In review", "menu");
+        expect(board.cards()).toEqual(["q0", "n2", "w2", "r1"]);
+
+        await board.type("Needs you", "zebra");
+        expect(board.cards()).toEqual(["q0", "w2", "r1"]);
+        expect(board.count("Needs you")).toBe("0 of 2 tickets match");
+        expect(board.tab("Needs you").textContent).toBe("Needs you2");
+        expect(board.container.textContent).toContain("No tickets match “zebra”");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("clears from the empty result, the clear button and Escape, and gives the focus back", async () => {
+      const board = await open(queue);
+      const all = ["q0", "q1", "q2", "q3", "q4"];
+      try {
+        await board.type("Queue", "zebra");
+        expect(board.cards()).toEqual([]);
+        expect(board.container.textContent).not.toContain("Queue is empty");
+        await board.click(board.text("Clear search")!);
+        expect(board.cards()).toEqual(all);
+        expect(board.input("Queue").value).toBe("");
+        expect(document.activeElement).toBe(board.input("Queue"));
+
+        await board.type("Queue", "login");
+        await board.click(board.button("Clear search")!);
+        expect(board.cards()).toEqual(all);
+        // With nothing left to clear, the same button closes the bar.
+        await board.click(board.button("Close search")!);
+        expect(board.bar("Queue")).toBeNull();
+        expect(document.activeElement).toBe(board.button("Search Queue"));
+
+        await board.type("Queue", "login");
+        await board.press("Queue", "Escape");
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).not.toBeNull();
+        await board.press("Queue", "Escape");
+        expect(board.bar("Queue")).toBeNull();
+
+        // Closing the bar never leaves a hidden filter behind.
+        await board.type("Queue", "login");
+        await board.click(board.button("Search Queue")!);
+        expect(board.bar("Queue")).toBeNull();
+        expect(board.cards()).toEqual(all);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("starts without a search on another project or computer", async () => {
+      const board = await open(queue);
+      const all = ["q0", "q1", "q2", "q3", "q4"];
+      try {
+        await board.type("Queue", "login");
+        expect(board.cards()).toHaveLength(3);
+        await board.render(ENV_ID, "proj-2" as ProjectId);
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).toBeNull();
+
+        await board.type("Queue", "login");
+        await board.render("env-2" as EnvironmentId, "proj-2" as ProjectId);
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("finds shipped tickets in the closed archive, and closes it again afterwards", async () => {
+      const board = await open([
+        named("s1", "ready-to-release", "Staged login"),
+        named("s2", "ready-to-release", "Staged menu"),
+        named("d1", "done", "Shipped login"),
+        named("d2", "done", "Shipped footer"),
+      ]);
+      const archive = () =>
+        [...board.container.querySelectorAll("button")].find((entry) =>
+          entry.textContent?.startsWith("Shipped archive"),
+        )!;
+      try {
+        expect(board.cards()).toEqual(["s1", "s2"]);
+        await board.type("Staged", "login");
+        expect(board.cards()).toEqual(["s1", "d1"]);
+        expect(board.count("Staged")).toBe("2 of 4 tickets match");
+        expect(archive().textContent).toBe("Shipped archive (1 of 2)");
+        expect(archive().disabled).toBe(true);
+
+        // Only a shipped ticket matches: no word about an empty lane above it.
+        await board.type("Staged", "footer");
+        expect(board.cards()).toEqual(["d2"]);
+        expect(board.container.textContent).not.toMatch(/Nothing staged|No tickets match/);
+
+        await board.type("Staged", "");
+        expect(board.cards()).toEqual(["s1", "s2"]);
+        expect(archive().textContent).toBe("Shipped archive (2)View");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("offers no drag handle in a searched queue, and moves by the whole queue's order", async () => {
+      const board = await open(queue);
+      const menu = async (title: string) => {
+        await board.click(board.button(`Reorder or move ${title}`)!);
+        return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      };
+      const labels = (entries: ReadonlyArray<HTMLElement>) =>
+        entries.map((entry) => entry.textContent);
+      try {
+        expect(board.button("Reorder Login")).not.toBeNull();
+        await board.type("Queue", "login");
+        for (const title of ["Login", "Fix the login redirect", "Dark mode colors"]) {
+          expect(board.button(`Reorder ${title}`), title).toBeNull();
+        }
+        // "Login" is first in the results but last in the queue.
+        const entries = await menu("Login");
+        expect(labels(entries)).toEqual(["Move to top", "Move to bottom", "Start now"]);
+        expect(entries.map((entry) => entry.hasAttribute("data-disabled"))).toEqual([
+          false,
+          true,
+          false,
+        ]);
+        await board.click(entries[0]!);
+        expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+          input: { itemId: "q4", beforeItemId: "q0" },
+        });
+
+        await board.type("Queue", "");
+        expect(board.button("Reorder Login")).not.toBeNull();
+        expect(labels(await menu("Rename the header"))).toContain("Move down");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("redraws neither the board nor cards that stay while typing in a lane of 300", async () => {
+      const board = await open(
+        Array.from({ length: 300 }, (_, index) =>
+          named(`t${index}`, "queued", `Ticket ${index} ${index % 3 ? "header" : "footer"}`, {
+            position: index,
+          }),
+        ),
+      );
+      try {
+        expect(board.cards()).toHaveLength(300);
+        await board.type("Queue", "f");
+        expect(board.cards()).toHaveLength(100);
+        fixture.boardRedraws = 0;
+        fixture.redrawnCards.length = 0;
+        for (const text of ["fo", "foo", "foot", "footer"]) await board.type("Queue", text);
+        expect(board.cards()).toHaveLength(100);
+        expect(board.marked("t0")).toEqual(["footer"]);
+        expect(fixture.boardRedraws).toBe(0);
+        // The first 20 never leave the screen. The rest are added again, a step at a time.
+        expect(fixture.redrawnCards.filter((id) => Number(id.slice(1)) < 60)).toEqual([]);
+
+        await board.type("Queue", "");
+        expect(board.cards()).toHaveLength(300);
+        expect(fixture.boardRedraws).toBe(0);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps a search going while the board updates", async () => {
+      const board = await open(queue);
+      try {
+        await board.type("Queue", "login");
+        fixture.boardResult = AsyncResult.success({
+          ...board.snapshot,
+          items: [
+            ...board.snapshot.items.map((item) =>
+              item.itemId === "q1" ? { ...item, title: "Fix the redirect" } : item,
+            ),
+            named("q5", "queued", "Login on phones", { position: 5 }),
+          ],
+        });
+        await board.render();
+        expect(board.cards()).toEqual(["q4", "q5", "q2"]);
+        expect(board.count("Queue")).toBe("3 of 6 tickets match");
+        expect(board.input("Queue").value).toBe("login");
+      } finally {
+        await board.close();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "lets a card be dragged to another place only while the queue is not searched",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(1280, 800);
+        const board = await open(queue);
+        const pointer = await createPointer();
+        const card = (id: string) => board.container.querySelector(`#vibe-item-card-${id}`)!;
+        /** Where the drag handle is, or was before the search took it away. */
+        const grip = (id: string) => {
+          const box = card(id).getBoundingClientRect();
+          return { x: box.left - 14, y: box.top + 12 };
+        };
+        try {
+          await pointer.drag(centerOf(board.button("Reorder Login")!), grip("q0"));
+          await vi.waitFor(() =>
+            expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+              input: { itemId: "q4", beforeItemId: "q0" },
+            }),
+          );
+
+          fixture.moveItem.mockClear();
+          await board.type("Queue", "login");
+          expect(board.cards()).toEqual(["q4", "q1", "q2"]);
+          await pointer.drag(centerOf(card("q2")), centerOf(card("q4")));
+          await pointer.drag(grip("q2"), grip("q4"));
+          await settle(100);
+          expect(fixture.moveItem).not.toHaveBeenCalled();
+        } finally {
+          await board.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser)(
+      "fits every lane's search on phones and in narrow columns, with compact controls",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const long = "Unbreakable".repeat(10);
+        const lanes = [
+          ["Queue", "Queue"],
+          ["Needs you", "Needs you"],
+          ["In progress", "In progress"],
+          ["In review", "In review"],
+          ["Staged", "Staged"],
+        ] as const;
+        const board = await open([
+          ...queue,
+          named("n1", "needs-you", "Pick a login color"),
+          named("w1", "working", "Build the login menu"),
+          named("r1", "reviewing", "Check the login menu"),
+          named("s1", "ready-to-release", "Staged login"),
+          ...Array.from({ length: 120 }, (_, index) =>
+            named(`d${index}`, "done", `Login ${index}`),
+          ),
+        ]);
+        const inside = (element: Element, outer: DOMRect) => {
+          const box = element.getBoundingClientRect();
+          expect(box.width).toBeGreaterThan(0);
+          expect(box.left).toBeGreaterThanOrEqual(outer.left - 0.5);
+          expect(box.right).toBeLessThanOrEqual(outer.right + 0.5);
+          return box;
+        };
+        try {
+          for (const width of [1280, 430, 375, 320]) {
+            const phone = width < 768;
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            for (const [tab, lane] of lanes) {
+              if (phone) await board.click(board.tab(tab));
+              const trigger = board.button(`Search ${lane}`)!;
+              expect(trigger.checkVisibility(), `${lane} at ${width}`).toBe(true);
+              await board.type(lane, "login");
+              const header = board.bar(lane)!.parentElement!.getBoundingClientRect();
+              inside(trigger, header);
+              const bar = inside(board.bar(lane)!, header);
+              expect(bar.height).toBeLessThanOrEqual(32);
+              const input = board.input(lane);
+              expect(inside(input, bar).width).toBeGreaterThan(60);
+              // iOS zooms in on anything smaller.
+              if (phone) expect(parseFloat(getComputedStyle(input).fontSize)).toBe(16);
+              for (const control of [trigger, board.button("Clear search")!]) {
+                expect(control.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+              }
+              inside(board.bar(lane)!.querySelector('[role="status"]')!, bar);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+              await board.type(lane, long);
+              const clear = board.text("Clear search")!;
+              inside(clear, header);
+              expect(clear.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              await board.click(trigger);
+              expect(board.bar(lane)).toBeNull();
+            }
+          }
+        } finally {
+          await board.close();
+        }
+      },
+    );
   });
 });
