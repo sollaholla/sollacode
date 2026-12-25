@@ -249,6 +249,26 @@ describe("all environment shells bootstrapped", () => {
     expect(harness.changes).toEqual([false, true, false, true, false, true]);
   });
 
+  it("keeps waiting for a lost computer whose connection drops before its list loads", () => {
+    const harness = makeBootstrapHarness([ENVIRONMENT_ID]);
+    harness.start();
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 3);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 4);
+    harness.setConnection(ENVIRONMENT_ID, "connected", 4);
+    expect(harness.changes).toEqual([false, true, false]);
+
+    // A connection that held for a while starts the attempt count over.
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 1);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 1);
+    harness.setConnection(ENVIRONMENT_ID, "connected", 1);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 1);
+    expect(harness.changes).toEqual([false, true, false]);
+
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 3);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 4);
+    expect(harness.changes).toEqual([false, true, false, true]);
+  });
+
   it("notices a computer giving up while an earlier one is still loading", () => {
     const harness = makeBootstrapHarness([ENVIRONMENT_ID, OTHER_ENVIRONMENT_ID]);
     harness.start();

@@ -88,7 +88,8 @@ Startup waits for each registered environment's chat list
 (`createAllEnvironmentShellsBootstrappedAtom` in `state/shell.ts`). One without a
 list stops being waited for on its third failed attempt, or when it is blocked,
 and its later retries do not bring the wait back. It is waited for again once it
-connects and starts loading its list, or if it is removed and added again.
+connects and starts loading its list, or if it is removed and added again. If that
+connection drops before the list arrives, its first retries start over.
 
 ## Data Boundary
 

@@ -596,7 +596,8 @@ function isStillStarting(connection: SupervisorConnectionState): boolean {
  * True once every registered environment has its chat list or has proved
  * unreachable. An environment that ran out of its first retries, or was refused,
  * is not waited for again until it connects, so its later retries leave this
- * alone. Removing it forgets that.
+ * alone. Connecting gives it its first retries back, and so does removing it and
+ * adding it again.
  */
 export function createAllEnvironmentShellsBootstrappedAtom(input: {
   readonly catalogAtom: Atom.Atom<AsyncResult.AsyncResult<EnvironmentCatalogState, unknown>>;
@@ -625,11 +626,12 @@ export function createAllEnvironmentShellsBootstrappedAtom(input: {
         AsyncResult.value(get(input.connectionStateAtom(environmentId))),
         () => AVAILABLE_CONNECTION_STATE,
       );
-      const hasGivenUp = gaveUp.has(environmentId) || ranOutOfFirstRetries(connection);
-      if (hasGivenUp) {
+      if (
+        ranOutOfFirstRetries(connection) ||
+        (gaveUp.has(environmentId) && connection.phase !== "connected")
+      ) {
         nextGaveUp.add(environmentId);
-      }
-      if (connection.phase === "connected" || (!hasGivenUp && isStillStarting(connection))) {
+      } else if (isStillStarting(connection)) {
         ready = false;
       }
     }
