@@ -1829,7 +1829,7 @@ function isVibeStagedBehindHold(item: VibeItem): boolean {
 }
 
 /** True when a merge wait on this ticket is about to end, so its waiter is not stuck. */
-function vibeItemEndsMergeWaits(item: VibeItem): boolean {
+export function vibeItemEndsMergeWaits(item: VibeItem): boolean {
   return (
     item.status === "done" ||
     (item.status === "needs-you" && item.attention?.kind === "reviewer-edit-cancelled") ||

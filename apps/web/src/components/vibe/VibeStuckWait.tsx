@@ -52,7 +52,7 @@ export function VibeStuckBadge({
       ? `${formatVibeResourceWaitLabel(item.resourceWait)}.`
       : null,
     describeVibeStuckWait(item, stuck),
-    item.status === "waiting-merge" ? item.mergeWait?.reason : null,
+    item.status === "waiting-merge" ? item.mergeWait?.reason : item.mergeAfter?.reason,
   ];
   return (
     <span

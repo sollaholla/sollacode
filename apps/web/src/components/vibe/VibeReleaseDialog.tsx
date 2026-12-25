@@ -1,3 +1,4 @@
+import { VibeHeldItemList } from "./VibeMergeHold";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import { VibeSharedProvider } from "./VibeSharedProvider";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
@@ -1131,6 +1132,7 @@ export function VibeReleaseDialog({
       : (currentSnapshot?.board.targetBranch ?? currentSnapshot?.baseBranch ?? null);
   const availableBranches = preview?.availableBranches ?? [];
   const stagedItems = canRelease ? (preview?.stagedItems ?? []) : [];
+  const heldItems = canRelease ? (preview?.heldItems ?? []) : [];
   const shippingItems = preview?.shippingItems ?? [];
   const recentReleases = useMemo(() => {
     const entries = liveRecentReleases ?? preview?.recentReleases ?? [];
@@ -3349,7 +3351,7 @@ export function VibeReleaseDialog({
                         />
                       ))}
                     </section>
-                  ) : shippingItems.length === 0 ? (
+                  ) : shippingItems.length === 0 && heldItems.length === 0 ? (
                     <TabEmptyState
                       icon={<RocketIcon className="size-4" aria-hidden="true" />}
                       title={
@@ -3363,6 +3365,17 @@ export function VibeReleaseDialog({
                           : "Once an item passes independent review in its worktree, it lands here so you can inspect commits, files, and diffs before shipping."
                       }
                     />
+                  ) : null}
+
+                  {heldItems.length > 0 ? (
+                    <section aria-label="Held on purpose" className="flex flex-col gap-2.5">
+                      <TabSectionHeading title={`Held on purpose (${heldItems.length})`} />
+                      <VibeHeldItemList heldItems={heldItems} />
+                      <p className="text-caption leading-relaxed text-muted-foreground">
+                        Shipping leaves these out. Change or lift a hold from the ticket on the
+                        board.
+                      </p>
+                    </section>
                   ) : null}
                 </>
               ) : null}

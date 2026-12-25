@@ -317,6 +317,60 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     }
   });
 
+  it("lists the tickets held on purpose apart from what will ship", async () => {
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview(""),
+      stagedItems: [],
+      heldItems: [
+        {
+          itemId: "item-held" as VibeItemId,
+          title: "Build dashboard card",
+          mergeAfter: {
+            condition: {
+              kind: "items",
+              targets: [
+                { itemId: "item-2" as VibeItemId, title: "Add shared schema", state: "waiting" },
+              ],
+            },
+            reason: "needs the new field",
+            mergeWhenMet: false,
+            setBy: { kind: "owner" },
+            setAt: "2026-12-10T10:00:00.000Z",
+          },
+        },
+      ],
+    } satisfies VibeReleasePreviewResult);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const held = document.body.querySelector<HTMLElement>('[aria-label="Held on purpose"]');
+      expect(held?.textContent).toContain("Held on purpose (1)");
+      expect(held?.textContent).toContain("Build dashboard card");
+      expect(held?.textContent).toContain("Merges after Add shared schema: needs the new field");
+      // The empty message would contradict the list.
+      expect(document.body.textContent).not.toContain("No items staged for release yet");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("links a suggested repo, shows host validation, and clears the override from a folder board", async () => {
     const nested = "/Users/me/project/app";
     const external = "/Users/me/sibling";

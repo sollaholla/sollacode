@@ -42,6 +42,8 @@ import { act, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
+  centerOf,
+  createPointer,
   expectSafeScrollport,
   inBrowser,
   phoneInset,
@@ -79,6 +81,7 @@ const fixture = vi.hoisted(() => ({
     {
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly environment: { readonly label: string };
+      readonly vibeMergeAfter?: boolean;
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
@@ -160,6 +163,9 @@ const fixture = vi.hoisted(() => ({
   setWorktreeRetention: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  setMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  liftMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  shipRelease: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   retryItem: vi.fn(
     async (
@@ -598,6 +604,8 @@ vi.mock("../../state/vibe", () => ({
     deployRelease: { _tag: "deployRelease" },
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
+    setMergeAfter: { _tag: "setMergeAfter" },
+    liftMergeAfter: { _tag: "liftMergeAfter" },
     clearMergeWait: { _tag: "clearMergeWait" },
     retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
@@ -624,6 +632,9 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
+    if (cmd?._tag === "shipRelease") return fixture.shipRelease;
+    if (cmd?._tag === "setMergeAfter") return fixture.setMergeAfter;
+    if (cmd?._tag === "liftMergeAfter") return fixture.liftMergeAfter;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
     if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
@@ -12926,6 +12937,415 @@ describe("VibeBoardPage", () => {
         await board.close();
       }
     });
+  });
+
+  describe("a merge held on purpose", () => {
+    const REPOSITORY_ROOT = "/Users/me/acme";
+    const setBy = { kind: "owner" } as const;
+    const setAt = "2026-12-10T10:00:00.000Z";
+    const held: VibeItem = {
+      ...makeItem("held", "ready-to-release"),
+      title: "Build dashboard card",
+      workspaceKind: "worktree",
+      repositoryRoot: REPOSITORY_ROOT,
+      mergeAfter: {
+        condition: {
+          kind: "items",
+          targets: [
+            { itemId: "schema" as VibeItemId, title: "Add shared schema", state: "waiting" },
+          ],
+        },
+        reason: "needs the new field",
+        mergeWhenMet: false,
+        setBy,
+        setAt,
+      },
+    };
+    const schema: VibeItem = {
+      ...makeItem("schema", "working"),
+      title: "Add shared schema",
+      workspaceKind: "worktree",
+    };
+    const landed: VibeItem = { ...makeItem("landed", "done"), title: "Landed work" };
+    const open = async (snapshot: Parameters<typeof makeSnapshot>[0], supported = true) => {
+      fixture.configs = new Map([
+        [
+          ENV_ID,
+          { providers: [], environment: { label: "Studio Mac" }, vibeMergeAfter: supported },
+        ],
+      ]);
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, repositoryRoot: REPOSITORY_ROOT, ...snapshot }),
+      );
+      fixture.setMergeAfter.mockClear();
+      fixture.liftMergeAfter.mockClear();
+      fixture.shipRelease.mockClear();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.appendChild(container);
+      const board = renderBoard(container);
+      await board.render();
+      const find = <T extends HTMLElement = HTMLElement>(testId: string) =>
+        document.querySelector<T>(`[data-testid="${testId}"]`);
+      return {
+        container,
+        render: board.render,
+        find,
+        /** The whole card, down to its footer. */
+        card: (id: string) => {
+          let card = find(`vibe-item-merge-hold-${id}`)!.parentElement!;
+          while (!card.querySelector('[aria-haspopup="menu"]')) card = card.parentElement!;
+          return card;
+        },
+        /** Picks an entry of a card's menu. */
+        pick: async (id: string, label: string) => {
+          await act(async () => find(`vibe-item-more-${id}`)!.click());
+          const entries = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+          const entry = entries.find((candidate) => candidate.textContent === label);
+          if (!entry) {
+            throw new Error(`No "${label}" in ${entries.map((item) => item.textContent)}`);
+          }
+          await act(async () => entry.click());
+        },
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+    const dialog = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-merge-after-dialog"]')!;
+    const labelled = <T extends HTMLElement>(text: string, selector: string) => {
+      const label = [...dialog().querySelectorAll("label")].find((entry) =>
+        entry.textContent?.includes(text),
+      );
+      const control = label?.htmlFor
+        ? document.getElementById(label.htmlFor)
+        : label?.querySelector(selector);
+      if (!control) throw new Error(`No control labelled "${text}"`);
+      return control as T;
+    };
+    const press = (label: string) =>
+      act(async () =>
+        [...dialog().querySelectorAll("button")]
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    const type = (input: HTMLInputElement, value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+    it("stays in Staged with one quiet line and is not offered to ship", async () => {
+      const board = await open({ releaseApproval: "manual", items: [held, schema] });
+      try {
+        const card = board.card("held");
+        expect(board.find("vibe-item-merge-hold-held")?.textContent).toBe(
+          "Merges after Add shared schema: needs the new field",
+        );
+        expect(card.textContent).not.toContain("Ready to release");
+        expect(board.find("vibe-item-stuck-wait-held")).toBeNull();
+        expect(board.find("vibe-board-release-banner")).toBeNull();
+        expect(board.container.textContent).not.toMatch(/\d+ ready to release/u);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("says in the stuck wording when the other ticket will not move by itself", async () => {
+      const board = await open({
+        autoDequeue: false,
+        items: [held, { ...schema, status: "queued" }],
+      });
+      try {
+        expect(board.find("vibe-item-stuck-wait-held")?.textContent).toContain("Needs Start");
+        expect(board.find("vibe-item-merge-hold-held")).toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("ships the rest and says which ticket it left out, and why", async () => {
+      const toasts = vi.spyOn(toastManager, "add");
+      const ready: VibeItem = {
+        ...makeItem("ready", "ready-to-release"),
+        title: "Fix login redirect",
+        workspaceKind: "worktree",
+        repositoryRoot: REPOSITORY_ROOT,
+      };
+      const board = await open({ releaseApproval: "manual", items: [held, ready, schema] });
+      try {
+        const ship = [...board.container.querySelectorAll("button")].find((button) =>
+          button.textContent?.includes("Approve & Ship"),
+        )!;
+        await act(async () => ship.click());
+        expect(fixture.shipRelease).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, itemIds: ["ready"], repositoryRoot: REPOSITORY_ROOT },
+        });
+        expect(toasts).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "Shipping 1 item",
+            description: expect.stringContaining(
+              'Left out, held on purpose: "Build dashboard card" (Merges after Add shared schema: needs the new field).',
+            ),
+          }),
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("sets each of the three conditions from the card's menu", async () => {
+      const building: VibeItem = {
+        ...makeItem("building", "working"),
+        title: "Build dashboard card",
+        workspaceKind: "worktree",
+      };
+      const board = await open({
+        releaseApproval: "manual",
+        maxConcurrentAgents: 3,
+        items: [
+          building,
+          schema,
+          { ...schema, itemId: "api" as VibeItemId, title: "Ship the API" },
+          landed,
+        ],
+      });
+      const sent = () => fixture.setMergeAfter.mock.lastCall?.[0] as { readonly input: unknown };
+      try {
+        await board.pick("building", "Merge after…");
+        // Neither the ticket itself nor one that already landed can be waited for.
+        const offered = [...dialog().querySelectorAll('[role="group"] label')].map(
+          (label) => label.textContent,
+        );
+        expect(offered).toEqual(["Add shared schemaIn progress", "Ship the APIIn progress"]);
+        await press("Hold merge");
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "Choose at least one ticket.",
+        );
+        expect(fixture.setMergeAfter).not.toHaveBeenCalled();
+        await act(async () => labelled("Add shared schema", '[type="checkbox"]').click());
+        await act(async () => labelled("Ship the API", '[type="checkbox"]').click());
+        await type(labelled("Reason", "input"), " needs both ");
+        await press("Hold merge");
+        expect(sent()).toEqual({
+          environmentId: ENV_ID,
+          input: {
+            itemId: "building",
+            condition: { kind: "items", itemIds: ["schema", "api"] },
+            reason: "needs both",
+            mergeWhenMet: false,
+          },
+        });
+        expect(dialog()).toBeNull();
+
+        await board.pick("building", "Merge after…");
+        await act(async () => labelled("At a date and time", '[role="radio"]').click());
+        await press("Hold merge");
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "Pick a date and time first.",
+        );
+        await type(labelled("Not before", "input"), "2026-12-09T09:00");
+        await press("Hold merge");
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "Pick a time in the future.",
+        );
+        await type(labelled("Not before", "input"), "2026-12-28T09:00");
+        await act(async () => labelled("Merge by itself", '[type="checkbox"]').click());
+        await press("Hold merge");
+        expect(sent().input).toEqual({
+          itemId: "building",
+          condition: { kind: "time", at: new Date(2026, 11, 28, 9).toISOString() },
+          mergeWhenMet: true,
+        });
+
+        await board.pick("building", "Merge after…");
+        await act(async () => labelled("When someone releases it", '[role="radio"]').click());
+        await press("Hold merge");
+        expect(sent().input).toEqual({
+          itemId: "building",
+          condition: { kind: "release" },
+          mergeWhenMet: false,
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps the dialog open with the reason when the hold is refused", async () => {
+      const board = await open({ items: [{ ...held, mergeAfter: null }, schema] });
+      fixture.setMergeAfter.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("These tickets would wait for each other.")),
+      });
+      try {
+        await board.pick("held", "Merge after…");
+        // This board merges by itself, so there is nothing to approve.
+        expect(dialog().textContent).not.toContain("Merge by itself");
+        await act(async () => labelled("Add shared schema", '[type="checkbox"]').click());
+        await press("Hold merge");
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "These tickets would wait for each other.",
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("opens a hold as it was set, and lifts it from the menu", async () => {
+      const board = await open({ items: [held, schema] });
+      try {
+        await board.pick("held", "Change merge hold…");
+        expect(
+          labelled("Add shared schema", '[role="checkbox"]').getAttribute("aria-checked"),
+        ).toBe("true");
+        expect(labelled<HTMLInputElement>("Reason", "input").value).toBe("needs the new field");
+        await press("Cancel");
+        expect(fixture.setMergeAfter).not.toHaveBeenCalled();
+        await board.pick("held", "Lift merge hold");
+        expect(fixture.liftMergeAfter).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("offers no hold on a folder board, or where the server cannot hold merges", async () => {
+      for (const [snapshot, supported] of [
+        [{ usesWorktrees: false }, true],
+        [{ usesWorktrees: true }, false],
+      ] as const) {
+        const board = await open({ ...snapshot, items: [held, schema] }, supported);
+        try {
+          expect(board.find("vibe-item-more-held")).toBeNull();
+          expect(board.find("vibe-item-more-schema")).toBeNull();
+        } finally {
+          await board.close();
+        }
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "keeps the quiet line, the menu and the dialog inside the screen from desktop to 320px",
+      async () => {
+        const { page, userEvent } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const long = "Add the shared schema every dashboard card reads its numbers from";
+        const board = await open({
+          releaseApproval: "manual",
+          items: [
+            {
+              ...held,
+              mergeAfter: {
+                ...held.mergeAfter!,
+                condition: {
+                  kind: "items",
+                  targets: [
+                    { itemId: "schema" as VibeItemId, title: long, state: "waiting" },
+                    { itemId: "api" as VibeItemId, title: "Ship the API", state: "waiting" },
+                  ],
+                },
+              },
+            },
+            { ...schema, title: long },
+            { ...schema, itemId: "api" as VibeItemId, title: "Ship the API" },
+            ...["one", "two", "three", "four", "five"].map((id) => ({
+              ...makeItem(id, "queued"),
+              title: `Follow-up ${id}`,
+            })),
+          ],
+        });
+        const within = (inner: Element, outer: { left: number; right: number }) => {
+          const box = inner.getBoundingClientRect();
+          expect(box.width).toBeGreaterThan(0);
+          expect(box.left).toBeGreaterThanOrEqual(outer.left - 1);
+          expect(box.right).toBeLessThanOrEqual(outer.right + 1);
+        };
+        const lane = (label: string) =>
+          [...board.container.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) =>
+            tab.textContent?.startsWith(label),
+          )!;
+        const pointer = await createPointer();
+        try {
+          for (const width of [1280, 430, 375, 320]) {
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            if (width < 768) await act(async () => lane("Staged").click());
+            const card = board.card("held");
+            const bounds = card.getBoundingClientRect();
+            const line = board.find("vibe-item-merge-hold-held")!;
+            within(line, bounds);
+            for (const text of card.querySelectorAll(".truncate, .line-clamp-2")) {
+              expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+            }
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+            // The card's own menu on a phone, the "…" button on a wider screen. Never both.
+            const triggers = [
+              ...card.querySelectorAll<HTMLElement>('[aria-haspopup="menu"]'),
+            ].filter((trigger) => trigger.checkVisibility());
+            expect(triggers).toHaveLength(1);
+            await pointer.click(centerOf(triggers[0]!));
+            const entry = await vi.waitFor(() => {
+              const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+                (candidate) => candidate.textContent === "Change merge hold…",
+              );
+              expect(found?.checkVisibility()).toBe(true);
+              return found!;
+            });
+            await settle(200);
+            within(entry, { left: 0, right: width });
+            await pointer.click(centerOf(entry));
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            await settle(300);
+
+            // A press on the box and one on the title each count once.
+            const box = labelled("Ship the API", '[role="checkbox"]');
+            const titleText = [...box.closest("label")!.children].find(
+              (child) => child.textContent === "Ship the API",
+            );
+            expect(box.getAttribute("aria-checked")).toBe("true");
+            await pointer.click(centerOf(box));
+            expect(box.getAttribute("aria-checked")).toBe("false");
+            await pointer.click(centerOf(titleText!));
+            expect(box.getAttribute("aria-checked")).toBe("true");
+
+            for (const label of [
+              "After other tickets land",
+              "At a date and time",
+              "When someone releases it",
+            ]) {
+              await act(async () => labelled(label, '[role="radio"]').click());
+              await settle(50);
+              within(dialog(), { left: 0, right: width });
+              expect(dialog().getBoundingClientRect().bottom).toBeLessThanOrEqual(761);
+              for (const element of dialog().querySelectorAll("*")) {
+                if (!(element instanceof HTMLElement) || !element.checkVisibility()) continue;
+                if (getComputedStyle(element).position === "fixed" || element.matches("input")) {
+                  continue;
+                }
+                const rect = element.getBoundingClientRect();
+                if (rect.width > 1) within(element, dialog().getBoundingClientRect());
+              }
+            }
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+            await vi.waitFor(() => expect(document.activeElement?.id).toBe("vibe-item-card-held"));
+          }
+        } finally {
+          await board.close();
+        }
+      },
+      40_000,
+    );
   });
 
   defineTest.runIf(inBrowser)(

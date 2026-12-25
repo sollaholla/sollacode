@@ -466,7 +466,7 @@ Acknowledging a failure in **Release History** only clears the alert. The recove
 
 - **Cancel blocker** keeps the work. The item becomes ordinary (a capacity hold is removed instead), the hold is dropped, and the failure stays unresolved in **Release History** for you to retry or acknowledge later. Use it when the repair is still worth finishing or you will fix the deploy another way. It is offered while the item holds the board or its hold is vetoed.
 - **Abandon deploy & delete** gives up on the deploy. Use it when that release will never be deployed: open the recovery item and choose it. The confirmation names the failed releases. Confirming deletes the item, releases its board hold, and marks each held failure **Deploy abandoned** in **Release History**, with the time and the reason. Nothing is retried or redeployed. If **Keep worktree** is on, the worktree and branch stay. Otherwise they are removed, including commits that never merged. To keep a repair, merge it first or turn on **Keep worktree** before deleting. A deploy that is queued or running cannot be abandoned until it finishes. From `vibe_board`, call `delete_item` with `abandonDeploy: true`. Without it, deleting an item that holds a failed deploy is refused, and the refusal names the release. It is the only way to delete a non-blocking deploy alert that still holds a failure.
-- **Cancel a merge.** While an item shows **Merging…**, the bottom of its drawer offers **Cancel merge**. It stops the merge before it lands and moves the item to **Needs you**. The target branch is left untouched, and the worktree and its commits are kept. **Retry merge** resumes the same approved merge after a fresh release audit. A merge already landing when you cancel still finishes, and the item shows as merged. From `vibe_board`, call `cancel_merge`. A merging item cannot be deleted until its merge is cancelled.
+- **Cancel a merge.** While an item shows **Merging…**, the bottom of its drawer offers **Cancel merge**. It stops the merge before it lands and moves the item to **Needs you**. The target branch is left untouched, and the worktree and its commits are kept. **Retry merge** resumes the same approved merge after a fresh release audit. A merge already landing when you cancel still finishes, and the item shows as merged. From `vibe_board`, call `cancel_merge`. The message says who stopped it: you, or the chat by its name. To make a merge wait instead of stopping it, [hold it](#holding-a-merge-on-purpose). A merging item cannot be deleted until its merge is cancelled.
 - **A stopped release check resumes only on its own.** Items on a project share one Release Agent chat. If an item's check was stopped, the item stays in **Needs you** while the chat checks another item, and that verdict applies only to the other item. The stopped item goes back to **Merging…** by itself only when its own check starts working again. Otherwise, use **Retry** to check it again.
 - **A merge that cannot proceed says why.** When a merging item waits for more than a minute, its card notes the reason. The reasons are: another merge into the same repository, its own earlier merge step still running, the shared Release Agent chat held by another item (named), a priority item that must finish first, interrupted chats that have not confirmed they stopped, or a project folder that cannot be opened. After 30 minutes waiting on the merge lock, its own earlier step or the folder, the item moves to **Needs you** with **Retry merge**. So does a merge step still running after 12 minutes, or three failed merge steps in a row, with the error shown. Waiting behind a priority item, an interrupt hold or another item's release audit does not time out, because each of those has its own limit or control. The item holding the board waits for the shared Release Agent chat only while another item's check is running in it. Once that check stops, the holding item is checked there, and the other item gets a fresh check after it lands, even if it was already approved.
 - **A merge that landed before it stopped is not merged again.** A merge step can move the target branch and then stop before Vibe records it, for example when the step times out, fails or the app restarts. **Retry** on that item checks the target branch first. If a commit made on the item's branch is already there, the item is recorded as merged with its landed commit and shows under **Ready to deploy**. A branch that was only fast-forwarded to the target, with no commits of its own, still finishes as no changes and skips deployment. It does not go back to **Merging…**, and the release audit and merge do not run again. Nothing merges until Git answers: if it cannot, the item stays in **Needs you** with the reason and **Retry**. The scheduler applies the same check to a merging item before it audits or merges it.
@@ -751,6 +751,37 @@ Vibe follows the whole chain. If the other item is ready to merge but is itself 
 - **Start `<item>`** starts the named item in the usual way. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, for example because all slots are busy, the button is **Open `<item>`** and takes you to its details, where you can choose what to pause for it. The waiting item then resumes by itself once the other one lands.
 - **Resume without it** ends the wait: the item goes ahead of queued work without the other item's changes. Agents managing the board can do the same with `vibe_board` (`action: "clear_merge_wait"`).
 - Dragging a waiting card back to **Queue** parks it there instead.
+
+## Holding a merge on purpose
+
+Sometimes an item is fine but should not land yet: another item has to go in first, or the change belongs to a launch next week. Hold its merge instead of cancelling it. The build and the review carry on as usual. Once only the merge is left, the item sits quietly in **Staged**, uses no agent slot, and is not listed under **Needs you**.
+
+**Set a hold.** Choose **Merge after…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details. Then pick one of:
+
+- **After other tickets land**: one or more items on the same board. The merge waits for all of them. An item that already landed counts as met.
+- **At a date and time**: not before a moment you pick in your own time zone. If that moment passes while Solla Code is closed or the computer is asleep, it still counts.
+- **When someone releases it**: held until you, or a chat that manages the board, lifts it.
+
+A short reason is optional and is shown on the card, for example **Merges after Add shared schema: needs the new field**, **Merges Mon 28 Dec, 09:00** or **Merge held until released**.
+
+You can set a hold on any item that has not landed yet, including one that is queued, building, in review or already merging, and one whose merge was cancelled. Holding an item that is merging stops its release check and puts it back in **Staged**; a merge already landing still finishes.
+
+**Change or lift it.** The same menu then offers **Change merge hold…** and **Lift merge hold**, and the item's details have **Change** and **Lift hold**.
+
+**When the hold ends**, the item goes through its normal release check and merges by itself. Its passed review stays valid, and the Builder is only woken for a conflict or a failed check. If the board is paused, the merge follows when the board runs again.
+
+A hold is not an approval. On a board with **Manual release**, an item you have not approved goes back to waiting in **Staged** for you. To skip that step, tick **Merge by itself when the hold ends**, which approves the release in advance. Boards with **Auto-merge** and items you already approved need nothing extra.
+
+**Shipping the rest.** Held items are left out when you ship everything that is staged. The release window lists them under **Held on purpose** with what each one waits for, and the reply after shipping names them too.
+
+**When a hold needs you:**
+
+- If an item it waits for is deleted or given up, the held item moves to **Needs you** and names that item. Choose **Retry merge** to merge without it, or change the hold.
+- If the other item will not move by itself, the card says so in the same words as [a Builder's wait](#waiting-on-another-item-to-merge), such as **Needs Start**.
+
+**What cannot be held.** Vibe refuses a circle, where items would end up waiting for each other, and counts the waits Builders set themselves. It also refuses a deploy recovery that is holding the board, because everything else waits for that one, and items that work directly in the project folder, because they have no separate merge.
+
+**From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_after` and `lift_merge_after`. Give one condition: `mergeAfterItemIds`, `mergeNotBefore` (a time with its UTC offset, such as `2026-12-28T09:00:00-05:00`) or `mergeUntilReleased`. `mergeHoldReason` and `mergeWhenHoldEnds` are optional. The item's details say which chat set the hold. Builder, Reviewer, Advisor, Release and Deploy chats cannot hold another item's merge; a Builder keeps `vibe_merge_wait` for its own work.
 
 ## Scheduled and recurring tickets
 

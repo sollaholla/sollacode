@@ -184,6 +184,7 @@ import {
   type VibeStuckCardWait,
   type VibeUnblockHandler,
 } from "./VibeStuckWait";
+import { VibeMergeHoldSection } from "./VibeMergeHold";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
@@ -289,6 +290,9 @@ function statusMeta(
         className: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
       };
     case "ready-to-release":
+      if (item.mergeAfter) {
+        return { label: "Merge held", className: "bg-muted text-muted-foreground" };
+      }
       return {
         label: "Ready to release",
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
@@ -879,6 +883,7 @@ export function VibeItemDetailPanel({
   activationHold,
   stuckWait,
   onUnblock,
+  onEditMergeAfter,
   acceptHold,
   releaseApproval = "auto",
   targetBranch,
@@ -917,6 +922,8 @@ export function VibeItemDetailPanel({
   /** Set while nothing on the board will end this item's wait by itself. */
   readonly stuckWait?: VibeStuckCardWait | undefined;
   readonly onUnblock?: VibeUnblockHandler | undefined;
+  /** Opens "Merge after…". Absent when this ticket has no merge that can be held. */
+  readonly onEditMergeAfter?: ((trigger: HTMLElement) => void) | undefined;
   readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
@@ -1145,6 +1152,7 @@ export function VibeItemDetailPanel({
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const cancelMerge = useAtomCommand(vibeEnvironment.cancelMerge, { reportFailure: false });
+  const liftMergeAfter = useAtomCommand(vibeEnvironment.liftMergeAfter, { reportFailure: false });
   const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
     reportFailure: false,
   });
@@ -2075,6 +2083,29 @@ export function VibeItemDetailPanel({
     });
   }
 
+  async function handleLiftMergeAfter() {
+    await detailActionGuard.run("lift-merge-hold", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await liftMergeAfter({ environmentId, input: { itemId: item.itemId } });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not lift the merge hold. Check your connection and try again.",
+          );
+          return;
+        }
+        setDecisionStatus("Merge hold lifted.");
+        titleFocus.current?.focus();
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
   async function handleCancelMerge() {
     await detailActionGuard.run("cancel-merge", async () => {
       setSaving(true);
@@ -2223,7 +2254,12 @@ export function VibeItemDetailPanel({
   const steer = useVibeItemSteer({ item, environmentId, onSteer: handleSteerItem });
 
   const hasItemActions =
-    canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible || vibeItemCanReset(item);
+    canStartNow ||
+    canAcceptAsIs ||
+    canReturnToQueue ||
+    steer.eligible ||
+    vibeItemCanReset(item) ||
+    (onEditMergeAfter !== undefined && item.mergeAfter == null);
   const hasChatLinks = workflowChats.chats.length > 0;
   const hasGitMetadata = Boolean(
     item.branch || item.mergedCommit || item.worktreeBytes !== undefined,
@@ -2392,7 +2428,7 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {item.status === "ready-to-release" ? (
+          {item.status === "ready-to-release" && item.mergeAfter == null ? (
             <div className="flex flex-col gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
               <div className="flex items-start gap-2 font-medium leading-relaxed text-emerald-900 dark:text-emerald-200">
                 <RocketIcon className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -2781,6 +2817,14 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          <VibeMergeHoldSection
+            item={item}
+            releaseApproval={releaseApproval}
+            disabled={saving}
+            onEdit={onEditMergeAfter}
+            onLift={onEditMergeAfter ? () => void handleLiftMergeAfter() : undefined}
+          />
+
           {stuckWait && item.status !== "waiting-merge" ? (
             <section
               aria-label="Held up by another item"
@@ -2953,6 +2997,23 @@ export function VibeItemDetailPanel({
                             aria-hidden="true"
                           />
                           Return to queue
+                        </Button>
+                      ) : null}
+                      {onEditMergeAfter && item.mergeAfter == null ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving}
+                          title="Hold this merge until other tickets land, until a time, or until you release it."
+                          className={detailActionNeutralClass}
+                          onClick={(event) => onEditMergeAfter(event.currentTarget)}
+                        >
+                          <GitMergeIcon
+                            className="size-3 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          Merge after…
                         </Button>
                       ) : null}
                       <VibeItemReset

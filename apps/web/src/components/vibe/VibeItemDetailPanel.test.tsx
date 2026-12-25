@@ -45,6 +45,8 @@ const fixture = vi.hoisted(() => ({
   deleteItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  setMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   decideHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
@@ -123,6 +125,8 @@ vi.mock("../../state/vibe", () => ({
     deleteItem: { _tag: "deleteItem" },
     previewItemReset: { _tag: "previewItemReset" },
     resetItem: { _tag: "resetItem" },
+    setMergeAfter: { _tag: "setMergeAfter" },
+    liftMergeAfter: { _tag: "liftMergeAfter" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
@@ -151,6 +155,8 @@ vi.mock("../../state/use-atom-command", () => ({
         requeueItem: fixture.requeueItem,
         moveItem: fixture.moveItem,
         deleteItem: fixture.deleteItem,
+        setMergeAfter: fixture.setMergeAfter,
+        liftMergeAfter: fixture.liftMergeAfter,
         cancelMerge: fixture.cancelMerge,
         decideHold: fixture.decideHold,
         startItem: fixture.startItem,
@@ -271,6 +277,7 @@ async function renderPanel({
   addSlotOffer,
   stuckWait,
   onUnblock,
+  onEditMergeAfter,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -300,6 +307,7 @@ async function renderPanel({
   readonly addSlotOffer?: ComponentProps<typeof VibeItemDetailPanel>["addSlotOffer"];
   readonly stuckWait?: ComponentProps<typeof VibeItemDetailPanel>["stuckWait"];
   readonly onUnblock?: ComponentProps<typeof VibeItemDetailPanel>["onUnblock"];
+  readonly onEditMergeAfter?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeAfter"];
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
@@ -343,6 +351,7 @@ async function renderPanel({
             addSlotOffer={addSlotOffer}
             stuckWait={stuckWait}
             onUnblock={onUnblock}
+            onEditMergeAfter={onEditMergeAfter}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4469,6 +4478,74 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID },
       });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("shows who holds a merge and what follows, and offers no change where it cannot be made", async () => {
+    const held = (mergeWhenMet: boolean) =>
+      makeItem({
+        status: "ready-to-release",
+        workspaceKind: "worktree",
+        mergeAfter: {
+          condition: { kind: "release" },
+          reason: "Wait for the launch",
+          mergeWhenMet,
+          setBy: { kind: "owner" },
+          setAt: "2026-12-10T10:00:00.000Z",
+        },
+      });
+    for (const [mergeWhenMet, releaseApproval, outcome] of [
+      [false, "manual", "After that it waits in Staged for your approval."],
+      [true, "manual", "It merges by itself after that."],
+      [false, "auto", "It merges by itself after that."],
+    ] as const) {
+      const panel = await renderPanel({ item: held(mergeWhenMet), releaseApproval });
+      try {
+        const section = panel.container.querySelector<HTMLElement>(
+          '[data-testid="vibe-detail-merge-hold"]',
+        )!;
+        expect(section.textContent).toContain("Merge held until released");
+        expect(section.textContent).toContain("Wait for the launch");
+        expect(section.textContent).toContain("Set by you.");
+        expect(section.textContent).toContain(outcome);
+        expect(section.querySelector("button")).toBeNull();
+        expect(panel.container.textContent).not.toContain("Ready to release");
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
+
+  it("says why when lifting a hold fails", async () => {
+    fixture.liftMergeAfter.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("This hold already ended.")),
+    });
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        workspaceKind: "worktree",
+        mergeAfter: {
+          condition: { kind: "release" },
+          mergeWhenMet: false,
+          setBy: { kind: "owner" },
+          setAt: "2026-12-10T10:00:00.000Z",
+        },
+      }),
+      onEditMergeAfter: () => {},
+    });
+    try {
+      const lift = [...panel.container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Lift hold",
+      )!;
+      await act(async () => lift.click());
+      expect(fixture.liftMergeAfter).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+      expect(panel.container.textContent).toContain("This hold already ended.");
     } finally {
       await panel.unmount();
     }

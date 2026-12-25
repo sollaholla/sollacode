@@ -1,0 +1,249 @@
+import type {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  VibeItem,
+  VibeItemId,
+  VibeNote,
+  VibeReview,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act, useRef, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { page, userEvent } from "vite-plus/test/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import "../../index.css";
+
+const fixture = vi.hoisted(() => ({
+  itemImagesAtom: { _tag: "vibe-item-images" },
+  itemDetailAtom: { _tag: "vibe-item-detail" },
+  liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+}));
+
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    ...actual,
+    useAtomValue: (atom: unknown) => {
+      if (atom === fixture.itemImagesAtom) return AsyncResult.success({ images: [] });
+      if (atom === fixture.itemDetailAtom) return AsyncResult.initial();
+      return actual.useAtomValue(atom as never);
+    },
+  };
+});
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...actual,
+    Link: ({ children, ...rest }: { readonly children?: ReactNode }) => <a {...rest}>{children}</a>,
+  };
+});
+
+vi.mock("../../state/vibe", () => ({
+  vibeEnvironment: {
+    itemImages: () => fixture.itemImagesAtom,
+    itemDetail: () => fixture.itemDetailAtom,
+    updateItem: { _tag: "updateItem" },
+    moveItem: { _tag: "moveItem" },
+    deleteItem: { _tag: "deleteItem" },
+    previewItemReset: { _tag: "previewItemReset" },
+    resetItem: { _tag: "resetItem" },
+    setMergeAfter: { _tag: "setMergeAfter" },
+    liftMergeAfter: { _tag: "liftMergeAfter" },
+    cancelMerge: { _tag: "cancelMerge" },
+    retryItem: { _tag: "retryItem" },
+    decideReviewerEdit: { _tag: "decideReviewerEdit" },
+    inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
+    requeueItem: { _tag: "requeueItem" },
+    durableJobs: { _tag: "durableJobs" },
+    startItem: { _tag: "startItem" },
+    clearMergeWait: { _tag: "clearMergeWait" },
+    steerItem: { _tag: "steerItem" },
+    acceptItem: { _tag: "acceptItem" },
+    shipRelease: { _tag: "shipRelease" },
+    rejectReleaseItem: { _tag: "rejectReleaseItem" },
+    revokeResourceLease: { _tag: "revokeResourceLease" },
+    decideHold: { _tag: "decideHold" },
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: { _tag: string }) =>
+    command._tag === "liftMergeAfter" ? fixture.liftMergeAfter : fixture.noopCommand,
+}));
+
+import { centerOf, createPointer, settle } from "../../../test/browserGeometry";
+import { TooltipProvider } from "../ui/tooltip";
+import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeMergeAfterDialog } from "./VibeMergeHold";
+
+const ENV_ID = "env-1" as EnvironmentId;
+const ITEM: VibeItem = {
+  itemId: "held" as VibeItemId,
+  projectId: "proj-1" as ProjectId,
+  title: "Build dashboard card",
+  description: "Show this week's numbers on the dashboard.",
+  status: "ready-to-release",
+  position: 0,
+  workerThreadId: null,
+  advisorThreadId: null,
+  workspaceKind: "worktree",
+  branch: "vibe/dashboard-card",
+  baseBranch: "main",
+  worktreePath: "/tmp/dashboard-card",
+  reviewRound: 1,
+  reviewRoundLimit: 6,
+  submittedSummary: null,
+  attention: null,
+  mergedCommit: null,
+  releaseApprovedAt: null,
+  releaseThreadId: null,
+  releaseDecision: null,
+  releaseSummary: null,
+  releaseVersion: null,
+  mergePriority: false,
+  itemType: null,
+  priority: null,
+  tags: [],
+  attachments: [],
+  createdAt: "2026-12-20T10:00:00.000Z",
+  updatedAt: "2026-12-20T10:05:00.000Z",
+  startedAt: "2026-12-20T10:00:30.000Z",
+  completedAt: null,
+};
+const SCHEMA: VibeItem = {
+  ...ITEM,
+  itemId: "schema" as VibeItemId,
+  title: "Add the shared schema every dashboard card reads its numbers from",
+  status: "working",
+};
+const HELD: VibeItem = {
+  ...ITEM,
+  mergeAfter: {
+    condition: {
+      kind: "items",
+      targets: [{ itemId: SCHEMA.itemId, title: SCHEMA.title, state: "waiting" }],
+    },
+    reason: "Needs the new field, and the names of its columns are still being settled there",
+    mergeWhenMet: false,
+    setBy: { kind: "chat", threadId: "release-planning" as ThreadId, title: "Release planning" },
+    setAt: "2026-12-20T10:00:00.000Z",
+  },
+};
+
+/** The details and the dialog, wired together the way the board does it. */
+function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const trigger = useRef<HTMLElement | null>(null);
+  return (
+    <TooltipProvider>
+      <VibeItemDetailPanel
+        environmentId={ENV_ID}
+        item={item}
+        notes={[] as ReadonlyArray<VibeNote>}
+        reviews={[] as ReadonlyArray<VibeReview>}
+        releaseApproval="manual"
+        onEditMergeAfter={(element) => {
+          trigger.current = element;
+          setEditing(true);
+        }}
+        onClose={onClose}
+      />
+      {editing ? (
+        <VibeMergeAfterDialog
+          environmentId={ENV_ID}
+          item={item}
+          items={[item, SCHEMA]}
+          releaseApproval="manual"
+          finalFocus={() => trigger.current}
+          onClose={() => setEditing(false)}
+        />
+      ) : null}
+    </TooltipProvider>
+  );
+}
+
+describe("a merge hold in a ticket's details", () => {
+  beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+    document.documentElement.classList.remove("dark");
+  });
+
+  it.each([1280, 430, 375, 320])("reads and works at %ipx", async (width) => {
+    await page.viewport(width, 760);
+    document.documentElement.classList.toggle("dark", width === 1280 || width === 320);
+    fixture.liftMergeAfter.mockClear();
+    const container = document.createElement("div");
+    container.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+    document.body.append(container);
+    const root = createRoot(container);
+    const onClose = vi.fn();
+    const show = (item: VibeItem) =>
+      act(async () => root.render(<Details item={item} onClose={onClose} />));
+    const section = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-detail-merge-hold"]');
+    const dialog = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-merge-after-dialog"]');
+    const button = (scope: ParentNode, label: string) =>
+      [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+        (entry) => entry.textContent === label,
+      )!;
+    const pointer = await createPointer();
+    try {
+      await show(HELD);
+      await settle(300);
+      section()!.scrollIntoView({ block: "center" });
+      expect(section()!.textContent).toContain(`Merges after ${SCHEMA.title}`);
+      expect(section()!.textContent).toContain(HELD.mergeAfter!.reason);
+      expect(section()!.textContent).toContain("Release planning");
+      expect(section()!.textContent).toContain("waits in Staged for your approval");
+      expect(document.body.textContent).toContain("Merge held");
+      expect(document.body.textContent).not.toContain("Ready to release");
+      const bounds = section()!.getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(width);
+      for (const element of section()!.querySelectorAll("p, button")) {
+        const rect = element.getBoundingClientRect();
+        expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+        expect(rect.right).toBeLessThanOrEqual(bounds.right);
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+      }
+
+      // The dialog opens above the details, and Escape closes only the dialog.
+      const change = button(section()!, "Change");
+      await pointer.click(centerOf(change));
+      await vi.waitFor(() => expect(dialog()).not.toBeNull());
+      await settle(300);
+      expect(dialog()!.contains(document.elementFromPoint(width / 2, 600))).toBe(true);
+      const box = dialog()!.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(width);
+      await act(async () => userEvent.keyboard("{Escape}"));
+      await vi.waitFor(() => expect(dialog()).toBeNull());
+      expect(onClose).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(document.activeElement).toBe(change));
+
+      await pointer.click(centerOf(button(section()!, "Lift hold")));
+      await vi.waitFor(() =>
+        expect(fixture.liftMergeAfter).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held" },
+        }),
+      );
+
+      await show(ITEM);
+      expect(section()).toBeNull();
+      const start = button(document, "Merge after…");
+      start.scrollIntoView({ block: "center" });
+      await pointer.click(centerOf(start));
+      await vi.waitFor(() => expect(dialog()?.textContent).toContain("Hold merge"));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
