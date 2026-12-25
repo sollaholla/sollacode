@@ -38,3 +38,6 @@ and whether it is being reloaded or needs a person. If the reason isn't known, i
 or helper process that was lost, with its reason and exit code, and each automatic reload with its
 result. It survives a restart. It holds at most 64 KB, plus one older file of the same size, and
 has no page addresses, titles or chat names in it.
+
+A second or third try first ends the stuck page. That shows up as a `main-window-reload` entry with
+`endedProcess: true`, followed by a `renderer-gone` entry, and isn't another crash.
