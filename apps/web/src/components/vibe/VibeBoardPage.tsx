@@ -8375,12 +8375,17 @@ export function VibeBoardPage({
                       </section>
                     ) : null}
                     <VibeLaneMatches items={columns.queued}>
-                      {(shown, query) => (
+                      {(shown, query, keep) => (
                         <SortableContext
-                          items={query ? shown.map((item) => item.itemId) : queuedItemIds}
+                          items={queuedItemIds}
                           strategy={verticalListSortingStrategy}
                         >
-                          <SteppedCards key={projectId} items={shown} restartKey={query}>
+                          <SteppedCards
+                            key={projectId}
+                            items={shown}
+                            restartKey={query}
+                            keep={keep}
+                          >
                             {(item) => (
                               <SortableQueuedCard
                                 key={item.itemId}
@@ -9175,9 +9180,14 @@ export function VibeBoardPage({
                       </div>
                     ) : null}
                     <VibeLaneMatches items={columns.done}>
-                      {(shown, query) => (
+                      {(shown, query, keep) => (
                         <>
-                          <SteppedCards key={projectId} items={shown} restartKey={query}>
+                          <SteppedCards
+                            key={projectId}
+                            items={shown}
+                            restartKey={query}
+                            keep={keep}
+                          >
                             {(item) => (
                               <BoardListCard
                                 key={item.itemId}

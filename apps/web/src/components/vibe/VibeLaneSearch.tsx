@@ -281,14 +281,19 @@ export function VibeLaneSearchField() {
 
 /**
  * Hands `children` the tickets of `items` to show: all of them, or the matches with the best first
- * while a search is on, then any with an unsent note. `query` is empty without a search, and new for every new set of results.
+ * while a search is on. Tickets with an unsent note follow the matches, and `keep` tells them apart.
+ * `query` is empty without a search, and new for every new set of results.
  */
 export function VibeLaneMatches({
   items,
   children,
 }: {
   readonly items: ReadonlyArray<VibeItem>;
-  readonly children: (shown: ReadonlyArray<VibeItem>, query: string) => ReactNode;
+  readonly children: (
+    shown: ReadonlyArray<VibeItem>,
+    query: string,
+    keep: (item: VibeItem) => boolean,
+  ) => ReactNode;
 }) {
   const { matches, query, unsent } = useLaneSearchResults();
   const shown = useMemo(() => {
@@ -301,7 +306,7 @@ export function VibeLaneMatches({
       ...items.filter((item) => unsent.has(item.itemId) && !matches.has(item.itemId)),
     ];
   }, [items, matches, unsent]);
-  return children(shown, matches === null ? "" : query);
+  return children(shown, matches === null ? "" : query, (item) => unsent.has(item.itemId));
 }
 
 /** Says that a search found nothing in this lane, and offers the way back. */
