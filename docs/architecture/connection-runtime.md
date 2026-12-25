@@ -84,6 +84,12 @@ and thread synchronization are independent data states. A healthy RPC
 transport with a failed shell subscription is shown as connected with a
 synchronization error, not as a reconnect that is not actually scheduled.
 
+Startup waits for each registered environment's chat list
+(`createAllEnvironmentShellsBootstrappedAtom` in `state/shell.ts`). One without a
+list stops being waited for on its third failed attempt, or when it is blocked,
+and its later retries do not bring the wait back. It is waited for again once it
+connects and starts loading its list, or if it is removed and added again.
+
 ## Data Boundary
 
 Finite requests, durable subscriptions, and commands are separate APIs:
