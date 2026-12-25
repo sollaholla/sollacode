@@ -9730,6 +9730,14 @@ describe("VibeBoardPage", () => {
                   ...varied("queue", "queued", count),
                   ...varied("staged", "ready-to-release", count),
                   ...varied("shipped", "done", count),
+                  ...varied("cancelled", "needs-you", count).map((item) => ({
+                    ...item,
+                    attention: {
+                      kind: "reviewer-edit-cancelled" as const,
+                      message: "Cancelled",
+                      at: "2026-12-10T11:05:00.000Z",
+                    },
+                  })),
                 ],
               }),
             );
@@ -9788,6 +9796,8 @@ describe("VibeBoardPage", () => {
             }
             nodes.staged = await survey(await toTop("staged"), 10);
             nodes.shipped = await survey("shipped", 8);
+            if (width < 768) await openLane(container, "Cancelled");
+            nodes.cancelled = await survey(await toTop("cancelled"), 10);
             return nodes;
           };
           try {
@@ -9804,7 +9814,7 @@ describe("VibeBoardPage", () => {
             await board.render();
             if (width < 768) await openLane(container, "Queue");
             const large = await surveyAll();
-            for (const lane of ["queue", "staged", "shipped"]) {
+            for (const lane of ["queue", "staged", "shipped", "cancelled"]) {
               expect(large[lane], lane).toBeLessThan(small[lane]! * 1.25);
             }
           } finally {
