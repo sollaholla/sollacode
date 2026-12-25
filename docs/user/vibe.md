@@ -666,7 +666,23 @@ Give an absolute executable path followed by individual arguments. Review the co
 
 ## When the computer is low on memory
 
-Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: due [priority schedules](#scheduled-and-recurring-tickets) first, then higher priority, then queue order. The other cards are waiting their turn. Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. An item you start by hand starts anyway.
+Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: items cut short by a restart and then retried first, then due [priority schedules](#scheduled-and-recurring-tickets), then higher priority, then queue order. The other cards are waiting their turn.
+
+Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. A card in **Needs you** does not count as running. An item you start by hand starts anyway.
+
+**On Windows**, Vibe also watches how much memory Windows can still promise to programs. That is physical memory plus the page file, minus what programs have already asked for. Windows refuses memory once it is used up, and then programs crash, even while Task Manager still shows free physical memory. New work waits when less than an eighth of the total is left, or less than 10 GB on computers with 80 GB or more in total. It starts again at one and a half times that amount.
+
+| Physical memory plus page file | New work waits below | Starts again at |
+| ------------------------------ | -------------------- | --------------- |
+| 10 GB                          | 1.25 GB              | 1.9 GB          |
+| 18 GB                          | 2.25 GB              | 3.4 GB          |
+| 80 GB or more                  | 10 GB                | 15 GB           |
+
+New reviews wait for this too, also for an item you started by hand. A card in **In progress** whose work is handed in says so until its review can start. A shortage of physical memory alone does not hold reviews.
+
+A page file that Windows can still enlarge counts at its present size. The desktop app takes this reading every 10 seconds, so a server you run on Windows without the desktop app only watches free physical memory.
+
+**If the server runs out of memory anyway**, the Windows desktop app restarts it. A notice in that app, and in browsers connected to that computer, then says that Solla Code's server ran out of memory, when it stopped, and how much Windows could still give at the last reading. Chats with background tasks from before are told the reason once, above the list of [what became of each task](./provider-background-tasks.md#after-solla-code-restarts), and each task closed by the restart gives it too. A Vibe item's chat gets no list, so only its closed tasks give the reason. The desktop app's server log has it as well. If the server stops for another reason, the log keeps the exit code and does not guess.
 
 A running job can still use up the memory by itself. If a board has a **Memory** resource, builders are told to reserve it before they start programs that use several gigabytes.
 

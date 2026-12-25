@@ -1,4 +1,5 @@
 import { PreviewManager } from "../preview/Manager.ts";
+import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -17,6 +18,8 @@ import {
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
+  type DesktopHostTelemetrySnapshot,
+  type DesktopMainWindowStatus,
   type PreviewAutomationHost,
   type PreviewAutomationRequest,
   type PreviewAutomationStreamEvent,
@@ -25,6 +28,7 @@ import {
   type PreviewEvent,
 } from "@t3tools/contracts";
 import { previewForeignAgentTabErrorMessage } from "@t3tools/shared/previewAutomation";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -66,8 +70,13 @@ const heldByUser = new Map<string, string | undefined>();
 let listedSessions: ReadonlyArray<Record<string, unknown>> = [];
 /** Completed when the stub's `list` is next read, so a test knows a wait has begun. */
 let listRead: Deferred.Deferred<void> | undefined;
+/** What the desktop app last told the server about its window. */
+let desktopTelemetry = Option.none<DesktopHostTelemetrySnapshot>();
 const makeBrokerWithEvents = (previewEvents: PubSub.PubSub<PreviewEvent>) =>
   PreviewAutomationBroker.make.pipe(
+    Effect.provide(
+      DesktopTelemetryReceiver.layerTest({ latest: Effect.sync(() => desktopTelemetry) }),
+    ),
     Effect.provideService(
       PreviewManager,
       PreviewManager.of({
@@ -2607,4 +2616,125 @@ it.effect(
         expect(mediaHost?.clientId).toBe("client-local");
       }),
     ),
+);
+
+const reportMainWindow = (mainWindow: DesktopMainWindowStatus | undefined, stale = false) => {
+  desktopTelemetry = Option.some({
+    version: 1,
+    type: "desktopTelemetry",
+    sequence: 1,
+    sampledAtUnixMs: 0,
+    electronPid: 1,
+    power: {
+      source: "electron-main",
+      idle: "false",
+      idleSeconds: 0,
+      locked: "false",
+      suspended: false,
+      onBattery: "false",
+      lowPowerMode: "unknown",
+      thermalState: "nominal",
+      stale,
+      updatedAt: DateTime.makeUnsafe(0),
+    },
+    speedLimitPercent: Option.none(),
+    electronProcesses: [],
+    ...(mainWindow === undefined ? {} : { mainWindow }),
+  });
+};
+
+it.effect("explains a lost browser window, and works again once the reloaded page connects", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => (desktopTelemetry = Option.none())));
+      const broker = yield* makeBroker;
+      const failure = broker.invoke<void>({ scope, operation: "status", input: {} }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+
+      expect(yield* failure).toContain(
+        "none has connected since the server started less than a minute ago. The reason isn't known.",
+      );
+
+      const lost = yield* Stream.runDrain(
+        yield* broker.connect(makeHost({ clientId: "page-1", environmentLocal: true })),
+      ).pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(lost);
+      yield* TestClock.adjust("3 minutes");
+      const now = 3 * 60_000;
+      expect(yield* failure).toContain("the last one disconnected 3 minutes ago");
+
+      reportMainWindow({ state: "reloading", sinceUnixMs: now - 60_000, reason: "out-of-memory" });
+      const reloading = yield* failure;
+      expect(reloading).toBe(
+        "The in-app browser isn't available for status. The desktop window was lost 1 minute ago. The reason: its page ran out of memory. It is being reloaded automatically, so try again in about 30 seconds.",
+      );
+
+      reportMainWindow({ state: "failed", sinceUnixMs: 0, reason: "crashed" });
+      expect(yield* failure).toContain("someone needs to open or restart Solla Code");
+      reportMainWindow({ state: "disconnected", sinceUnixMs: 0 });
+      expect(yield* failure).toContain("The reason isn't known.");
+      // An old sample would say "connected" about a window that has since died.
+      reportMainWindow({ state: "connected", sinceUnixMs: 0 }, true);
+      expect(yield* failure).toContain("the last one disconnected 3 minutes ago");
+      reportMainWindow({ state: "connected", sinceUnixMs: 0 });
+      expect(yield* failure).toContain("its browser isn't ready yet");
+
+      // The reloaded page is a new client, and a call reaches it.
+      const requests = requestsFrom(
+        yield* broker.connect(makeHost({ clientId: "page-2", environmentLocal: true })),
+      );
+      yield* requests.pipe(
+        Stream.runForEach((request) =>
+          broker.respond({
+            clientId: "page-2",
+            connectionId: request.connectionId,
+            requestId: request.requestId,
+            ok: true,
+            result: "reached",
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* broker.invoke({ scope, operation: "status", input: {} })).toBe("reached");
+    }),
+  ),
+);
+
+it.effect("keeps ids, addresses and paths out of every missing-browser message", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => (desktopTelemetry = Option.none())));
+      const broker = yield* makeBroker;
+      const messageFor = (operation: "resize" | "status") =>
+        broker.invoke<void>({ scope, operation, input: {} }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        );
+      const messages: string[] = [yield* messageFor("status")];
+      for (const state of ["connected", "disconnected", "reloading", "failed"] as const) {
+        reportMainWindow({ state, sinceUnixMs: 0, reason: "load-failed" });
+        messages.push(yield* messageFor("status"));
+      }
+
+      // A connected browser that lacks one operation isn't a lost window.
+      yield* Stream.runDrain(yield* broker.connect(makeHost())).pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      const unsupported = yield* messageFor("resize");
+      expect(unsupported).toContain("The connected browser doesn't support resize.");
+      expect(unsupported).not.toContain("window");
+      messages.push(unsupported);
+
+      for (const message of messages) {
+        for (const id of Object.values(scope).filter((value) => typeof value === "string")) {
+          expect(message).not.toContain(id);
+        }
+        expect(message).not.toMatch(/[\\/@]|\d+\.\d+|localhost/u);
+        expect(message.length).toBeLessThan(600);
+      }
+    }),
+  ),
 );

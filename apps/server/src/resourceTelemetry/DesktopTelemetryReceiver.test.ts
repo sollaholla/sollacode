@@ -3,18 +3,24 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import { assert, describe, expect } from "vite-plus/test";
 
+import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import {
   type DesktopTelemetryReceiverHealth,
   initialDesktopTelemetryContactAt,
   isDesktopTelemetryContactStale,
+  make,
   recordDesktopTelemetrySampleHealth,
   requireDesktopTelemetryWriteProgress,
   resolveDesktopTelemetrySnapshotStaleAfterMs,
@@ -57,6 +63,54 @@ describe("DesktopTelemetryReceiver", () => {
 
         expect(DateTime.toEpochMillis(Option.getOrThrow(published.lastSampleAt))).toBe(2_000);
       }),
+    ),
+  );
+
+  it.effect("keeps the memory reading apart from the power samples and their health", () =>
+    Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-telemetry-memory-test-")),
+        ),
+        (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true, force: true })),
+      );
+      const path = NodePath.join(directory, "telemetry.ndjson");
+      const memory = {
+        version: 1,
+        type: "desktopHostMemory",
+        sampledAtUnixMs: 1_000,
+        availableCommitBytes: 4 * 1024 ** 3,
+        commitLimitBytes: 80 * 1024 ** 3,
+      } as const;
+      NodeFS.writeFileSync(
+        path,
+        [{ version: 1, type: "desktopTelemetryHello", electronPid: 42 }, memory]
+          .map((message) => `${JSON.stringify(message)}\n`)
+          .join(""),
+      );
+      const base = yield* ServerConfig;
+      const receiver = yield* make().pipe(
+        Effect.provideService(ServerConfig, {
+          ...base,
+          // The receiver closes it.
+          desktopTelemetryFd: NodeFS.openSync(path, "r"),
+        }),
+      );
+      const { latest, changes } = yield* receiver.subscribeHealth;
+      yield* Stream.concat(Stream.make(latest), changes).pipe(
+        Stream.filter((health) => health.status === "stopped"),
+        Stream.runHead,
+      );
+      assert.deepStrictEqual(yield* receiver.hostMemory, Option.some(memory));
+      assert.isTrue(Option.isNone(yield* receiver.latest));
+      assert.isTrue(Option.isNone((yield* receiver.health).lastSampleAt));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-desktop-telemetry-" }),
+          ServerSettingsService.layerTest(),
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
     ),
   );
 

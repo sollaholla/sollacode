@@ -48,6 +48,7 @@ it.effect("closes the other survivors when one can't be written, and tries that 
       orchestrationEngine: undefined as never,
       projectionSnapshotQuery: undefined as never,
       serverCommandId: undefined as never,
+      serverConfig: {},
       serverEventId: undefined as never,
     });
 
@@ -64,5 +65,51 @@ it.effect("closes the other survivors when one can't be written, and tries that 
     yield* TestClock.adjust("5 minutes");
     yield* Fiber.join(following);
     expect(attempts).toHaveLength(3);
+  }),
+);
+
+it.effect.each([
+  [undefined, ""],
+  [{ at: "2026-01-01T00:00:00.000Z" }, " Solla Code's server ran out of memory."],
+] as const)("closes a Vibe chat's tasks with the known reason for the restart", ([exit, reason]) =>
+  Effect.gen(function* () {
+    const closed: Array<string | undefined> = [];
+    const unused = () => Effect.die("not used here");
+    const ended = { ...goneTask("ended"), vibe: true };
+    const running: TaskAfterRestart = {
+      ...goneTask("running"),
+      vibe: true,
+      task: { taskId: "running", label: null, state: "running", processId: 4321 },
+    };
+    const processes: BackgroundTaskProcesses["Service"] = {
+      started: unused,
+      forget: unused,
+      link: Effect.void,
+      afterRestart: (_open, report) => report([ended, running]),
+      survivor: unused,
+      notice: unused,
+      recheckSurvivors: Effect.succeed({ ended: [], remaining: 0 }),
+      ended: unused,
+      tell: unused,
+    };
+    const { settleBackgroundTasksFromPreviousProcess } = makeRestartedBackgroundTaskHandlers({
+      backgroundTaskProcesses: processes,
+      appendTaskStoppedActivity: ({ detail }) =>
+        Effect.sync(() => {
+          closed.push(detail);
+          return { sequence: 1 };
+        }),
+      processStartedAtEpochMs: 0,
+      projectionSnapshotQuery: {} as never,
+      orchestrationEngine: undefined as never,
+      serverCommandId: undefined as never,
+      serverConfig: exit === undefined ? {} : { outOfMemoryExit: exit },
+      serverEventId: undefined as never,
+    });
+    yield* settleBackgroundTasksFromPreviousProcess();
+    expect(closed).toEqual([
+      `Solla Code restarted before this task finished.${reason}`,
+      `Solla Code restarted before this task finished. Its process, number 4321, was still running.${reason}`,
+    ]);
   }),
 );

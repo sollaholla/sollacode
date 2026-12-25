@@ -23,6 +23,7 @@ Solla Code is an independent fork. Start with [fork identity and compatibility n
   - [Terminal mode](./user/terminal-mode.md)
   - [Remote browser control](./user/remote-browser-control.md)
   - [Who controls a browser tab](./user/browser-tab-control.md)
+  - [When the desktop window crashes](./user/window-recovery.md)
   - [Simulators and emulators](./user/devices.md)
   - [Provider account switching](./user/provider-account-switching.md)
   - [The orchestrator](./user/orchestrator.md)

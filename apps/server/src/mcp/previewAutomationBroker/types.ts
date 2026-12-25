@@ -21,6 +21,7 @@ import type * as SynchronizedRef from "effect/SynchronizedRef";
 
 import type * as ProjectionSnapshotQuery from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { PreviewManager } from "../../preview/Manager.ts";
+import type { DesktopTelemetryReceiver } from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import type * as McpInvocationContext from "../McpInvocationContext.ts";
 
 export interface PreviewAutomationInvokeInput {
@@ -171,6 +172,8 @@ export interface BrokerState {
   readonly vaultPending: ReadonlyMap<string, PendingCredentialVaultRequest>;
   readonly requestSequence: number;
   readonly focusSequence: number;
+  /** When a browser host last disconnected, or null while none has since the server started. */
+  readonly hostLostAtMs: number | null;
 }
 
 export interface RemovedConnection {
@@ -183,6 +186,8 @@ export interface BrokerRuntime {
   readonly projections: ProjectionSnapshotQuery.ProjectionSnapshotQuery["Service"];
   readonly previewManager: PreviewManager["Service"];
   readonly crypto: Crypto.Crypto;
+  readonly desktopTelemetry: DesktopTelemetryReceiver["Service"];
+  readonly startedAtMs: number;
   readonly state: SynchronizedRef.SynchronizedRef<BrokerState>;
   readonly mediaRouting: SubscriptionRef.SubscriptionRef<number>;
   readonly routingChanged: Effect.Effect<void>;

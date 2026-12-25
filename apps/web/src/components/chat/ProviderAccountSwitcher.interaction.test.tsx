@@ -65,6 +65,49 @@ it("reveals the account inside the popup without closing it or picking it", asyn
   }
 });
 
+it("says which shared files a login keeps for itself, and nothing for the others", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const since = "2026-01-02T03:04:05.000Z";
+  const second: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_2"),
+    displayName: "Claude 2",
+    separateAccountFiles: [
+      { file: "settings.json", since },
+      { file: "CLAUDE.md", since },
+    ],
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ProviderAccountSwitcher
+          providers={[provider, second]}
+          activeInstanceId={provider.instanceId}
+          activeSwitch={null}
+          onSwitchUser={() => undefined}
+        />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[aria-label="Provider account and switch-user controls"]')
+        ?.click(),
+    );
+    const row = (id: string) => document.querySelector(`[data-claude-account="${id}"]`);
+    expect(row("claude_account_2")?.textContent).toContain(
+      "Keeps its own settings.json and CLAUDE.md, which differ from your main Claude folder.",
+    );
+    expect(row("claude_work")?.textContent).not.toContain("Keeps its own");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("lists every Claude login with its state, and signs in, removes, and adds them", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

@@ -68,6 +68,7 @@ function makePoolLayer(
         Layer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {
           latest: Effect.succeed(Option.none()),
           changes: Stream.empty,
+          latestMemory: Effect.succeed(Option.none()),
           encoded: Stream.empty,
           handleControl: () => Effect.void,
           handleControlForSource: () => Effect.void,
@@ -86,6 +87,7 @@ function makePoolLayer(
           revealOrCreateMain: Effect.die("unexpected window reveal"),
           activate: Effect.die("unexpected window activate"),
           createMainIfBackendReady: Effect.die("unexpected window create"),
+          reportPrimaryConnection: () => Effect.void,
           showConnectingSplash: Effect.void,
           handleBackendReady: () => Effect.void,
           handleBackendNotReady: Effect.void,

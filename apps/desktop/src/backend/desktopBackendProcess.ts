@@ -291,7 +291,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
     Effect.exit,
   );
-  yield* options.onExitObserved?.() ?? Effect.void;
+  yield* options.onExitObserved?.(Exit.isSuccess(exit) ? exit.value : null) ?? Effect.void;
   yield* Effect.forEach(outputFibers, Fiber.await, {
     concurrency: "unbounded",
     discard: true,

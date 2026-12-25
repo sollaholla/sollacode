@@ -20,6 +20,7 @@ import { SECTION_LABEL_CLASS } from "~/lib/typeScale";
 import { useProviderUsageStore } from "../../providerUsageStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { separateAccountFilesText } from "../ClaudeAccountFilesNotification.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
 import {
@@ -161,6 +162,7 @@ function ClaudeAccountRow(props: {
   const name = accountName(provider);
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
+  const separateFiles = separateAccountFilesText(provider.separateAccountFiles ?? []);
   const plan = accountPlan(provider)
     ?.replace(/^Claude\s+/iu, "")
     .replace(/\s+subscription$/iu, "");
@@ -248,6 +250,9 @@ function ClaudeAccountRow(props: {
           </button>
         ) : null}
       </div>
+      {separateFiles ? (
+        <p className="text-caption text-muted-foreground wrap-anywhere">{separateFiles}</p>
+      ) : null}
       {signedIn && props.summary ? <ProviderUsageAccountMeters summary={props.summary} /> : null}
       {props.signingIn && props.onShowSignIn ? (
         <Button

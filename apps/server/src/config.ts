@@ -6,6 +6,7 @@
  *
  * @module ServerConfig
  */
+import type { ServerOutOfMemoryExit } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -104,6 +105,8 @@ export class ServerConfig extends Context.Service<
     readonly desktopTelemetryFd?: number | undefined;
     readonly desktopTelemetryControlFd?: number | undefined;
     readonly resourceMonitorPath?: string | undefined;
+    /** How the server before this one ended, when it ran out of memory. */
+    readonly outOfMemoryExit?: ServerOutOfMemoryExit;
     readonly autoBootstrapProjectFromCwd: boolean;
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;

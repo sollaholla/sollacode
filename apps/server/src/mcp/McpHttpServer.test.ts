@@ -49,6 +49,7 @@ import {
   type SharedLocalObservation,
 } from "../provider/sharedConversationRegistry.ts";
 import { sharedHostPrefix } from "../provider/Layers/sharedConversationProtocol.ts";
+import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
 const decodeJsonText = Schema.decodeUnknownEffect(Schema.UnknownFromJsonString);
@@ -89,6 +90,7 @@ const TestLayer = McpHttpServer.PreviewToolkitRegistrationLive.pipe(
         ),
       ),
       Layer.provide(NodeServices.layer),
+      Layer.provide(DesktopTelemetryReceiver.layerTest()),
       // The broker resolves a side chat to its parent thread before routing.
       // No thread shells here, so every scope resolves to its own thread.
       Layer.provide(
@@ -908,4 +910,24 @@ it.effect("registers annotated tools and preserves authenticated request context
       });
     }),
   ).pipe(Effect.provide(TestLayer)),
+);
+
+it.effect("says why a snapshot has no browser to come from", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const snapshot = yield* server
+      .callTool({ name: "preview_snapshot", arguments: {} })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+
+    expect(snapshot.isError).toBe(true);
+    expect(snapshot.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining("The in-app browser isn't available for snapshot."),
+      },
+    ]);
+  }).pipe(Effect.provide(TestLayer)),
 );

@@ -524,7 +524,7 @@ const VibeVerificationWithReclaimLive = Layer.effect(
 const VibeBoardsWithPersistenceLive = VibeBoardsLive.pipe(Layer.provideMerge(VibePersistenceLive));
 const VibeLayerLive = VibeSchedulerLive.pipe(
   Layer.provideMerge(VibeVerificationWithReclaimLive),
-  Layer.provide(HostMemoryProbeLive),
+  Layer.provide(HostMemoryProbeLive.pipe(Layer.provide(DesktopTelemetryReceiverLayerLive))),
   Layer.provideMerge(VibeBoardsWithPersistenceLive),
   Layer.provide(
     Layer.mergeAll(

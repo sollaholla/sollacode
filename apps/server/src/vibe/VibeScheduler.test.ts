@@ -12288,6 +12288,278 @@ describe("VibeScheduler in a git project", () => {
     );
   });
 
+  describe("while Windows can promise little more memory", () => {
+    const GIB = 1024 ** 3;
+    /** Plenty of physical memory free, and this much of an 80 GiB limit still promisable. */
+    const setPromisable = (world: World, gib: number) =>
+      Effect.gen(function* () {
+        world.hostMemory = {
+          freePercent: 60,
+          lowPercent: 10,
+          commit: { availableBytes: gib * GIB, limitBytes: 80 * GIB },
+        };
+        yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+      });
+    const setSlots = (maxConcurrentAgents: number) =>
+      Effect.flatMap(VibeBoards, (boards) =>
+        boards.updateBoard({ projectId, maxConcurrentAgents }),
+      );
+    const drain = Effect.flatMap(VibeScheduler, (scheduler) => scheduler.drain);
+    const statusOf = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
+    const saysLowMemory = (itemId: VibeItemId) =>
+      Effect.map(spaceWaitOf(itemId), (wait) => wait?.message.includes("low on memory") ?? false);
+    /** The builder hands in and its turn ends. The loop has not looked at it yet. */
+    const handIn = (world: World, itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const { workerThreadId, promptMessageId } = yield* getItem(itemId);
+        assert.ok(workerThreadId && promptMessageId);
+        yield* submitInspected({ threadId: workerThreadId, summary: "Built and verified." });
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId: promptMessageId,
+          state: "completed",
+        });
+      });
+
+    const finish = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const completedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* (yield* VibeStore).saveItem({
+          ...(yield* getItem(itemId)),
+          status: "done",
+          completedAt,
+        });
+      });
+
+    it.effect("starts no queued item and no review, says why, and goes on by itself", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          yield* setUp;
+          yield* setSlots(3);
+          yield* setPromisable(world, 40);
+          const running = yield* startItem(world, "Still running");
+          const done = yield* startItem(world, "Handed in");
+          const queued = yield* queueItem("Queued");
+
+          yield* setPromisable(world, 4.4);
+          yield* handIn(world, done.itemId);
+          yield* drainSettled;
+          const notes = yield* store.listItemNotes(done.itemId, 50);
+          // The reading climbs past the low mark but not past the margin, then dips again.
+          for (const gib of [12, 14.9, 9]) {
+            yield* setPromisable(world, gib);
+            yield* drainSettled;
+            assert.strictEqual(yield* statusOf(queued.itemId), "queued");
+            assert.isTrue(yield* saysLowMemory(queued.itemId));
+            assert.strictEqual(yield* statusOf(done.itemId), "working");
+            assert.isTrue(yield* saysLowMemory(done.itemId));
+          }
+          assert.lengthOf(yield* store.listItemReviews(done.itemId), 0);
+          assert.lengthOf(yield* store.listItemNotes(done.itemId, 50), notes.length);
+          // Work that is running is left alone.
+          assert.strictEqual(yield* statusOf(running.itemId), "working");
+          assert.isFalse(yield* saysLowMemory(running.itemId));
+
+          yield* setPromisable(world, 15);
+          yield* drain;
+          assert.strictEqual(yield* statusOf(done.itemId), "reviewing");
+          assert.strictEqual(yield* statusOf(queued.itemId), "working");
+          assert.isFalse(yield* saysLowMemory(done.itemId));
+          assert.isFalse(yield* saysLowMemory(queued.itemId));
+        }),
+      );
+    });
+
+    it.effect("starts a review while only physical memory is low, as on macOS and Linux", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          yield* setUp;
+          yield* setSlots(3);
+          yield* startItem(world, "Still running");
+          const done = yield* startItem(world, "Handed in");
+          const queued = yield* queueItem("Queued");
+          world.hostMemory = { freePercent: 5, lowPercent: 25 };
+          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+          yield* handIn(world, done.itemId);
+          yield* drainSettled;
+          assert.strictEqual(yield* statusOf(done.itemId), "reviewing");
+          assert.strictEqual(yield* statusOf(queued.itemId), "queued");
+          assert.isTrue(yield* saysLowMemory(queued.itemId));
+        }),
+      );
+    });
+
+    it.effect("leaves a handed-in item untouched through hours of waiting for its review", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          yield* setUp;
+          yield* setSlots(2);
+          const running = yield* startItem(world, "Still running");
+          const done = yield* startItem(world, "Handed in");
+          yield* setPromisable(world, 4);
+          resumeBuilderChat(world, running.workerThreadId!);
+          yield* handIn(world, done.itemId);
+          yield* drainSettled;
+          assert.isTrue(yield* saysLowMemory(done.itemId));
+          const held = yield* getItem(done.itemId);
+          const notes = yield* store.listItemNotes(done.itemId, 50);
+          const commands = world.commands.length;
+
+          for (let hour = 0; hour < 6; hour++) {
+            yield* TestClock.adjust(Duration.hours(1));
+            yield* drainSettled;
+          }
+          assert.deepStrictEqual(yield* getItem(done.itemId), held);
+          assert.deepStrictEqual(yield* store.listItemNotes(done.itemId, 50), notes);
+          assert.isTrue(yield* saysLowMemory(done.itemId));
+          assert.deepStrictEqual(
+            world.commands
+              .slice(commands)
+              .filter(
+                (command) => "threadId" in command && command.threadId === done.workerThreadId,
+              ),
+            [],
+          );
+        }),
+      );
+    });
+
+    it.effect("starts exactly one of two waiting reviews when nothing else runs", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          yield* setUp;
+          yield* setSlots(3);
+          const running = yield* startItem(world, "Running");
+          const first = yield* startItem(world, "First");
+          const second = yield* startItem(world, "Second");
+          yield* setPromisable(world, 4);
+          yield* handIn(world, first.itemId);
+          yield* handIn(world, second.itemId);
+          yield* drainSettled;
+          assert.isTrue(yield* saysLowMemory(first.itemId));
+          assert.isTrue(yield* saysLowMemory(second.itemId));
+
+          yield* finish(running.itemId);
+          for (let pass = 0; pass < 3; pass++) yield* drainSettled;
+          const statuses = [yield* statusOf(first.itemId), yield* statusOf(second.itemId)];
+          assert.sameMembers(statuses, ["reviewing", "working"]);
+          const [reviewing, waiting] =
+            statuses[0] === "reviewing" ? [first, second] : [second, first];
+          assert.isFalse(yield* saysLowMemory(reviewing.itemId));
+          assert.isTrue(yield* saysLowMemory(waiting.itemId));
+
+          // Its turn comes when the first is out of the way, still short of memory.
+          yield* finish(reviewing.itemId);
+          for (let pass = 0; pass < 2; pass++) yield* drainSettled;
+          assert.strictEqual(yield* statusOf(waiting.itemId), "reviewing");
+        }),
+      );
+    });
+
+    it.effect("lets one review or one queued item start beside a card in Needs you", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* setSlots(3);
+          const stopped = yield* startItem(world, "Needs a decision");
+          const done = yield* startItem(world, "Handed in");
+          yield* settleTurn(world, {
+            threadId: stopped.workerThreadId!,
+            messageId: stopped.promptMessageId!,
+            state: "completed",
+            lastError: null,
+          });
+          yield* boards.store.saveItem({
+            ...(yield* getItem(stopped.itemId)),
+            status: "needs-you",
+            attention: {
+              kind: "review-cap",
+              message: "Stopped at the review limit.",
+              at: stopped.createdAt,
+            },
+          });
+          yield* setPromisable(world, 4);
+          yield* handIn(world, done.itemId);
+          yield* drainSettled;
+          assert.strictEqual(yield* statusOf(done.itemId), "reviewing");
+
+          yield* finish(done.itemId);
+          const alone = yield* queueItem("Runs alone");
+          const next = yield* queueItem("Waits");
+          yield* drain;
+          yield* drain;
+          assert.strictEqual(yield* statusOf(stopped.itemId), "needs-you");
+          assert.strictEqual(yield* statusOf(alone.itemId), "working");
+          assert.strictEqual(yield* statusOf(next.itemId), "queued");
+          assert.isTrue(yield* saysLowMemory(next.itemId));
+        }),
+      );
+    });
+
+    it.effect("drops the reason once the builder of a waiting item is at work again", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          yield* setUp;
+          yield* setSlots(2);
+          yield* startItem(world, "Running");
+          const done = yield* startItem(world, "Handed in");
+          yield* setPromisable(world, 4);
+          yield* handIn(world, done.itemId);
+          yield* drainSettled;
+          assert.isTrue(yield* saysLowMemory(done.itemId));
+
+          resumeBuilderChat(world, done.workerThreadId!);
+          yield* drain;
+          assert.strictEqual(yield* statusOf(done.itemId), "working");
+          assert.isFalse(yield* saysLowMemory(done.itemId));
+        }),
+      );
+    });
+
+    it.effect("holds a cancelled review that would go straight back to its Reviewer", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* setSlots(2);
+          yield* startItem(world, "Running");
+          const done = yield* startItem(world, "Reviewed");
+          yield* handInAndOpenReview(world, done.itemId);
+          yield* boards.moveItem({
+            itemId: done.itemId,
+            beforeItemId: null,
+            pauseAutoDequeue: true,
+          });
+          yield* setPromisable(world, 4);
+          yield* boards.startItem(done.itemId);
+          yield* drainSettled;
+          assert.strictEqual(yield* statusOf(done.itemId), "working");
+          assert.isTrue(yield* saysLowMemory(done.itemId));
+
+          yield* setPromisable(world, 40);
+          yield* drainSettled;
+          assert.strictEqual(yield* statusOf(done.itemId), "reviewing");
+          assert.isFalse(yield* saysLowMemory(done.itemId));
+        }),
+      );
+    });
+  });
+
   it.effect("works in its own worktree and merges back into the base branch", () => {
     const world = newWorld();
     const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-scheduler-"));

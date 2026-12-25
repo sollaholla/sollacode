@@ -820,6 +820,8 @@ export interface VibeSchedulerStep {
   readonly releaseId?: VibeReleaseId;
 }
 
+type VibeSpaceWaitStage = "queued" | "working" | "reviewing";
+
 export interface VibeBoardsShape {
   /** Runs `effect` holding the board lock; every read-modify-write of Vibe rows takes it. */
   readonly withLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -1151,13 +1153,14 @@ export interface VibeBoardsShape {
   /** Archives idle orphaned per-item Vibe threads whose owning item was deleted. */
   readonly archiveOrphanedItemThreads: (projectId?: ProjectId) => Effect.Effect<void>;
   /**
-   * Shows on an item's card why its checkout has not started. A wait applies to
-   * one stage only: it disappears once the item leaves it. Pass `null` to clear.
+   * Shows on an item's card why its checkout or, while `working`, its review has
+   * not started. A wait applies to one stage only: it disappears once the item
+   * leaves it. Pass `null` to clear.
    */
   readonly setSpaceWait: (
     item: Pick<VibeItemRecord, "itemId" | "projectId">,
-    stage: "queued" | "reviewing",
-    wait: WorktreePause | null,
+    stage: VibeSpaceWaitStage,
+    wait: Omit<WorktreePause, "kind"> | null,
   ) => Effect.Effect<void>;
   /** Replaces the waits of a board's queued items; `null` keeps an item's current one. */
   readonly syncQueuedSpaceWaits: (
@@ -7302,7 +7305,7 @@ export const make = Effect.gen(function* () {
     VibeItemId,
     {
       readonly projectId: ProjectId;
-      readonly stage: "queued" | "reviewing";
+      readonly stage: VibeSpaceWaitStage;
       readonly wait: VibeItemSpaceWait;
     }
   >();
@@ -7319,7 +7322,7 @@ export const make = Effect.gen(function* () {
   /** Returns whether the card changes. */
   const putSpaceWait = (
     item: Pick<VibeItemRecord, "itemId" | "projectId">,
-    stage: "queued" | "reviewing",
+    stage: VibeSpaceWaitStage,
     wait: Omit<WorktreePause, "kind"> | null,
   ) => {
     const current = spaceWaits.get(item.itemId);

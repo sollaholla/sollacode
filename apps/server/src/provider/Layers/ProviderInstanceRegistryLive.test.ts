@@ -38,9 +38,12 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
@@ -303,6 +306,44 @@ describe("ProviderInstanceRegistryLive — all drivers slice", () => {
     Layer.provideMerge(ServerSettingsService.layerTest()),
     Layer.provideMerge(TestHttpClientLive),
     Layer.provideMerge(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+  );
+
+  it.live("lists an edited Claude account file until a refresh finds it shared again", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-account-files-" });
+      const shared = path.join(root, "shared");
+      const account = path.join(root, "account");
+      yield* fs.makeDirectory(shared);
+      yield* fs.makeDirectory(account);
+      yield* fs.writeFileString(path.join(shared, "CLAUDE.md"), "shared");
+      yield* fs.writeFileString(path.join(account, "CLAUDE.md"), "own");
+      const claudeId = ProviderInstanceId.make("claude_account_2");
+
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+            config: makeClaudeConfig({ homePath: shared, shadowHomePath: account }),
+          },
+        },
+      });
+      const claude = yield* registry.getInstance(claudeId);
+      const listed = (yield* claude!.snapshot.getSnapshot).separateAccountFiles;
+      expect(listed?.map((entry) => entry.file)).toEqual(["CLAUDE.md"]);
+      expect((yield* claude!.snapshot.refresh).separateAccountFiles).toEqual(listed);
+
+      yield* fs.remove(path.join(account, "CLAUDE.md"));
+      expect(yield* claude!.snapshot.refresh).not.toHaveProperty("separateAccountFiles");
+      expect(yield* fs.readFileString(path.join(account, "CLAUDE.md"))).toBe("shared");
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcessPlatform, "win32"),
+      Effect.provide(testLayer),
+    ),
   );
 
   it.live("boots one instance of every shipped driver from a single config map", () =>

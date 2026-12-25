@@ -66,7 +66,7 @@ import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { deriveServerPaths, ServerConfig } from "../../config.ts";
-import { TextGenerationError } from "@t3tools/contracts";
+import { type ServerOutOfMemoryExit, TextGenerationError } from "@t3tools/contracts";
 import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
@@ -697,6 +697,8 @@ describe("ProviderCommandReactor", () => {
   async function createHarness(input?: {
     readonly serverSettings?: Partial<import("@t3tools/contracts").ServerSettings>;
     readonly baseDir?: string;
+    /** How the server before this one ended, when it ran out of memory. */
+    readonly outOfMemoryExit?: ServerOutOfMemoryExit;
     readonly threadModelSelection?: ModelSelection;
     /** Extra registry entries beside the thread's own provider. */
     readonly extraProviders?: ReadonlyArray<ServerProvider>;
@@ -1202,7 +1204,15 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
       Layer.provideMerge(ServerSettingsService.layerTest(input?.serverSettings)),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+      Layer.provideMerge(
+        Layer.effect(
+          ServerConfig,
+          Effect.map(ServerConfig, (config) => ({
+            ...config,
+            ...(input?.outOfMemoryExit ? { outOfMemoryExit: input.outOfMemoryExit } : {}),
+          })),
+        ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir))),
+      ),
       Layer.provideMerge(NodeServices.layer),
     );
     const layer = Layer.mergeAll(
@@ -3062,8 +3072,17 @@ describe("ProviderCommandReactor", () => {
     ).toHaveLength(2);
   });
 
-  it("settles the background tasks a previous process left running", async () => {
-    const harness = await createHarness({ startReactor: false });
+  it.each([
+    [undefined, "Solla Code restarted before this task finished."],
+    [
+      { at: "2026-01-01T00:00:00.000Z", availableMemoryBytes: 2 * 1024 ** 3 },
+      "Solla Code restarted before this task finished. Solla Code's server ran out of memory. At the last reading, Windows could give programs 2.00 GB more.",
+    ],
+  ])("settles the background tasks a previous process left running", async (exit, summary) => {
+    const harness = await createHarness({
+      startReactor: false,
+      ...(exit ? { outOfMemoryExit: exit } : {}),
+    });
     const threadId = ThreadId.make("thread-1");
     // The reactor was built above; anything reported before that belongs to
     // the process a restart replaced.
@@ -3098,7 +3117,7 @@ describe("ProviderCommandReactor", () => {
       {
         taskId: "task-orphaned",
         status: "stopped",
-        summary: "Solla Code restarted before this task finished.",
+        summary,
       },
     ]);
   });
@@ -3116,9 +3135,11 @@ describe("ProviderCommandReactor", () => {
     const restartWith = async (
       taskProcesses: NonNullable<Parameters<typeof createHarness>[0]>["taskProcesses"],
       tasks: ReadonlyArray<{ readonly taskId: string; readonly detail: string }>,
+      outOfMemoryExit?: ServerOutOfMemoryExit,
     ) => {
       const harness = await createHarness({
         startReactor: false,
+        ...(outOfMemoryExit === undefined ? {} : { outOfMemoryExit }),
         ...(taskProcesses === undefined ? {} : { taskProcesses }),
       });
       const createdAt = DateTime.formatIso(
@@ -3199,6 +3220,58 @@ describe("ProviderCommandReactor", () => {
       ]);
       // Telling the chat is not a turn: nothing is sent until someone writes.
       expect(harness.sendTurn).not.toHaveBeenCalled();
+    });
+
+    it("says once that the server ran out of memory, and on each task it closes", async () => {
+      const reason =
+        "Solla Code's server ran out of memory. At the last reading, Windows could give programs 2.00 GB more.";
+      const { activities } = await restartWith(
+        {
+          recorded: [recorded("task-serve", 4321), recorded("task-build", 5000)],
+          running: [{ pid: 4321, parentPid: 1, startedAtMs: startedMs }],
+        },
+        [
+          { taskId: "task-serve", detail: "Serve the preview" },
+          { taskId: "task-build", detail: "Build the site" },
+          { taskId: "task-lint", detail: "Lint" },
+        ],
+        { at: "2026-01-01T00:00:00.000Z", availableMemoryBytes: 2 * 1024 ** 3 },
+      );
+
+      const shown = await activities();
+      // The preview still runs, so it is not among the closed tasks.
+      expect(
+        shown
+          .filter((activity) => activity.kind === "task.completed")
+          .map((activity) => activity.payload as { readonly taskId: string })
+          .toSorted((left, right) => left.taskId.localeCompare(right.taskId)),
+      ).toEqual([
+        {
+          taskId: "task-build",
+          status: "stopped",
+          summary: `Solla Code restarted before this task finished. ${reason}`,
+        },
+        {
+          taskId: "task-lint",
+          status: "stopped",
+          summary: `Solla Code restarted and can't confirm whether this task is still running. ${reason}`,
+        },
+      ]);
+      const notices = shown.filter((activity) => activity.kind === "background-tasks.restarted");
+      expect(notices.map(({ summary, payload }) => ({ summary, payload }))).toEqual([
+        {
+          summary: "Solla Code restarted. Still running: Serve the preview (process 4321)",
+          payload: {
+            detail: [
+              reason,
+              "",
+              "- Serve the preview: still running as process 4321.",
+              "- Lint: can't be confirmed; it may or may not still be running.",
+              "- Build the site: no longer running; its result was not captured.",
+            ].join("\n"),
+          },
+        },
+      ]);
     });
 
     it("refuses to stop a task it can't end, and says which process it is", async () => {

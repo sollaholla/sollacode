@@ -1,10 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native shutdown callbacks must write before returning.
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-import * as DateTime from "effect/DateTime";
+import { appendDesktopEvent } from "./desktopEventLog.ts";
 
 const LOG_FILE = "desktop-shutdown.ndjson";
-const MAX_LOG_BYTES = 64 * 1024;
 
 type ShutdownDiagnostic =
   | { readonly event: "startup" | "before-quit" | "shutdown-handler-settled" | "will-quit" }
@@ -49,25 +45,5 @@ export function recordWindowsDesktopShutdown(
   diagnostic: ShutdownDiagnostic,
 ): void {
   if (environment.platform !== "win32") return;
-  const filePath = NodePath.join(environment.logDir, LOG_FILE);
-  const line =
-    JSON.stringify({
-      timestamp: DateTime.formatIso(DateTime.nowUnsafe()),
-      pid: process.pid,
-      version: environment.appVersion,
-      ...diagnostic,
-    }) + "\n";
-
-  // Quit and session-end can finish before the batched trace writer flushes.
-  // Keep a small local record and never let a log failure interrupt shutdown.
-  try {
-    NodeFS.mkdirSync(environment.logDir, { recursive: true });
-    const size = NodeFS.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0;
-    if (size + Buffer.byteLength(line) > MAX_LOG_BYTES) {
-      NodeFS.renameSync(filePath, `${filePath}.1`);
-    }
-    NodeFS.appendFileSync(filePath, line, { mode: 0o600 });
-  } catch {
-    // The log directory may be unavailable during shutdown.
-  }
+  appendDesktopEvent(environment, LOG_FILE, diagnostic);
 }

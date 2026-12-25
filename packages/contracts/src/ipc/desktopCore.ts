@@ -483,6 +483,18 @@ export const DesktopVoiceTranscriptionResultSchema = Schema.Union([
 ]);
 export type DesktopVoiceTranscriptionResult = typeof DesktopVoiceTranscriptionResultSchema.Type;
 
+/**
+ * How the main window's page is getting on with the server on this computer.
+ * `offline` means it isn't trying to connect, and `blocked` that it was refused.
+ */
+export const DesktopPrimaryConnectionPhase = Schema.Literals([
+  "connected",
+  "waiting",
+  "offline",
+  "blocked",
+]);
+export type DesktopPrimaryConnectionPhase = typeof DesktopPrimaryConnectionPhase.Type;
+
 /** One chat the macOS menu bar names. */
 export interface DesktopMenuBarChat {
   readonly environmentId: string;

@@ -6,6 +6,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { survivingTaskProcessId } from "@t3tools/shared/backgroundTasks";
+import { describeOutOfMemoryExit } from "@t3tools/shared/serverExit";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -37,7 +38,9 @@ export function makeRestartedBackgroundTaskHandlers(
     | "projectionSnapshotQuery"
     | "serverCommandId"
     | "serverEventId"
-  >,
+  > & {
+    readonly serverConfig: Pick<ProviderCommandReactorContext["serverConfig"], "outOfMemoryExit">;
+  },
 ) {
   const {
     appendTaskStoppedActivity,
@@ -46,8 +49,15 @@ export function makeRestartedBackgroundTaskHandlers(
     processStartedAtEpochMs,
     projectionSnapshotQuery,
     serverCommandId,
+    serverConfig,
     serverEventId,
   } = ctx;
+  /** Why the previous server stopped, when that is known. */
+  const stopReason = serverConfig.outOfMemoryExit
+    ? describeOutOfMemoryExit(serverConfig.outOfMemoryExit)
+    : null;
+  const withStopReason = (detail: string) =>
+    stopReason === null ? detail : `${detail} ${stopReason}`;
 
   /** Keeps the row open. Only this server can vouch for the task now, so the row says so. */
   const markSurvivor = Effect.fn("markSurvivor")(function* (
@@ -97,7 +107,8 @@ export function makeRestartedBackgroundTaskHandlers(
         tone: "info",
         kind: "background-tasks.restarted",
         summary,
-        payload: { detail },
+        // A task that still runs gets no closing message, so the reason is given here too.
+        payload: { detail: stopReason === null ? detail : `${stopReason}\n\n${detail}` },
         turnId: null,
         createdAt,
       },
@@ -120,7 +131,7 @@ export function makeRestartedBackgroundTaskHandlers(
               threadId: threadId as ThreadId,
               taskId: RuntimeTaskId.make(entry.taskId),
               createdAt,
-              detail: closedDetail(entry),
+              detail: withStopReason(closedDetail(entry)),
             });
           }
         }
@@ -161,7 +172,7 @@ export function makeRestartedBackgroundTaskHandlers(
         threadId: task.threadId,
         taskId: RuntimeTaskId.make(task.taskId),
         createdAt,
-        detail: CLOSED_DETAIL,
+        detail: withStopReason(CLOSED_DETAIL),
       });
     }
   });

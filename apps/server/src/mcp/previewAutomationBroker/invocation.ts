@@ -21,6 +21,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import { isHeldByUser } from "../../preview/previewControl.ts";
 import { resolveOwningThreadIdWith } from "../owningThread.ts";
 import { selectorDiagnosticsFromInput } from "./errorClassification.ts";
+import { describeMissingBrowserHost } from "./missingHost.ts";
 import { readResultTabId, stampTabControllers, stampTabHolders } from "./tabStamping.ts";
 import {
   BROKER_DEADLINE_MARGIN_MS,
@@ -36,7 +37,7 @@ import {
 } from "./types.ts";
 
 export function makeInvocationOperations(runtime: BrokerRuntime) {
-  const { projections, previewManager, state, routingChanged } = runtime;
+  const { projections, previewManager, state, routingChanged, desktopTelemetry } = runtime;
 
   const invokeOnce = Effect.fn("PreviewAutomationBroker.invokeOnce")(function* <A = unknown>(
     rawInput: PreviewAutomationInvokeInput,
@@ -181,12 +182,29 @@ export function makeInvocationOperations(runtime: BrokerRuntime) {
     });
     yield* routingChanged;
     if (!route) {
+      const { clients, hostLostAtMs } = yield* SynchronizedRef.get(state);
+      const telemetry = yield* desktopTelemetry.latest;
+      const reason = describeMissingBrowserHost({
+        operation: input.operation,
+        hostConnected: Array.from(clients.values()).some(
+          (host) => host.environmentId === input.scope.environmentId,
+        ),
+        // A stale sample says what the window was doing, not what it is doing.
+        mainWindow:
+          Option.isSome(telemetry) && !telemetry.value.power.stale
+            ? telemetry.value.mainWindow
+            : undefined,
+        hostLostAtMs,
+        serverStartedAtMs: runtime.startedAtMs,
+        nowMs: yield* Clock.currentTimeMillis,
+      });
       return yield* new PreviewAutomationNoAvailableHostError({
         operation: input.operation,
         environmentId: input.scope.environmentId,
         threadId: input.scope.threadId,
         providerSessionId: input.scope.providerSessionId,
         providerInstanceId: input.scope.providerInstanceId,
+        reason,
       });
     }
     const { connection, requestId, requestContext, requestSequence } = route;
