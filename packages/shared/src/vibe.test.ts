@@ -612,6 +612,14 @@ describe("vibe columns", () => {
       const approved = complete.map((entry) => ({ ...entry, releaseApprovedAt: at }));
       expect(stuckOn(approved)).toBeNull();
       expect(stuckOn(approved, { boardStatus: "paused" })).toBe("A board-paused open");
+      // Approved and complete, so only a stopped priority ticket keeps it from merging.
+      const holder = item("H", "needs-you", { mergePriority: true });
+      expect(stuckOn([...approved, holder])).toBe("H needs-you open");
+      const landing = approved.map((entry) => ({
+        ...entry,
+        mergeGroup: { ...entry.mergeGroup!, merging: true },
+      }));
+      expect(stuckOn([...landing, holder])).toBeNull();
     });
 
     it("puts it into words, and leaves an ordinary wait's wording alone", () => {

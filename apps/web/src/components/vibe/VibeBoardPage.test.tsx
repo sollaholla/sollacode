@@ -13302,6 +13302,28 @@ describe("VibeBoardPage", () => {
       }
     });
 
+    it("keeps the group's line when a ticket outside the group is what holds it up", async () => {
+      const mergeGroup = groupOf([passed, true], [schema, false]);
+      const blocker: VibeItem = {
+        ...makeItem("blocker", "needs-you"),
+        title: "Repair the build",
+        mergePriority: true,
+        attention: { kind: "turn-failed", message: "It stopped.", at: setAt },
+      };
+      const queued: VibeItem = { ...schema, status: "queued", mergeGroup };
+      const board = await open({ items: [{ ...passed, mergeGroup }, queued, blocker] });
+      try {
+        expect(board.find("vibe-item-stuck-wait-held")?.textContent).toBe(
+          "Held up by Repair the build · Needs you",
+        );
+        expect(board.find("vibe-item-merge-group-held")?.textContent).toBe(
+          "Merges together with Add shared schema: one release",
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
     it("ships a complete group whole, and names one it leaves out", async () => {
       const toasts = vi.spyOn(toastManager, "add");
       const ready = (id: string, title: string): VibeItem => ({
