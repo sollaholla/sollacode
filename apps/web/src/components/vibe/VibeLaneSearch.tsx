@@ -206,7 +206,8 @@ export function VibeLaneSearchButton({ className }: { readonly className?: strin
             aria-expanded={open}
             aria-controls={open ? fieldId : undefined}
             className={cn(
-              "text-muted-foreground hover:text-foreground max-sm:size-6",
+              // Taller than the lane name beside it, and lane headers line up across the board.
+              "text-muted-foreground hover:text-foreground max-sm:size-6 md:-my-1",
               open && "bg-muted/80 text-foreground",
               total === 0 && !open && "invisible",
               className,
@@ -283,6 +284,45 @@ export function VibeLaneSearchField() {
   );
 }
 
+export interface VibeLaneSearchView {
+  /** Every ticket on screen, from the top of the lane to its end. */
+  readonly shown: ReadonlyArray<VibeItemId>;
+  /** The matches. The rest of `shown` is only there because someone is steering it. */
+  readonly found: ReadonlyArray<VibeItemId>;
+}
+
+/**
+ * What the search leaves of a lane, for controls that act on the tickets on screen. `lists` are the
+ * lane's lists from top to bottom. `null` while nothing is searched for.
+ */
+export function useVibeLaneSearchView(
+  lists: ReadonlyArray<ReadonlyArray<VibeItem>>,
+): VibeLaneSearchView | null {
+  const { matches, kept } = useLaneSearchResults();
+  return useMemo(() => {
+    if (matches === null) return null;
+    const shown = lists.flatMap((items) =>
+      searchedItems(items, matches, kept).map((item) => item.itemId),
+    );
+    return { shown, found: shown.filter((itemId) => matches.has(itemId)) };
+  }, [kept, lists, matches]);
+}
+
+/** The matches in `items`, best first, then the others being steered. */
+function searchedItems(
+  items: ReadonlyArray<VibeItem>,
+  matches: ReadonlyMap<VibeItemId, VibeTicketMatch>,
+  kept: ReadonlySet<VibeItemId>,
+): ReadonlyArray<VibeItem> {
+  const rank = (item: VibeItem) => matches.get(item.itemId)!.rank;
+  return [
+    ...items
+      .filter((item) => matches.has(item.itemId))
+      .toSorted((left, right) => rank(left) - rank(right)),
+    ...items.filter((item) => kept.has(item.itemId) && !matches.has(item.itemId)),
+  ];
+}
+
 /**
  * Hands `children` the tickets of `items` to show: all of them, or the matches with the best first
  * while a search is on, then those being steered. `query` is empty without a search, and new for
@@ -296,16 +336,10 @@ export function VibeLaneMatches({
   readonly children: (shown: ReadonlyArray<VibeItem>, query: string) => ReactNode;
 }) {
   const { matches, query, kept } = useLaneSearchResults();
-  const shown = useMemo(() => {
-    if (matches === null) return items;
-    const rank = (item: VibeItem) => matches.get(item.itemId)!.rank;
-    return [
-      ...items
-        .filter((item) => matches.has(item.itemId))
-        .toSorted((left, right) => rank(left) - rank(right)),
-      ...items.filter((item) => kept.has(item.itemId) && !matches.has(item.itemId)),
-    ];
-  }, [items, matches, kept]);
+  const shown = useMemo(
+    () => (matches === null ? items : searchedItems(items, matches, kept)),
+    [items, matches, kept],
+  );
   return children(shown, matches === null ? "" : query);
 }
 

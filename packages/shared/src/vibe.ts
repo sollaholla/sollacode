@@ -2435,6 +2435,29 @@ export function vibeItemCanReset(
   );
 }
 
+/**
+ * True when a paused item can go to the end of the queue. The other pauses have their own answer
+ * in the item's details: a question, a changed checkout, a vetoed hold, or a deploy or check to retry.
+ */
+export function vibeItemCanRequeue(
+  item: Pick<
+    VibeItem,
+    "status" | "attention" | "deployRecovery" | "mergeResolution" | "mergedCommit"
+  >,
+): boolean {
+  return (
+    item.status === "needs-you" &&
+    item.attention !== null &&
+    item.attention.kind !== "owner-question" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    !vibeItemHoldVetoed(item) &&
+    !item.deployRecovery?.capacityHold &&
+    item.deployRecovery?.targetBranch !== null &&
+    !vibeRecoveryAwaitsRedeploy(item) &&
+    !isVibeComputerBusyPause(item)
+  );
+}
+
 /** Whether the workflow is running. Capacity also includes paused Needs you items. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";

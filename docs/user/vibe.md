@@ -226,6 +226,20 @@ Items that an earlier version parked under **Needs you** with a question move ba
 - **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
 - **Active Auto-route visibility**: In-flight **Auto-route** intake chats appear at the top of the **Queue** column with live routing status, a direct **Open chat** link to jump into the triage thread, and a **Cancel** action to interrupt the request cleanly. Cards clear automatically once routing finishes or is cancelled, without affecting regular queue ordering or counts. A request you cancel is never reported as failed. One that ends on its own without creating or matching an item still shows **Auto-route failed** with **Retry**. Once every waiting request is done, the Auto-route chat moves to the archive so it doesn't stay in your sidebar. It stays put while it is still working or is waiting for your answer or approval. **Open chat** on a failed card still opens it from the archive.
 
+### Changing several tickets at once
+
+The checklist button at the left of the **Queue**, **Needs you** and **Staged** headers (labelled **Select** on most phones) starts selecting in that lane. Every card gets a checkbox, and a click or tap anywhere on a card selects it instead of opening it. Shift-click selects everything in between. **Select all** takes the tickets the lane shows, so with a filter on, only the matching ones.
+
+The bar under the header changes all selected tickets together:
+
+- **Queue**: move to the top or bottom, priority, type, tags, Fast mode, schedule, reset and delete.
+- **Needs you**: requeue, priority, type, tags, Fast mode, schedule and delete.
+- **Staged**: priority, type, tags and delete.
+
+Under **Tags…**, a dash marks a tag only some of the tickets have. It stays that way unless you select it. **Reset…** and **Delete…** list the tickets and ask first. A label such as **Requeue 2 of 3** means the action fits only two of the selected tickets, and the third is left as it is. A ticket whose merge is running, or that holds a failed deploy, can't be deleted here.
+
+If some tickets fail, the rest still go through. The failed ones stay selected with the reason, so you can try again. Leave with **Done**, the button in the header, or **Escape**. Showing another lane on a phone or opening another board also ends the selection. Cards in that lane can't be dragged while you select.
+
 ### Ending Manual dequeue at a set time
 
 With **Manual dequeue** on, nothing in **Queue** starts until you press **Start**. If you only want that for a while, select **Until…** beside the **Manual dequeue** toggle and choose when Auto-dequeue comes back: in an hour, this evening, tomorrow, next week, or a date and time of your own. The board then shows the time, for example **Until tomorrow 9:00 AM**, and the phone's **Board menu** shows it too.

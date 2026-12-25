@@ -290,6 +290,9 @@ import {
   type VibeBoardSteerOutcome,
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
+import { VibeBulkBar, VibeBulkSelectToggle } from "./VibeBulkSelect";
+import { useVibeBulkSelect } from "./useVibeBulkSelect";
+import type { VibeBulkLane } from "./vibeBulkSelection";
 import { useAutoDequeueResumeLabel, VibeAutoDequeueTimer } from "./VibeAutoDequeueTimer";
 import {
   VibeStuckBadge,
@@ -489,8 +492,12 @@ const VIBE_LANE_MODE_PILL_AUTO_CLASS =
 const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
   "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
+/** On the smallest phones a lane header keeps to one row by leaving out the icons beside its labels. */
+const VIBE_LANE_HEADER_LABEL_ONLY_CLASS = "max-[359px]:[&>svg]:hidden";
+
 const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
   VIBE_LANE_MODE_PILL_BASE_CLASS,
+  VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
   "relative focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
 );
 const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
@@ -1311,6 +1318,8 @@ function VibeItemCard({
   mergeHoldTooltip,
   scheduleNowMs,
   isOverlay,
+  bulkSelected,
+  onBulkToggle,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
@@ -1352,7 +1361,11 @@ function VibeItemCard({
   readonly mergeHoldTooltip?: string | null | undefined;
   readonly scheduleNowMs?: number | undefined;
   readonly isOverlay?: boolean | undefined;
+  /** Whether the card is selected while its lane selects several; `undefined` the rest of the time. */
+  readonly bulkSelected?: boolean | undefined;
+  readonly onBulkToggle?: ((itemId: VibeItemId, range: boolean) => void) | undefined;
 }) {
+  const bulkSelecting = bulkSelected !== undefined;
   const steer = useVibeItemSteer({
     item,
     environmentId,
@@ -1399,7 +1412,7 @@ function VibeItemCard({
     item.worktreeBytes !== undefined ||
     attachmentsCount > 0,
   );
-  const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
+  const hasMobileActions = !isOverlay && !bulkSelecting && (mobileActions?.length ?? 0) > 0;
   const editContainedIn = mergeHold?.editContainedIn;
   const mergeActions = isOverlay
     ? []
@@ -1915,17 +1928,37 @@ function VibeItemCard({
         "group flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
         isOverlay
           ? "border-primary/60 bg-card shadow-lg"
-          : selected
+          : (bulkSelected ?? selected)
             ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
             : stalledEscalation
               ? "border-rose-500/45 bg-rose-500/[0.03] hover:border-rose-500/65 hover:shadow-xs dark:bg-rose-500/[0.05]"
               : scheduleInfo.isFutureHeld
                 ? "border-dashed border-indigo-500/35 bg-indigo-500/[0.025] hover:border-indigo-500/55 hover:shadow-xs dark:bg-indigo-500/[0.04]"
                 : "border-border/80 hover:border-primary/40 hover:shadow-xs",
+        bulkSelecting && "cursor-pointer select-none",
       )}
+      // The whole card takes the tap while selecting, also from the checkbox button inside it.
+      onClick={bulkSelecting ? (event) => onBulkToggle?.(item.itemId, event.shiftKey) : undefined}
     >
       <div className="flex min-w-0 items-start gap-1.5">
-        {isOverlay ? (
+        {bulkSelecting ? (
+          <span
+            aria-hidden="true"
+            data-slot="vibe-card-bulk-checkbox"
+            className="mt-0.5 flex shrink-0 items-center justify-center p-0.75"
+          >
+            <span
+              className={cn(
+                "flex size-4 items-center justify-center rounded-[.25rem] border",
+                bulkSelected
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-zinc-500 bg-background dark:bg-input/32",
+              )}
+            >
+              {bulkSelected ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
+            </span>
+          </span>
+        ) : isOverlay ? (
           <span
             aria-hidden="true"
             className="mt-0.5 hidden shrink-0 items-center justify-center rounded-md p-1 text-muted-foreground/70 md:flex"
@@ -1987,7 +2020,14 @@ function VibeItemCard({
           <button
             id={vibeItemCardFocusId(item.itemId)}
             type="button"
-            onClick={onSelect}
+            {...(bulkSelecting
+              ? {
+                  role: "checkbox",
+                  "aria-checked": bulkSelected,
+                  "aria-label": `Select ${item.title}`,
+                }
+              : {})}
+            onClick={bulkSelecting ? undefined : onSelect}
             className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
           >
             {cardBody}
@@ -1997,7 +2037,11 @@ function VibeItemCard({
       {hasFooterRow ? (
         <div
           data-slot="vibe-card-footer"
-          className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+          inert={bulkSelecting}
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2",
+            bulkSelecting && "opacity-55",
+          )}
         >
           {hasWorkflowChats && environmentId && workflowChats ? (
             <VibeCardWorkflowChatActions
@@ -2200,7 +2244,11 @@ function VibeItemCard({
           ) : null}
         </div>
       ) : null}
-      {!isOverlay ? <VibeItemSteerPanel item={item} steer={steer} variant="card" /> : null}
+      {isOverlay ? null : (
+        <div inert={bulkSelecting} className="contents">
+          <VibeItemSteerPanel item={item} steer={steer} variant="card" />
+        </div>
+      )}
     </div>
   );
 }
@@ -2221,6 +2269,8 @@ interface VibeCardActions {
     ...args: Parameters<VibeItemSteerHandler>
   ) => ReturnType<VibeItemSteerHandler>;
   readonly retry: (item: VibeItem) => void;
+  /** Selects or deselects the card while its lane selects several. */
+  readonly bulkToggle: (itemId: VibeItemId, range: boolean) => void;
   readonly unblock: VibeUnblockHandler;
   readonly mergeHold: VibeMergeHoldHandlers;
   readonly mergeGroup: VibeMergeGroupHandlers;
@@ -2242,6 +2292,8 @@ interface VibeListCardProps {
   /** Whether this board can merge tickets together at all. */
   readonly canGroupMerges: boolean;
   readonly actions: VibeCardActions;
+  /** Whether the card is selected while its lane selects several; `undefined` the rest of the time. */
+  readonly bulkSelected?: boolean | undefined;
 }
 
 /**
@@ -2270,6 +2322,7 @@ const BoardListCard = memo(function BoardListCard({
       latestReview={reviews?.at(-1)}
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onBulkToggle={actions.bulkToggle}
       onSteer={canSteer ? (...args) => actions.steer(item, ...args) : undefined}
       onRetry={canRetry ? () => actions.retry(item) : undefined}
       onUnblock={actions.unblock}
@@ -2401,6 +2454,7 @@ const QueuedCard = memo(function QueuedCard({
       latestReview={reviews?.at(-1)}
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onBulkToggle={actions.bulkToggle}
       onStart={canSwapStart || contained ? undefined : () => actions.start(item)}
       startDisabled={held || parked || busy || nothingToSwap}
       startTooltip={startTooltip}
@@ -2419,10 +2473,11 @@ const QueuedCard = memo(function QueuedCard({
 });
 
 const SortableQueuedCard = memo(function SortableQueuedCard(props: QueuedCardProps) {
+  const selecting = props.bulkSelected !== undefined;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.item.itemId,
     data: props.reorderLocked ? LOCKED_QUEUED_DRAG_DATA : QUEUED_DRAG_DATA,
-    disabled: props.reorderLocked,
+    disabled: selecting || props.reorderLocked,
   });
   const dragHandleProps = useMemo(
     () => (props.reorderLocked ? undefined : { ...attributes, ...listeners }),
@@ -2480,6 +2535,8 @@ function DraggableActiveCard({
   roleModelConfig,
   mobileActions,
   scheduleNowMs,
+  bulkSelected,
+  onBulkToggle,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
@@ -2510,13 +2567,17 @@ function DraggableActiveCard({
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly scheduleNowMs?: number | undefined;
+  readonly bulkSelected?: boolean | undefined;
+  readonly onBulkToggle?: ((itemId: VibeItemId, range: boolean) => void) | undefined;
 }) {
   const isActiveStatus =
     item.status === "working" ||
     item.status === "reviewing" ||
     item.status === "waiting-resource" ||
     item.status === "waiting-merge";
-  const canDrag = isActiveStatus || (item.status === "needs-you" && canAcceptToDone);
+  const canDrag =
+    bulkSelected === undefined &&
+    (isActiveStatus || (item.status === "needs-you" && canAcceptToDone));
   const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: item.itemId,
@@ -2562,6 +2623,8 @@ function DraggableActiveCard({
         dragHandleLabel={dragHandleLabel}
         mobileActions={mobileActions}
         scheduleNowMs={scheduleNowMs}
+        bulkSelected={bulkSelected}
+        onBulkToggle={onBulkToggle}
       />
     </div>
   );
@@ -3599,6 +3662,60 @@ export function VibeBoardPage({
     () => ({ ...serverColumns, queued: displayedQueued }),
     [displayedQueued, serverColumns],
   );
+  const effectiveMobileColumn: MobileColumnKey =
+    mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const [attentionItems, cancelledItems] = useMemo(() => {
+    const isCancelled = (item: VibeItem) => item.attention?.kind === "reviewer-edit-cancelled";
+    return [
+      columns.needsYou.filter((item) => !isCancelled(item)),
+      columns.needsYou.filter(isCancelled),
+    ];
+  }, [columns.needsYou]);
+  /** Each lane's lists from top to bottom. A search sorts every list by itself. */
+  const bulkLists = useMemo(
+    () => ({
+      queue: [columns.queued],
+      "needs-you": [attentionItems, cancelledItems],
+      done: [columns.done],
+    }),
+    [attentionItems, cancelledItems, columns.done, columns.queued],
+  );
+  const bulkLanes = useMemo(
+    () => ({
+      queue: columns.queued,
+      "needs-you": bulkLists["needs-you"].flat(),
+      done: columns.done,
+    }),
+    [bulkLists, columns.done, columns.queued],
+  );
+  const heldDeployItemIds = useMemo(
+    () => new Set((snapshot?.deployHolds ?? []).map((hold) => hold.itemId)),
+    [snapshot?.deployHolds],
+  );
+  const bulk = useVibeBulkSelect({
+    environmentId,
+    projectId,
+    items: snapshot?.items,
+    lanes: bulkLanes,
+    shownLane: mobileLayout ? effectiveMobileColumn : null,
+    allowedTags: snapshot?.board.allowedTags,
+    heldDeployItemIds,
+  });
+  /** Hidden while a lane has nothing to select, so an empty lane keeps a clean header. */
+  const bulkToggle = (lane: VibeBulkLane) =>
+    bulkLanes[lane].length > 0 || bulk.lane === lane ? (
+      <VibeBulkSelectToggle bulk={bulk} lane={lane} />
+    ) : null;
+  const bulkBar = (lane: VibeBulkLane) =>
+    bulk.lane === lane ? (
+      <VibeBulkBar
+        bulk={bulk}
+        lane={lane}
+        lists={bulkLists[lane]}
+        environmentId={environmentId}
+        board={snapshot?.board}
+      />
+    ) : null;
   const working = useMemo(() => {
     let waiting = 0;
     for (const item of columns.inProgress) {
@@ -5672,6 +5789,7 @@ export function VibeBoardPage({
     },
     steer: handleSteerItem,
     retry: (item) => void handleRetryItem(item),
+    bulkToggle: bulk.toggle,
     unblock: handleUnblock,
     mergeHold: {
       edit: (itemId) => openMergeDialog("merge-after", itemId),
@@ -5695,6 +5813,7 @@ export function VibeBoardPage({
       move: (...args) => latestCardActions.current.move(...args),
       steer: (...args) => latestCardActions.current.steer(...args),
       retry: (...args) => latestCardActions.current.retry(...args),
+      bulkToggle: (...args) => latestCardActions.current.bulkToggle(...args),
       unblock: (...args) => latestCardActions.current.unblock(...args),
       mergeHold: {
         edit: (...args) => latestCardActions.current.mergeHold.edit(...args),
@@ -6074,8 +6193,6 @@ export function VibeBoardPage({
     [clearNewAttachments, updateAutoIntakeModel],
   );
 
-  const effectiveMobileColumn: MobileColumnKey =
-    mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
   const selectMobileColumn = (next: MobileColumnKey) => {
     setMobileColumn(next);
     writeRememberedMobileColumn(environmentId, projectId, next);
@@ -6104,12 +6221,6 @@ export function VibeBoardPage({
     mobileLayout,
     settingsExpanded,
   ]);
-  const attentionItems = columns.needsYou.filter(
-    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
-  );
-  const cancelledItems = columns.needsYou.filter(
-    (item) => item.attention?.kind === "reviewer-edit-cancelled",
-  );
   const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
     readonly key: MobileColumnKey;
@@ -8181,108 +8292,115 @@ export function VibeBoardPage({
                         : "Drop here to move back to Queue"
                     }
                     header={
-                      <div
-                        data-slot="vibe-queue-column-header"
-                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
-                      >
-                        <div className="hidden min-w-0 items-center gap-2 md:flex">
-                          <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60" />
-                          <span className="text-xs font-semibold tracking-tight text-foreground">
-                            Queue
-                          </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
-                            {columns.queued.length}
-                          </span>
-                          {scheduledQueuedCount > 0 ? (
-                            <span
-                              data-slot="vibe-queue-scheduled-count"
-                              title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
-                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-micro font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
-                            >
-                              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              {scheduledQueuedCount}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={autoDequeue}
-                                  aria-label="Toggle automatic dequeue"
-                                  onClick={() =>
-                                    void updateBoard({
-                                      environmentId,
-                                      input: { projectId, autoDequeue: !autoDequeue },
-                                    })
-                                  }
-                                  className={cn(
-                                    VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                    autoDequeue
-                                      ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
-                                      : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                  )}
-                                />
-                              }
-                            >
-                              {autoDequeue ? (
-                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              ) : (
-                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              )}
-                              {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
-                            </TooltipTrigger>
-                            <TooltipPopup>
-                              {autoDequeue
-                                ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
-                                : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
-                            </TooltipPopup>
-                          </Tooltip>
-                          {/* Older servers never send the field, and could not keep a time. */}
-                          {!autoDequeue && board?.autoDequeueResumesAt !== undefined ? (
-                            <VibeAutoDequeueTimer
-                              resumesAt={board.autoDequeueResumesAt}
-                              onSave={handleSaveAutoDequeueTime}
-                              className={cn(
-                                VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                              )}
-                            />
-                          ) : null}
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label="Add item to queue"
-                                  className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
-                                  onClick={() => setCreateOpen(true)}
-                                />
-                              }
-                            >
-                              <PlusIcon className="size-3.5" />
-                            </TooltipTrigger>
-                            <TooltipPopup>Add item to queue</TooltipPopup>
-                          </Tooltip>
-                          <VibeLaneSearchButton />
-                        </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          data-testid="vibe-queue-mobile-new-item"
-                          className="h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden"
-                          onClick={() => setCreateOpen(true)}
+                      <>
+                        <div
+                          data-slot="vibe-queue-column-header"
+                          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
                         >
-                          <PlusIcon className="size-3" aria-hidden="true" />
-                          New item
-                        </Button>
-                        <VibeLaneSearchField />
-                      </div>
+                          <div className="contents min-w-0 items-center gap-2 md:flex">
+                            {bulkToggle("queue")}
+                            <span className="hidden size-2 shrink-0 rounded-full bg-muted-foreground/60 md:inline" />
+                            <span className="hidden text-xs font-semibold tracking-tight text-foreground md:inline">
+                              Queue
+                            </span>
+                            <span className="hidden rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground md:inline">
+                              {columns.queued.length}
+                            </span>
+                            {scheduledQueuedCount > 0 ? (
+                              <span
+                                data-slot="vibe-queue-scheduled-count"
+                                title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
+                                className="hidden items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-micro font-medium tabular-nums text-indigo-700 md:inline-flex dark:text-indigo-300"
+                              >
+                                <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                {scheduledQueuedCount}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={autoDequeue}
+                                    aria-label="Toggle automatic dequeue"
+                                    onClick={() =>
+                                      void updateBoard({
+                                        environmentId,
+                                        input: { projectId, autoDequeue: !autoDequeue },
+                                      })
+                                    }
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      autoDequeue
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {autoDequeue ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {autoDequeue
+                                  ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
+                                  : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
+                              </TooltipPopup>
+                            </Tooltip>
+                            {/* Older servers never send the field, and could not keep a time. */}
+                            {!autoDequeue && board?.autoDequeueResumesAt !== undefined ? (
+                              <VibeAutoDequeueTimer
+                                resumesAt={board.autoDequeueResumesAt}
+                                onSave={handleSaveAutoDequeueTime}
+                                className={cn(
+                                  VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                  VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                )}
+                              />
+                            ) : null}
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label="Add item to queue"
+                                    className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
+                                    onClick={() => setCreateOpen(true)}
+                                  />
+                                }
+                              >
+                                <PlusIcon className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup>Add item to queue</TooltipPopup>
+                            </Tooltip>
+                            <VibeLaneSearchButton />
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            data-testid="vibe-queue-mobile-new-item"
+                            className={cn(
+                              "h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden",
+                              VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
+                            )}
+                            onClick={() => setCreateOpen(true)}
+                          >
+                            <PlusIcon className="size-3" aria-hidden="true" />
+                            New item
+                          </Button>
+                          <VibeLaneSearchField />
+                        </div>
+                        {bulkBar("queue")}
+                      </>
                     }
                   >
                     {!autoDequeue ? (
@@ -8396,6 +8514,7 @@ export function VibeBoardPage({
                                 swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
                                 addSlotOffer={addSlotOffer}
                                 scheduleNowMs={scheduleClockMs}
+                                bulkSelected={bulk.selectedIn("queue", item.itemId)}
                               />
                             )}
                           </SteppedCards>
@@ -8447,13 +8566,14 @@ export function VibeBoardPage({
                           attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
                         )}
                       >
-                        <div className="hidden items-center gap-2 md:flex">
+                        <div className="flex items-center gap-2">
+                          {bulkToggle("needs-you")}
                           {attentionItems.length > 0 ? (
-                            <span className="size-2 rounded-full bg-amber-500" />
+                            <span className="hidden size-2 rounded-full bg-amber-500 md:inline" />
                           ) : null}
                           <span
                             className={cn(
-                              "text-xs font-semibold tracking-tight",
+                              "hidden text-xs font-semibold tracking-tight md:inline",
                               attentionItems.length > 0
                                 ? "text-amber-800 dark:text-amber-300"
                                 : "text-muted-foreground",
@@ -8463,7 +8583,7 @@ export function VibeBoardPage({
                           </span>
                           <span
                             className={cn(
-                              "rounded-full px-2 py-0.5 text-caption font-medium tabular-nums",
+                              "hidden rounded-full px-2 py-0.5 text-caption font-medium tabular-nums md:inline",
                               attentionItems.length > 0
                                 ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                 : "bg-muted text-muted-foreground",
@@ -8477,6 +8597,7 @@ export function VibeBoardPage({
                         <VibeLaneSearchButton className="max-md:ml-auto" />
                         <VibeLaneSearchField />
                       </div>
+                      {bulkBar("needs-you")}
                       <VibeLaneBody className={COLUMN_BODY_CLASS}>
                         <VibeLaneMatches items={attentionItems}>
                           {(shown) =>
@@ -8509,6 +8630,8 @@ export function VibeBoardPage({
                                   }
                                   roleModelConfig={itemRoleModelConfig}
                                   scheduleNowMs={scheduleClockMs}
+                                  bulkSelected={bulk.selectedIn("needs-you", item.itemId)}
+                                  onBulkToggle={bulk.toggle}
                                   mobileActions={
                                     acceptEligible
                                       ? [
@@ -8546,6 +8669,7 @@ export function VibeBoardPage({
                                       actions={cardActions}
                                       canRetry
                                       retryPending={pendingItemIds.has(item.itemId)}
+                                      bulkSelected={bulk.selectedIn("needs-you", item.itemId)}
                                       scheduleNowMs={scheduleClockMs}
                                     />
                                   )}
@@ -8832,117 +8956,130 @@ export function VibeBoardPage({
                     panelProps={columnPanelProps("done")}
                     draggingAcceptableItem={draggingAcceptableItem}
                     header={
-                      <div
-                        data-slot="vibe-done-column-header"
-                        className={cn(
-                          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
-                          !(snapshot?.usesWorktrees && board) &&
-                            stagedAndShipped.length === 0 &&
-                            "max-md:hidden",
-                        )}
-                      >
-                        <div className="hidden min-w-0 items-center gap-2 md:flex">
-                          <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
-                          <span className="text-xs font-semibold tracking-tight text-foreground">
-                            Staged
-                          </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
-                            {columns.done.length}
-                          </span>
-                        </div>
-                        {snapshot?.usesWorktrees && board ? (
-                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={releaseApproval === "auto"}
-                                    aria-label="Toggle automatic merge"
-                                    onClick={() =>
-                                      void updateBoard({
-                                        environmentId,
-                                        input: {
-                                          projectId,
-                                          releaseApproval:
-                                            releaseApproval === "auto" ? "manual" : "auto",
-                                        },
-                                      })
-                                    }
-                                    className={cn(
-                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                      releaseApproval === "auto"
-                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
-                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                    )}
-                                  />
-                                }
-                              >
-                                {releaseApproval === "auto" ? (
-                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                )}
-                                {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
-                              </TooltipTrigger>
-                              <TooltipPopup>
-                                {releaseApproval === "auto"
-                                  ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
-                                  : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
-                              </TooltipPopup>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={deployMode === "auto"}
-                                    aria-label="Toggle automatic deploy"
-                                    disabled={deployToggleDisabled}
-                                    title={deployToggleDisabled ? deployModeTooltip : undefined}
-                                    onClick={() => void handleToggleDeployMode()}
-                                    className={cn(
-                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                      autoDeployInactive
-                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
-                                        : deployMode === "auto"
+                      <>
+                        <div
+                          data-slot="vibe-done-column-header"
+                          className={cn(
+                            "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
+                            !(snapshot?.usesWorktrees && board) &&
+                              stagedAndShipped.length === 0 &&
+                              "max-md:hidden",
+                          )}
+                        >
+                          <div className="contents min-w-0 items-center gap-2 md:flex">
+                            {bulkToggle("done")}
+                            <span className="hidden size-2 shrink-0 rounded-full bg-emerald-500 md:inline" />
+                            <span className="hidden text-xs font-semibold tracking-tight text-foreground md:inline">
+                              Staged
+                            </span>
+                            <span className="hidden rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground md:inline">
+                              {columns.done.length}
+                            </span>
+                          </div>
+                          {snapshot?.usesWorktrees && board ? (
+                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={releaseApproval === "auto"}
+                                      aria-label="Toggle automatic merge"
+                                      onClick={() =>
+                                        void updateBoard({
+                                          environmentId,
+                                          input: {
+                                            projectId,
+                                            releaseApproval:
+                                              releaseApproval === "auto" ? "manual" : "auto",
+                                          },
+                                        })
+                                      }
+                                      className={cn(
+                                        VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                        releaseApproval === "auto"
                                           ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
                                           : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                    )}
-                                  />
-                                }
-                              >
-                                {deployMode === "auto" ? (
-                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                      )}
+                                    />
+                                  }
+                                >
+                                  {releaseApproval === "auto" ? (
+                                    <SparklesIcon
+                                      className="size-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                  )}
+                                  {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
+                                </TooltipTrigger>
+                                <TooltipPopup>
+                                  {releaseApproval === "auto"
+                                    ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
+                                    : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                </TooltipPopup>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={deployMode === "auto"}
+                                      aria-label="Toggle automatic deploy"
+                                      disabled={deployToggleDisabled}
+                                      title={deployToggleDisabled ? deployModeTooltip : undefined}
+                                      onClick={() => void handleToggleDeployMode()}
+                                      className={cn(
+                                        VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                        autoDeployInactive
+                                          ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
+                                          : deployMode === "auto"
+                                            ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                            : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                      )}
+                                    />
+                                  }
+                                >
+                                  {deployMode === "auto" ? (
+                                    <SparklesIcon
+                                      className="size-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                  )}
+                                  {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
+                                </TooltipTrigger>
+                                <TooltipPopup>{deployModeTooltip}</TooltipPopup>
+                              </Tooltip>
+                              <button
+                                type="button"
+                                onClick={() => openReleaseDialog("current")}
+                                title="Configure target merge branch and ship Release"
+                                className={cn(
+                                  "relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                                  VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
                                 )}
-                                {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
-                              </TooltipTrigger>
-                              <TooltipPopup>{deployModeTooltip}</TooltipPopup>
-                            </Tooltip>
-                            <button
-                              type="button"
-                              onClick={() => openReleaseDialog("current")}
-                              title="Configure target merge branch and ship Release"
-                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
-                            >
-                              <GitBranchIcon className="size-2.5 shrink-0" />
-                              <span className="truncate">
-                                <RedactedInlineText
-                                  text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
-                                />
-                              </span>
-                            </button>
-                            <VibeLaneSearchButton />
-                          </div>
-                        ) : (
-                          <VibeLaneSearchButton className="ml-auto" />
-                        )}
-                        <VibeLaneSearchField />
-                      </div>
+                              >
+                                <GitBranchIcon className="size-2.5 shrink-0" />
+                                <span className="truncate">
+                                  <RedactedInlineText
+                                    text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                                  />
+                                </span>
+                              </button>
+                              <VibeLaneSearchButton />
+                            </div>
+                          ) : (
+                            <VibeLaneSearchButton className="ml-auto" />
+                          )}
+                          <VibeLaneSearchField />
+                        </div>
+                        {bulkBar("done")}
+                      </>
                     }
                   >
                     {activeDeployCount > 0 && manualDeployBannerStatus !== "running" ? (
@@ -9192,6 +9329,7 @@ export function VibeBoardPage({
                                 }
                                 stuckWait={stuckWaits.get(item.itemId)}
                                 scheduleNowMs={scheduleClockMs}
+                                bulkSelected={bulk.selectedIn("done", item.itemId)}
                               />
                             )}
                           </SteppedCards>
