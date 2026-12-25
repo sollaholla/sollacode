@@ -10787,8 +10787,17 @@ export const make = Effect.gen(function* () {
           now,
         }).pipe(Effect.mapError(mapLeaseError("marking the ticket as contained")));
         const stored = yield* ensureBoard(item.projectId);
-        const own = yield* itemMergeTarget(item, stored, context);
-        const other = yield* itemMergeTarget(container, stored, context);
+        // A ticket that has not started yet will work in the board's repository.
+        const targetOf = (entry: VibeItemRecord) =>
+          itemMergeTarget(
+            entry.workspaceKind === null && context.detection.kind === "worktree"
+              ? { ...entry, repositoryRoot: context.detection.repositoryRoot }
+              : entry,
+            stored,
+            context,
+          );
+        const own = yield* targetOf(item);
+        const other = yield* targetOf(container);
         if (
           own.targetBranch !== other.targetBranch ||
           !sameVibeWorkspacePath(own.repositoryRoot, other.repositoryRoot)
@@ -11892,8 +11901,10 @@ export const make = Effect.gen(function* () {
     const bounds = yield* store
       .queuePositionBounds(item.projectId)
       .pipe(Effect.mapError(storeFailure("reading the queue")));
+    const { mergeAfter: _broken, ...waiting } = item;
     const next: VibeItemRecord = {
-      ...item,
+      ...waiting,
+      ...(mergeAfter === null ? {} : { mergeAfter }),
       status: "queued",
       position: placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1,
       attention: null,
