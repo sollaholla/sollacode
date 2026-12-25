@@ -3123,8 +3123,9 @@ const isCommitIn = (git: VibeGitRunner, root: string, tip: string, commit: strin
     .pipe(Effect.map(({ exitCode }) => (exitCode === 0 ? true : exitCode === 1 ? false : null)));
 
 /**
- * Whether `head` holds a commit that was made on `branch` itself, or `null` when Git cannot tell. A branch that was only created, reset or fast-forwarded has none, and neither has one
- * whose rebase left nothing on top of the other branch.
+ * Whether `head` holds a commit that was made on `branch` itself, or `null` when Git cannot tell.
+ * A branch that was only created, reset or fast-forwarded has none, and neither has one whose
+ * rebase left nothing on top of the other branch.
  */
 const hasOwnCommits = Effect.fn("vibeGit.hasOwnCommits")(function* (
   git: VibeGitRunner,
