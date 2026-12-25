@@ -163,6 +163,101 @@ describe("WindowedCards in a browser", () => {
     expectScreenFilled();
   });
 
+  /** Where each card on screen is, for {@link expectSameTops} to compare after a change. */
+  const topsOnScreen = () =>
+    new Map(
+      rows()
+        .map((row) => [row.dataset.itemId!, row.getBoundingClientRect()] as const)
+        .filter(([, box]) => box.bottom > 0 && box.top < 700)
+        .map(([itemId, box]) => [itemId, box.top]),
+    );
+  const expectSameTops = (before: ReadonlyMap<string, number>) => {
+    expect(before.size).toBeGreaterThan(1);
+    for (const [itemId, top] of before) {
+      expect(Math.abs((topOf(itemId) ?? Infinity) - top), itemId).toBeLessThan(1);
+    }
+  };
+
+  // Removing cards here also makes the browser scroll up by itself, by none, some or all of it.
+  it.each([
+    { count: 60, fromEnd: 0 },
+    { count: 60, fromEnd: 40 },
+    { count: 60, fromEnd: 90 },
+    { count: 60, fromEnd: 300 },
+    { count: 12, fromEnd: 0 },
+    { count: 12, fromEnd: 40 },
+  ])(
+    "holds the cards still $fromEnd px from the end of $count when those above leave and return",
+    async ({ count, fromEnd }) => {
+      const items = cards(count);
+      await render(items);
+      await scrollTo(scroller.scrollHeight);
+      await scrollTo(scroller.scrollHeight - 700 - fromEnd);
+      const before = topsOnScreen();
+      const without = items.filter((_, index) => index !== 0 && index !== 2);
+      for (const next of [items.slice(1), without, items, [...cards(1, "new"), ...items]]) {
+        await render(next);
+        expectSameTops(before);
+        await frames();
+        expectSameTops(before);
+      }
+    },
+  );
+
+  it("closes the gap when a card at the end leaves, and settles there", async () => {
+    const items = cards(60);
+    await render(items);
+    // Again, as the cards at the end turn out taller than expected.
+    await scrollTo(scroller.scrollHeight);
+    await scrollTo(scroller.scrollHeight);
+    await render(items.slice(0, -1));
+    await frames();
+    expect(rows().at(-1)!.getBoundingClientRect().bottom).toBeCloseTo(700, 0);
+    expectScreenFilled();
+  });
+
+  const renderTwo = (above: ReturnType<typeof cards>, below: ReturnType<typeof cards>) =>
+    act(async () =>
+      root.render(
+        <>
+          {[above, below].map((items, index) => (
+            <div key={index === 0 ? "above" : "below"} style={{ paddingBottom: 40 }}>
+              <WindowedCards items={items} active>
+                {(item) => <Card itemId={item.itemId} />}
+              </WindowedCards>
+            </div>
+          ))}
+        </>,
+      ),
+    );
+  // `start` is where the second list begins on the screen: just inside it, or scrolled past.
+  it.each([5, 60].flatMap((count) => [6, 30, 60, -200, -5_000].map((start) => ({ count, start }))))(
+    "holds a second list at $start px still while the $count cards above it change",
+    async ({ count, start }) => {
+      const above = cards(count, "above");
+      const below = cards(100, "below");
+      await renderTwo(above, below);
+      for (let pass = 0; pass < 3; pass += 1) {
+        const list = scroller.lastElementChild!.getBoundingClientRect();
+        await scrollTo(scroller.scrollTop + list.top - start);
+      }
+      const listTop = scroller.lastElementChild!.getBoundingClientRect().top;
+      expect(Math.abs(listTop - start)).toBeLessThan(2);
+      const before = topsOnScreen();
+      // At 60 px the last card above is on screen as well, so that one stays.
+      for (const itemId of before.keys()) {
+        if (itemId.startsWith("above")) before.delete(itemId);
+      }
+      const withoutLast = start < 60 ? above.slice(0, -1) : above;
+      for (const next of [[...cards(1, "new"), ...above], above.slice(1), withoutLast, above]) {
+        await renderTwo(next, below);
+        expectSameTops(before);
+        await frames();
+        expectSameTops(before);
+      }
+    },
+  );
+
   it("does not follow a card on screen that moves to the end of the lane", async () => {
     const items = cards(200);
     await render(items);

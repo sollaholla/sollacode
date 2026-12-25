@@ -9823,6 +9823,87 @@ describe("VibeBoardPage", () => {
         },
       );
 
+      defineTest.runIf(inBrowser).each([375, 1280])(
+        "keeps the tickets on screen still when others come and go above them, at %i px",
+        async (width) => {
+          await setup(width);
+          const queue = varied("queue", "queued", 60);
+          const staged = varied("staged", "ready-to-release", 60);
+          const shipped = varied("shipped", "done", 60);
+          const show = (items: ReadonlyArray<VibeItem>) => {
+            fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true, items }));
+          };
+          show([...queue, ...staged, ...shipped]);
+          const board = await openBoard();
+          const { container } = board;
+          const topsOf = (prefix: string) => {
+            const lane = rowsOf(container, prefix);
+            const view = scrollerOf(lane[0]!).getBoundingClientRect();
+            return new Map(
+              lane
+                .map((row) => [row.dataset.itemId!, row.getBoundingClientRect()] as const)
+                .filter(([, box]) => box.bottom > view.top && box.top < view.bottom)
+                .map(([itemId, box]) => [itemId, box.top]),
+            );
+          };
+          const expectStill = async (prefix: string, items: ReadonlyArray<VibeItem>) => {
+            const before = topsOf(prefix);
+            expect(before.size).toBeGreaterThan(1);
+            show(items);
+            await board.render();
+            await frames();
+            const after = topsOf(prefix);
+            for (const [itemId, top] of before) {
+              expect(Math.abs((after.get(itemId) ?? Infinity) - top), itemId).toBeLessThan(2);
+            }
+          };
+          try {
+            for (const fromEnd of [0, 40, 400]) {
+              show([...queue, ...staged, ...shipped]);
+              await board.render();
+              const scroller = scrollerOf(rowsOf(container, "queue")[0]!);
+              for (let pass = 0; pass < 3; pass += 1) {
+                scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - fromEnd;
+                await frames();
+              }
+              // As when Auto-dequeue starts the first ticket.
+              await expectStill("queue", [...queue.slice(1), ...staged, ...shipped]);
+            }
+
+            if (width < 768) await openLane(container, "Staged");
+            await act(async () =>
+              [...container.querySelectorAll("button")]
+                .find((button) => button.textContent?.startsWith("Shipped archive"))!
+                .click(),
+            );
+            const added = { ...makeItem("added", "ready-to-release"), position: -1 };
+            // The archive starts just inside the screen, or was scrolled past.
+            for (const start of [6, 30, 60, -2_000]) {
+              show([...queue, ...staged, ...shipped]);
+              await board.render();
+              const scroller = scrollerOf(rowsOf(container, "staged")[0]!);
+              const archive = () =>
+                [...scroller.querySelectorAll<HTMLElement>("[data-windowed-cards]")].at(-1)!;
+              scroller.scrollTop = 0;
+              await frames();
+              const fromStart = () =>
+                archive().getBoundingClientRect().top -
+                scroller.getBoundingClientRect().top -
+                start;
+              for (let pass = 0; pass < 6; pass += 1) {
+                scroller.scrollTop += fromStart();
+                await frames();
+              }
+              expect(Math.abs(fromStart())).toBeLessThan(2);
+              await expectStill("shipped", [...queue, added, ...staged, ...shipped]);
+              await expectStill("shipped", [...queue, ...staged.slice(1), ...shipped]);
+            }
+          } finally {
+            await board.close();
+          }
+        },
+      );
+
       defineTest.runIf(inBrowser)(
         "opens a ticket far down the lane and uses its menu on a phone",
         async () => {

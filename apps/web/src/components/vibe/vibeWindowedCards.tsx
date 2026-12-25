@@ -146,42 +146,77 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** Where a row is within everything its scroller holds, which scrolling does not change. */
-function offsetWithin(scroller: HTMLElement, row: HTMLElement): number {
-  return (
-    row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
-  );
+/** A card on screen, or the end of a list, and where it is among all that its scroller holds. */
+interface Mark {
+  readonly element: HTMLElement;
+  readonly edge: "top" | "bottom";
+  readonly offset: number;
 }
 
-function rowsOnScreen(list: HTMLElement, scroller: HTMLElement): ReadonlyMap<string, number> {
-  const view = scroller.getBoundingClientRect();
-  const offsets = new Map<string, number>();
-  for (const row of mountedRows(list)) {
-    const { top, bottom } = row.getBoundingClientRect();
-    if (bottom > view.top && top < view.bottom) {
-      offsets.set(row.dataset.itemId!, offsetWithin(scroller, row));
-    }
-  }
-  return offsets;
+interface Held {
+  readonly scrollTop: number;
+  readonly marks: ReadonlyArray<Mark>;
 }
 
 /**
- * How far the page moved the cards on screen since `before`. Cards can move apart, when one of them
- * is dragged away or grows, so this follows the one that moved least.
+ * What each scroller showed when a list in it last settled. The lists of one scroller share it, as
+ * a change in one moves the cards of the next, and correcting that twice would move them again.
  */
-function rowMovement(
-  list: HTMLElement,
-  scroller: HTMLElement,
-  before: ReadonlyMap<string, number>,
-): number {
-  // Whatever is above the list is on screen too, and that should not move either.
-  if (list.getBoundingClientRect().top >= scroller.getBoundingClientRect().top) return 0;
-  const movements = mountedRows(list).flatMap((row) => {
-    const offset = before.get(row.dataset.itemId!);
-    return offset === undefined ? [] : [offsetWithin(scroller, row) - offset];
+const heldByScroller = new WeakMap<HTMLElement, Held>();
+
+/** Scrolling does not change this. */
+function offsetWithin(scroller: HTMLElement, element: HTMLElement, edge: Mark["edge"]): number {
+  return (
+    element.getBoundingClientRect()[edge] -
+    scroller.getBoundingClientRect().top +
+    scroller.scrollTop
+  );
+}
+
+function holdScreen(scroller: HTMLElement) {
+  const view = scroller.getBoundingClientRect();
+  const lists = Array.from(scroller.querySelectorAll<HTMLElement>("[data-windowed-cards]")).filter(
+    (list) => list.getBoundingClientRect().width > 0,
+  );
+  const lastAbove = lists.findLast((list) => list.getBoundingClientRect().top < view.top);
+  const mark = (element: HTMLElement, edge: Mark["edge"]): Mark => ({
+    element,
+    edge,
+    offset: offsetWithin(scroller, element, edge),
   });
-  const least = movements.toSorted((left, right) => Math.abs(left) - Math.abs(right))[0] ?? 0;
-  return Math.abs(least) < 0.5 ? 0 : least;
+  let marks: ReadonlyArray<Mark> = [];
+  // Otherwise whatever is above the lists is on screen too, and that should not move either.
+  if (lastAbove) {
+    const onScreen = lists.flatMap(mountedRows).filter((row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return bottom > view.top && top < view.bottom;
+    });
+    marks =
+      onScreen.length > 0 ? onScreen.map((row) => mark(row, "top")) : [mark(lastAbove, "bottom")];
+  }
+  heldByScroller.set(scroller, { scrollTop: scroller.scrollTop, marks });
+}
+
+/**
+ * How far the cards on screen moved on it since {@link holdScreen}, other than by scrolling. Cards
+ * can move apart, when one of them is dragged away or grows, so this follows the one that moved
+ * least.
+ */
+function screenMovement(scroller: HTMLElement): number {
+  const held = heldByScroller.get(scroller);
+  if (!held || scroller.scrollTop === 0) return 0;
+  const movements = held.marks
+    .filter(({ element }) => element.isConnected && element.getBoundingClientRect().width > 0)
+    .map(({ element, edge, offset }) => offsetWithin(scroller, element, edge) - offset);
+  let moved = movements.toSorted((left, right) => Math.abs(left) - Math.abs(right))[0] ?? 0;
+  if (moved < 0) {
+    // When the content gets too short for where it was scrolled to, the browser scrolls up to the
+    // new end by itself. The cards already moved back by that much.
+    const end = Math.max(scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight);
+    moved = Math.min(0, moved + Math.max(0, held.scrollTop - end));
+  }
+  // Less than this is rounding. Half a pixel is not: it adds up over many changes.
+  return Math.abs(moved) < 0.1 ? 0 : moved;
 }
 
 const KeepCardMounted = createContext<(keep: boolean) => void>(() => {});
@@ -268,7 +303,6 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
   const [focusedId, setFocusedId] = useState<VibeItemId | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const spaceAboveRef = useRef<HTMLDivElement>(null);
-  const onScreenRef = useRef<ReadonlyMap<string, number>>(new Map());
 
   const keepCard = useCallback((itemId: VibeItemId, keep: boolean) => {
     setKept((current) => {
@@ -300,7 +334,10 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
   const addSpace = (before: number) => {
     if (skippedRows === 0 || !active) return;
     const height = skippedHeight + (skippedRows - 1) * layout.gap;
-    if (before <= layout.first) spaceAbove = { at: rows.length, height };
+    // A list with none of its cards near the screen is all above it, or below and never corrected.
+    if (before <= layout.first || layout.first >= layout.last) {
+      spaceAbove = { at: rows.length, height };
+    }
     rows.push(<Space key={`space-${rows.length}`} height={height} />);
     skippedRows = 0;
     skippedHeight = 0;
@@ -336,23 +373,30 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
   /** Runs after every change on the page, and again after each change it makes itself. */
   const settle = useEffectEvent(() => {
     const list = listRef.current;
-    if (!watching || !list) {
-      onScreenRef.current = new Map();
-      return;
-    }
+    if (!watching || !list) return;
     // Hidden, by the phone's settings for example. Everything is still there when it comes back.
     if (list.getBoundingClientRect().width === 0) return;
     const scroller = scrollParent(list);
-    if (scroller && scroller.scrollTop > 0) {
-      const moved = rowMovement(list, scroller, onScreenRef.current);
+    if (scroller) {
+      const moved = screenMovement(scroller);
       const space = spaceAboveRef.current;
-      if (moved !== 0 && space && space.offsetHeight > moved) {
+      const spaceBox = space?.getBoundingClientRect();
+      if (
+        moved !== 0 &&
+        space &&
+        spaceBox &&
+        spaceBox.bottom <= scroller.getBoundingClientRect().top &&
+        spaceBox.height > moved
+      ) {
+        // At once, so that the scroller's other lists find everything in place again.
+        space.style.height = `${spaceBox.height - moved}px`;
+        holdScreen(scroller);
         setLayout({ ...layout, slack: layout.slack + moved });
         return;
       }
       if (moved !== 0) scroller.scrollTop += moved;
+      holdScreen(scroller);
     }
-    onScreenRef.current = scroller ? rowsOnScreen(list, scroller) : new Map();
     if (!windowed) return;
     const next = measureLayout(list, items, layout);
     if (next !== layout) setLayout(next);
@@ -391,7 +435,11 @@ export function WindowedCards<T extends { readonly itemId: VibeItemId }>({
 
   if (rows.length === 0) return null;
   return (
-    <div ref={listRef} className={cn("flex min-w-0 shrink-0 flex-col gap-2.5", className)}>
+    <div
+      ref={listRef}
+      data-windowed-cards
+      className={cn("flex min-w-0 shrink-0 flex-col gap-2.5", className)}
+    >
       {rows}
     </div>
   );
