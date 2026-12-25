@@ -11,6 +11,7 @@ import * as Electron from "electron";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import { registerProcessLossLog } from "./DesktopProcessDiagnostics.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import { recordWindowsDesktopShutdown } from "./DesktopShutdownDiagnostics.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -274,6 +275,7 @@ export const make = DesktopLifecycle.of({
       observeDetachedPromise(runEffect(observedEffect), onSettled);
     };
     const electronWindow = yield* ElectronWindow.ElectronWindow;
+    yield* registerProcessLossLog;
     let quitAllowed = false;
     let windowCloseQuitRequested = false;
     const isWindows = environment.platform === "win32";

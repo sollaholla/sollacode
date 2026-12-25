@@ -11,13 +11,19 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import type * as Electron from "electron";
 
+import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as DesktopTelemetryPublisher from "./DesktopTelemetryPublisher.ts";
+
+const decodeTelemetryMessage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(DesktopHostTelemetryMessage),
+);
 
 function makeElectronAppLayer(
   metrics: ReadonlyArray<Electron.ProcessMetric>,
@@ -82,7 +88,7 @@ describe("DesktopTelemetryPublisher", () => {
         }),
       );
       const layer = DesktopTelemetryPublisher.layer.pipe(
-        Layer.provide(Layer.mergeAll(makeElectronAppLayer([]), powerLayer)),
+        Layer.provide(Layer.mergeAll(DesktopState.layer, makeElectronAppLayer([]), powerLayer)),
       );
       const scope = yield* Scope.make();
 
@@ -149,6 +155,7 @@ describe("DesktopTelemetryPublisher", () => {
       const layer = DesktopTelemetryPublisher.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            DesktopState.layer,
             makeElectronAppLayer(metrics, () => {
               metricsReadCount += 1;
             }),
@@ -395,6 +402,54 @@ describe("DesktopTelemetryPublisher", () => {
         assert.equal(concurrentEventSnapshot.power.locked, "true");
         assert.equal(concurrentEventSnapshot.power.thermalState, "critical");
       }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("publishes a main window change at once instead of at the next interval", () =>
+    Effect.gen(function* () {
+      const powerLayer = Layer.succeed(
+        ElectronPowerMonitor.ElectronPowerMonitor,
+        ElectronPowerMonitor.ElectronPowerMonitor.of({
+          isOnBatteryPower: Effect.succeed(false),
+          getSystemIdleTime: Effect.succeed(0),
+          getSystemIdleState: () => Effect.succeed("active"),
+          getCurrentThermalState: Effect.succeed("nominal"),
+          onSimpleEvent: () => Effect.void,
+          onThermalStateChange: () => Effect.void,
+          onSpeedLimitChange: () => Effect.void,
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const publisher = yield* DesktopTelemetryPublisher.DesktopTelemetryPublisher;
+        const state = yield* DesktopState.DesktopState;
+        const first = yield* publisher.encoded.pipe(Stream.take(2), Stream.runCollect);
+        const decode = (bytes: Uint8Array) =>
+          decodeTelemetryMessage(new TextDecoder().decode(bytes));
+        assert.notProperty(yield* decode(first[1]!), "mainWindow");
+
+        const next = yield* publisher.changes.pipe(
+          Stream.filter((snapshot) => snapshot.mainWindow !== undefined),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const lost = { state: "reloading", sinceUnixMs: 5, reason: "crashed" } as const;
+        yield* SubscriptionRef.set(state.mainWindow, Option.some(lost));
+        // The test clock never moves, so only the change itself can publish this.
+        assert.deepEqual((yield* Fiber.join(next))[0]?.mainWindow, lost);
+
+        const latest = yield* publisher.encoded.pipe(Stream.take(2), Stream.runCollect);
+        const message = yield* decode(latest[1]!);
+        assert.deepEqual("mainWindow" in message ? message.mainWindow : undefined, lost);
+      }).pipe(
+        Effect.provide(
+          DesktopTelemetryPublisher.layer.pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(DesktopState.layer, makeElectronAppLayer([]), powerLayer),
+            ),
+          ),
+        ),
+      );
     }),
   );
 });

@@ -5,11 +5,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
+import type { DesktopPrimaryConnectionPhase } from "@t3tools/contracts";
 import * as Electron from "electron";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
@@ -28,7 +30,7 @@ import {
   syncWindowAppearance,
   type RevealSubscription,
 } from "./DesktopWindowGeometry.ts";
-import { makeDesktopWindowOverlays } from "./DesktopWindowOverlays.ts";
+import { makeDesktopWindowOverlays, type DesktopRecoveryReason } from "./DesktopWindowOverlays.ts";
 import {
   attachMainWindowWebContentsPolicies,
   DEVELOPMENT_LOAD_RETRY_DELAYS_MS,
@@ -36,6 +38,7 @@ import {
   isSameOriginRendererNavigation,
   withStartupAutoResumeRequest,
 } from "./DesktopWindowSecurity.ts";
+import { makeMainWindowRecovery } from "./MainWindowRecovery.ts";
 
 export { resolveInitialMainWindowBounds } from "./DesktopWindowGeometry.ts";
 export {
@@ -55,6 +58,7 @@ type DesktopWindowRuntimeServices =
   | DesktopEnvironment.DesktopEnvironment
   | DesktopAssets.DesktopAssets
   | DesktopAppSettings.DesktopAppSettings
+  | DesktopState.DesktopState
   | ElectronMenu.ElectronMenu
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
@@ -89,6 +93,11 @@ export class DesktopWindow extends Context.Service<
     // window so a "macOS dock click" while the backend is down doesn't
     // produce a stranded window pointing at nothing.
     readonly handleBackendNotReady: Effect.Effect<void>;
+    /** The main window's page says how its connection to the server is doing. */
+    readonly reportPrimaryConnection: (
+      phase: DesktopPrimaryConnectionPhase,
+      senderId: number | undefined,
+    ) => Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
     readonly dispatchMenuAction: (action: string) => Effect.Effect<void, DesktopWindowError>;
     readonly syncAppearance: Effect.Effect<void>;
@@ -107,6 +116,7 @@ export const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const previewManager = yield* PreviewManager.PreviewManager;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
+  const desktopState = yield* DesktopState.DesktopState;
   // Window-side latch for the primary backend's readiness. Set by
   // handleBackendReady (driven by the pool's onReady callback), cleared
   // by handleBackendNotReady (driven by onShutdown). Only consumed by
@@ -138,6 +148,24 @@ export const make = Effect.gen(function* () {
     runPromise,
     logWindowInfo,
     logWindowWarning,
+  });
+
+  const showRecovery = (window: Electron.BrowserWindow, reason: DesktopRecoveryReason) =>
+    showRecoveryOverlay(window, reason).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => showNativeRecoveryDialog(window, reason)).pipe(
+          Effect.andThen(
+            logWindowWarning("failed to show recovery overlay", { reason, message: error.message }),
+          ),
+        ),
+      ),
+    );
+  const recovery = makeMainWindowRecovery({
+    environment,
+    desktopState,
+    runFork,
+    showOverlay: showRecovery,
+    closeOverlay: closeRecoveryOverlay,
   });
 
   const currentMainWindow = electronWindow.currentMainOrFirst.pipe(Effect.flatMap(withoutSplash));
@@ -213,6 +241,7 @@ export const make = Effect.gen(function* () {
     }
 
     yield* previewManager.setMainWindow(window);
+    yield* recovery.attach(window, applicationUrl);
 
     attachMainWindowWebContentsPolicies({
       window,
@@ -339,6 +368,7 @@ export const make = Effect.gen(function* () {
             ...(retryInMs === undefined ? {} : { retryInMs }),
           }),
         );
+        if (retryInMs === undefined) runFork(recovery.loadFailed(errorCode));
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
@@ -348,36 +378,9 @@ export const make = Effect.gen(function* () {
           exitCode: details.exitCode,
         }),
       );
-      if (details.reason !== "clean-exit") {
-        void runPromise(
-          showRecoveryOverlay(window, details.reason === "oom" ? "oom" : "crashed").pipe(
-            Effect.catch((error) =>
-              Effect.sync(() => showNativeRecoveryDialog(window, "crashed")).pipe(
-                Effect.andThen(
-                  logWindowWarning("failed to show renderer recovery overlay", {
-                    message: error.message,
-                  }),
-                ),
-              ),
-            ),
-          ),
-        );
-      }
     });
     window.on("unresponsive", () => {
-      void runPromise(
-        showRecoveryOverlay(window, "unresponsive").pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => showNativeRecoveryDialog(window, "unresponsive")).pipe(
-              Effect.andThen(
-                logWindowWarning("failed to show unresponsive recovery overlay", {
-                  message: error.message,
-                }),
-              ),
-            ),
-          ),
-        ),
-      );
+      void runPromise(showRecovery(window, "unresponsive"));
     });
 
     const revealSubscribers: RevealSubscription[] = [(fire) => window.once("ready-to-show", fire)];
@@ -426,6 +429,7 @@ export const make = Effect.gen(function* () {
   const revealOrCreateMain = Effect.gen(function* () {
     const window = yield* ensureMain;
     yield* electronWindow.reveal(window);
+    yield* recovery.activated;
     return window;
   }).pipe(Effect.withSpan("desktop.window.revealOrCreateMain"));
 
@@ -433,6 +437,8 @@ export const make = Effect.gen(function* () {
     const backendReady = yield* Ref.get(backendReadyRef);
     if (!backendReady) return;
     const existingWindow = yield* currentMainWindow;
+    // An open window can still have a dead page, or one that never reconnects.
+    yield* recovery.serverReady;
     if (Option.isSome(existingWindow)) return;
     yield* createMain;
   }).pipe(Effect.withSpan("desktop.window.createMainIfBackendReady"));
@@ -445,6 +451,7 @@ export const make = Effect.gen(function* () {
       const existingWindow = yield* currentMainWindow;
       if (Option.isSome(existingWindow)) {
         yield* electronWindow.reveal(existingWindow.value);
+        yield* recovery.activated;
         return;
       }
       // No real main window yet. While the backend is still cold-booting,
@@ -470,8 +477,10 @@ export const make = Effect.gen(function* () {
       yield* createMainIfBackendReady;
     }),
     handleBackendNotReady: Ref.set(backendReadyRef, false).pipe(
+      Effect.andThen(recovery.serverNotReady),
       Effect.withSpan("desktop.window.handleBackendNotReady"),
     ),
+    reportPrimaryConnection: recovery.connectionReported,
     flushMainWindowBounds: Effect.suspend(() => flushMainWindowBounds).pipe(
       Effect.withSpan("desktop.window.flushMainWindowBounds"),
     ),
@@ -486,7 +495,9 @@ export const make = Effect.gen(function* () {
       const send = () => {
         if (targetWindow.isDestroyed()) return;
         targetWindow.webContents.send(MENU_ACTION_CHANNEL, action);
-        void runPromise(electronWindow.reveal(targetWindow));
+        void runPromise(
+          electronWindow.reveal(targetWindow).pipe(Effect.andThen(recovery.activated)),
+        );
       };
 
       if (targetWindow.webContents.isLoadingMainFrame()) {

@@ -76,8 +76,15 @@ function makeFakeBrowserWindow() {
     copyImageAt: vi.fn(),
     getURL: vi.fn(() => "t3code-dev://app/"),
     isLoadingMainFrame: vi.fn(() => false),
+    forcefullyCrashRenderer: vi.fn(),
+    id: 1,
+    isCrashed: vi.fn(() => false),
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
-      webContentsListeners.set(eventName, listener);
+      const earlier = webContentsListeners.get(eventName);
+      webContentsListeners.set(eventName, (...args) => {
+        earlier?.(...args);
+        listener(...args);
+      });
     }),
     once: vi.fn(),
     openDevTools: vi.fn(),
@@ -122,6 +129,7 @@ function makeFakeBrowserWindow() {
     window: window as unknown as Electron.BrowserWindow,
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
+    isCrashed: webContents.isCrashed,
     isDestroyed: window.isDestroyed,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
@@ -377,6 +385,7 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
           desktopEnvironmentLayer,
           DesktopAppSettings.layerTest(),
           desktopServerExposureLayer,
+          DesktopState.layer,
           electronMenuLayer,
           Layer.succeed(ElectronShell.ElectronShell, {
             openExternal: () => Effect.succeed(true),
@@ -413,10 +422,11 @@ const noBrowserAccounts = {
 
 describe("DesktopWindow", () => {
   it("builds a self-contained recovery overlay with restart and wait actions", () => {
-    const url = DesktopWindow.buildRecoveryOverlayDataUrl(true, "Solla Code", "oom");
+    const url = DesktopWindow.buildRecoveryOverlayDataUrl(true, "Solla Code", "reload-failed");
     const html = decodeURIComponent(url.slice("data:text/html;charset=utf-8,".length));
 
-    assert.include(html, "Memory overload");
+    assert.include(html, "The window couldn&#39;t reload");
+    assert.notInclude(html, "memory");
     assert.include(html, "solla-recovery://restart");
     assert.include(html, "solla-recovery://wait");
     assert.include(html, "Your threads are saved");
@@ -1267,6 +1277,60 @@ describe("DesktopWindow", () => {
         assert.equal(fakeWindow.loadURL.mock.calls.length, 2);
         assert.equal(fakeWindow.reload.mock.calls.length, 0);
       }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("reloads a lost page in place, without a click or a new window", () =>
+    Effect.gen(function* () {
+      for (const reason of ["crashed", "oom"]) {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const layer = makeTestLayer({ window: fakeWindow.window, createCount, mainWindow });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          yield* desktopWindow.reportPrimaryConnection("connected", 1);
+
+          fakeWindow.webContentsListeners.get("render-process-gone")?.({}, { reason, exitCode: 5 });
+          yield* TestClock.adjust(1_000);
+
+          assert.equal(fakeWindow.reload.mock.calls.length, 1);
+          // One window in all: the overlay would have been a second one.
+          assert.equal(yield* Ref.get(createCount), 1);
+        }).pipe(Effect.provide(layer));
+      }
+    }),
+  );
+
+  it.effect("recovers a dead page from the dock, the menu and the server coming back", () =>
+    Effect.gen(function* () {
+      const openers = {
+        activate: (service: DesktopWindow.DesktopWindow["Service"]) => service.activate,
+        menu: (service: DesktopWindow.DesktopWindow["Service"]) =>
+          service.dispatchMenuAction("settings"),
+        reveal: (service: DesktopWindow.DesktopWindow["Service"]) => service.revealOrCreateMain,
+        server: (service: DesktopWindow.DesktopWindow["Service"]) =>
+          service
+            .handleBackendReady(new URL("http://127.0.0.1:3773"))
+            .pipe(Effect.andThen(TestClock.adjust(1_000))),
+      };
+      for (const open of Object.values(openers)) {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const layer = makeTestLayer({ window: fakeWindow.window, createCount, mainWindow });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          // The page died without an event, so only its own state gives it away.
+          fakeWindow.isCrashed.mockReturnValue(true);
+          yield* open(desktopWindow);
+          yield* Effect.yieldNow;
+          assert.equal(fakeWindow.reload.mock.calls.length, 1);
+          assert.equal(yield* Ref.get(createCount), 1);
+        }).pipe(Effect.provide(layer));
+      }
     }),
   );
 

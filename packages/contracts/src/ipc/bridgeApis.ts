@@ -114,6 +114,7 @@ import type {
   DesktopLanPeer,
   DesktopLaunchAtStartupState,
   DesktopMenuBarStats,
+  DesktopPrimaryConnectionPhase,
   DesktopOrchestratorBubbleBridge,
   DesktopServerExposureMode,
   DesktopServerExposureState,
@@ -273,6 +274,12 @@ export interface DesktopBridge {
   orchestratorBubble?: DesktopOrchestratorBubbleBridge;
   /** Keeps the macOS menu bar item current. `undefined` in web builds and old preloads. */
   publishMenuBarStats?: (stats: DesktopMenuBarStats) => Promise<void>;
+  /**
+   * Tells the desktop app whether this page is connected to the server on this
+   * computer, so it can reload a page that stays dead. `undefined` in web
+   * builds and old preloads.
+   */
+  reportPrimaryConnection?: (phase: DesktopPrimaryConnectionPhase) => Promise<void>;
   /**
    * Host-level elevation (Windows UAC service, macOS Keychain/auth prompts) and
    * interactive passkey verification bridge. `undefined` in web builds and old preloads.

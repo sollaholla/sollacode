@@ -80,11 +80,17 @@ export class PreviewAutomationNoAvailableHostError extends Schema.TaggedErrorCla
     tabId: Schema.optional(PreviewTabId),
     timeoutMs: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
     ...PreviewAutomationOptionalRemoteDiagnosticFields,
+    /** What is known and what to do next, written by the server from its own state. */
+    reason: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(PREVIEW_AUTOMATION_REASON_MAX_LENGTH)),
+    ),
   },
 ) {
   override get message(): string {
-    const summary = `No preview automation host is available for ${this.operation} in environment ${this.environmentId}.`;
-    return summary;
+    const reason =
+      this.reason ??
+      "It isn't known why. Check that the Solla Code desktop app is open on that computer, then try again.";
+    return `The in-app browser isn't available for ${this.operation}. ${reason}`;
   }
 }
 

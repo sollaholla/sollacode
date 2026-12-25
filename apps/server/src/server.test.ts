@@ -653,11 +653,14 @@ const buildAppUnderTest = (options?: {
           ...options.layers.vcsStatusBroadcaster,
         })
       : VcsStatusBroadcaster.layer.pipe(Layer.provide(gitWorkflowLayer));
+    const desktopTelemetryReceiverLayer = DesktopTelemetryReceiver.layerTest(
+      options?.layers?.desktopTelemetryReceiver,
+    );
     const resourceTelemetryLayer = ResourceTelemetry.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           NativeTelemetryClient.layerTest(options?.layers?.nativeTelemetryClient),
-          DesktopTelemetryReceiver.layerTest(options?.layers?.desktopTelemetryReceiver),
+          desktopTelemetryReceiverLayer,
           ResourceAttribution.layer,
         ),
       ),
@@ -956,7 +959,7 @@ const buildAppUnderTest = (options?: {
             ...options?.layers?.commandReceipts,
           }),
         ),
-        Layer.provide(resourceTelemetryLayer),
+        Layer.provide([resourceTelemetryLayer, desktopTelemetryReceiverLayer]),
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(HostVitalsMonitor.HostVitalsMonitor)({ stream: Stream.empty }),

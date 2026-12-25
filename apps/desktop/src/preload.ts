@@ -566,6 +566,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         );
     },
   },
+  reportPrimaryConnection: (phase) =>
+    ipcRenderer.invoke(IpcChannels.REPORT_PRIMARY_CONNECTION_CHANNEL, phase),
   publishMenuBarStats: (stats) =>
     ipcRenderer.invoke(IpcChannels.MENU_BAR_PUBLISH_STATS_CHANNEL, stats),
   orchestratorBubble: {

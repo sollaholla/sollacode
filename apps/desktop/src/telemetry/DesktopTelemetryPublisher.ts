@@ -16,7 +16,9 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 
@@ -136,6 +138,7 @@ function sampleInterval(
 export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const electronApp = yield* ElectronApp.ElectronApp;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
+  const desktopState = yield* DesktopState.DesktopState;
   yield* electronApp.whenReady;
 
   const initialPowerState: PowerState = {
@@ -183,6 +186,14 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
       Effect.andThen(Queue.offer(sampleTriggers, undefined)),
     ),
   ).pipe(Effect.forkScoped);
+
+  // The server explains a missing in-app browser with this, so it can't wait
+  // for the next interval, which may be two minutes away.
+  yield* SubscriptionRef.changes(desktopState.mainWindow).pipe(
+    Stream.drop(1),
+    Stream.runForEach(() => Queue.offer(sampleTriggers, undefined)),
+    Effect.forkScoped,
+  );
 
   const sampleOnce = (allowSuspendRecovery: boolean) =>
     Effect.gen(function* () {
@@ -233,6 +244,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
         };
         return [next, next] as const;
       });
+      const mainWindow = yield* SubscriptionRef.get(desktopState.mainWindow);
       const nextSequence = yield* Ref.modify(sequence, (current) => [current + 1, current + 1]);
       const snapshot: DesktopHostTelemetrySnapshot = {
         version: 1,
@@ -267,6 +279,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
           workingSetBytes: Math.max(0, Math.round(metric.memory.workingSetSize * 1024)),
           peakWorkingSetBytes: Math.max(0, Math.round(metric.memory.peakWorkingSetSize * 1024)),
         })),
+        ...(Option.isNone(mainWindow) ? {} : { mainWindow: mainWindow.value }),
       };
 
       yield* Ref.set(latest, Option.some(snapshot));

@@ -73,6 +73,9 @@ any page loads, it checks each tab on this computer (localhost, 127.0.0.1 and th
 answers on that port, the tab is closed. Tabs on other sites are always kept, and so is a local tab
 whose server is still running or doesn't answer clearly.
 
+If the desktop window crashes, it [reloads by itself](./window-recovery.md) and agents can use the
+browser again.
+
 ## Several chats in one browser
 
 A chat and its side chats share one browser. Each still marks the tabs it is working in, and
@@ -91,6 +94,7 @@ The desktop browser toolbar puts everyday web development controls one click awa
 ## Related
 
 - [Controlling the desktop browser from your phone](./remote-browser-control.md)
+- [When the desktop window crashes](./window-recovery.md)
 - [How explicit tab control works](../architecture/preview-tab-control.md)
 
 ### Mention browser tools in chat
