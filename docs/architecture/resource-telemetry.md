@@ -199,6 +199,12 @@ It also listens for:
 - thermal-state changes;
 - CPU speed-limit changes.
 
+A change in the main window's state also triggers a snapshot. Its optional `mainWindow` field says
+whether the window's page is connected, disconnected, being reloaded or given up on, since when, and
+why. The preview automation broker reads the latest one to explain a missing browser host.
+`MainWindowRecovery` in `apps/desktop/src/window` owns that state: `MainWindowRecovery.logic.ts`
+decides, and the controller beside it owns the timer and reloads the page.
+
 Suspension stays latched across event-driven snapshots. An explicit resume
 clears it immediately; a periodic heartbeat also clears a stale latch so a
 missed resume event cannot leave telemetry permanently constrained.

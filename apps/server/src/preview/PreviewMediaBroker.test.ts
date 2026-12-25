@@ -22,6 +22,7 @@ import { withSessionLifetime } from "../auth/sessionLifetime.ts";
 import * as MediaRelay from "../media/MediaRelay.ts";
 import * as Automation from "../mcp/PreviewAutomationBroker.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { PreviewManager } from "./Manager.ts";
 import { make, withPreviewMediaDemand } from "./PreviewMediaBroker.ts";
 
@@ -52,6 +53,7 @@ const harness = Effect.gen(function* () {
         getThreadShellById: () => Effect.succeed(Option.none()),
       } as never),
     ),
+    Effect.provide(DesktopTelemetryReceiver.layerTest()),
   );
   const relay = yield* MediaRelay.make;
   const broker = yield* make({

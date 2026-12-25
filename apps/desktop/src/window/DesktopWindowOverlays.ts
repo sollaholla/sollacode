@@ -16,7 +16,31 @@ import { SPLASH_LOGO_DATA_URL } from "./splashLogo.ts";
 const RECOVERY_RESTART_URL = "solla-recovery://restart";
 const RECOVERY_WAIT_URL = "solla-recovery://wait";
 
-export type DesktopRecoveryReason = "unresponsive" | "oom" | "crashed";
+/** `reload-failed` and `server-down` come after an automatic reload couldn't bring the page back. */
+export type DesktopRecoveryReason = "unresponsive" | "reload-failed" | "server-down";
+
+function recoveryCopy(
+  reason: DesktopRecoveryReason,
+  displayName: string,
+): { readonly title: string; readonly detail: string } {
+  switch (reason) {
+    case "unresponsive":
+      return {
+        title: "The window stopped responding",
+        detail: `${displayName} may be recovering from heavy memory pressure. You can wait, or restart without losing saved thread history.`,
+      };
+    case "reload-failed":
+      return {
+        title: "The window couldn't reload",
+        detail: `${displayName} tried several times to bring this window back. Your threads are saved. Restarting ${displayName} resumes active work.`,
+      };
+    case "server-down":
+      return {
+        title: "The server isn't running",
+        detail: `This window reloads by itself once ${displayName}'s server is back. Your threads are saved. If it stays like this, restart ${displayName}.`,
+      };
+  }
+}
 
 // A self-contained "Connecting to WSL" splash, shown immediately in wsl-only
 // mode while the WSL backend (which serves the renderer) cold-boots. Inlined as
@@ -60,13 +84,7 @@ export function buildRecoveryOverlayDataUrl(
   const muted = shouldUseDarkColors ? "#a1a1aa" : "#71717a";
   const border = shouldUseDarkColors ? "#303036" : "#e4e4e7";
   const accent = "#f5b82e";
-  const title = reason === "unresponsive" ? "The interface stopped responding" : "Memory overload";
-  const detail =
-    reason === "oom"
-      ? `${displayName}'s interface ran out of memory. Your threads are saved and can resume after a restart.`
-      : reason === "crashed"
-        ? `${displayName}'s interface closed unexpectedly. Your threads are saved and can resume after a restart.`
-        : `${displayName} may be recovering from heavy memory pressure. You can wait, or restart without losing saved thread history.`;
+  const { title, detail } = recoveryCopy(reason, displayName);
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>html,body{margin:0;height:100%}body{box-sizing:border-box;background:${background};color:${foreground};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;-webkit-user-select:none;user-select:none}.card{width:100%;box-sizing:border-box}.mark{width:42px;height:42px;border-radius:14px;background:color-mix(in srgb,${accent} 18%,transparent);color:${accent};display:grid;place-items:center;font-size:24px;font-weight:700;margin-bottom:18px}.title{font-size:20px;line-height:1.25;font-weight:700}.detail{color:${muted};font-size:13px;line-height:1.5;margin-top:9px}.actions{display:flex;gap:10px;margin-top:24px}.button{box-sizing:border-box;flex:1;text-align:center;text-decoration:none;border:1px solid ${border};border-radius:12px;padding:11px 14px;color:${foreground};font-size:13px;font-weight:650}.primary{background:${accent};border-color:${accent};color:#231900}</style></head><body><main class="card"><div class="mark">!</div><div class="title">${escapeHtml(title)}</div><div class="detail">${escapeHtml(detail)}</div><div class="actions"><a class="button" href="${RECOVERY_WAIT_URL}">Keep waiting</a><a class="button primary" href="${RECOVERY_RESTART_URL}">Restart ${escapeHtml(displayName)}</a></div></main></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
@@ -127,17 +145,14 @@ export function makeDesktopWindowOverlays(deps: DesktopWindowOverlaysDeps) {
   ) => {
     if (nativeRecoveryDialogOpen) return;
     nativeRecoveryDialogOpen = true;
-    const message =
-      reason === "unresponsive"
-        ? "Solla Code's interface stopped responding."
-        : "Solla Code's interface closed while under memory pressure.";
+    const { title, detail } = recoveryCopy(reason, environment.displayName);
     void Electron.dialog
       .showMessageBox(parent, {
         type: "warning",
-        title: "Solla Code recovery",
-        message,
-        detail: "Saved thread history is preserved. Restarting will resume active work.",
-        buttons: ["Restart Solla Code", "Keep waiting"],
+        title: `${environment.displayName} recovery`,
+        message: title,
+        detail,
+        buttons: [`Restart ${environment.displayName}`, "Keep waiting"],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
@@ -151,18 +166,43 @@ export function makeDesktopWindowOverlays(deps: DesktopWindowOverlaysDeps) {
       });
   };
 
+  let overlayReason: DesktopRecoveryReason | undefined;
   const showRecoveryOverlay = Effect.fn("desktop.window.showRecoveryOverlay")(function* (
     parent: Electron.BrowserWindow,
     reason: DesktopRecoveryReason,
   ) {
+    const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+    const loadReason = (recovery: Electron.BrowserWindow) =>
+      Effect.tryPromise({
+        try: async () => {
+          overlayReason = reason;
+          try {
+            await recovery.loadURL(
+              buildRecoveryOverlayDataUrl(shouldUseDarkColors, environment.displayName, reason),
+            );
+          } catch (cause) {
+            // A newer reason takes over the load, which ends this one early.
+            if (overlayReason === reason) throw cause;
+          }
+        },
+        catch: (cause) =>
+          new ElectronWindow.ElectronWindowOperationError({
+            operation: "reveal-window",
+            platform: environment.platform,
+            windowId: recovery.id,
+            channel: null,
+            cause,
+          }),
+      });
     const existing = yield* Ref.get(recoveryWindowRef);
     if (Option.isSome(existing) && !existing.value.isDestroyed()) {
+      // What is wrong can change while the message is open.
+      if (overlayReason !== reason) yield* loadReason(existing.value);
       existing.value.show();
       existing.value.focus();
       return;
     }
 
-    const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     const recovery = yield* electronWindow.create({
       parent,
       modal: true,
@@ -203,20 +243,7 @@ export function makeDesktopWindowOverlays(deps: DesktopWindowOverlaysDeps) {
         }
       },
     });
-    yield* Effect.tryPromise({
-      try: () =>
-        recovery.loadURL(
-          buildRecoveryOverlayDataUrl(shouldUseDarkColors, environment.displayName, reason),
-        ),
-      catch: (cause) =>
-        new ElectronWindow.ElectronWindowOperationError({
-          operation: "reveal-window",
-          platform: environment.platform,
-          windowId: recovery.id,
-          channel: null,
-          cause,
-        }),
-    });
+    yield* loadReason(recovery);
   });
 
   const dismissConnectingSplash = Effect.gen(function* () {

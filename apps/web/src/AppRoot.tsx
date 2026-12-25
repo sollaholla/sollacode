@@ -1,6 +1,7 @@
 import { RouterProvider } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 
+import { DesktopPrimaryConnectionReporter } from "./components/DesktopPrimaryConnectionReporter";
 import { isElectron } from "./env";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
 import type { AppRouter } from "./router";
@@ -23,18 +24,23 @@ const PreviewEventHosts = lazy(() =>
 
 export function DesktopRendererHosts() {
   return (
-    <Suspense fallback={null}>
-      {/* Every client follows the desktop host's tabs: Electron to place its
+    <>
+      {/* Not lazy: a page whose other code failed to load must stay silent, and
+          one that is only still loading must not look dead. */}
+      {isElectron ? <DesktopPrimaryConnectionReporter /> : null}
+      <Suspense fallback={null}>
+        {/* Every client follows the desktop host's tabs: Electron to place its
           local guests, everyone else so remote frames and Browser buttons
           know which tabs exist. */}
-      <PreviewEventHosts />
-      {isElectron ? (
-        <>
-          <PreviewAutomationHosts />
-          <ElectronBrowserHost />
-        </>
-      ) : null}
-    </Suspense>
+        <PreviewEventHosts />
+        {isElectron ? (
+          <>
+            <PreviewAutomationHosts />
+            <ElectronBrowserHost />
+          </>
+        ) : null}
+      </Suspense>
+    </>
   );
 }
 

@@ -6,6 +6,7 @@ import {
   type PreviewAutomationHost,
   type PreviewAutomationStreamEvent,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -91,9 +92,10 @@ export function makeConnectionManager(runtime: BrokerRuntime) {
     clientId: string,
     queue: ClientConnection["queue"],
   ) {
+    const nowMs = yield* Clock.currentTimeMillis;
     const removed = yield* SynchronizedRef.modify(state, (current) => {
       const next = removeConnectionFromState(current, clientId, queue);
-      return [next, next.state] as const;
+      return [next, { ...next.state, hostLostAtMs: nowMs }] as const;
     });
     yield* routingChanged;
     yield* closeConnection(queue, removed);

@@ -60,6 +60,7 @@ import {
   setOrchestratorBubbleVisible,
   toggleOrchestratorVoiceFromBubble,
 } from "./methods/orchestratorBubble.ts";
+import { reportPrimaryConnection } from "./methods/mainWindow.ts";
 import { publishMenuBarStats } from "./methods/menuBar.ts";
 import {
   activateRemoteControlHost,
@@ -168,6 +169,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(resolvePasskeyVerification);
   yield* ipc.handle(startFileDrag);
   yield* ipc.handle(publishMenuBarStats);
+  yield* ipc.handle(reportPrimaryConnection);
   yield* ipc.handle(setOrchestratorBubbleVisible);
   yield* ipc.handle(publishOrchestratorBubbleState);
   yield* ipc.handle(beginOrchestratorBubbleDrag);

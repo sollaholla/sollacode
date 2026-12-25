@@ -225,6 +225,23 @@ const DesktopHostPowerSnapshot = Schema.Struct({
   updatedAt: Schema.DateTimeUtcFromString,
 });
 
+/** Why the desktop app's main window lost its page. */
+export const DesktopMainWindowLossReason = Schema.Literals([
+  "crashed",
+  "out-of-memory",
+  "load-failed",
+  "not-connected",
+]);
+export type DesktopMainWindowLossReason = typeof DesktopMainWindowLossReason.Type;
+
+/** Whether the main window, which hosts the in-app browser, is connected to this server. */
+export const DesktopMainWindowStatus = Schema.Struct({
+  state: Schema.Literals(["connected", "disconnected", "reloading", "failed"]),
+  sinceUnixMs: NonNegativeInt,
+  reason: Schema.optionalKey(DesktopMainWindowLossReason),
+});
+export type DesktopMainWindowStatus = typeof DesktopMainWindowStatus.Type;
+
 export const DesktopHostTelemetrySnapshot = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("desktopTelemetry"),
@@ -234,6 +251,8 @@ export const DesktopHostTelemetrySnapshot = Schema.Struct({
   power: DesktopHostPowerSnapshot,
   speedLimitPercent: Schema.OptionFromNullOr(Schema.Number),
   electronProcesses: Schema.Array(DesktopElectronProcessMetric),
+  /** Absent while no main window exists, and from desktop apps that don't report it. */
+  mainWindow: Schema.optionalKey(DesktopMainWindowStatus),
 });
 export type DesktopHostTelemetrySnapshot = typeof DesktopHostTelemetrySnapshot.Type;
 

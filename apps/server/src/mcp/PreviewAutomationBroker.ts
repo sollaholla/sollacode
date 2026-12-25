@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { PreviewManager } from "../preview/Manager.ts";
+import { DesktopTelemetryReceiver } from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { makeConnectionManager } from "./previewAutomationBroker/connectionManager.ts";
 import { makeCredentialVaultOperations } from "./previewAutomationBroker/credentialVault.ts";
 import { makeInvocationOperations } from "./previewAutomationBroker/invocation.ts";
@@ -42,6 +44,8 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const previewManager = yield* PreviewManager;
   const crypto = yield* Crypto.Crypto;
+  const desktopTelemetry = yield* DesktopTelemetryReceiver;
+  const startedAtMs = yield* Clock.currentTimeMillis;
   const state = yield* SynchronizedRef.make<BrokerState>({
     clients: new Map(),
     assignments: new Map(),
@@ -49,6 +53,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     vaultPending: new Map(),
     requestSequence: 0,
     focusSequence: 0,
+    hostLostAtMs: null,
   });
 
   const mediaRouting = yield* SubscriptionRef.make(0);
@@ -58,6 +63,8 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     projections,
     previewManager,
     crypto,
+    desktopTelemetry,
+    startedAtMs,
     state,
     mediaRouting,
     routingChanged,

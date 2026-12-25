@@ -1,4 +1,4 @@
-import { ThreadId, type TurnId } from "@t3tools/contracts";
+import { PreviewAutomationNoAvailableHostError, ThreadId, type TurnId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -742,6 +742,8 @@ const McpAuthMiddlewareLive = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;
 }>()(makeMcpAuthMiddleware).layer;
 
+const isNoAvailableHostError = Schema.is(PreviewAutomationNoAvailableHostError);
+
 const previewSnapshotFailure = <E>(cause: Cause.Cause<E>) => {
   if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
     return Effect.failCause(cause).pipe(Effect.orDie);
@@ -764,7 +766,16 @@ const previewSnapshotFailure = <E>(cause: Cause.Cause<E>) => {
         failureCount: failures.length,
       },
     },
-    content: [{ type: "text", text: "Preview snapshot failed." }],
+    content: [
+      {
+        type: "text",
+        // The server writes this one from its own state. Any other message
+        // could repeat what the page contains, so it stays hidden.
+        text: isNoAvailableHostError(firstFailure)
+          ? firstFailure.message
+          : "Preview snapshot failed.",
+      },
+    ],
   });
   return Effect.logWarning("preview snapshot failed", {
     operation: "snapshot",
