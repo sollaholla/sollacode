@@ -35,6 +35,7 @@ import { trackedThread } from "../vibe/processRegistry.ts";
 import { restartNoticePrompt, type RestartedTask } from "./restartNotice.ts";
 import {
   linkTaskProcesses,
+  runsInsideProvider,
   taskProcessState,
   type TaskProcessGroup,
   type TaskProcessState,
@@ -246,7 +247,10 @@ export const make = Effect.fn("BackgroundTaskProcesses.make")(function* (
           Effect.sleep(delay).pipe(
             Effect.andThen(
               Effect.suspend(() =>
-                open.get(keyOf(task)) === entry ? Queue.offer(wake, undefined) : Effect.void,
+                open.get(keyOf(task)) !== entry ||
+                (entry.groups.length > 0 && runsInsideProvider(entry.taskType))
+                  ? Effect.void
+                  : Queue.offer(wake, undefined),
               ),
             ),
           ),

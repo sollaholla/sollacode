@@ -40,7 +40,8 @@ const PROVIDER_STARTUP_MS = 2_000;
 /** How far a noted spawn time may be from the time the system gives the process. */
 const ROOT_START_TOLERANCE_MS = 10_000;
 
-const runsInsideProvider = (taskType: string | null) =>
+/** A subagent has no process of its own: once linked to the provider's, nothing about it changes. */
+export const runsInsideProvider = (taskType: string | null) =>
   taskType !== null && /agent/iu.test(taskType);
 
 const identityOf = ({ pid, startedAtMs }: ProcessTableRow): ProcessIdentity => ({

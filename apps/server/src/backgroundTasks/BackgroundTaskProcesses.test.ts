@@ -197,6 +197,23 @@ it.layer(SqlitePersistenceMemory, { excludeTestServices: false })(
       }),
     );
 
+    it.effect("reads the process list once for a subagent, which has no process of its own", () =>
+      Effect.gen(function* () {
+        noteChatProcess(threadId, provider.pid, provider.startedAtMs);
+        const running = yield* server([provider]);
+        const agent = { threadId, taskId: "task-agent" };
+        yield* running.tasks.started({
+          ...agent,
+          taskType: "local_agent",
+          startedAt: "2026-12-24T10:01:00.000Z",
+        });
+        yield* TestClock.adjust("2 minutes");
+        expect(running.seen.reads).toBe(1);
+        yield* running.tasks.ended(agent);
+        yield* running.quit;
+      }),
+    );
+
     it.effect("adds one notice to the next message, with each task's newest state", () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
