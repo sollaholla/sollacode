@@ -16,10 +16,12 @@ import {
   type NamedThread,
 } from "@t3tools/shared/threadRouting";
 import {
+  describeVibeMergeGroup,
   describeVibeStuckWait,
   findVibeStuckWaits,
   isVibeContained,
   isVibeMergeHeld,
+  isVibeWaitingForMergeGroup,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -81,6 +83,7 @@ export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | 
       200,
     );
   }
+  if (isVibeWaitingForMergeGroup(item)) return clip(describeVibeMergeGroup(item), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
   return item.spaceWait === undefined ? null : "free disk space";

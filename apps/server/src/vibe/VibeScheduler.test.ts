@@ -34299,6 +34299,989 @@ describe("VibeScheduler merges held on purpose", () => {
     ),
   );
 
+  // ---- Tickets that merge together ----
+
+  /** Staged for its group: calm, no agent slot, nothing landed, and not counted for approval. */
+  const assertWaitsForGroup = Effect.fn("test.assertWaitsForGroup")(function* (
+    world: World,
+    itemId: VibeItemId,
+  ) {
+    const boards = yield* VibeBoards;
+    const waiting = yield* getItem(itemId);
+    assert.strictEqual(waiting.status, "ready-to-release");
+    assert.isNull(waiting.attention);
+    assert.notInclude(yield* slotHolderIds, itemId);
+    assert.isFalse(landedOnMain(world, itemId));
+    const shown = (yield* boards.snapshot(projectId)).items.find((item) => item.itemId === itemId);
+    assert.ok(
+      shown?.mergeGroup?.members.some((member) => member.itemId === itemId && member.ready),
+    );
+    const counts = (yield* boards.overview).boards.find(
+      (board) => board.projectId === projectId,
+    )?.counts;
+    assert.strictEqual(counts?.needsYou, 0);
+    assert.strictEqual(counts?.readyToRelease ?? 0, 0);
+    return waiting;
+  });
+
+  /** Two tickets that merge together, both being built. The first one is the older. */
+  const groupedPair = Effect.fn("test.groupedPair")(function* (world: World) {
+    const boards = yield* VibeBoards;
+    const first = yield* startItem(world, "Add shared schema");
+    yield* TestClock.adjust(Duration.seconds(1));
+    const second = yield* startItem(world, "Show the new field");
+    const grouped = yield* boards.setMergeGroup(
+      { itemId: first.itemId, itemIds: [second.itemId], reason: "only good together" },
+      owner,
+    );
+    assert.strictEqual(grouped.status, "working");
+    assert.deepStrictEqual(
+      grouped.mergeGroup?.members.map(({ title, ready }) => ({ title, ready })),
+      [
+        { title: "Add shared schema", ready: false },
+        { title: "Show the new field", ready: false },
+      ],
+    );
+    return { first: first.itemId, second: second.itemId };
+  });
+
+  /** Both tickets passed and their group's release check is running. */
+  const checkedPair = Effect.fn("test.checkedPair")(function* (world: World) {
+    const boards = yield* VibeBoards;
+    yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+    const ids = yield* groupedPair(world);
+    yield* passReview(world, ids.first);
+    yield* passReview(world, ids.second);
+    yield* passes;
+    return { ...ids, lead: yield* auditedLead(ids.first) };
+  });
+
+  const auditedLead = Effect.fn("test.auditedLead")(function* (itemId: VibeItemId) {
+    const lead = yield* getItem(itemId);
+    assert.strictEqual(lead.status, "merging");
+    assert.ok(lead.releaseThreadId);
+    return { ...lead, releaseThreadId: lead.releaseThreadId };
+  });
+
+  const writePage = (itemId: VibeItemId, text: string) =>
+    Effect.map(getItem(itemId), ({ worktreePath }) => {
+      NodeFS.writeFileSync(NodePath.join(worktreePath!, "page.txt"), text);
+    });
+
+  /** Both passed but conflict, so the second one's Builder is told to merge `theirs` in. */
+  const conflictedPair = Effect.fn("test.conflictedPair")(function* (world: World) {
+    const before = mainHead(world);
+    const ids = yield* groupedPair(world);
+    yield* writePage(ids.first, "one\n");
+    yield* writePage(ids.second, "two\n");
+    yield* passReview(world, ids.first);
+    yield* passReview(world, ids.second);
+    yield* passes;
+    assert.strictEqual(mainHead(world), before);
+    assert.strictEqual((yield* getItem(ids.second)).status, "working");
+    const { worktreePath } = yield* getItem(ids.first);
+    return { ...ids, theirs: git(worktreePath!, "rev-parse", "HEAD") };
+  });
+
+  /** The second ticket's Builder merges the first one's commit into its branch, as it was told. */
+  const fitSecond = Effect.fn("test.fitSecond")(function* (ids: {
+    readonly second: VibeItemId;
+    readonly theirs: string;
+  }) {
+    const { worktreePath } = yield* getItem(ids.second);
+    assert.notStrictEqual(runGit(worktreePath!, ["merge", ids.theirs]).exitCode, 0);
+    yield* writePage(ids.second, "one and two\n");
+    git(worktreePath!, "add", "page.txt");
+    git(worktreePath!, "commit", "--no-edit", "-m", "Fit the page");
+  });
+
+  /** Passed, but calmly waiting because its branch contains the first ticket's work. */
+  const assertWaitsForFirst = Effect.fn("test.assertWaitsForFirst")(function* (
+    world: World,
+    ids: { readonly first: VibeItemId; readonly second: VibeItemId },
+    before: string,
+  ) {
+    yield* passes;
+    const second = yield* getItem(ids.second);
+    assert.strictEqual(second.status, "ready-to-release");
+    assert.deepStrictEqual(second.mergeAfter?.condition, {
+      kind: "items",
+      targets: [{ itemId: ids.first, title: "Add shared schema", state: "waiting" }],
+    });
+    assert.strictEqual(second.mergeAfter?.reason, "its branch already contains that work");
+    assert.include(
+      (yield* notesOf(ids.second)).join("\n"),
+      'Its branch contains the work of "Add shared schema"',
+    );
+    assert.strictEqual(mainHead(world), before);
+  });
+
+  const releaseChecks = (world: World) =>
+    turnStarts(world).filter((turn) =>
+      turn.message.text.includes("You are the final Release Agent"),
+    );
+
+  const mainHead = (world: World) => git(world.workspaceRoot, "rev-parse", "main");
+
+  const candidateOf = Effect.flatMap(VibeStore, (store) =>
+    Effect.map(store.listMergeGroups(projectId), (groups) => groups[0]?.candidate ?? null),
+  );
+
+  const approveRelease = (threadId: ThreadId, releaseVersion?: string) =>
+    Effect.flatMap(VibeBoards, (boards) =>
+      boards.submitReleaseDecision({
+        threadId,
+        verdict: "approve",
+        summary: "Checked the combined result.",
+        ...(releaseVersion ? { releaseVersion } : {}),
+      }),
+    );
+
+  /** Both landed with one move of the target branch, under one release. */
+  const assertLandedTogether = Effect.fn("test.assertLandedTogether")(function* (
+    world: World,
+    ids: { readonly first: VibeItemId; readonly second: VibeItemId },
+  ) {
+    const store = yield* VibeStore;
+    const first = yield* getItem(ids.first);
+    const second = yield* getItem(ids.second);
+    assert.strictEqual(first.status, "done");
+    assert.strictEqual(second.status, "done");
+    assert.strictEqual(first.mergedCommit, mainHead(world));
+    assert.strictEqual(second.mergedCommit, first.mergedCommit);
+    assert.strictEqual(second.releaseVersion, first.releaseVersion);
+    assert.isTrue(landedOnMain(world, ids.first));
+    assert.isTrue(landedOnMain(world, ids.second));
+    const shipped = (yield* store.listRecentAndActiveReleases(projectId, 10)).filter(
+      (release) => release.status === "shipped",
+    );
+    assert.lengthOf(shipped, 1);
+    assert.sameMembers([...shipped[0]!.itemIds], [ids.first, ids.second]);
+    assert.deepStrictEqual([...(shipped[0]!.landedCommits ?? [])], [mainHead(world)]);
+    assert.lengthOf(yield* store.listMergeGroups(projectId), 0);
+    assert.isTrue(first.mergeGroupId == null && second.mergeGroupId == null);
+  });
+
+  it.effect(
+    "merge group: waits for the other ticket across a restart, then one check and one move land both",
+    () =>
+      heldMerges("auto", (world, boot) =>
+        Effect.gen(function* () {
+          const ids = yield* boot(
+            Effect.gen(function* () {
+              const boards = yield* VibeBoards;
+              yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+              const pair = yield* groupedPair(world);
+              yield* passReview(world, pair.second);
+              yield* passes;
+              yield* assertWaitsForGroup(world, pair.second);
+              assert.include(
+                (yield* notesOf(pair.second)).join("\n"),
+                'Merges together with "Add shared schema"',
+              );
+              return pair;
+            }),
+          );
+          const before = mainHead(world);
+          yield* boot(
+            Effect.gen(function* () {
+              yield* passes;
+              const waited = yield* assertWaitsForGroup(world, ids.second);
+              assert.strictEqual(mainHead(world), before);
+              yield* passReview(world, ids.first);
+              yield* passes;
+
+              const lead = yield* auditedLead(ids.first);
+              yield* Effect.map(getItem(ids.second), ({ status }) =>
+                assert.strictEqual(status, "ready-to-release"),
+              );
+              assert.deepStrictEqual([...(yield* slotHolderIds)], [ids.first]);
+              assert.strictEqual(mainHead(world), before);
+              const [check, ...more] = releaseChecks(world);
+              assert.lengthOf(more, 0);
+              assert.include(check!.message.text, "MERGE GROUP");
+              assert.include(check!.message.text, ids.second);
+              // The check reads one checkout with both tickets in it, away from their worktrees.
+              const candidate = yield* candidateOf;
+              assert.ok(candidate);
+              assert.include(check!.message.text, candidate.checkout);
+              for (const itemId of [ids.first, ids.second]) {
+                assert.isTrue(
+                  NodeFS.existsSync(NodePath.join(candidate.checkout, `${itemId}.txt`)),
+                );
+              }
+              assert.isFalse(
+                NodeFS.existsSync(NodePath.join(lead.worktreePath!, `${ids.second}.txt`)),
+              );
+
+              yield* approveRelease(lead.releaseThreadId, "v2.0.0");
+              yield* passes;
+              yield* assertLandedTogether(world, ids);
+              assert.strictEqual((yield* getItem(ids.second)).releaseVersion, "v2.0.0");
+              assert.strictEqual((yield* getItem(ids.second)).reviewRound, waited.reviewRound);
+              assert.lengthOf(releaseChecks(world), 1);
+              assert.isFalse(NodeFS.existsSync(candidate.checkout));
+              // The target branch moved once, from what it was to the combined commit.
+              const moves = git(world.workspaceRoot, "reflog", "show", "--format=%H", "main");
+              assert.deepStrictEqual(moves.split("\n").slice(0, 2), [mainHead(world), before]);
+              assert.notInclude(
+                git(world.workspaceRoot, "log", "--format=%B", `${before}..main`),
+                "Show the new field",
+              );
+            }),
+          );
+        }),
+      ),
+  );
+
+  it.effect("merge group: a failed check sends the ticket at fault back and lands nothing", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const before = mainHead(world);
+          const { first, second, lead } = yield* checkedPair(world);
+          const unknown = yield* refusalOf(
+            boards.submitReleaseDecision({
+              threadId: lead.releaseThreadId,
+              verdict: "request_changes",
+              summary: "The page reads the wrong field.",
+              itemId: VibeItemId.make("missing"),
+            }),
+          );
+          assert.include(unknown, second);
+          yield* boards.submitReleaseDecision({
+            threadId: lead.releaseThreadId,
+            verdict: "request_changes",
+            summary: "The page reads the wrong field.",
+            issues: "Read `label` instead of `name`.",
+            itemId: second,
+          });
+          yield* passes;
+          assert.strictEqual(mainHead(world), before);
+          const fixing = yield* getItem(second);
+          assert.strictEqual(fixing.status, "working");
+          assert.include(fixing.mergeResolution?.detail ?? "", "Read `label`");
+          assert.include(fixing.mergeResolution?.detail ?? "", "Add shared schema");
+          // It may merge the other one's commit for the fix, so that is remembered.
+          assert.deepStrictEqual(
+            fixing.mergedWork?.map(({ itemId, state }) => ({ itemId, state })),
+            [{ itemId: first, state: "offered" }],
+          );
+          // The other ticket keeps its passed review and gives its slot back.
+          const waiting = yield* assertWaitsForGroup(world, first);
+          assert.strictEqual(waiting.reviewRound, lead.reviewRound);
+          assert.strictEqual(
+            waiting.reviewInvalidatedThroughRound,
+            lead.reviewInvalidatedThroughRound,
+          );
+          assert.isNull(waiting.releaseThreadId);
+          assert.isNull(yield* candidateOf);
+
+          NodeFS.writeFileSync(NodePath.join(fixing.worktreePath!, "fix.txt"), "label\n");
+          yield* passReview(world, second);
+          yield* passes;
+          const again = yield* auditedLead(second);
+          yield* approveRelease(again.releaseThreadId);
+          yield* passes;
+          yield* assertLandedTogether(world, { first, second });
+          assert.strictEqual((yield* getItem(first)).reviewRound, waiting.reviewRound);
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "merge group: a failed check nobody can place asks the owner and keeps both reviews",
+    () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const before = mainHead(world);
+            const { first, second, lead } = yield* checkedPair(world);
+            yield* boards.submitReleaseDecision({
+              threadId: lead.releaseThreadId,
+              verdict: "request_changes",
+              summary: "The combined page does not load.",
+            });
+            yield* passes;
+            assert.strictEqual(mainHead(world), before);
+            const stopped = yield* getItem(first);
+            assert.strictEqual(stopped.status, "needs-you");
+            assert.include(stopped.attention?.message ?? "", "The combined page does not load.");
+            assert.include(stopped.attention?.message ?? "", '"Show the new field"');
+            assert.strictEqual((yield* getItem(second)).status, "ready-to-release");
+
+            yield* boards.retryItem(first, "front");
+            yield* passes;
+            const again = yield* auditedLead(first);
+            assert.strictEqual(again.reviewRound, lead.reviewRound);
+            yield* approveRelease(again.releaseThreadId);
+            yield* passes;
+            yield* assertLandedTogether(world, { first, second });
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "merge group: a conflict between two tickets lands neither and goes to the later one",
+    () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const ids = yield* conflictedPair(world);
+            yield* assertWaitsForGroup(world, ids.first);
+            const detail = (yield* getItem(ids.second)).mergeResolution?.detail ?? "";
+            assert.include(detail, ids.theirs);
+            assert.include(detail, "page.txt");
+
+            // The Builder takes the other ticket's commit in, and the group lands.
+            yield* fitSecond(ids);
+            yield* passReview(world, ids.second);
+            yield* passes;
+            yield* assertLandedTogether(world, ids);
+            assert.strictEqual(git(world.workspaceRoot, "show", "main:page.txt"), "one and two");
+          }),
+        ),
+      ),
+  );
+
+  it.effect("merge group: a ticket taken out with another one's work waits for that one", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const before = mainHead(world);
+          const ids = yield* conflictedPair(world);
+          yield* fitSecond(ids);
+          const third = yield* startItem(world, "Add the parser");
+          yield* boards.setMergeGroup({ itemId: ids.first, itemIds: [third.itemId] }, owner);
+          yield* passReview(world, ids.second);
+          yield* assertWaitsForFirst(world, ids, before);
+          yield* assertWaitsForGroup(world, ids.first);
+
+          yield* passReview(world, third.itemId);
+          yield* passes;
+          yield* passes;
+          for (const itemId of [ids.first, third.itemId, ids.second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+          }
+          assert.strictEqual(git(world.workspaceRoot, "show", "main:page.txt"), "one and two");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: undoing it keeps work apart that the other ticket has built on", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const before = mainHead(world);
+          const ids = yield* conflictedPair(world);
+          yield* fitSecond(ids);
+          // The first one is sent back and moves on, so its head is not in the other branch.
+          yield* boards.rejectReleaseItem({ itemId: ids.first });
+          const { worktreePath } = yield* getItem(ids.first);
+          NodeFS.writeFileSync(NodePath.join(worktreePath!, "schema.txt"), "fixed\n");
+          git(worktreePath!, "add", "schema.txt");
+          git(worktreePath!, "commit", "-m", "Fix the schema");
+          yield* boards.clearMergeGroup(ids.first, owner);
+          yield* passReview(world, ids.second);
+          yield* assertWaitsForFirst(world, ids, before);
+          assert.strictEqual((yield* getItem(ids.first)).status, "working");
+
+          // Grouping them again ends that wait without anyone lifting it.
+          yield* boards.setMergeGroup({ itemId: ids.second, itemIds: [ids.first] }, owner);
+          assert.isNull((yield* getItem(ids.second)).mergeAfter ?? null);
+          yield* boards.clearMergeGroup(ids.first, owner);
+          yield* assertWaitsForFirst(world, ids, before);
+
+          yield* passReview(world, ids.first);
+          yield* passes;
+          yield* passes;
+          for (const itemId of [ids.first, ids.second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+          }
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: work merged in after the group was undone does not land alone", () =>
+    heldMerges("auto", (world, boot) =>
+      Effect.gen(function* () {
+        const before = mainHead(world);
+        const ids = yield* boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const pair = yield* conflictedPair(world);
+            yield* boards.setMergeAfter(
+              { itemId: pair.first, condition: { kind: "release" } },
+              owner,
+            );
+            yield* boards.clearMergeGroup(pair.second, owner);
+            assert.isNull((yield* getItem(pair.second)).mergeAfter ?? null);
+            return pair;
+          }),
+        );
+        yield* boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* fitSecond(ids);
+            yield* passReview(world, ids.second);
+            yield* assertWaitsForFirst(world, ids, before);
+
+            // The owner has read why it waits, so ending the wait is their decision.
+            yield* boards.liftMergeAfter(ids.second, owner);
+            yield* passes;
+            assert.strictEqual((yield* getItem(ids.second)).status, "done");
+            assert.strictEqual((yield* getItem(ids.first)).status, "ready-to-release");
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("merge group: says when a branch still contains a deleted ticket's work", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const before = mainHead(world);
+          const ids = yield* conflictedPair(world);
+          yield* fitSecond(ids);
+          yield* boards.deleteItem(ids.first);
+          yield* passReview(world, ids.second);
+          yield* passes;
+          const asked = yield* getItem(ids.second);
+          assert.strictEqual(asked.status, "needs-you");
+          assert.strictEqual(
+            asked.attention?.message,
+            'This ticket was to merge together with "Add shared schema", but that ticket was deleted or given up. Nothing landed. This ticket\'s branch took in the work of "Add shared schema", so Retry merge lands that work too. To leave it out, ask the Builder to take it out first, set a new hold, or delete the item.',
+          );
+          assert.strictEqual(mainHead(world), before);
+          yield* boards.retryItem(ids.second, "front");
+          yield* passes;
+          assert.strictEqual((yield* getItem(ids.second)).status, "done");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: asks the owner about two tickets that contain each other's work", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const before = mainHead(world);
+          const ids = yield* conflictedPair(world);
+          yield* fitSecond(ids);
+          const { worktreePath, branch } = yield* getItem(ids.second);
+          const commit = git(worktreePath!, "rev-parse", "HEAD");
+          const first = yield* getItem(ids.first);
+          yield* store.setMergedWork(ids.first, [
+            { itemId: ids.second, title: "Show the new field", commit, state: "offered" },
+          ]);
+          yield* boards.rejectReleaseItem({ itemId: ids.first });
+          git(first.worktreePath!, "merge", branch!);
+          yield* boards.clearMergeGroup(ids.first, owner);
+          yield* passes;
+          yield* passReview(world, ids.first);
+          yield* passReview(world, ids.second);
+          yield* passes;
+          const asked = yield* getItem(ids.first);
+          assert.strictEqual(asked.status, "needs-you");
+          assert.include(asked.attention?.message ?? "", "contain each other's work");
+          assert.strictEqual((yield* getItem(ids.second)).status, "ready-to-release");
+          assert.strictEqual(mainHead(world), before);
+          yield* boards.retryItem(ids.first, "front");
+          yield* passes;
+          yield* passes;
+          for (const itemId of [ids.first, ids.second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+          }
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: a conflict with the target branch goes to the ticket that has it", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const ids = yield* groupedPair(world);
+          const { worktreePath } = yield* getItem(ids.second);
+          NodeFS.writeFileSync(NodePath.join(worktreePath!, "page.txt"), "ticket\n");
+          yield* passReview(world, ids.second);
+          NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "page.txt"), "target\n");
+          git(world.workspaceRoot, "add", "page.txt");
+          git(world.workspaceRoot, "commit", "-m", "Change the page");
+          const before = mainHead(world);
+          yield* passReview(world, ids.first);
+          yield* passes;
+          assert.strictEqual(mainHead(world), before);
+          const resolving = yield* getItem(ids.second);
+          assert.strictEqual(resolving.status, "working");
+          assert.deepStrictEqual(resolving.mergeResolution?.conflictFiles, ["page.txt"]);
+          yield* assertWaitsForGroup(world, ids.first);
+        }),
+      ),
+    ),
+  );
+
+  /** Runs passes until Git is about to run a matching command, then ends the app there. */
+  const stopAt = Effect.fn("test.stopAt")(function* (
+    world: World,
+    matches: (input: { readonly cwd: string; readonly args: ReadonlyArray<string> }) => boolean,
+  ) {
+    const scheduler = yield* VibeScheduler;
+    const reached = yield* Deferred.make<void>();
+    let stopped = false;
+    world.onGitExecute = (input) =>
+      !stopped && matches(input)
+        ? Effect.suspend(() => {
+            stopped = true;
+            return Effect.andThen(Deferred.succeed(reached, undefined), Effect.never);
+          })
+        : Effect.void;
+    const pass = yield* Effect.forkChild(scheduler.drain);
+    yield* Deferred.await(reached);
+    yield* Fiber.interrupt(pass);
+    world.onGitExecute = undefined;
+  });
+
+  it.effect("merge group: a restart after the branch moved records every ticket as landed", () =>
+    heldMerges("auto", (world, boot) =>
+      Effect.gen(function* () {
+        const before = mainHead(world);
+        const ids = yield* boot(
+          Effect.gen(function* () {
+            const pair = yield* checkedPair(world);
+            yield* approveRelease(pair.lead.releaseThreadId);
+            // What landed is read right after the branch has moved.
+            yield* stopAt(
+              world,
+              ({ args }) =>
+                args[0] === "diff" && args.includes("--name-only") && args.includes(before),
+            );
+            assert.notStrictEqual(mainHead(world), before);
+            assert.notStrictEqual((yield* getItem(pair.first)).status, "done");
+            assert.notStrictEqual((yield* getItem(pair.second)).status, "done");
+            return { first: pair.first, second: pair.second };
+          }),
+        );
+        const landed = mainHead(world);
+        yield* boot(
+          Effect.gen(function* () {
+            yield* passes;
+            yield* assertLandedTogether(world, ids);
+            assert.strictEqual(mainHead(world), landed);
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "merge group: a restart before the branch moved lands nothing, says so, and goes on",
+    () =>
+      heldMerges("auto", (world, boot) =>
+        Effect.gen(function* () {
+          const before = mainHead(world);
+          const ids = yield* boot(
+            Effect.gen(function* () {
+              const boards = yield* VibeBoards;
+              const pair = yield* checkedPair(world);
+              yield* approveRelease(pair.lead.releaseThreadId);
+              // The trees are compared just before the branch moves.
+              yield* stopAt(
+                world,
+                ({ args }) => args[0] === "rev-parse" && args[1]?.endsWith("^{tree}") === true,
+              );
+              assert.strictEqual(mainHead(world), before);
+              const { candidate } = (yield* (yield* VibeStore).listMergeGroups(projectId))[0]!;
+              assert.ok(candidate?.landingAt);
+              // Nothing about the group can change until it is known whether it landed.
+              for (const attempt of [
+                boards.clearMergeGroup(pair.first, owner),
+                boards.cancelMerge(pair.first, owner),
+                boards.deleteItem(pair.second),
+                boards.setMergeAfter(
+                  { itemId: pair.second, condition: { kind: "release" } },
+                  owner,
+                ),
+              ]) {
+                assert.include(yield* refusalOf(attempt), "landing together");
+              }
+              return { first: pair.first, second: pair.second };
+            }),
+          );
+          yield* boot(
+            Effect.gen(function* () {
+              yield* passes;
+              assert.include(
+                (yield* notesOf(ids.first)).join("\n"),
+                "Nothing landed, and it is tried",
+              );
+              yield* assertLandedTogether(world, ids);
+            }),
+          );
+        }),
+      ),
+  );
+
+  it.effect("merge group: can be undone when its target branch is gone after a restart", () =>
+    heldMerges("auto", (world, boot) =>
+      Effect.gen(function* () {
+        const ids = yield* boot(
+          Effect.gen(function* () {
+            const pair = yield* checkedPair(world);
+            yield* approveRelease(pair.lead.releaseThreadId);
+            yield* stopAt(
+              world,
+              ({ args }) => args[0] === "rev-parse" && args[1]?.endsWith("^{tree}") === true,
+            );
+            return { first: pair.first, second: pair.second };
+          }),
+        );
+        git(world.workspaceRoot, "branch", "-m", "main", "trunk");
+        yield* boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* passes;
+            assert.include((yield* notesOf(ids.first)).join("\n"), "Nothing landed");
+            yield* boards.clearMergeGroup(ids.first, owner);
+            assert.isTrue((yield* getItem(ids.second)).mergeGroupId == null);
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("merge group: merges in the latest target when it moves during the check", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const { first, second, lead } = yield* checkedPair(world);
+          NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "news.txt"), "news\n");
+          git(world.workspaceRoot, "add", "news.txt");
+          git(world.workspaceRoot, "commit", "-m", "Add news");
+          yield* approveRelease(lead.releaseThreadId);
+          yield* passes;
+          yield* assertLandedTogether(world, { first, second });
+          assert.strictEqual(git(world.workspaceRoot, "show", "main:news.txt"), "news");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: work changed after the check does not land with it", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const before = mainHead(world);
+          const { first, second, lead } = yield* checkedPair(world);
+          const { worktreePath } = yield* getItem(second);
+          NodeFS.writeFileSync(NodePath.join(worktreePath!, "late.txt"), "late\n");
+          yield* approveRelease(lead.releaseThreadId);
+          yield* passes;
+          assert.strictEqual(mainHead(world), before);
+          assert.strictEqual((yield* getItem(second)).status, "needs-you");
+          assert.strictEqual((yield* getItem(first)).status, "ready-to-release");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: ships whole or not at all, and undoing it makes ordinary tickets", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const before = mainHead(world);
+          const plain = yield* stagedItem(world, "Tidy the footer");
+          const first = yield* stagedItem(world, "Add shared schema");
+          const second = yield* startItem(world, "Show the new field");
+          yield* boards.setMergeGroup({ itemId: first.itemId, itemIds: [second.itemId] }, owner);
+
+          const alone = yield* refusalOf(
+            boards.shipRelease({ projectId, itemIds: [first.itemId] }),
+          );
+          assert.include(alone, '"Show the new field"');
+          assert.include(alone, "Ship the whole group, or undo the group first");
+          const early = yield* refusalOf(
+            boards.shipRelease({ projectId, itemIds: [first.itemId, second.itemId] }),
+          );
+          assert.include(early, '"Show the new field" is not ready yet');
+          const preview = yield* boards.releasePreview(projectId);
+          assert.deepStrictEqual(
+            preview.stagedItems.map(({ itemId }) => itemId),
+            [plain.itemId],
+          );
+          assert.deepStrictEqual(
+            preview.groupedItems?.map(({ itemId }) => itemId),
+            [first.itemId],
+          );
+          // Shipping everything leaves the unfinished group out and says so.
+          const shipped = yield* boards.shipRelease({ projectId });
+          assert.strictEqual(shipped.shippedCount, 1);
+          assert.deepStrictEqual(
+            shipped.groupedItems?.map(({ itemId }) => itemId),
+            [first.itemId],
+          );
+          yield* passes;
+          assert.strictEqual((yield* getItem(plain.itemId)).status, "done");
+
+          // Being in a group is not an approval.
+          yield* passReview(world, second.itemId);
+          yield* passes;
+          for (const { itemId } of [first, second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "ready-to-release");
+            assert.isFalse(landedOnMain(world, itemId));
+          }
+          assert.strictEqual((yield* boards.overview).boards[0]?.counts.readyToRelease, 2);
+
+          const undone = yield* boards.clearMergeGroup(second.itemId, owner);
+          assert.isUndefined(undone.mergeGroup);
+          assert.include(
+            yield* refusalOf(boards.clearMergeGroup(first.itemId, owner)),
+            "does not merge together",
+          );
+          yield* boards.shipRelease({ projectId, itemIds: [first.itemId] });
+          yield* passes;
+          assert.strictEqual((yield* getItem(first.itemId)).status, "done");
+          assert.strictEqual((yield* getItem(second.itemId)).status, "ready-to-release");
+          assert.isFalse(landedOnMain(world, second.itemId));
+          assert.notStrictEqual(mainHead(world), before);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: ships together under the version the owner asked for", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const first = yield* stagedItem(world, "Add shared schema");
+          const second = yield* stagedItem(world, "Show the new field");
+          yield* boards.setMergeGroup({ itemId: second.itemId, itemIds: [first.itemId] }, chat);
+          const preview = yield* boards.releasePreview(projectId);
+          assert.lengthOf(preview.stagedItems, 2);
+          assert.lengthOf(preview.stagedItems[0]?.mergeGroup?.members ?? [], 2);
+          const shipped = yield* boards.shipRelease({
+            projectId,
+            itemIds: [first.itemId, second.itemId],
+            releaseVersion: "v3.1.0",
+          });
+          assert.strictEqual(shipped.shippedCount, 2);
+          yield* passes;
+          yield* assertLandedTogether(world, { first: first.itemId, second: second.itemId });
+          assert.strictEqual((yield* getItem(second.itemId)).releaseVersion, "v3.1.0");
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "merge group: deleting a ticket asks about the others, and Retry goes on without it",
+    () =>
+      heldMerges("manual", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const first = yield* stagedItem(world, "Add shared schema");
+            const gone = yield* stagedItem(world, "Show the new field");
+            yield* boards.setMergeGroup({ itemId: first.itemId, itemIds: [gone.itemId] }, owner);
+            yield* boards.deleteItem(gone.itemId);
+            const left = yield* getItem(first.itemId);
+            assert.strictEqual(left.status, "needs-you");
+            assert.include(left.attention?.message ?? "", '"Show the new field"');
+            assert.include(left.attention?.message ?? "", "deleted or given up");
+            assert.isTrue(left.mergeGroupId == null);
+            assert.isFalse(landedOnMain(world, first.itemId));
+            // Going on without it is no approval either.
+            yield* boards.retryItem(first.itemId, "front");
+            yield* passes;
+            const ordinary = yield* getItem(first.itemId);
+            assert.strictEqual(ordinary.status, "ready-to-release");
+            assert.isNull(ordinary.mergeAfter ?? null);
+            yield* boards.shipRelease({ projectId, itemIds: [first.itemId] });
+            yield* passes;
+            assert.strictEqual((yield* getItem(first.itemId)).status, "done");
+          }),
+        ),
+      ),
+  );
+
+  it.effect("merge group: a hold on one ticket and a pause of the board hold all of them", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const { first, second, lead } = yield* checkedPair(world);
+          yield* boards.setMergeAfter({ itemId: second, condition: { kind: "release" } }, owner);
+          yield* passes;
+          const parked = yield* getItem(first);
+          assert.strictEqual(parked.status, "ready-to-release");
+          assert.isNull(parked.releaseThreadId);
+          yield* boards.liftMergeAfter(second, owner);
+          yield* passes;
+          yield* auditedLead(first);
+
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          for (const itemId of [first, second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "ready-to-release");
+          }
+          yield* passes;
+          assert.strictEqual((yield* getItem(first)).status, "ready-to-release");
+          yield* boards.updateBoard({ projectId, status: "running" });
+          yield* passes;
+          const again = yield* auditedLead(first);
+          assert.strictEqual(again.reviewRound, lead.reviewRound);
+          yield* approveRelease(again.releaseThreadId);
+          yield* passes;
+          yield* assertLandedTogether(world, { first, second });
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: Merge anyway never lands a held ticket without the others", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const ids = yield* groupedPair(world);
+          yield* boards.setMergeAfter({ itemId: ids.first, condition: { kind: "release" } }, owner);
+          yield* passReview(world, ids.first);
+          yield* passReview(world, ids.second);
+          yield* passes;
+          const before = mainHead(world);
+          const { mergeAfter } = yield* getItem(ids.first);
+          assert.strictEqual(
+            yield* refusalOf(
+              boards.mergeAnyway({ itemId: ids.first, expectedSetAt: mergeAfter!.setAt }, owner),
+            ),
+            '"Add shared schema" merges together with "Show the new field", so it cannot merge alone. Lift its hold, or undo the group first.',
+          );
+          const { heldItems } = yield* boards.releasePreview(projectId);
+          assert.deepStrictEqual(
+            heldItems?.[0]?.mergeGroup?.members.map(({ itemId }) => itemId),
+            [ids.first, ids.second],
+          );
+          yield* passes;
+          assert.strictEqual(mainHead(world), before);
+          assert.deepStrictEqual((yield* getItem(ids.first)).mergeAfter, mergeAfter);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: asks the owner when its merge cannot start for 30 minutes", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const sql = yield* SqlClient.SqlClient;
+          const ids = yield* groupedPair(world);
+          yield* sql`CREATE TEMP TRIGGER deny_releases BEFORE INSERT ON vibe_releases
+            BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`;
+          yield* passReview(world, ids.first);
+          yield* passReview(world, ids.second);
+          yield* boards.reconcileMergeWaits(projectId);
+          const waited = Effect.fn("test.waited")(function* (millis: number) {
+            yield* TestClock.adjust(Duration.millis(millis));
+            yield* boards.reconcileMergeWaits(projectId);
+            return yield* getItem(ids.first);
+          });
+          assert.strictEqual(
+            (yield* waited(VIBE_MERGE_STALL_MS - 60_000)).status,
+            "ready-to-release",
+          );
+          const stopped = yield* waited(60_000);
+          assert.strictEqual(stopped.status, "needs-you");
+          assert.match(
+            stopped.attention?.message ?? "",
+            /^Every ticket in this merge group passed, but the merge could not start for 30 minutes: .+\. Nothing landed\. Retry merge, or undo the group\.$/u,
+          );
+          assert.strictEqual((yield* getItem(ids.second)).status, "ready-to-release");
+
+          yield* sql`DROP TRIGGER deny_releases`;
+          yield* boards.retryItem(ids.first, "front");
+          yield* passes;
+          for (const itemId of [ids.first, ids.second]) {
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+          }
+        }),
+      ),
+    ),
+  );
+
+  it.effect("merge group: refuses tickets that cannot land in one step", () =>
+    heldMerges("manual", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const a = yield* queue("First");
+          const b = yield* queue("Second");
+          const c = yield* queue("Third");
+          const group = (itemId: VibeItemId, ...itemIds: Array<VibeItemId>) =>
+            boards.setMergeGroup({ itemId, itemIds }, owner);
+          assert.include(yield* refusalOf(group(a.itemId, a.itemId)), "at least one other");
+          assert.include(
+            yield* refusalOf(group(a.itemId, VibeItemId.make("missing"))),
+            "not found",
+          );
+
+          // Waiting for each other, directly or through a third ticket.
+          const after = (itemId: VibeItemId, target: VibeItemId) =>
+            boards.setMergeAfter(
+              { itemId, condition: { kind: "items", itemIds: [target] } },
+              owner,
+            );
+          yield* after(b.itemId, a.itemId);
+          assert.include(
+            yield* refusalOf(group(a.itemId, b.itemId)),
+            "waits for another one of them",
+          );
+          yield* boards.liftMergeAfter(b.itemId, owner);
+          yield* after(b.itemId, c.itemId);
+          yield* after(c.itemId, a.itemId);
+          assert.include(yield* refusalOf(group(a.itemId, b.itemId)), "wait for themselves");
+          yield* boards.liftMergeAfter(c.itemId, owner);
+          yield* boards.liftMergeAfter(b.itemId, owner);
+
+          yield* group(a.itemId, b.itemId);
+          assert.include(yield* refusalOf(group(c.itemId, b.itemId)), "already merges together");
+          assert.include(yield* refusalOf(after(a.itemId, b.itemId)), "merge");
+          yield* after(c.itemId, a.itemId);
+          assert.include(yield* refusalOf(after(b.itemId, c.itemId)), "cycle");
+          yield* boards.liftMergeAfter(c.itemId, owner);
+
+          // Changing the group: the third ticket joins and the second one leaves.
+          const changed = yield* group(a.itemId, c.itemId);
+          assert.sameMembers(changed.mergeGroup?.members.map(({ itemId }) => itemId) ?? [], [
+            a.itemId,
+            c.itemId,
+          ]);
+          assert.isTrue((yield* getItem(b.itemId)).mergeGroupId == null);
+
+          yield* store.saveItem({
+            ...(yield* getItem(b.itemId)),
+            releaseTargetBranch: "next" as never,
+          });
+          assert.include(yield* refusalOf(group(a.itemId, b.itemId)), "same target branch");
+        }),
+      ),
+    ),
+  );
+
   describe("work contained in another ticket", () => {
     const mark = (itemId: VibeItemId, containedInItemId: VibeItemId | null) =>
       Effect.flatMap(VibeBoards, (boards) =>
@@ -34658,6 +35641,135 @@ describe("VibeScheduler merges held on purpose", () => {
             yield* mark(c.itemId, null);
             yield* wait(a.itemId);
             assert.include(yield* refusal(mark(c.itemId, builder.itemId)), "cycle");
+          }),
+        ),
+      ),
+    );
+
+    it.effect("cannot be in a merge group, from either side", () =>
+      heldMerges("manual", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* boards.updateBoard({ projectId, autoDequeue: false });
+            const a = yield* queue("First");
+            const b = yield* queue("Second");
+            const c = yield* queue("Third");
+            const group = (itemId: VibeItemId, ...itemIds: Array<VibeItemId>) =>
+              boards.setMergeGroup({ itemId, itemIds }, owner);
+            yield* group(a.itemId, b.itemId);
+            assert.include(yield* refusal(mark(a.itemId, c.itemId)), "Undo that group first");
+            assert.isNull((yield* getItem(a.itemId)).mergeAfter ?? null);
+
+            // A grouped ticket can contain another one, but not one that its group waits for.
+            const after = (itemId: VibeItemId, target: VibeItemId) =>
+              boards.setMergeAfter(
+                { itemId, condition: { kind: "items", itemIds: [target] } },
+                owner,
+              );
+            yield* after(b.itemId, c.itemId);
+            assert.include(yield* refusal(mark(c.itemId, a.itemId)), "cycle");
+            yield* boards.liftMergeAfter(b.itemId, owner);
+            yield* mark(c.itemId, a.itemId);
+            assert.include(yield* refusal(after(b.itemId, c.itemId)), "cycle");
+            const d = yield* queue("Fourth");
+            for (const attempt of [group(c.itemId, d.itemId), group(d.itemId, c.itemId)]) {
+              assert.include(yield* refusal(attempt), "Take that mark off first");
+            }
+            yield* boards.clearMergeGroup(a.itemId, owner);
+            assert.include(yield* refusal(group(a.itemId, c.itemId)), "Take that mark off first");
+            assert.isTrue(isVibeContained(yield* getItem(c.itemId)));
+            yield* mark(c.itemId, null);
+            yield* group(c.itemId, d.itemId);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("cannot join a merge group unreviewed after its container is gone", () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const before = mainHead(world);
+            const requeued = yield* requeuedItem(world, "Rename the field");
+            yield* boards.updateBoard({ projectId, autoDequeue: false });
+            const container = yield* queue("Add shared schema");
+            const other = yield* queue("Tidy the footer");
+            yield* mark(requeued.itemId, container.itemId);
+            yield* boards.deleteItem(container.itemId);
+            yield* passes;
+            yield* assertNeedsYou(requeued, "was deleted before it landed");
+            const group = boards.setMergeGroup(
+              { itemId: other.itemId, itemIds: [requeued.itemId] },
+              owner,
+            );
+            assert.include(yield* refusal(group), "has not passed its review yet");
+            yield* passes;
+            yield* assertNeedsYou(requeued, "was deleted before it landed");
+            yield* boards.retryItem(requeued.itemId, "end");
+            assert.strictEqual((yield* getItem(requeued.itemId)).status, "queued");
+            yield* group;
+            yield* passes;
+            assert.strictEqual((yield* getItem(requeued.itemId)).status, "queued");
+            assert.strictEqual(mainHead(world), before);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("closes when the ticket that took its work in lands, also after a merge group", () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const pair = yield* conflictedPair(world);
+            yield* boards.clearMergeGroup(pair.second, owner);
+            yield* boards.cancelMerge(pair.first, owner);
+            yield* mark(pair.first, pair.second);
+            yield* passes;
+            yield* assertWaits(pair.first, "ready-to-release");
+
+            yield* fitSecond(pair);
+            yield* passReview(world, pair.second);
+            yield* passes;
+            const landed = yield* getItem(pair.second);
+            assert.strictEqual(landed.status, "done");
+            assert.strictEqual(landed.mergedCommit, mainHead(world));
+            const closed = yield* getItem(pair.first);
+            assert.strictEqual(closed.status, "done");
+            assert.strictEqual(closed.mergedCommit, landed.mergedCommit);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("closes when the ticket that contains it lands with its merge group", () =>
+      heldMerges("auto", (world, boot) =>
+        boot(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            yield* boards.updateBoard({
+              projectId,
+              maxConcurrentAgents: 3,
+              deployMode: "auto",
+              deployPrompt: "Deploy the Acme site.",
+            });
+            const pair = yield* groupedPair(world);
+            const requeued = yield* requeuedItem(world, "Rename the field");
+            yield* mark(requeued.itemId, pair.second);
+            yield* bringAlong(pair.second, requeued.itemId);
+            yield* passReview(world, pair.first);
+            yield* passes;
+            yield* assertWaits(requeued.itemId, "queued");
+            yield* passReview(world, pair.second);
+            yield* passes;
+            yield* assertLandedTogether(world, pair);
+            const closed = yield* getItem(requeued.itemId);
+            assert.strictEqual(closed.status, "done");
+            assert.strictEqual(closed.mergedCommit, mainHead(world));
+            // The group's own release and deploy are the only ones.
+            assert.lengthOf(yield* releases, 1);
           }),
         ),
       ),

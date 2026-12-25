@@ -68,6 +68,7 @@ import {
   vibeItemHoldVetoed,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
+  isVibeWaitingForMergeGroup,
   vibeWaitsToMerge,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
@@ -101,6 +102,7 @@ import {
   XCircleIcon,
   XIcon,
   PackageIcon,
+  Link2Icon,
 } from "lucide-react";
 import {
   memo,
@@ -191,6 +193,7 @@ import {
   type VibeUnblockHandler,
 } from "./VibeStuckWait";
 import { VibeContainedInSection } from "./VibeContainedIn";
+import { VibeMergeGroupSection } from "./VibeMergeGroup";
 import { VibeMergeHoldSection } from "./VibeMergeHold";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
@@ -300,6 +303,12 @@ function statusMeta(
       if (item.mergeAfter) {
         return {
           label: isVibeContained(item) ? "Contained" : "Merge held",
+          className: "bg-muted text-muted-foreground",
+        };
+      }
+      if (isVibeWaitingForMergeGroup(item)) {
+        return {
+          label: item.mergeGroup.merging ? "Merging together" : "Waits for its group",
           className: "bg-muted text-muted-foreground",
         };
       }
@@ -895,6 +904,7 @@ export function VibeItemDetailPanel({
   onUnblock,
   onEditMergeAfter,
   onEditContainedIn,
+  onEditMergeGroup,
   onMergeAnyway,
   acceptHold,
   releaseApproval = "auto",
@@ -938,6 +948,8 @@ export function VibeItemDetailPanel({
   readonly onEditMergeAfter?: ((trigger: HTMLElement) => void) | undefined;
   /** Opens the "Contained in" dialog. Absent when this ticket cannot be marked right now. */
   readonly onEditContainedIn?: ((trigger: HTMLElement) => void) | undefined;
+  /** Opens "Merge together…". Absent when this ticket cannot merge together with others. */
+  readonly onEditMergeGroup?: ((trigger: HTMLElement) => void) | undefined;
   /** Asks to merge this held ticket without waiting. Absent when this board cannot. */
   readonly onMergeAnyway?: ((held: VibeMergeHeldItem, trigger: HTMLElement) => void) | undefined;
   readonly acceptHold?: string | null;
@@ -1170,6 +1182,7 @@ export function VibeItemDetailPanel({
   const cancelMerge = useAtomCommand(vibeEnvironment.cancelMerge, { reportFailure: false });
   const liftMergeAfter = useAtomCommand(vibeEnvironment.liftMergeAfter, { reportFailure: false });
   const setContainedIn = useAtomCommand(vibeEnvironment.setContainedIn, { reportFailure: false });
+  const clearMergeGroup = useAtomCommand(vibeEnvironment.clearMergeGroup, { reportFailure: false });
   const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
     reportFailure: false,
   });
@@ -2154,6 +2167,76 @@ export function VibeItemDetailPanel({
     });
   }
 
+  async function handleClearMergeGroup() {
+    await detailActionGuard.run("clear-merge-group", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await clearMergeGroup({ environmentId, input: { itemId: item.itemId } });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not undo the merge group. Check your connection and try again.",
+          );
+          return;
+        }
+        setDecisionStatus("Merge group undone.");
+        titleFocus.current?.focus();
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
+  async function handleSendBack() {
+    await detailActionGuard.run("reject-release", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await rejectReleaseItem({ environmentId, input: { itemId: item.itemId } });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send this back. Check your connection and try again.",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
+  /** Ships a staged ticket, with the rest of its group when it merges together with others. */
+  async function handleShipStaged() {
+    await detailActionGuard.run("ship-release", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await shipRelease({
+          environmentId,
+          input: {
+            projectId: item.projectId,
+            itemIds: item.mergeGroup?.members.map((member) => member.itemId) ?? [item.itemId],
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not ship this. Check your connection and try again.",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
   async function handleCancelMerge() {
     await detailActionGuard.run("cancel-merge", async () => {
       setSaving(true);
@@ -2306,6 +2389,7 @@ export function VibeItemDetailPanel({
     onEditMergeAfter !== undefined &&
     (item.mergeAfter == null || (containedIn !== null && !isVibeContained(item)));
   const canMarkContainedIn = onEditContainedIn !== undefined && containedIn === null;
+  const canStartMergeGroup = onEditMergeGroup !== undefined && item.mergeGroup == null;
   const hasItemActions =
     canStartNow ||
     canAcceptAsIs ||
@@ -2313,7 +2397,8 @@ export function VibeItemDetailPanel({
     steer.eligible ||
     vibeItemCanReset(item) ||
     canStartMergeAfter ||
-    canMarkContainedIn;
+    canMarkContainedIn ||
+    canStartMergeGroup;
   const hasChatLinks = workflowChats.chats.length > 0;
   const hasGitMetadata = Boolean(
     item.branch || item.mergedCommit || item.worktreeBytes !== undefined,
@@ -2482,7 +2567,9 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {item.status === "ready-to-release" && item.mergeAfter == null ? (
+          {item.status === "ready-to-release" &&
+          item.mergeAfter == null &&
+          !isVibeWaitingForMergeGroup(item) ? (
             <div className="flex flex-col gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
               <div className="flex items-start gap-2 font-medium leading-relaxed text-emerald-900 dark:text-emerald-200">
                 <RocketIcon className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -2516,23 +2603,10 @@ export function VibeItemDetailPanel({
                   size="xs"
                   disabled={saving}
                   aria-busy={detailActionGuard.isPending("ship-release") || undefined}
-                  onClick={() => {
-                    void detailActionGuard.run("ship-release", async () => {
-                      setSaving(true);
-                      setError(null);
-                      try {
-                        await shipRelease({
-                          environmentId,
-                          input: { projectId: item.projectId, itemIds: [item.itemId] },
-                        });
-                      } finally {
-                        setSaving(false);
-                      }
-                    });
-                  }}
+                  onClick={() => void handleShipStaged()}
                 >
                   <RocketIcon className="size-3" />
-                  Approve &amp; Ship
+                  {item.mergeGroup ? "Ship together" : "Approve & Ship"}
                 </Button>
                 <Button
                   type="button"
@@ -2540,20 +2614,7 @@ export function VibeItemDetailPanel({
                   variant="ghost"
                   disabled={saving}
                   aria-busy={detailActionGuard.isPending("reject-release") || undefined}
-                  onClick={() => {
-                    void detailActionGuard.run("reject-release", async () => {
-                      setSaving(true);
-                      setError(null);
-                      try {
-                        await rejectReleaseItem({
-                          environmentId,
-                          input: { itemId: item.itemId },
-                        });
-                      } finally {
-                        setSaving(false);
-                      }
-                    });
-                  }}
+                  onClick={() => void handleSendBack()}
                 >
                   <RotateCcwIcon className="size-3" />
                   Send back
@@ -2888,6 +2949,19 @@ export function VibeItemDetailPanel({
             onUndo={onEditContainedIn ? () => void handleUndoContainedIn() : undefined}
           />
 
+          <VibeMergeGroupSection
+            item={item}
+            releaseApproval={releaseApproval}
+            disabled={saving}
+            onEdit={onEditMergeGroup}
+            onUndo={onEditMergeGroup ? () => void handleClearMergeGroup() : undefined}
+            onSendBack={
+              isVibeWaitingForMergeGroup(item) && !item.mergeGroup.merging
+                ? () => void handleSendBack()
+                : undefined
+            }
+          />
+
           {stuckWait && item.status !== "waiting-merge" ? (
             <section
               aria-label="Held up by another item"
@@ -3091,6 +3165,20 @@ export function VibeItemDetailPanel({
                             aria-hidden="true"
                           />
                           Contained in…
+                        </Button>
+                      ) : null}
+                      {canStartMergeGroup ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving}
+                          title="Check this ticket and others as one, and land all of them in one step or none."
+                          className={detailActionNeutralClass}
+                          onClick={(event) => onEditMergeGroup?.(event.currentTarget)}
+                        >
+                          <Link2Icon className="size-3 text-muted-foreground" aria-hidden="true" />
+                          Merge together…
                         </Button>
                       ) : null}
                       <VibeItemReset

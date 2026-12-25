@@ -89,6 +89,7 @@ import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/proje
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   isVibeContained,
+  describeVibeMergeGroup,
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   describeVibeBoardHold,
@@ -120,6 +121,7 @@ import {
   vibeItemHoldsAgentSlot,
   vibeWaitsToMerge,
   type VibeItemWorkflowChats,
+  isVibeWaitingForMergeGroup,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -312,6 +314,14 @@ import {
   VibeMergeHoldLine,
   type VibeMergeHoldHandlers,
 } from "./VibeMergeHold";
+import {
+  describeVibeGroupedItems,
+  vibeItemCanGroupMerge,
+  vibeMergeGroupActions,
+  VibeMergeGroupDialog,
+  VibeMergeGroupLine,
+  type VibeMergeGroupHandlers,
+} from "./VibeMergeGroup";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
@@ -1272,6 +1282,7 @@ function VibeItemCard({
   onClearMergeWait,
   clearMergeWaitDisabled,
   mergeHold,
+  mergeGroup,
   stuckWait,
   onUnblock,
   onRetry,
@@ -1310,6 +1321,8 @@ function VibeItemCard({
   readonly clearMergeWaitDisabled?: boolean | undefined;
   /** Set while this card can hold its merge or lift that hold. */
   readonly mergeHold?: VibeMergeHoldHandlers | undefined;
+  /** Set while this card can merge together with others or undo that. */
+  readonly mergeGroup?: VibeMergeGroupHandlers | undefined;
   /** Set while nothing on the board will end this item's wait by itself. */
   readonly stuckWait?: VibeStuckCardWait | undefined;
   readonly onUnblock?: VibeUnblockHandler | undefined;
@@ -1368,26 +1381,33 @@ function VibeItemCard({
   );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const editContainedIn = mergeHold?.editContainedIn;
-  const holdActions =
-    isOverlay || !mergeHold
-      ? []
-      : [
-          ...(vibeItemCanHoldMerge(item)
-            ? vibeMergeHoldActions(item, {
-                edit: () => mergeHold.edit(item.itemId),
-                lift: () => mergeHold.lift(item),
-                mergeAnyway: mergeHold.mergeAnyway,
-              })
-            : []),
-          ...(editContainedIn && vibeItemCanBeContained(item)
-            ? vibeContainedInActions(item, {
-                edit: () => editContainedIn(item.itemId),
-                undo: () => mergeHold.undoContainedIn(item),
-              })
-            : []),
-        ];
-  // Passed work that only waits for its hold: that is the one thing its card has to say.
-  const mergeHeld = item.status === "ready-to-release" && item.mergeAfter != null;
+  const mergeActions = isOverlay
+    ? []
+    : [
+        ...(mergeHold && vibeItemCanHoldMerge(item)
+          ? vibeMergeHoldActions(item, {
+              edit: () => mergeHold.edit(item.itemId),
+              lift: () => mergeHold.lift(item),
+              mergeAnyway: mergeHold.mergeAnyway,
+            })
+          : []),
+        ...(mergeHold && editContainedIn && vibeItemCanBeContained(item)
+          ? vibeContainedInActions(item, {
+              edit: () => editContainedIn(item.itemId),
+              undo: () => mergeHold.undoContainedIn(item),
+            })
+          : []),
+        ...(mergeGroup && vibeItemCanGroupMerge(item)
+          ? vibeMergeGroupActions(item, {
+              edit: () => mergeGroup.edit(item.itemId),
+              undo: () => mergeGroup.undo(item),
+            })
+          : []),
+      ];
+  const waitsForGroup = isVibeWaitingForMergeGroup(item);
+  // Passed work that only waits for its hold or its group: that is what its card has to say.
+  const mergeHeld =
+    waitsForGroup || (item.status === "ready-to-release" && item.mergeAfter != null);
   const waitSaidElsewhere =
     (mergeHeld && Boolean(stuckWait || mergeHoldTooltip)) ||
     (isVibeContained(item) && Boolean(stuckWait));
@@ -1402,7 +1422,7 @@ function VibeItemCard({
       onClearMergeWait ||
       canUnblock ||
       onStop ||
-      holdActions.length > 0 ||
+      mergeActions.length > 0 ||
       steer.eligible,
     );
   const hasWorkflowChats =
@@ -1827,6 +1847,12 @@ function VibeItemCard({
       ) : null}
 
       {waitSaidElsewhere ? null : <VibeMergeHoldLine item={item} />}
+      {/* The badge of a stuck ticket names the group already when the group is what it waits for. */}
+      {waitsForGroup &&
+      item.mergeAfter == null &&
+      item.mergeGroup?.members.some(({ itemId }) => itemId === stuckWait?.itemId) ? null : (
+        <VibeMergeGroupLine item={item} />
+      )}
 
       {hasMetadataRow && !hasFooterRow ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -1923,11 +1949,11 @@ function VibeItemCard({
                   </MenuItem>
                 </div>
               ))}
-              {holdActions.map((action, index) => (
+              {mergeActions.map((action, index) => (
                 <div key={action.id}>
                   {index === 0 ? <MenuSeparator /> : null}
                   <MenuItem onClick={action.onSelect}>
-                    <GitMergeIcon className="size-4" />
+                    <action.icon className="size-4" aria-hidden="true" />
                     <span>{action.label}</span>
                   </MenuItem>
                 </div>
@@ -2142,10 +2168,10 @@ function VibeItemCard({
                   Stop
                 </Button>
               ) : null}
-              {holdActions.length > 0 ? (
+              {mergeActions.length > 0 ? (
                 <VibeCardMoreMenu
                   item={item}
-                  actions={holdActions}
+                  actions={mergeActions}
                   // On a phone these are in the card's own menu, when it has one.
                   className={hasMobileActions ? "max-md:hidden" : undefined}
                 />
@@ -2176,6 +2202,7 @@ interface VibeCardActions {
   readonly retry: (item: VibeItem) => void;
   readonly unblock: VibeUnblockHandler;
   readonly mergeHold: VibeMergeHoldHandlers;
+  readonly mergeGroup: VibeMergeGroupHandlers;
 }
 
 interface VibeListCardProps {
@@ -2191,6 +2218,8 @@ interface VibeListCardProps {
   readonly scheduleNowMs: number;
   /** Whether this board can hold merges at all. */
   readonly canHoldMerges: boolean;
+  /** Whether this board can merge tickets together at all. */
+  readonly canGroupMerges: boolean;
   readonly actions: VibeCardActions;
 }
 
@@ -2204,6 +2233,7 @@ const BoardListCard = memo(function BoardListCard({
   canSteer = false,
   canRetry = false,
   canHoldMerges,
+  canGroupMerges,
   ...card
 }: VibeListCardProps & {
   readonly canSteer?: boolean;
@@ -2223,6 +2253,7 @@ const BoardListCard = memo(function BoardListCard({
       onRetry={canRetry ? () => actions.retry(item) : undefined}
       onUnblock={actions.unblock}
       mergeHold={canHoldMerges ? actions.mergeHold : undefined}
+      mergeGroup={canGroupMerges ? actions.mergeGroup : undefined}
     />
   );
 });
@@ -2252,6 +2283,7 @@ const QueuedCard = memo(function QueuedCard({
   swapOptions,
   addSlotOffer,
   canHoldMerges,
+  canGroupMerges,
   ...card
 }: QueuedCardProps & { readonly dragHandleProps: Record<string, unknown> }) {
   const { item, recentReleases, scheduleNowMs } = card;
@@ -2351,6 +2383,7 @@ const QueuedCard = memo(function QueuedCard({
       onAddSlotStart={(offer) => actions.addSlotAndStart(item, offer)}
       onSteer={(...args) => actions.steer(item, ...args)}
       mergeHold={canHoldMerges ? actions.mergeHold : undefined}
+      mergeGroup={canGroupMerges ? actions.mergeGroup : undefined}
       dragHandleLabel={`Reorder ${item.title}`}
       mobileActions={mobileActions}
     />
@@ -2406,6 +2439,7 @@ function DraggableActiveCard({
   onClearMergeWait,
   clearMergeWaitDisabled,
   mergeHold,
+  mergeGroup,
   stuckWait,
   onUnblock,
   onRetry,
@@ -2433,6 +2467,8 @@ function DraggableActiveCard({
   readonly clearMergeWaitDisabled?: boolean | undefined;
   /** Set while this card can hold its merge or lift that hold. */
   readonly mergeHold?: VibeMergeHoldHandlers | undefined;
+  /** Set while this card can merge together with others or undo that. */
+  readonly mergeGroup?: VibeMergeGroupHandlers | undefined;
   /** Set while nothing on the board will end this item's wait by itself. */
   readonly stuckWait?: VibeStuckCardWait | undefined;
   readonly onUnblock?: VibeUnblockHandler | undefined;
@@ -2483,6 +2519,7 @@ function DraggableActiveCard({
         onClearMergeWait={onClearMergeWait}
         clearMergeWaitDisabled={clearMergeWaitDisabled}
         mergeHold={mergeHold}
+        mergeGroup={mergeGroup}
         stuckWait={stuckWait}
         onUnblock={onUnblock}
         onRetry={onRetry}
@@ -2742,6 +2779,7 @@ export function VibeBoardPage({
   const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
   const liftMergeAfter = useAtomCommand(vibeEnvironment.liftMergeAfter, { reportFailure: false });
   const setContainedIn = useAtomCommand(vibeEnvironment.setContainedIn, { reportFailure: false });
+  const clearMergeGroup = useAtomCommand(vibeEnvironment.clearMergeGroup, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
@@ -3296,7 +3334,7 @@ export function VibeBoardPage({
   const optimisticQueueGenRef = useRef(0);
   const [pendingSwapItem, setPendingSwapItem] = useState<VibeItem | null>(null);
   const [mergeDialog, setMergeDialog] = useState<{
-    readonly kind: "merge-after" | "contained-in";
+    readonly kind: "merge-after" | "contained-in" | "merge-group";
     readonly itemId: VibeItemId;
   } | null>(null);
   const mergeDialogTriggerRef = useRef<HTMLElement | null>(null);
@@ -3558,6 +3596,7 @@ export function VibeBoardPage({
   const mergeDialogItem = mergeDialog
     ? (snapshot?.items.find((item) => item.itemId === mergeDialog.itemId) ?? null)
     : null;
+  const canGroupMerges = config?.vibeMergeGroups === true && snapshot?.usesWorktrees === true;
   const selectedItem = useMemo(
     () =>
       selectedItemId
@@ -5203,8 +5242,26 @@ export function VibeBoardPage({
     }
   }
 
+  async function handleClearMergeGroup(item: VibeItem) {
+    if (pendingItemIdsRef.current.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await clearMergeGroup({ environmentId, input: { itemId: item.itemId } });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not undo the merge group of "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
   function openMergeDialog(
-    kind: "merge-after" | "contained-in",
+    kind: "merge-after" | "contained-in" | "merge-group",
     itemId: VibeItemId,
     trigger: HTMLElement | null = null,
   ) {
@@ -5598,6 +5655,10 @@ export function VibeBoardPage({
       undoContainedIn: (item) => void handleUndoContainedIn(item),
       mergeAnyway: (held) => openMergeAnyway(held),
     },
+    mergeGroup: {
+      edit: (itemId) => openMergeDialog("merge-group", itemId),
+      undo: (item) => void handleClearMergeGroup(item),
+    },
   });
   // One object until the computer's features change, so passing it to a card never makes the card redraw.
   const cardActions = useMemo<VibeCardActions>(
@@ -5621,6 +5682,10 @@ export function VibeBoardPage({
           ? (...args) => latestCardActions.current.mergeHold.mergeAnyway?.(...args)
           : undefined,
       },
+      mergeGroup: {
+        edit: (...args) => latestCardActions.current.mergeGroup.edit(...args),
+        undo: (...args) => latestCardActions.current.mergeGroup.undo(...args),
+      },
     }),
     [canMarkContained, canMergeAnyway, latestCardActions],
   );
@@ -5638,6 +5703,7 @@ export function VibeBoardPage({
     selected: selectedItemId === item.itemId,
     roleModelConfig: listRoleModelConfig,
     canHoldMerges,
+    canGroupMerges,
   });
   const snapshotSteering = snapshot?.steering ?? null;
   const boardSteeringActive = useBoardSteeringActive(environmentId, snapshotSteering);
@@ -6054,6 +6120,7 @@ export function VibeBoardPage({
         (item) =>
           item.status === "ready-to-release" &&
           item.mergeAfter == null &&
+          !isVibeWaitingForMergeGroup(item) &&
           sameVibeWorkspacePath(item.repositoryRoot, snapshot?.repositoryRoot),
       ),
     [snapshot?.items, snapshot?.repositoryRoot],
@@ -6166,6 +6233,15 @@ export function VibeBoardPage({
             description: [
               "Merging sequentially with automatic conflict resolution.",
               describeVibeHeldItems(heldItems, timestampFormat),
+              describeVibeGroupedItems(
+                (snapshot?.items ?? []).filter(isVibeWaitingForMergeGroup).filter(
+                  (item) =>
+                    // Its own hold is named above, and a group that is landing is not left out.
+                    item.mergeAfter == null &&
+                    !item.mergeGroup.merging &&
+                    sameVibeWorkspacePath(item.repositoryRoot, snapshot?.repositoryRoot),
+                ),
+              ),
             ]
               .filter(Boolean)
               .join(" "),
@@ -8354,6 +8430,7 @@ export function VibeBoardPage({
                             <DraggableActiveCard
                               key={item.itemId}
                               mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                              mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                               environmentId={environmentId}
                               item={item}
                               latestNote={notesByItem.get(item.itemId)?.at(-1)}
@@ -8460,6 +8537,7 @@ export function VibeBoardPage({
                         <DraggableActiveCard
                           key={item.itemId}
                           mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                          mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                           environmentId={environmentId}
                           item={item}
                           latestNote={notesByItem.get(item.itemId)?.at(-1)}
@@ -8590,6 +8668,7 @@ export function VibeBoardPage({
                           <DraggableActiveCard
                             key={item.itemId}
                             mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                            mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                             environmentId={environmentId}
                             item={item}
                             latestNote={notesByItem.get(item.itemId)?.at(-1)}
@@ -9181,6 +9260,11 @@ export function VibeBoardPage({
           onEditContainedIn={
             canMarkContained && vibeItemCanBeContained(selectedItem)
               ? (trigger) => openMergeDialog("contained-in", selectedItem.itemId, trigger)
+              : undefined
+          }
+          onEditMergeGroup={
+            canGroupMerges && vibeItemCanGroupMerge(selectedItem)
+              ? (trigger) => openMergeDialog("merge-group", selectedItem.itemId, trigger)
               : undefined
           }
           onMergeAnyway={canMergeAnyway ? openMergeAnyway : undefined}
@@ -9839,6 +9923,16 @@ export function VibeBoardPage({
             finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
+        ) : mergeDialog.kind === "merge-group" ? (
+          <VibeMergeGroupDialog
+            key={mergeDialogItem.itemId}
+            environmentId={environmentId}
+            item={mergeDialogItem}
+            items={snapshot?.items ?? []}
+            releaseApproval={releaseApproval}
+            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
+            onClose={() => setMergeDialog(null)}
+          />
         ) : (
           <VibeMergeAfterDialog
             key={mergeDialogItem.itemId}
@@ -10050,7 +10144,9 @@ export function VibeBoardPage({
                                 : result.value.status === "ready-to-release"
                                   ? result.value.mergeAfter
                                     ? `${describeVibeMergeHold({ ...result.value, mergeAfter: result.value.mergeAfter }, timestampFormat)}.`
-                                    : "Staged in Release for final shipping."
+                                    : isVibeWaitingForMergeGroup(result.value)
+                                      ? `${describeVibeMergeGroup(result.value)}.`
+                                      : "Staged in Release for final shipping."
                                   : "Moved to Staged.",
                           });
                         }

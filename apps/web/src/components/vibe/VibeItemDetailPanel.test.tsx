@@ -14,6 +14,7 @@ import type {
   ThreadId,
   VibeItem,
   VibeItemId,
+  VibeMergeGroupId,
   VibeItemImage,
   VibeMergeAfter,
   VibeNote,
@@ -49,6 +50,9 @@ const fixture = vi.hoisted(() => ({
   setMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  clearMergeGroup: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  shipRelease: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  rejectReleaseItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   decideHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
@@ -130,6 +134,7 @@ vi.mock("../../state/vibe", () => ({
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
     setContainedIn: { _tag: "setContainedIn" },
+    clearMergeGroup: { _tag: "clearMergeGroup" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
@@ -161,6 +166,9 @@ vi.mock("../../state/use-atom-command", () => ({
         setMergeAfter: fixture.setMergeAfter,
         liftMergeAfter: fixture.liftMergeAfter,
         setContainedIn: fixture.setContainedIn,
+        clearMergeGroup: fixture.clearMergeGroup,
+        shipRelease: fixture.shipRelease,
+        rejectReleaseItem: fixture.rejectReleaseItem,
         cancelMerge: fixture.cancelMerge,
         decideHold: fixture.decideHold,
         startItem: fixture.startItem,
@@ -284,6 +292,7 @@ async function renderPanel({
   onUnblock,
   onEditMergeAfter,
   onEditContainedIn,
+  onEditMergeGroup,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -315,6 +324,7 @@ async function renderPanel({
   readonly onUnblock?: ComponentProps<typeof VibeItemDetailPanel>["onUnblock"];
   readonly onEditContainedIn?: ComponentProps<typeof VibeItemDetailPanel>["onEditContainedIn"];
   readonly onEditMergeAfter?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeAfter"];
+  readonly onEditMergeGroup?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeGroup"];
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
@@ -360,6 +370,7 @@ async function renderPanel({
             onUnblock={onUnblock}
             onEditMergeAfter={onEditMergeAfter}
             onEditContainedIn={onEditContainedIn}
+            onEditMergeGroup={onEditMergeGroup}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4633,6 +4644,79 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(panel.container.textContent).toContain("This ticket no longer waits.");
       await undo();
       expect(panel.container.textContent).not.toContain("This ticket no longer waits.");
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("shows a merge group, who is ready, and ships or undoes it as a whole", async () => {
+    const mate = "item-mate" as VibeItemId;
+    const grouped = (ready: boolean) =>
+      makeItem({
+        status: "ready-to-release",
+        workspaceKind: "worktree",
+        mergeGroup: {
+          groupId: "group-1" as VibeMergeGroupId,
+          members: [
+            { itemId: ITEM_ID, title: "Show the new field", ready: true },
+            { itemId: mate, title: "Add shared schema", ready },
+          ],
+          reason: "One release",
+          setBy: { kind: "owner" },
+          setAt: "2026-12-10T10:00:00.000Z",
+        },
+      });
+    const panel = await renderPanel({
+      item: grouped(false),
+      releaseApproval: "manual",
+      onEditMergeGroup: () => {},
+    });
+    const button = (label: string) =>
+      [...panel.container.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === label,
+      );
+    try {
+      const section = panel.container.querySelector<HTMLElement>(
+        '[data-testid="vibe-detail-merge-group"]',
+      )!;
+      expect(section.textContent).toContain("Add shared schemaNot ready yet");
+      expect(section.textContent).not.toContain("Show the new field");
+      expect(section.textContent).toContain("Set by you.");
+      expect(section.textContent).toContain("you ship them together");
+      expect(panel.container.textContent).toContain("Waits for its group");
+      expect(panel.container.textContent).not.toContain("Ready to release");
+      expect(button("Ship together")).toBeUndefined();
+      // The owner can point at this one when the combined check failed.
+      fixture.rejectReleaseItem.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("These tickets are landing together right now.")),
+      });
+      await act(async () => button("Send back")!.click());
+      expect(fixture.rejectReleaseItem).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+      expect(panel.container.textContent).toContain("landing together right now");
+
+      await panel.rerender({ item: grouped(true) });
+      expect(section.textContent).toContain("Add shared schemaReady");
+      fixture.shipRelease.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Ship the whole group, or undo the group first.")),
+      });
+      await act(async () => button("Ship together")!.click());
+      expect(fixture.shipRelease).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: expect.objectContaining({ itemIds: [ITEM_ID, mate] }),
+      });
+      expect(panel.container.textContent).toContain(
+        "Ship the whole group, or undo the group first.",
+      );
+      await act(async () => button("Undo group")!.click());
+      expect(fixture.clearMergeGroup).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
     } finally {
       await panel.unmount();
     }

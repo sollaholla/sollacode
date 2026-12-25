@@ -5,6 +5,7 @@ import {
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
   VibeItemId,
+  VibeMergeGroupId,
   VibeReleaseId,
   type ProjectId,
   type VibeActor,
@@ -31,6 +32,7 @@ import {
   findVibeStuckWaits,
   formatVibeItemStatusLabel,
   formatVibeMergeAfterLabel,
+  formatVibeMergeGroupLabel,
   formatVibeMergeStopped,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
@@ -623,6 +625,52 @@ describe("vibe columns", () => {
       // A ticket that waits for a contained one is never told to start it.
       expect(stuckOn([waiter, inside("B", "C"), item("C", "working")])).toBeNull();
       expect(stuckOn([waiter, inside("B", "C"), item("C", "queued")])).toBe("C needs-start start");
+    });
+
+    it("follows a merge group to the ticket that keeps the others waiting", () => {
+      const members = (...unready: ReadonlyArray<string>) =>
+        ["A", "B", "C"].map((id) => ({
+          itemId: VibeItemId.make(id),
+          title: `Ticket ${id}`,
+          ready: !unready.includes(id),
+        }));
+      const group = (id: string, status: VibeItem["status"], ...unready: ReadonlyArray<string>) =>
+        item(id, status, {
+          mergeGroup: {
+            groupId: VibeMergeGroupId.make("group-1"),
+            members: members(...unready),
+            setAt: at,
+          },
+        });
+      const passed = group("A", "ready-to-release", "B", "C");
+      expect(
+        stuckOn([passed, group("B", "working", "B", "C"), group("C", "reviewing", "B", "C")]),
+      ).toBeNull();
+      const stopped = group("C", "needs-you", "B", "C");
+      const items = [passed, group("B", "working", "B", "C"), stopped];
+      expect(stuckOn(items, auto)).toBe("C needs-you open");
+      const stuck = { itemId: stopped.itemId, title: "Ticket C", reason: "needs-you" } as const;
+      expect(describeVibeStuckWait(passed, { ...stuck, action: "open" })).toBe(
+        "Merges together with Ticket C, which needs you.",
+      );
+      expect(formatVibeStuckBadge(passed, { ...stuck, action: "open" })).toEqual({
+        lead: "Merges together with Ticket C",
+        need: "Needs you",
+      });
+      // A complete group waits for its approval in Staged, like any passed ticket.
+      const complete = ["A", "B", "C"].map((id) => group(id, "ready-to-release"));
+      expect(stuckOn(complete)).toBeNull();
+      const approved = complete.map((entry) => ({ ...entry, releaseApprovedAt: at }));
+      expect(stuckOn(approved)).toBeNull();
+      expect(stuckOn(approved, { boardStatus: "paused" })).toBe("A board-paused open");
+      // Approved and complete, so only a stopped priority ticket keeps it from merging.
+      const holder = item("H", "needs-you", { mergePriority: true });
+      expect(stuckOn([...approved, holder])).toBe("H needs-you open");
+      const landing = approved.map((entry) => ({
+        ...entry,
+        mergeGroup: { ...entry.mergeGroup!, merging: true },
+      }));
+      expect(stuckOn([...landing, holder])).toBeNull();
     });
 
     it("puts it into words, and leaves an ordinary wait's wording alone", () => {
@@ -2729,6 +2777,7 @@ describe("merges held on purpose", () => {
       [{ workspaceKind: "folder" }, "without a Git branch"],
       [{ schedule: { type: "once" } }, "runs on a schedule"],
       [mergeAfter({ kind: "release" }), "Lift the hold first"],
+      [{ mergeGroup: { groupId: "group-1", members: [], setAt: at } }, "Undo that group first"],
       [{ status: "merging" }, "Cancel its merge first"],
       [{ status: "working" }, "Move it back to Queue first"],
       [{ status: "reviewing" }, "Move it back to Queue first"],
@@ -2739,6 +2788,28 @@ describe("merges held on purpose", () => {
     ] as unknown as ReadonlyArray<readonly [Partial<Ticket>, string]>) {
       expect(refusal(fields)).toContain(reason);
     }
+  });
+
+  it("names the tickets it merges together with", () => {
+    const grouped = (count: number, merging?: boolean) =>
+      formatVibeMergeGroupLabel({
+        itemId: VibeItemId.make("item-0"),
+        mergeGroup: {
+          groupId: VibeMergeGroupId.make("group-1"),
+          members: ["Show the new field", "Add shared schema", "Add the parser", "Add the form"]
+            .slice(0, count)
+            .map((title, index) => ({
+              itemId: VibeItemId.make(`item-${index}`),
+              title,
+              ready: true,
+            })),
+          setAt: at,
+          ...(merging ? { merging } : {}),
+        },
+      });
+    expect(grouped(2)).toBe("Merges together with Add shared schema");
+    expect(grouped(3)).toBe("Merges together with Add shared schema and Add the parser");
+    expect(grouped(4, true)).toBe("Merging together with Add shared schema and 2 others");
   });
 
   it("names who stopped a merge, and still knows merges cancelled before that was kept", () => {

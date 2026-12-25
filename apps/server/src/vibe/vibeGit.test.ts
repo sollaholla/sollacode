@@ -12,9 +12,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { VibeItemId } from "@t3tools/contracts";
 import { ServerConfig } from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
+  buildVibeGroupCandidate,
   cleanUpOrphanedVibeWorktree,
   cleanUpPartialVibeWorktree,
   cleanUpVibeItem,
@@ -4170,6 +4172,74 @@ describe("stale locked worktree registrations", () => {
       });
       expect(NodeFS.existsSync(reviewPath)).toBe(false);
       expect(git(repo, "worktree", "list")).not.toContain("vibe-review-abc12345");
+    }),
+  );
+});
+
+describe("buildVibeGroupCandidate", () => {
+  const schema = VibeItemId.make("schema");
+  const icons = VibeItemId.make("icons");
+  /** A member's commit, made on its own branch from the current main. */
+  const member = (itemId: VibeItemId, files: Record<string, string>) => {
+    const worktree = addWorktree({ cwd: repo, baseBranch: "main", branch: `vibe/${itemId}` });
+    for (const [file, text] of Object.entries(files)) write(worktree, file, text);
+    git(worktree, "add", "--all");
+    git(worktree, "commit", "--message", `Private title of ${itemId}`);
+    return { itemId, commit: git(worktree, "rev-parse", "HEAD") };
+  };
+  const build = (members: ReadonlyArray<{ itemId: VibeItemId; commit: string }>) =>
+    buildVibeGroupCandidate(runner, { root: repo, targetBranch: "main", members });
+
+  it.effect("merges every member onto the target without moving a branch or a checkout", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const members = [member(schema, { "a.txt": "a\n" }), member(icons, { "b.txt": "b\n" })];
+      const before = git(repo, "for-each-ref");
+      const built = yield* build(members);
+      if (built.kind !== "built") throw new Error(built.kind);
+      expect(built.targetCommit).toBe(git(repo, "rev-parse", "main"));
+      expect(git(repo, "ls-tree", "--name-only", built.commit).split("\n")).toEqual([
+        "a.txt",
+        "app.txt",
+        "b.txt",
+      ]);
+      expect(git(repo, "for-each-ref")).toBe(before);
+      expect(git(repo, "status", "--porcelain")).toBe("");
+      // The messages it writes must not carry ticket titles or branch names.
+      const written = git(repo, "log", "--first-parent", "--format=%B", `main..${built.commit}`);
+      expect(new Set(written.split("\n").filter(Boolean))).toEqual(
+        new Set(["vibe: Merge ticket into group"]),
+      );
+    }),
+  );
+
+  it.effect("names the member that conflicts, and whether the target is enough to cause it", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const first = member(schema, { "app.txt": "first\n" });
+      const second = member(icons, { "app.txt": "second\n" });
+      expect(yield* build([first, second])).toEqual({
+        kind: "conflict",
+        itemId: icons,
+        files: ["app.txt"],
+        withTarget: false,
+      });
+      write(repo, "app.txt", "moved on\n");
+      git(repo, "commit", "--all", "--message", "main moves");
+      expect(yield* build([first, second])).toMatchObject({ itemId: schema, withTarget: true });
+    }),
+  );
+
+  it.effect("answers with the target itself once every member is in it", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const landed = member(schema, { "a.txt": "a\n" });
+      git(repo, "merge", "--ff-only", landed.commit);
+      expect(yield* build([landed])).toEqual({
+        kind: "built",
+        commit: landed.commit,
+        targetCommit: landed.commit,
+      });
     }),
   );
 });

@@ -5,11 +5,13 @@ import type {
   VibeKnownItemStatus,
 } from "@t3tools/contracts";
 import {
+  describeVibeMergeGroup,
   describeVibeStuckWait,
   findVibeStuckWaits,
   formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
   isVibeContained,
+  isVibeWaitingForMergeGroup,
   vibeActivationBlocker,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
@@ -172,6 +174,7 @@ export function describeVibeItemWait(
     }
     case "ready-to-release":
       if (item.mergeAfter) return shorten(describeMergeAfter(item, item.mergeAfter));
+      if (isVibeWaitingForMergeGroup(item)) return shorten(describeVibeMergeGroup(item));
       return item.releaseApprovedAt ? "Its release to start" : "Release approval";
   }
   if (item.spaceWait) return shorten(item.spaceWait.message);

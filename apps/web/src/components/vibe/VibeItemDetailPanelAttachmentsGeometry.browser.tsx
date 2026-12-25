@@ -96,6 +96,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
     setContainedIn: { _tag: "setContainedIn" },
+    clearMergeGroup: { _tag: "clearMergeGroup" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },

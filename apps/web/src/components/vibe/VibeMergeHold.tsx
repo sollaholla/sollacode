@@ -90,7 +90,9 @@ export function formatVibeMergeTime(
   }).format(date);
 }
 
-type VibeHeldItem = Pick<VibeItem, "status"> & Pick<VibeMergeHeldItem, "mergeAfter">;
+type VibeHeldItem = Pick<VibeItem, "status"> &
+  Partial<Pick<VibeItem, "mergeGroup">> &
+  Pick<VibeMergeHeldItem, "mergeAfter">;
 
 /** What holds a merge and why, in one line, such as "Merges after Add shared schema: needs it". */
 export function describeVibeMergeHold(
@@ -167,11 +169,17 @@ function canLiftVibeMergeHold(item: VibeItem): boolean {
 }
 
 /**
- * Whether a ticket has nothing left but a merge that is held, so it can be merged anyway. One
- * contained in another ticket is not: its mark comes off first.
+ * Whether a ticket has nothing left but a merge that is held, so it can be merged anyway. One that
+ * merges together with others never lands without them, and one contained in another ticket has
+ * its mark taken off first.
  */
 export function canMergeVibeAnyway(item: VibeHeldItem): boolean {
-  return item.status === "ready-to-release" && isVibeMergeHeld(item) && !isVibeContained(item);
+  return (
+    item.status === "ready-to-release" &&
+    isVibeMergeHeld(item) &&
+    item.mergeGroup == null &&
+    !isVibeContained(item)
+  );
 }
 
 /** The quiet line a card shows while its merge is held, or while another ticket contains it. */
@@ -208,7 +216,11 @@ export function VibeHeldItemList({
   return (
     <ul className="flex flex-col divide-y divide-border/60 rounded-xl border border-border/75 bg-muted/20">
       {heldItems.map((held) => {
-        const item = { status: "ready-to-release", mergeAfter: held.mergeAfter } as const;
+        const item = {
+          status: "ready-to-release",
+          mergeAfter: held.mergeAfter,
+          mergeGroup: held.mergeGroup ?? null,
+        } as const;
         return (
           <li
             key={held.itemId}
@@ -256,8 +268,8 @@ export interface VibeMergeHoldHandlers {
 
 export interface VibeMergeHoldAction {
   readonly id: string;
-  readonly icon: LucideIcon;
   readonly label: string;
+  readonly icon: LucideIcon;
   readonly onSelect: () => void;
 }
 

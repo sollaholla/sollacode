@@ -37,6 +37,7 @@ export function VibeTicketPicker({
   chosen,
   multiple = false,
   disabled,
+  unavailable,
   onChange,
 }: {
   readonly label: string;
@@ -44,6 +45,8 @@ export function VibeTicketPicker({
   readonly chosen: ReadonlySet<VibeItemId>;
   readonly multiple?: boolean;
   readonly disabled: boolean;
+  /** Why a ticket cannot be chosen, shown in place of its status, or `null` when it can. */
+  readonly unavailable?: ((candidate: VibeItem) => string | null) | undefined;
   readonly onChange: (chosen: ReadonlySet<VibeItemId>) => void;
 }) {
   const labelId = useId();
@@ -67,29 +70,41 @@ export function VibeTicketPicker({
   };
   const rows = (
     <>
-      {shown.map((candidate) => (
-        <label
-          key={candidate.itemId}
-          className="flex min-w-0 shrink-0 items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/60"
-        >
-          {multiple ? (
-            <Checkbox
-              className="max-md:after:-inset-1 pointer-coarse:after:-inset-1"
-              checked={chosen.has(candidate.itemId)}
-              disabled={disabled}
-              onCheckedChange={(checked) => toggle(candidate.itemId, checked === true)}
-            />
-          ) : (
-            <Radio className="pointer-coarse:after:-inset-1" value={candidate.itemId} />
-          )}
-          <span className="min-w-0 flex-1 wrap-anywhere leading-snug text-foreground">
-            {candidate.title}
-          </span>
-          <span className="shrink-0 text-caption leading-snug text-muted-foreground">
-            {formatVibeItemStatusLabel(candidate.status)}
-          </span>
-        </label>
-      ))}
+      {shown.map((candidate) => {
+        const refusal = unavailable?.(candidate) ?? null;
+        return (
+          <label
+            key={candidate.itemId}
+            className="flex min-w-0 shrink-0 items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/60"
+          >
+            {multiple ? (
+              <Checkbox
+                className="max-md:after:-inset-1 pointer-coarse:after:-inset-1"
+                checked={chosen.has(candidate.itemId)}
+                disabled={disabled || refusal !== null}
+                onCheckedChange={(checked) => toggle(candidate.itemId, checked === true)}
+              />
+            ) : (
+              <Radio
+                className="pointer-coarse:after:-inset-1"
+                value={candidate.itemId}
+                disabled={refusal !== null}
+              />
+            )}
+            <span
+              className={cn(
+                "min-w-0 flex-1 wrap-anywhere leading-snug",
+                refusal === null ? "text-foreground" : "text-muted-foreground",
+              )}
+            >
+              {candidate.title}
+            </span>
+            <span className="shrink-0 text-caption leading-snug text-muted-foreground">
+              {refusal ?? formatVibeItemStatusLabel(candidate.status)}
+            </span>
+          </label>
+        );
+      })}
       {shown.length === 0 ? (
         <p className={cn(VIBE_FIELD_HELPER_CLASS, "px-2 py-1.5")}>
           No ticket matches “{filter.trim()}”.

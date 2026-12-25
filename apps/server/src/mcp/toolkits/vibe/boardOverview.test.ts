@@ -5,6 +5,7 @@ import {
   ThreadId,
   VibeBoard,
   VibeItemId,
+  VibeMergeGroupId,
   VibeResourceLeaseId,
   type VibeBoardSnapshot,
   type VibeItem,
@@ -404,6 +405,39 @@ describe("what a row says an item is waiting on", () => {
         },
       },
       "Contained in Add shared schema",
+    ],
+    [
+      "its merge group",
+      {
+        status: "ready-to-release",
+        releaseApprovedAt: at,
+        mergeGroup: {
+          groupId: VibeMergeGroupId.make("group-1"),
+          members: [
+            { itemId: VibeItemId.make("item-1"), title: "Show the new field", ready: true },
+            { itemId: VibeItemId.make("item-2"), title: "Add shared schema", ready: false },
+          ],
+          reason: "one release",
+          setAt: at,
+        },
+      },
+      "Merges together with Add shared schema: one release",
+    ],
+    [
+      "approval, once its whole merge group is ready",
+      {
+        status: "ready-to-release",
+        mergeGroup: {
+          groupId: VibeMergeGroupId.make("group-1"),
+          members: [
+            { itemId: VibeItemId.make("item-1"), title: "Show the new field", ready: true },
+            { itemId: VibeItemId.make("item-2"), title: "Add shared schema", ready: true },
+          ],
+          reason: "one release",
+          setAt: at,
+        },
+      },
+      "Release approval",
     ],
     ["its release", { status: "ready-to-release", releaseApprovedAt: at }, "Its release to start"],
     [

@@ -4,6 +4,7 @@ import type {
   ThreadId,
   VibeItem,
   VibeItemId,
+  VibeMergeGroupId,
   VibeMergeHeldItem,
   VibeNote,
   VibeReview,
@@ -21,6 +22,7 @@ const fixture = vi.hoisted(() => ({
   itemDetailAtom: { _tag: "vibe-item-detail" },
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  clearMergeGroup: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   mergeAnyway: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
   ),
@@ -59,6 +61,8 @@ vi.mock("../../state/vibe", () => ({
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
     setContainedIn: { _tag: "setContainedIn" },
+    setMergeGroup: { _tag: "setMergeGroup" },
+    clearMergeGroup: { _tag: "clearMergeGroup" },
     mergeAnyway: { _tag: "mergeAnyway" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
@@ -83,15 +87,18 @@ vi.mock("../../state/use-atom-command", () => ({
       ? fixture.liftMergeAfter
       : command._tag === "setContainedIn"
         ? fixture.setContainedIn
-        : command._tag === "mergeAnyway"
-          ? fixture.mergeAnyway
-          : fixture.noopCommand,
+        : command._tag === "clearMergeGroup"
+          ? fixture.clearMergeGroup
+          : command._tag === "mergeAnyway"
+            ? fixture.mergeAnyway
+            : fixture.noopCommand,
 }));
 
 import { centerOf, createPointer, settle } from "../../../test/browserGeometry";
 import { TooltipProvider } from "../ui/tooltip";
 import { VibeContainedInDialog } from "./VibeContainedIn";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeMergeGroupDialog } from "./VibeMergeGroup";
 import { VibeHeldItemList, VibeMergeAfterDialog, VibeMergeAnywayDialog } from "./VibeMergeHold";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -161,9 +168,24 @@ const CONTAINED: VibeItem = {
   },
 };
 
-/** The details and the dialog, wired together the way the board does it. */
+const GROUPED: VibeItem = {
+  ...ITEM,
+  mergeGroup: {
+    groupId: "group-1" as VibeMergeGroupId,
+    members: [
+      { itemId: ITEM.itemId, title: ITEM.title, ready: true },
+      { itemId: SCHEMA.itemId, title: SCHEMA.title, ready: false },
+      { itemId: "api" as VibeItemId, title: "Ship the API", ready: true },
+    ],
+    reason: "The dashboard only makes sense with the new numbers and the API that serves them",
+    setBy: { kind: "chat", threadId: "release-planning" as ThreadId, title: "Release planning" },
+    setAt: "2026-12-20T10:00:00.000Z",
+  },
+};
+
+/** The details and the dialogs, wired together the way the board does it. */
 function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose: () => void }) {
-  const [editing, setEditing] = useState<"hold" | "contained-in" | null>(null);
+  const [editing, setEditing] = useState<"hold" | "contained-in" | "group" | null>(null);
   const [merging, setMerging] = useState<VibeMergeHeldItem | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   return (
@@ -182,12 +204,26 @@ function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose:
           trigger.current = element;
           setEditing("contained-in");
         }}
+        onEditMergeGroup={(element) => {
+          trigger.current = element;
+          setEditing("group");
+        }}
         onMergeAnyway={(held, element) => {
           trigger.current = element;
           setMerging(held);
         }}
         onClose={onClose}
       />
+      {editing === "group" ? (
+        <VibeMergeGroupDialog
+          environmentId={ENV_ID}
+          item={item}
+          items={[item, SCHEMA, { ...SCHEMA, itemId: "api" as VibeItemId, title: "Ship the API" }]}
+          releaseApproval="manual"
+          finalFocus={() => trigger.current}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
       {merging ? (
         <VibeMergeAnywayDialog
           environmentId={ENV_ID}
@@ -417,6 +453,72 @@ describe("a merge hold in a ticket's details", () => {
       }
     },
   );
+
+  it.each([1280, 430, 375, 320])("shows and changes a merge group at %ipx", async (width) => {
+    await page.viewport(width, 760);
+    document.documentElement.classList.toggle("dark", width === 1280 || width === 320);
+    fixture.clearMergeGroup.mockClear();
+    const container = document.createElement("div");
+    container.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+    document.body.append(container);
+    const root = createRoot(container);
+    const onClose = vi.fn();
+    const section = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-detail-merge-group"]')!;
+    const dialog = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-merge-group-dialog"]');
+    const button = (label: string) =>
+      [...section().querySelectorAll("button")].find((entry) => entry.textContent === label)!;
+    const inside = (element: Element, left: number, right: number) => {
+      const box = element.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(left - 1);
+      expect(box.right).toBeLessThanOrEqual(right + 1);
+      if (element instanceof HTMLElement) {
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+      }
+    };
+    const pointer = await createPointer();
+    try {
+      await act(async () => root.render(<Details item={GROUPED} onClose={onClose} />));
+      await settle(300);
+      section().scrollIntoView({ block: "center" });
+      expect(document.body.textContent).toContain("Waits for its group");
+      expect(section().textContent).toContain(`${SCHEMA.title}Not ready yet`);
+      expect(section().textContent).toContain("Ship the APIReady");
+      inside(section(), 0, width);
+      const bounds = section().getBoundingClientRect();
+      for (const element of section().querySelectorAll("p, li, button")) {
+        inside(element, bounds.left, bounds.right);
+      }
+
+      const change = button("Change");
+      await pointer.click(centerOf(change));
+      await vi.waitFor(() => expect(dialog()).not.toBeNull());
+      await settle(300);
+      inside(dialog()!, 0, width);
+      expect(dialog()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(761);
+      const area = dialog()!.getBoundingClientRect();
+      for (const element of dialog()!.querySelectorAll("label, p, button[type]")) {
+        if ((element as HTMLElement).checkVisibility()) inside(element, area.left, area.right);
+      }
+      expect(dialog()!.querySelectorAll('[role="checkbox"][aria-checked="true"]')).toHaveLength(2);
+      await act(async () => userEvent.keyboard("{Escape}"));
+      await vi.waitFor(() => expect(dialog()).toBeNull());
+      expect(onClose).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(document.activeElement).toBe(change));
+
+      await pointer.click(centerOf(button("Undo group")));
+      await vi.waitFor(() =>
+        expect(fixture.clearMergeGroup).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held" },
+        }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 
   it.each([640, 430, 320])("lists held tickets of a release inside %ipx", async (width) => {
     await page.viewport(width, 760);

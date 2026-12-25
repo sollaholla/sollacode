@@ -820,9 +820,38 @@ If Git cannot answer, for example because the repository is out of reach, the it
 
 **Change or undo it.** The same menu then offers **Change “Contained in”…** and **Undo “Contained in”**, and the item's details have **Change** and **Undo**. After undoing, an item in **Queue** waits its turn there, even if it was under **Needs you** before you marked it, and an item in **Staged** goes on as usual. **Merge anyway** is not offered while the mark is on, so undo it first if the item should merge by itself after all.
 
-**What cannot be marked.** Vibe refuses a circle, where items would end up waiting for each other, and counts merge holds and Builders' own waits. It also refuses an item whose merge is held (lift the hold first), is under way, or belongs to a deploy recovery, an item with a schedule, items that work directly in the project folder, and two items that merge into different branches.
+**What cannot be marked.** Vibe refuses a circle, where items would end up waiting for each other, and counts merge holds and Builders' own waits. It also refuses an item whose merge is held (lift the hold first), is under way, or belongs to a deploy recovery, an item in a [merge group](#merging-tickets-together) (undo the group first), an item with a schedule, items that work directly in the project folder, and two items that merge into different branches.
 
 **From a chat.** A chat that may manage the board can call `vibe_board` with `set_contained_in` and `containedInItemId`, and undo it with `clear_contained_in`. There, the other item may also be one that has already landed, and Vibe then checks right away. Builder, Reviewer, Advisor, Release and Deploy chats cannot set, change or undo the mark.
+
+## Merging tickets together
+
+Some changes only make sense side by side: a page and the new field it shows, or an API and the app that calls it. Mark them as **Merge together** and Vibe checks them as one combined result and lands all of them in one step, or none of them.
+
+**Set a group.** Choose **Merge together…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details. Tick the other items and, if you like, add a short reason. A group has two to eight items on the same board, with the same repository and target branch. Items can join at any point before they land, also while queued, building or in review.
+
+**While they wait.** Each item is still built and reviewed on its own. One that passes first sits quietly in **Staged**, uses no agent slot, and is not listed under **Needs you**. Its card says who it waits for, for example **Merges together with Add shared schema**, and its details show which of the others are ready. If one of the others will not move by itself, the card says so, such as **Needs you** or **Needs Start**.
+
+**When all have passed**, Vibe builds one combined result from the target branch and every item in the group, runs one release check on it, and moves the target branch once. The items share one release and one version. If the app closes in the middle, Vibe looks at the target branch when it starts again: either all of them are recorded as landed, or none is and it tries again.
+
+A group is not an approval. With **Auto-merge** the group merges by itself. With **Manual release** it waits in **Staged** until you choose **Ship together**.
+
+**When the check fails,** nothing lands and the target branch stays as it was:
+
+- If the release check or a conflict points to one item, that item goes back to its Builder with the details. The others keep their passed reviews and wait for it.
+- If two items conflict with each other, the one merged later is adjusted to fit the earlier one.
+- If it is not clear which item is at fault, one card of the group moves to **Needs you** and says what failed. Choose **Retry merge** to check again, use **Send back** in the details of the item that needs work, or undo the group.
+- If every item has passed but the merge keeps failing to start, one card moves to **Needs you** after 30 minutes with the reason.
+
+**Shipping one alone** is refused. The message names the others, so you can ship the whole group or undo it first. The release window always selects a group as a whole, and lists groups that are not complete under **Waiting for their group**.
+
+**Change or undo it.** The same menu then offers **Change merge group…** and **Undo merge group**, and the item's details have **Change** and **Undo group**. Undoing makes each one an ordinary item again: a passed one merges under the board's normal approval. If one item's branch already contains another's work, it waits for that one to land first, and its card says so. The same goes for an item you take out of a group. If two items contain each other's work, neither can go first, so one of them asks you. A landing that has already started cannot be changed.
+
+**Holds and deleted items.** A [merge hold](#holding-a-merge-on-purpose) on one item holds the whole group. **Merge anyway** is not offered for an item in a group, because it would land without the others: lift the hold, or undo the group first. If an item in the group is deleted or given up, the others move to **Needs you** and name it; one still being built or reviewed carries on first and asks once it has passed. **Retry merge** goes on without the missing item. If an item's branch already took in the missing item's work, its card says that **Retry merge** lands that work too, so you can have the Builder take it out first.
+
+**What cannot be grouped.** Vibe refuses items on different boards, repositories or target branches, items that already belong to another group, repairs of a failed deploy, items on a repeating schedule, items that work directly in the project folder, items marked as [contained in another item](#closing-an-item-with-the-item-that-contains-it) (undo that mark first), and a group whose items would wait for each other.
+
+**From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_group` (`itemId`, `mergeWithItemIds` and an optional `mergeGroupReason`) and `clear_merge_group`. The item's details say which chat set the group. Builder, Reviewer, Advisor, Release and Deploy chats cannot create, change or undo one.
 
 ## Scheduled and recurring tickets
 

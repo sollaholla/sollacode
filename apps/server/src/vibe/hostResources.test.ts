@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests use temporary SQLite databases and git stubs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -19,7 +20,7 @@ import {
   type OrchestrationThreadShell,
   type VibeItemId,
 } from "@t3tools/contracts";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
@@ -56,6 +58,22 @@ const model: ModelSelection = {
   instanceId: ProviderInstanceId.make("mock-provider"),
   model: "mock-model",
 };
+
+/**
+ * Every drive reports plenty of room. On a drive short of space the scheduler starts one
+ * new worktree per pass, so these tests would depend on the computer they run on.
+ */
+beforeAll(() => {
+  vi.spyOn(NodeFS.promises, "statfs").mockImplementation((async () => ({
+    bavail: 1024 ** 4,
+    bsize: 1,
+  })) as never);
+  NodeModule.syncBuiltinESMExports();
+});
+afterAll(() => {
+  vi.restoreAllMocks();
+  NodeModule.syncBuiltinESMExports();
+});
 
 interface HarnessWorld {
   readonly commands: Array<OrchestrationCommand>;
@@ -3521,6 +3539,7 @@ describe("Turning device resources on and off", () => {
         const idleThread = yield* device.thread(idle);
         const liveThread = yield* device.thread(live);
         for (const threadId of [idleThread, liveThread]) {
+          assert.deepEqual(device.turns(threadId), ["thread.turn.start"]);
           const asked = yield* callResourceLease(threadId, {
             action: "request",
             resource: "CPU",
