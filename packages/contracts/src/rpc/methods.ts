@@ -274,6 +274,8 @@ export const WS_METHODS = {
   vibeItemCancelMerge: "vibe.item.cancelMerge",
   vibeItemSetMergeAfter: "vibe.item.setMergeAfter",
   vibeItemLiftMergeAfter: "vibe.item.liftMergeAfter",
+  vibeItemSetMergeGroup: "vibe.item.setMergeGroup",
+  vibeItemClearMergeGroup: "vibe.item.clearMergeGroup",
   vibeReviewerEditDiff: "vibe.item.reviewerEditDiff",
   vibeReviewerEditDecision: "vibe.item.reviewerEditDecision",
   vibeItemRetry: "vibe.item.retry",

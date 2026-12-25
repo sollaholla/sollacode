@@ -43,6 +43,7 @@ import {
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemSetMergeAfterInput,
+  VibeItemSetMergeGroupInput,
   VibeItemStartInput,
   VibeItemHoldDecisionInput,
   VibeItemHoldDecisionResult,
@@ -161,6 +162,23 @@ export const WsVibeItemSetMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemSetMergeAf
 
 /** Ends a merge hold now, as if its condition had been met. */
 export const WsVibeItemLiftMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemLiftMergeAfter, {
+  payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/**
+ * Makes tickets merge together: checked as one combined state, landing in one step or not at
+ * all. Replaces the group the ticket is already in.
+ */
+export const WsVibeItemSetMergeGroupRpc = Rpc.make(WS_METHODS.vibeItemSetMergeGroup, {
+  payload: VibeItemSetMergeGroupInput,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Undoes a ticket's merge group, so each of its tickets merges on its own again. */
+export const WsVibeItemClearMergeGroupRpc = Rpc.make(WS_METHODS.vibeItemClearMergeGroup, {
   payload: VibeItemRef,
   success: VibeItem,
   error: VibeRpcError,

@@ -60,6 +60,7 @@ import {
   type VibeItemMergeWaitResolution,
   type VibeItemMergeWaitState,
   VibeMergeAfter,
+  VibeMergeGroupId,
   VibeItemPriority,
   VibeItemSchedule,
   VibeItemStatus,
@@ -125,6 +126,8 @@ import {
   type VibeAutoIntakeRunRecord,
   type VibeImageRow,
   type VibeItemRecord,
+  VibeMergeGroupCandidate,
+  VibeMergeGroupRecord,
   type DeletedWorktree,
   type VibeSavedWork,
   type VibeLatestDeployedRelease,
@@ -467,6 +470,7 @@ const ItemDbRow = Schema.Struct({
   attentionResumeStatus: Schema.NullOr(VibeAttentionResumeStatus),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   mergeAfter: NullableString,
+  mergeGroupId: Schema.NullOr(VibeMergeGroupId),
   mergeStoppedBy: NullableString,
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   inspection: Schema.NullOr(Schema.fromJsonString(Inspection)),
@@ -638,6 +642,24 @@ const mergeAfterOf = (row: Pick<ItemDbRow, "mergeAfter" | "updatedAt">): VibeMer
         setAt: row.updatedAt,
       }));
 
+const MergeGroupDbRow = Schema.Struct({
+  ...VibeMergeGroupRecord.fields,
+  setBy: NullableString,
+  candidate: NullableString,
+});
+
+const decodeMergeGroupCandidate = Schema.decodeUnknownOption(
+  Schema.fromJsonString(VibeMergeGroupCandidate),
+);
+
+const toMergeGroupRecord = (row: typeof MergeGroupDbRow.Type): VibeMergeGroupRecord => ({
+  ...row,
+  setBy: row.setBy === null ? null : Option.getOrNull(decodeActor(row.setBy)),
+  // One this build cannot read is built again; members that landed with it are found in the target.
+  candidate:
+    row.candidate === null ? null : Option.getOrNull(decodeMergeGroupCandidate(row.candidate)),
+});
+
 /** SQL for `isVibeMergeHeld`: a merge hold whose condition is not met yet. */
 const MERGE_HELD =
   "(merge_after_json IS NOT NULL AND (CASE WHEN json_valid(merge_after_json)" +
@@ -685,6 +707,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
           }
         : null,
     ...(mergeAfter === null ? {} : { mergeAfter }),
+    ...(row.mergeGroupId === null ? {} : { mergeGroupId: row.mergeGroupId }),
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
     ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
     ...(row.ownerAcceptedFingerprint
@@ -811,6 +834,7 @@ const ITEM_COLUMNS = `
   attention_resume_status AS "attentionResumeStatus",
   reviewer_edit_pause_json AS "reviewerEditPause",
   merge_after_json AS "mergeAfter",
+  merge_group_id AS "mergeGroupId",
   merge_stopped_by_json AS "mergeStoppedBy",
   release_audit_json AS "releaseAudit",
   inspection_json AS "inspection",
@@ -1278,6 +1302,29 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE merge_after_json IS NOT NULL
         ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
       ORDER BY created_at, item_id
+    `,
+    });
+
+    const listMergeGroupItemRows = SqlSchema.findAll({
+      Request: Schema.UndefinedOr(ProjectId),
+      Result: ItemDbRow,
+      execute: (projectId) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE merge_group_id IS NOT NULL
+        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      ORDER BY created_at, item_id
+    `,
+    });
+
+    const listMergeGroupRows = SqlSchema.findAll({
+      Request: Schema.UndefinedOr(ProjectId),
+      Result: MergeGroupDbRow,
+      execute: (projectId) => sql`
+      SELECT group_id AS "groupId", project_id AS "projectId", reason,
+        set_by_json AS "setBy", set_at AS "setAt", state_json AS "candidate"
+      FROM vibe_merge_groups
+      ${projectId === undefined ? sql`` : sql`WHERE project_id = ${projectId}`}
+      ORDER BY set_at, group_id
     `,
     });
 
@@ -1950,6 +1997,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             merge_after_json = CASE
               WHEN ${values.status} = 'done' OR NULLIF(${values.mergedCommit}, '') IS NOT NULL THEN NULL
               ELSE merge_after_json
+            END,
+            merge_group_id = CASE
+              WHEN ${values.status} = 'done' OR NULLIF(${values.mergedCommit}, '') IS NOT NULL THEN NULL
+              ELSE merge_group_id
             END,
             release_audit_json = ${values.releaseAudit},
             inspection_json = ${values.inspection},
@@ -3664,6 +3715,37 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map(toItemRecord)),
           Effect.mapError(mapStoreError("VibeStore.listMergeAfterItems")),
         ),
+      setMergeGroup: (itemId, groupId) =>
+        sql`UPDATE vibe_items SET merge_group_id = ${groupId} WHERE item_id = ${itemId}`.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.setMergeGroup")),
+        ),
+      listMergeGroupItems: (projectId) =>
+        listMergeGroupItemRows(projectId).pipe(
+          Effect.map((rows) => rows.map(toItemRecord)),
+          Effect.mapError(mapStoreError("VibeStore.listMergeGroupItems")),
+        ),
+      listMergeGroups: (projectId) =>
+        listMergeGroupRows(projectId).pipe(
+          Effect.map((rows) => rows.map(toMergeGroupRecord)),
+          Effect.mapError(mapStoreError("VibeStore.listMergeGroups")),
+        ),
+      saveMergeGroup: (group) => {
+        const setBy = group.setBy === null ? null : JSON.stringify(group.setBy);
+        const candidate = group.candidate === null ? null : JSON.stringify(group.candidate);
+        return sql`
+        INSERT INTO vibe_merge_groups (group_id, project_id, reason, set_by_json, set_at, state_json)
+        VALUES (${group.groupId}, ${group.projectId}, ${group.reason}, ${setBy}, ${group.setAt}, ${candidate})
+        ON CONFLICT (group_id) DO UPDATE SET
+          reason = excluded.reason, set_by_json = excluded.set_by_json,
+          set_at = excluded.set_at, state_json = excluded.state_json
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveMergeGroup")));
+      },
+      deleteMergeGroup: (groupId) =>
+        Effect.gen(function* () {
+          yield* sql`UPDATE vibe_items SET merge_group_id = NULL WHERE merge_group_id = ${groupId}`;
+          yield* sql`DELETE FROM vibe_merge_groups WHERE group_id = ${groupId}`;
+        }).pipe(sql.withTransaction, Effect.mapError(mapStoreError("VibeStore.deleteMergeGroup"))),
       recordLiveWorkerProgress: (input) =>
         sql`
         UPDATE vibe_items

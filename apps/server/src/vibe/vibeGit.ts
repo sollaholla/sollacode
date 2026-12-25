@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import {
   NonNegativeInt,
+  type VibeItemId,
   type VibeKeptWorktreeDetail,
   type VibeKeptWorktreeReason,
   type VibeReleaseChangedFile,
@@ -2204,6 +2205,100 @@ export const prepareVibeMergeInWorktree = (
       diffStat: statResult.exitCode === 0 ? statResult.stdout.trim() : "",
     };
   });
+
+export type VibeGroupCandidateResult =
+  | { readonly kind: "built"; readonly commit: string; readonly targetCommit: string }
+  | {
+      readonly kind: "conflict";
+      readonly itemId: VibeItemId;
+      readonly files: ReadonlyArray<string>;
+      /** It conflicts with the target branch by itself, not only with the members before it. */
+      readonly withTarget: boolean;
+    }
+  | { readonly kind: "blocked"; readonly detail: string };
+
+/**
+ * Builds the commit that lands a merge group: `targetBranch` with every member's commit merged
+ * in, in the order given. It only writes objects, so no branch, checkout or index changes and an
+ * interruption leaves nothing to clean up. The messages are fixed because titles are private.
+ */
+export const buildVibeGroupCandidate = Effect.fn("vibeGit.buildVibeGroupCandidate")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly targetBranch: string;
+    readonly fallbackBaseBranch?: string | null;
+    readonly requireExistingTarget?: boolean;
+    readonly members: ReadonlyArray<{ readonly itemId: VibeItemId; readonly commit: string }>;
+  },
+): Effect.fn.Return<VibeGroupCandidateResult, VibeGitError> {
+  const ensured = yield* ensureLocalBranch(git, {
+    root: input.root,
+    branch: input.targetBranch,
+    ...(input.fallbackBaseBranch !== undefined ? { fromBranch: input.fallbackBaseBranch } : {}),
+    requireExisting: input.requireExistingTarget === true,
+  });
+  if (!ensured.ok) return { kind: "blocked", detail: ensured.detail };
+  const targetCommit =
+    ensured.commit ?? (yield* localBranchHead(git, input.root, input.targetBranch));
+  if (targetCommit === null) {
+    return { kind: "blocked", detail: `Could not read the branch ${input.targetBranch}.` };
+  }
+  const mergeTree = (ours: string, theirs: string) =>
+    git.run(input.root, ["merge-tree", "--write-tree", ours, theirs], {
+      timeoutMs: 120_000,
+      env: { LC_ALL: "C" },
+    });
+  let commit = targetCommit;
+  for (const member of input.members) {
+    const contained = yield* git.run(input.root, [
+      "merge-base",
+      "--is-ancestor",
+      member.commit,
+      commit,
+    ]);
+    if (contained.exitCode === 0) continue;
+    const merged = yield* mergeTree(commit, member.commit);
+    if (merged.exitCode === 1) {
+      const alone =
+        commit === targetCommit ? merged : yield* mergeTree(targetCommit, member.commit);
+      const withTarget = alone.exitCode === 1;
+      const source = withTarget ? alone : merged;
+      return {
+        kind: "conflict",
+        itemId: member.itemId,
+        files: parseMergeTreeConflicts(`${source.stdout}\n${source.stderr}`),
+        withTarget,
+      };
+    }
+    const tree = firstLine(merged.stdout);
+    if (merged.exitCode !== 0 || !objectId.test(tree)) {
+      return {
+        kind: "blocked",
+        detail: `Could not merge the tickets together: ${brief(merged)}`,
+      };
+    }
+    const written = yield* git.run(input.root, [
+      "commit-tree",
+      tree,
+      "-p",
+      commit,
+      "-p",
+      member.commit,
+      "-m",
+      "vibe: Merge ticket into group",
+    ]);
+    const next = firstLine(written.stdout);
+    if (written.exitCode !== 0 || !objectId.test(next)) {
+      return {
+        kind: "blocked",
+        detail: `Could not commit the tickets merged together: ${brief(written)}`,
+      };
+    }
+    commit = next;
+  }
+  return { kind: "built", commit, targetCommit };
+});
 
 const gitFileOperation = <A>(operation: string, perform: () => Promise<A>) =>
   Effect.tryPromise({

@@ -188,6 +188,11 @@ import {
   type VibeActor,
   type VibeItemSetMergeAfterInput,
   type VibeMergeHeldItem,
+  VibeMergeGroupId,
+  type VibeItemSetMergeGroupInput,
+  type VibeMergeAfter,
+  type VibeMergeGroup,
+  type VibeMergeGroupedItem,
 } from "@t3tools/contracts";
 import { deployComputerLabel, VibeConnectedComputers } from "./connectedDeploys.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
@@ -213,6 +218,7 @@ import {
 import {
   buildMergeAfter,
   buildMergeWaitResumeNote,
+  clipTitle,
   clearMergeWaitForOwnerTx,
   clearMergeWaitForWorkerTx,
   describeMergeAfter,
@@ -225,6 +231,23 @@ import {
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
 } from "./mergeWaits.ts";
+import {
+  describeGroupMates,
+  isMergeGroupLanding,
+  isMergeGroupMemberReady,
+  isMergeGroupReady,
+  listMergeGroupStates,
+  loadMergeGroup,
+  loseMergeGroupMemberTx,
+  mergeGroupCandidateCovers,
+  mergeGroupOthers,
+  mergeGroupsByItem,
+  quotedTitles,
+  reconcileMergeGroupsTx,
+  releaseFromMergeGroupTx,
+  resolveMergeGroupMembers,
+  type MergeGroupState,
+} from "./mergeGroups.ts";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import { describeCi } from "./attestedCi.ts";
 import { boardUpdates, VibeBoardChangeLogs } from "./boardUpdates.ts";
@@ -418,6 +441,8 @@ import {
   type VibeCheckoutSnapshot,
   type VibeLatestDeployedRelease,
   type VibeMergeWaitRow,
+  type VibeMergeGroupCandidate,
+  type VibeMergeGroupRecord,
   type VibeReleaseRecord,
   type VibeReleaseVersionRow,
   type VibeReviewRecord,
@@ -996,6 +1021,67 @@ export interface VibeBoardsShape {
    * Staged. A hold that is already met is dropped instead, so the merge goes ahead.
    */
   readonly parkHeldMerge: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
+  /**
+   * Makes tickets merge together, replacing the group `itemId` is in. Builds and reviews carry
+   * on; a merge under way stops as a merge hold stops it.
+   */
+  readonly setMergeGroup: (
+    input: VibeItemSetMergeGroupInput,
+    by: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /** Undoes an item's merge group. Its items merge on their own, under the usual approval. */
+  readonly clearMergeGroup: (
+    itemId: VibeItemId,
+    by: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Whether a merging item of a merge group may carry the group's merge now. When the rest is
+   * not ready, whatever brought the item to merging, it goes back to Staged and waits for them.
+   * Otherwise one open release holds the whole group when this returns true.
+   */
+  readonly admitGroupMerge: (itemId: VibeItemId) => Effect.Effect<boolean, VibeError>;
+  /**
+   * Saves the group's combined candidate, or drops it with `null`. Refused, with `false`, when
+   * the group changed or its lead stopped merging since the candidate was built.
+   */
+  readonly saveGroupCandidate: (
+    groupId: VibeMergeGroupId,
+    candidate: VibeMergeGroupCandidate | null,
+  ) => Effect.Effect<boolean, VibeError>;
+  /**
+   * The last check before the target branch takes the group's candidate, and the durable record
+   * that it is about to. `false` when something changed, so nothing may land.
+   */
+  readonly beginGroupLanding: (
+    groupId: VibeMergeGroupId,
+    commit: string,
+  ) => Effect.Effect<boolean, VibeError>;
+  /** Ends a landing that moved nothing. */
+  readonly endGroupLanding: (groupId: VibeMergeGroupId) => Effect.Effect<void, VibeError>;
+  /**
+   * Records a group's landing: every member as merged under one release version, and the group as
+   * over, in one transaction. `null` when it was recorded already.
+   */
+  readonly recordGroupLanded: (input: {
+    readonly groupId: VibeMergeGroupId;
+    readonly candidateCommit: string;
+    /** Where the target branch is now: the candidate, or a commit that has its work already. */
+    readonly commit: string;
+    readonly noChanges: boolean;
+    readonly changes: VibeLandedChanges;
+    readonly legacyScope: VibeReleaseDeployScopeOptions | undefined;
+  }) => Effect.Effect<
+    {
+      readonly landed: ReadonlyArray<VibeItemRecord>;
+      readonly autoDeployQueued: boolean;
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
+    } | null,
+    VibeError
+  >;
+  /** Removes the disposable checkout of a merge group's candidate, if it is still there. */
+  readonly removeGroupCheckout: (
+    candidate: Pick<VibeMergeGroupCandidate, "repositoryRoot" | "checkout"> | null,
+  ) => Effect.Effect<void>;
   readonly inspectReviewerEdit: (
     input: VibeReviewerEditRef,
   ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
@@ -1339,6 +1425,8 @@ export interface VibeBoardsShape {
     readonly issues?: string | undefined;
     readonly blocker?: boolean | undefined;
     readonly releaseVersion?: string | undefined;
+    /** The ticket that has to change, when the check covers a merge group. */
+    readonly itemId?: VibeItemId | undefined;
   }) => Effect.Effect<void, VibeError>;
   /** Records a scheduler-detected failure if the observed deploy attempt is still current. */
   readonly failDeploy: (
@@ -1542,6 +1630,7 @@ export function toVibeItem(
   record: VibeItemRecord,
   resourceWait?: VibeItemResourceWait | null,
   mergeWait?: VibeItemMergeWait | null,
+  mergeGroup?: VibeMergeGroup | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
   const hasScheduleMetadata =
@@ -1572,6 +1661,7 @@ export function toVibeItem(
     ...(resourceWait ? { resourceWait } : {}),
     ...(mergeWait ? { mergeWait } : {}),
     ...(record.mergeAfter ? { mergeAfter: record.mergeAfter } : {}),
+    ...(mergeGroup ? { mergeGroup } : {}),
     attention:
       record.attention && pause
         ? { ...record.attention, reviewerEditPause: pause }
@@ -2769,6 +2859,9 @@ export const make = Effect.gen(function* () {
       if (ref.branch !== null && ref.branch.trim().length > 0) {
         protectedBranches.add(ref.branch.trim());
       }
+    }
+    for (const { candidate } of yield* store.listMergeGroups()) {
+      if (candidate !== null) activeItemPaths.add(candidate.checkout);
     }
     const deletedPaths = new Set<string>();
     const deletedKeepBranches = new Set<string>();
@@ -5257,7 +5350,8 @@ export const make = Effect.gen(function* () {
       const existingWaits = yield* store.listMergeWaits(projectId);
       if (
         existingWaits.length === 0 &&
-        (yield* store.listMergeAfterItems(projectId)).length === 0
+        (yield* store.listMergeAfterItems(projectId)).length === 0 &&
+        (yield* store.listMergeGroups(projectId)).length === 0
       ) {
         return;
       }
@@ -5267,9 +5361,10 @@ export const make = Effect.gen(function* () {
             settleMergeWaitsTx(projectId),
           );
           const merging = yield* releaseMetHolds(projectId);
+          const grouped = yield* startReadyGroups(projectId);
           return {
-            changedProjects: new Set([...changedProjects, ...merging.changedProjects]),
-            promotedAny: promotedAny || merging.promotedAny,
+            changedProjects: new Set([...changedProjects, ...merging.changedProjects, ...grouped]),
+            promotedAny: promotedAny || merging.promotedAny || grouped.size > 0,
           };
         }),
       );
@@ -5277,18 +5372,21 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.ignoreCause({ log: true }));
 
   /**
-   * One pass over the board's merge waits and holds. Runs inside the caller's transaction, also
+   * One pass over the board's merge waits, holds and groups. Runs inside the caller's transaction, also
    * right before a landed item is deleted or queued again, so its landing still counts.
    */
   const settleMergeWaitsTx = (projectId?: ProjectId) =>
-    Effect.flatMap(nowIso, (now) =>
-      reconcileMergeWaitsTx({
+    Effect.gen(function* () {
+      const pass = {
         store,
-        now,
+        now: yield* nowIso,
         ...(projectId !== undefined ? { projectId } : {}),
         addSystemNote: addLeaseSystemNote,
-      }),
-    );
+      };
+      const regrouped = yield* reconcileMergeGroupsTx(pass);
+      const settled = yield* reconcileMergeWaitsTx(pass);
+      return { ...settled, changedProjects: new Set([...settled.changedProjects, ...regrouped]) };
+    });
 
   /**
    * Moves staged items whose merge hold is met on: into merging when they are approved, and to
@@ -5318,6 +5416,22 @@ export const make = Effect.gen(function* () {
     });
 
   const releaseMetHold = Effect.fn("VibeBoards.releaseMetHold")(function* (item: VibeItemRecord) {
+    // A ticket in a merge group still waits for the others, with the approval the hold gave it.
+    if (item.mergeGroupId != null) {
+      const now = yield* nowIso;
+      yield* store.withTransaction(
+        Effect.gen(function* () {
+          yield* store.saveItem({
+            ...item,
+            releaseApprovedAt:
+              item.releaseApprovedAt ?? (item.mergeAfter?.mergeWhenMet ? now : null),
+            updatedAt: now,
+          });
+          yield* store.setMergeAfter(item.itemId, null);
+        }),
+      );
+      return "staged" as const;
+    }
     const stored = yield* ensureBoard(item.projectId);
     const running = stored.status === "running";
     const ownerApproved = item.releaseApprovedAt != null || item.mergeAfter?.mergeWhenMet === true;
@@ -5386,6 +5500,186 @@ export const make = Effect.gen(function* () {
       text: `Starting the merge into ${targetBranch ?? "its base branch"} now that its hold has ended.`,
     });
     return "merging" as const;
+  });
+
+  /**
+   * Starts the merge of every group whose tickets have all passed, once the board runs, nothing
+   * holds it, and each ticket has the approval it needs. One ticket, the lead, carries the merge;
+   * the others stay in Staged until all of them land. Runs under the caller's lock.
+   */
+  const startReadyGroups = (projectId?: ProjectId) =>
+    Effect.gen(function* () {
+      const started = new Set<ProjectId>();
+      for (const state of yield* listMergeGroupStates(store, projectId)) {
+        if (!isMergeGroupReady(state) || isMergeGroupLanding(state)) continue;
+        const begun = yield* startGroupMerge(state).pipe(
+          Effect.catchCause((cause) =>
+            Effect.as(
+              Effect.logWarning("vibe.merge-group.start-failed", {
+                groupId: state.group.groupId,
+                cause,
+              }),
+              false,
+            ),
+          ),
+        );
+        if (begun) started.add(state.group.projectId);
+      }
+      return started;
+    });
+
+  /** The one place a group's tickets agree on: where they merge, and whether each is approved. */
+  const groupMergePlan = Effect.fn("VibeBoards.groupMergePlan")(function* (state: MergeGroupState) {
+    const stored = yield* ensureBoard(state.group.projectId);
+    const context = yield* requireProject(state.group.projectId);
+    const board = yield* scopedBoard(stored, context);
+    const targets = yield* Effect.forEach(state.members, (member) =>
+      itemMergeTarget(member, stored, context),
+    );
+    const [first] = targets;
+    return {
+      stored,
+      context,
+      approved:
+        board.releaseApproval === "auto" ||
+        state.members.every((member) => member.releaseApprovedAt != null || member.mergePriority),
+      repositoryRoot: first?.repositoryRoot ?? null,
+      targetBranch: first?.targetBranch ?? null,
+      sameTarget: targets.every(
+        (target) =>
+          target.targetBranch === first?.targetBranch &&
+          sameVibeWorkspacePath(target.repositoryRoot, first?.repositoryRoot),
+      ),
+    };
+  });
+
+  /** Stops a group whose tickets came to merge into different places. */
+  const blockSplitGroup = Effect.fn("VibeBoards.blockSplitGroup")(function* (
+    lead: VibeItemRecord,
+    now: string,
+  ) {
+    const message =
+      "The tickets in this merge group no longer merge into the same branch of the same repository, so they cannot land together. Nothing landed. Undo the group, then merge them one by one.";
+    const blocked: VibeItemRecord = {
+      ...lead,
+      status: "needs-you",
+      attention: { kind: "merge-blocked", message, at: now },
+      updatedAt: now,
+    };
+    yield* store.saveItem(blocked).pipe(Effect.mapError(storeFailure("stopping the group")));
+    yield* addNoteAfterSave({ item: blocked, kind: "system", text: `Needs you: ${message}` });
+  });
+
+  const startGroupMerge = Effect.fn("VibeBoards.startGroupMerge")(function* (
+    state: MergeGroupState,
+  ) {
+    const plan = yield* groupMergePlan(state);
+    if (plan.stored.status !== "running" || !plan.approved) return false;
+    const lead = state.members.find((member) => member.mergePriority) ?? state.members[0]!;
+    if (!vibeCanActivate(yield* activationGate(lead.projectId), lead.itemId)) return false;
+    const now = yield* nowIso;
+    if (!plan.sameTarget) {
+      yield* blockSplitGroup(lead, now);
+      return true;
+    }
+    const members = state.members.map(
+      (member): VibeItemRecord => ({
+        ...member,
+        ...(member.itemId === lead.itemId ? { status: "merging" } : {}),
+        releaseApprovedAt: member.releaseApprovedAt ?? now,
+        releaseTargetBranch: plan.targetBranch,
+        updatedAt: now,
+      }),
+    );
+    yield* openGroupRelease({
+      members,
+      ownerApproved: state.members.some((member) => member.releaseApprovedAt != null),
+      plan,
+      now,
+    });
+    for (const member of members) {
+      const others = mergeGroupOthers(state, member);
+      yield* addNoteAfterSave({
+        item: member,
+        kind: "system",
+        text:
+          member.itemId === lead.itemId
+            ? `Merging together with ${others} into ${plan.targetBranch ?? "the base branch"}: every ticket in the group passed.`
+            : `Merging together with ${others}. "${lead.title}" carries the release check for the whole group.`,
+      });
+    }
+    return true;
+  });
+
+  /**
+   * Saves the group's tickets with one open release that holds all of them, so they ship under
+   * one version. Releases they were approved in separately are settled without them.
+   */
+  const openGroupRelease = Effect.fn("VibeBoards.openGroupRelease")(function* (input: {
+    readonly members: ReadonlyArray<VibeItemRecord>;
+    readonly ownerApproved: boolean;
+    readonly plan: Effect.Success<ReturnType<typeof groupMergePlan>>;
+    readonly now: string;
+  }) {
+    const { members, plan, now } = input;
+    const projectId = members[0]!.projectId;
+    const ids = new Set(members.map(({ itemId }) => itemId));
+    const open = yield* store.listShippingReleases(projectId);
+    const shared = open.some((release) =>
+      members.every(({ itemId }) => isOpenReleaseMember(release, itemId)),
+    );
+    if (shared) {
+      yield* store.withTransaction(
+        Effect.gen(function* () {
+          for (const member of members) yield* store.saveItem(member);
+          yield* resumeOpenReleasesForItems(projectId, ids);
+        }),
+      );
+      return;
+    }
+    const versions = new Set(
+      open.flatMap((release) =>
+        release.releaseVersion !== null &&
+        members.some(({ itemId }) => isOpenReleaseMember(release, itemId))
+          ? [release.releaseVersion]
+          : [],
+      ),
+    );
+    const prepared = yield* prepareRelease(
+      makeInitialReleaseRecord({
+        releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+        projectId,
+        baseBranch: plan.targetBranch as VibeReleaseRecord["baseBranch"],
+        workspaceRoot: plan.repositoryRoot,
+        // Two different versions asked for earlier cannot both name one landing.
+        releaseVersion: versions.size === 1 ? [...versions][0]! : null,
+        status: "shipping",
+        autoApproved: !input.ownerApproved,
+        itemIds: [...ids],
+        itemTitles: members.map(({ title }) => title),
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: null,
+      }),
+      plan.context,
+      plan.stored,
+    );
+    yield* store.withTransaction(
+      Effect.gen(function* () {
+        for (const member of members) {
+          const saved = {
+            ...member,
+            acceptedReleaseId: member.acceptedReleaseId ? prepared.releaseId : null,
+          };
+          yield* store.saveItem(saved);
+          yield* recordReleaseMember(saved, { itemId: member.itemId, status: "cancelled" }, now);
+        }
+        yield* store.insertRelease(prepared);
+      }),
+    );
+    yield* store
+      .pruneOldReleases(projectId, VIBE_MAX_RELEASES_PER_PROJECT)
+      .pipe(Effect.ignoreCause({ log: false }));
   });
 
   const requestMergeWait: VibeBoardsShape["requestMergeWait"] = ({
@@ -6885,6 +7179,11 @@ export const make = Effect.gen(function* () {
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
+      const mergeGroups = mergeGroupsByItem(
+        yield* listMergeGroupStates(store, projectId).pipe(
+          Effect.mapError(storeFailure("reading merge groups")),
+        ),
+      );
       const attachedAutoIntakeRuns = yield* resolveActiveAutoIntakeRunsForSnapshot(projectId);
       const activeAutoIntakeRuns = attachedAutoIntakeRuns.filter(
         (run) => run.status !== "cancelled",
@@ -6901,6 +7200,7 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
           const mergeWait =
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
+          const mergeGroup = mergeGroups.get(item.itemId) ?? null;
           const openQuestions = openQuestionsById.get(item.itemId);
           const liveTelemetry = liveTelemetryById.get(item.itemId);
           const autoRecoveredStatus = autoRecoveredStatusById.get(item.itemId);
@@ -6932,10 +7232,10 @@ export const make = Effect.gen(function* () {
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
+                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait, mergeGroup)),
                 ),
               )
-            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait)));
+            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait, mergeGroup)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -7034,6 +7334,7 @@ export const make = Effect.gen(function* () {
       candidates,
       activeDeploys,
       chatLinks,
+      mergeGroupStates,
     ] = yield* Effect.all([
       store.listBoards(),
       store.statusCounts(),
@@ -7046,6 +7347,7 @@ export const make = Effect.gen(function* () {
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
       store.itemChatLinks(),
+      listMergeGroupStates(store),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
     // `merging` counts only merges holding a slot, like pickup, so a blocker
     // running beside merges parked behind it never reads as over capacity.
@@ -7095,6 +7397,16 @@ export const make = Effect.gen(function* () {
       }
     }
     const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
+    const waitingForGroup = new Map<ProjectId, number>();
+    for (const state of mergeGroupStates) {
+      if (isMergeGroupReady(state)) continue;
+      const { projectId } = state.group;
+      waitingForGroup.set(
+        projectId,
+        (waitingForGroup.get(projectId) ?? 0) +
+          state.members.filter(isMergeGroupMemberReady).length,
+      );
+    }
     const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
     for (const board of boards) {
       const rows = candidatesByProject.get(board.projectId);
@@ -7175,10 +7487,12 @@ export const make = Effect.gen(function* () {
             !(row.status === "done" && row.workspaceKind === null && boardUsesWorktrees),
         )
         .reduce((total, row) => total + row.count, 0);
-      // A merge held on purpose is not waiting for approval.
-      const readyToRelease = itemCounts
-        .filter((row) => row.status === "ready-to-release" && row.mergeAfter === 0)
-        .reduce((total, row) => total + row.count, 0);
+      // A merge held on purpose, or one that waits for its group, is not waiting for approval.
+      const readyToRelease =
+        itemCounts
+          .filter((row) => row.status === "ready-to-release" && row.mergeAfter === 0)
+          .reduce((total, row) => total + row.count, 0) -
+        (waitingForGroup.get(board.projectId) ?? 0);
       const waitingResource = count("waiting-resource");
       const waitingMerge = count("waiting-merge");
       const awaitingRedeploy = itemCounts
@@ -7887,8 +8201,10 @@ export const make = Effect.gen(function* () {
           shouldPromoteStaged && context.detection.kind === "worktree"
             ? yield* store.listProjectItemsByStatus(input.projectId, ["ready-to-release"]).pipe(
                 Effect.mapError(storeFailure("listing staged items")),
-                // A held merge starts by itself once its hold ends.
-                Effect.map((allStaged) => allStaged.filter((item) => item.mergeAfter == null)),
+                // A held merge starts by itself once its hold ends, a group once all have passed.
+                Effect.map((allStaged) =>
+                  allStaged.filter((item) => item.mergeAfter == null && item.mergeGroupId == null),
+                ),
                 Effect.flatMap((allStaged) =>
                   Effect.filter(allStaged, (item) =>
                     Effect.map(itemRepositoryRoot(item, context), (root) =>
@@ -10476,6 +10792,7 @@ export const make = Effect.gen(function* () {
             detail: `Only a merging item can have its merge cancelled. This item is not merging (status: ${formatVibeItemStatusLabel(item.status)}).`,
           });
         }
+        yield* refuseWhileGroupLands(item);
         const releaseTurn = yield* runningReleaseTurn(item);
         const now = yield* nowIso;
         const target = item.releaseTargetBranch ?? item.baseBranch ?? "its base branch";
@@ -10532,15 +10849,20 @@ export const make = Effect.gen(function* () {
    * Returns an item whose merge is held to Staged. Its approval stays, and its open release
    * waits for it, so it merges by itself later. A batch goes on without it: the item leaves
    * that release for one of its own, or the others' release and deploy would wait for its hold.
-   * Runs inside the caller's transaction.
+   * The tickets it merges together with leave along with it. Runs inside the caller's transaction.
    */
   const parkMerge = (item: VibeItemRecord, now: string) =>
     Effect.gen(function* () {
       const open = yield* listOpenReleasesOf(item);
+      const mates =
+        (yield* loadMergeGroup(store, item))?.members.filter(
+          (member) => member.itemId !== item.itemId,
+        ) ?? [];
       const batch = open.find((release) =>
         release.itemIds.some(
           (id) =>
             id !== item.itemId &&
+            !mates.some((mate) => mate.itemId === id) &&
             !release.memberOutcomes?.some(
               (other) => other.itemId === id && other.status !== "landed",
             ),
@@ -10566,15 +10888,27 @@ export const make = Effect.gen(function* () {
         yield* parkOpenReleasesForItem(item);
         return parked;
       }
-      yield* recordReleaseMember(parked, { itemId: item.itemId, status: "cancelled" }, now);
+      const leaving = [parked, ...mates.filter(({ itemId }) => isOpenReleaseMember(batch, itemId))];
+      for (const mate of leaving.slice(1)) {
+        yield* store.saveItem({
+          ...mate,
+          releaseVersion: null,
+          acceptedReleaseId: mate.acceptedReleaseId ? ownReleaseId : null,
+          updatedAt: now,
+        });
+      }
+      for (const { itemId } of leaving) {
+        const member = Option.getOrElse(yield* store.getItem(itemId), () => parked);
+        yield* recordReleaseMember(member, { itemId, status: "cancelled" }, now);
+      }
       const { memberOutcomes: _others, releaseVersionSkip: _skip, ...shared } = batch;
       yield* store.insertRelease({
         ...shared,
         releaseId: ownReleaseId,
         releaseVersion: null,
         status: "changes-requested",
-        itemIds: [item.itemId],
-        itemTitles: [item.title],
+        itemIds: leaving.map(({ itemId }) => itemId),
+        itemTitles: leaving.map(({ title }) => title),
         landedCommits: [],
         shippedAt: null,
       });
@@ -10634,6 +10968,7 @@ export const make = Effect.gen(function* () {
             "This ticket works in the project folder without a Git branch, so it has no merge to hold.",
           );
         }
+        yield* refuseWhileGroupLands(item);
         const now = yield* nowIso;
         const mergeAfter = yield* buildMergeAfter({ store, item, request: input, by, now }).pipe(
           Effect.mapError(mapLeaseError("holding the merge")),
@@ -10698,8 +11033,527 @@ export const make = Effect.gen(function* () {
       const { projectId } = yield* requireItem(itemId);
       yield* reconcileMergeWaits(projectId);
       yield* finishChange(projectId);
-      return toVibeItem(yield* requireItem(itemId));
+      const item = yield* requireItem(itemId);
+      return toVibeItem(item, null, null, yield* mergeGroupView(item));
     });
+
+  const mergeGroupState = (item: Pick<VibeItemRecord, "projectId" | "mergeGroupId">) =>
+    loadMergeGroup(store, item).pipe(Effect.mapError(storeFailure("reading the merge group")));
+
+  const mergeGroupView = (item: VibeItemRecord) =>
+    Effect.map(mergeGroupState(item), (state) =>
+      state === null ? null : (mergeGroupsByItem([state]).get(item.itemId) ?? null),
+    );
+
+  /** Refuses a change while the target branch may already have the item's merge group. */
+  const refuseWhileGroupLands = (item: Pick<VibeItemRecord, "projectId" | "mergeGroupId">) =>
+    Effect.flatMap(mergeGroupState(item), (state) =>
+      state !== null && isMergeGroupLanding(state)
+        ? Effect.fail(
+            new VibeInvalidRequestError({
+              detail:
+                "This ticket is landing together with its group right now. Try again in a moment.",
+            }),
+          )
+        : Effect.void,
+    );
+
+  const removeGroupCheckout: VibeBoardsShape["removeGroupCheckout"] = (candidate) =>
+    candidate === null
+      ? Effect.void
+      : withWorktreeDisk(
+          removeVibeReviewWorktree(git, {
+            repositoryRoot: candidate.repositoryRoot,
+            worktreePath: candidate.checkout,
+          }),
+        ).pipe(
+          Effect.andThen(retireWorktreeScratchBestEffort(candidate.checkout)),
+          Effect.ignoreCause({ log: true }),
+        );
+
+  /** Where a ticket will merge. One that has not started yet uses the board's own repository. */
+  const plannedMergeTarget = Effect.fn("VibeBoards.plannedMergeTarget")(function* (
+    item: VibeItemRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) {
+    return yield* itemMergeTarget(
+      item.workspaceKind === null && !item.repositoryRoot
+        ? { ...item, repositoryRoot: context.workspaceRoot }
+        : item,
+      board,
+      context,
+    );
+  });
+
+  /** Refuses tickets that could never land in one step. */
+  const requireGroupable = Effect.fn("VibeBoards.requireGroupable")(function* (
+    members: ReadonlyArray<VibeItemRecord>,
+  ) {
+    const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+    const projectId = members[0]!.projectId;
+    const board = yield* ensureBoard(projectId);
+    const context = yield* requireProject(projectId);
+    let first: Effect.Success<ReturnType<typeof itemMergeTarget>> | null = null;
+    for (const member of members) {
+      if (resettingItems.has(member.itemId)) {
+        return yield* refuse(`"${member.title}" is being reset. Try again in a moment.`);
+      }
+      if (
+        member.workspaceKind === "folder" ||
+        (member.workspaceKind === null && context.detection.kind !== "worktree")
+      ) {
+        return yield* refuse(
+          `"${member.title}" works in the project folder without a Git branch, so it has no merge to share.`,
+        );
+      }
+      const target = yield* plannedMergeTarget(member, board, context);
+      first ??= target;
+      if (!sameVibeWorkspacePath(target.repositoryRoot, first.repositoryRoot)) {
+        return yield* refuse(
+          `"${member.title}" and "${members[0]!.title}" belong to different repositories. Only tickets of one repository can merge together.`,
+        );
+      }
+      if (target.targetBranch !== first.targetBranch) {
+        return yield* refuse(
+          `"${member.title}" merges into ${target.targetBranch ?? "another branch"} and "${members[0]!.title}" into ${first.targetBranch ?? "another branch"}. Only tickets with the same target branch can merge together.`,
+        );
+      }
+    }
+  });
+
+  /** Takes a ticket out of every open release it shares with a ticket of `others`. */
+  const leaveSharedReleases = (
+    item: VibeItemRecord,
+    others: ReadonlySet<VibeItemId>,
+    now: string,
+  ) =>
+    Effect.gen(function* () {
+      const shared = (yield* listOpenReleasesOf(item)).some((release) =>
+        release.itemIds.some((id) => id !== item.itemId && others.has(id)),
+      );
+      if (shared) {
+        yield* recordReleaseMember(item, { itemId: item.itemId, status: "cancelled" }, now);
+      }
+    });
+
+  const setMergeGroup: VibeBoardsShape["setMergeGroup"] = (input, by) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        const previous = yield* mergeGroupState(item);
+        yield* refuseWhileGroupLands(item);
+        const members = yield* resolveMergeGroupMembers({ store, item, request: input }).pipe(
+          Effect.mapError(mapLeaseError("grouping the tickets")),
+        );
+        yield* requireGroupable(members);
+        const now = yield* nowIso;
+        const ids = new Set(members.map(({ itemId }) => itemId));
+        const removed = previous?.members.filter(({ itemId }) => !ids.has(itemId)) ?? [];
+        const group = {
+          groupId: previous?.group.groupId ?? VibeMergeGroupId.make(NodeCrypto.randomUUID()),
+          projectId: item.projectId,
+          reason: input.reason?.trim() || null,
+          setBy: by,
+          setAt: now,
+          candidate: null,
+        } satisfies VibeMergeGroupRecord;
+        if (previous && removed.length === 0 && previous.members.length === members.length) {
+          // The same tickets with another reason: a merge under way goes on.
+          yield* store
+            .saveMergeGroup({ ...group, candidate: previous.group.candidate })
+            .pipe(Effect.mapError(storeFailure("saving the merge group")));
+          return { releaseTurns: [], candidate: null };
+        }
+        const releaseTurns = yield* Effect.forEach(
+          [...members, ...removed].filter(({ status }) => status === "merging"),
+          runningReleaseTurn,
+        );
+        const who = formatVibeActor(by, "the owner");
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              for (const member of removed) {
+                const freed =
+                  member.status === "merging"
+                    ? yield* parkMerge(member, now)
+                    : { ...member, updatedAt: now };
+                yield* store.saveItem(freed);
+                yield* leaveSharedReleases(freed, ids, now);
+                yield* releaseFromMergeGroupTx({ store, now, item: freed, by });
+                yield* addLeaseSystemNote(
+                  freed,
+                  `Taken out of its merge group by ${who}. It merges on its own.`,
+                );
+              }
+              yield* store.saveMergeGroup(group);
+              for (const member of members) {
+                // The group replaces a stopped merge, and a hold that can no longer be met.
+                const broken = isVibeMergeAfterBroken(member);
+                const next =
+                  member.status === "merging" || broken || isVibeMergeCancelled(member)
+                    ? yield* parkMerge(member, now)
+                    : { ...member, updatedAt: now };
+                yield* store.saveItem(next);
+                if (broken) yield* store.setMergeAfter(member.itemId, null);
+                yield* store.setMergeGroup(member.itemId, group.groupId);
+                yield* addLeaseSystemNote(
+                  next,
+                  `Merges together with ${mergeGroupOthers({ members }, member)}, set by ${who}. They land in one step, or none of them does.`,
+                );
+              }
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("grouping the tickets")));
+        return { releaseTurns, candidate: previous?.group.candidate ?? null };
+      }),
+    ).pipe(
+      Effect.tap(({ releaseTurns, candidate }) =>
+        Effect.andThen(
+          Effect.forEach(releaseTurns, interruptReleaseTurn, { discard: true }),
+          removeGroupCheckout(candidate),
+        ),
+      ),
+      Effect.andThen(settledItem(input.itemId)),
+    );
+
+  /**
+   * A ticket fixed to fit another one of its group can contain that ticket's commits. On its own
+   * it would land them too, so it then waits for that ticket. Returns who waits for whom.
+   */
+  const containedGroupWork = Effect.fn("VibeBoards.containedGroupWork")(function* (
+    state: MergeGroupState,
+  ) {
+    const heads = new Map<VibeItemId, string>();
+    for (const { itemId, branch, worktreePath } of state.members) {
+      if (branch === null || worktreePath === null) continue;
+      const head = yield* git
+        .run(worktreePath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])
+        .pipe(Effect.orElseSucceed(() => null));
+      if (head?.exitCode === 0) heads.set(itemId, head.stdout.trim());
+    }
+    const contained = new Map<VibeItemId, ReadonlyArray<VibeItemRecord>>();
+    const plan = yield* groupMergePlan(state);
+    const contains = (outer: string, inner: string) =>
+      git
+        .run(plan.repositoryRoot ?? plan.context.workspaceRoot, [
+          "merge-base",
+          "--is-ancestor",
+          inner,
+          outer,
+        ])
+        .pipe(
+          Effect.map(({ exitCode }) => exitCode === 0),
+          Effect.orElseSucceed(() => false),
+        );
+    for (const { itemId } of state.members) {
+      const own = heads.get(itemId);
+      if (own === undefined) continue;
+      const inside: Array<VibeItemRecord> = [];
+      for (const other of state.members) {
+        const head = heads.get(other.itemId);
+        if (other.itemId === itemId || head === undefined || head === own) continue;
+        if (!(yield* contains(own, head))) continue;
+        if (plan.targetBranch && (yield* contains(`refs/heads/${plan.targetBranch}`, head))) {
+          continue;
+        }
+        inside.push(other);
+      }
+      if (inside.length > 0) contained.set(itemId, inside);
+    }
+    return contained;
+  });
+
+  const clearMergeGroup: VibeBoardsShape["clearMergeGroup"] = (itemId, by) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        const state = yield* mergeGroupState(item);
+        if (state === null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This ticket does not merge together with other tickets.",
+          });
+        }
+        yield* refuseWhileGroupLands(item);
+        const now = yield* nowIso;
+        const contained = yield* containedGroupWork(state);
+        const releaseTurns = yield* Effect.forEach(
+          state.members.filter(({ status }) => status === "merging"),
+          runningReleaseTurn,
+        );
+        const ids = new Set(state.members.map((member) => member.itemId));
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              for (const member of state.members) {
+                const freed =
+                  member.status === "merging"
+                    ? yield* parkMerge(member, now)
+                    : { ...member, updatedAt: now };
+                yield* store.saveItem(freed);
+                yield* leaveSharedReleases(freed, ids, now);
+                const inside = contained.get(member.itemId) ?? [];
+                const held = member.mergeAfter;
+                const mergeAfter: VibeMergeAfter | null =
+                  inside.length === 0 || (held != null && held.condition.kind !== "items")
+                    ? (held ?? null)
+                    : {
+                        ...(held ?? { setBy: by }),
+                        condition: {
+                          kind: "items",
+                          targets: [
+                            ...(held?.condition.kind === "items" ? held.condition.targets : []),
+                            ...inside.map((other) => ({
+                              itemId: other.itemId,
+                              title: clipTitle(other.title),
+                              state: "waiting" as const,
+                            })),
+                          ],
+                        },
+                        mergeWhenMet:
+                          held?.mergeWhenMet === true || freed.releaseApprovedAt != null,
+                        setAt: now,
+                      };
+                if (inside.length > 0) yield* store.setMergeAfter(member.itemId, mergeAfter);
+                yield* releaseFromMergeGroupTx({ store, now, item: { ...freed, mergeAfter }, by });
+                yield* addLeaseSystemNote(
+                  freed,
+                  `Merge group undone by ${formatVibeActor(by, "the owner")}. It merges on its own.${
+                    inside.length > 0
+                      ? ` Its branch contains the work of ${quotedTitles(inside)}, so ${
+                          held != null && held.condition.kind !== "items"
+                            ? "ship that first"
+                            : "it waits until that has landed"
+                        }.`
+                      : ""
+                  }`,
+                );
+              }
+              yield* store.deleteMergeGroup(state.group.groupId);
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("undoing the merge group")));
+        return { releaseTurns, candidate: state.group.candidate };
+      }),
+    ).pipe(
+      Effect.tap(({ releaseTurns, candidate }) =>
+        Effect.andThen(
+          Effect.forEach(releaseTurns, interruptReleaseTurn, { discard: true }),
+          removeGroupCheckout(candidate),
+        ),
+      ),
+      Effect.andThen(settledItem(itemId)),
+    );
+
+  const admitGroupMerge: VibeBoardsShape["admitGroupMerge"] = (itemId) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (item.status !== "merging") return { admitted: false, parked: null };
+        const state = yield* mergeGroupState(item);
+        if (state === null) return { admitted: true, parked: null };
+        // Whether that merge landed is settled before anything else happens to the group.
+        if (isMergeGroupLanding(state)) return { admitted: false, parked: null };
+        const carriers = state.members.filter(({ status }) => status === "merging");
+        const lead =
+          carriers.find((member) => member.itemId === state.group.candidate?.leadItemId) ??
+          carriers.find((member) => member.mergePriority) ??
+          carriers[0]!;
+        const others = state.members.filter((member) => member.itemId !== item.itemId);
+        const plan = yield* groupMergePlan(state);
+        const now = yield* nowIso;
+        if (lead.itemId !== itemId || !plan.approved || !others.every(isMergeGroupMemberReady)) {
+          const releaseTurn = yield* runningReleaseTurn(item);
+          yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                const parked = yield* parkMerge(item, now);
+                yield* addLeaseSystemNote(
+                  parked,
+                  `Back in Staged: it merges together with ${mergeGroupOthers(state, item)}.`,
+                );
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("waiting for the merge group")));
+          return { admitted: false, parked: { projectId: item.projectId, releaseTurn } };
+        }
+        if (!plan.sameTarget) {
+          yield* blockSplitGroup(item, now);
+          return { admitted: false, parked: { projectId: item.projectId, releaseTurn: null } };
+        }
+        const shared = (yield* listOpenReleasesOf(item)).find((release) =>
+          state.members.every((member) => isOpenReleaseMember(release, member.itemId)),
+        );
+        if (
+          shared?.status !== "shipping" ||
+          state.members.some(
+            (member) =>
+              member.releaseApprovedAt == null || member.releaseTargetBranch !== plan.targetBranch,
+          )
+        ) {
+          yield* openGroupRelease({
+            members: state.members.map(
+              (member): VibeItemRecord => ({
+                ...member,
+                releaseApprovedAt: member.releaseApprovedAt ?? now,
+                releaseTargetBranch: plan.targetBranch,
+                updatedAt: now,
+              }),
+            ),
+            ownerApproved: state.members.some((member) => member.releaseApprovedAt != null),
+            plan,
+            now,
+          });
+        }
+        return { admitted: true, parked: null };
+      }).pipe(Effect.mapError(mapLeaseError("starting the group's merge"))),
+    ).pipe(
+      Effect.tap(({ parked }) =>
+        parked === null
+          ? Effect.void
+          : Effect.andThen(
+              interruptReleaseTurn(parked.releaseTurn),
+              finishChange(parked.projectId),
+            ),
+      ),
+      Effect.map(({ admitted }) => admitted),
+    );
+
+  /** A group by its id. The lock holder sees it as the next writer would. */
+  const groupById = (groupId: VibeMergeGroupId) =>
+    Effect.map(
+      listMergeGroupStates(store).pipe(Effect.mapError(storeFailure("reading the merge group"))),
+      (states) => states.find(({ group }) => group.groupId === groupId) ?? null,
+    );
+
+  /** Whether the group's lead is merging `candidate` and every other ticket still waits for it. */
+  const candidateStands = (
+    { group, members }: MergeGroupState,
+    candidate: VibeMergeGroupCandidate,
+  ) =>
+    mergeGroupCandidateCovers({ group: { ...group, candidate }, members }) &&
+    members.every((member) =>
+      member.itemId === candidate.leadItemId
+        ? member.status === "merging" && !isVibeMergeHeld(member)
+        : isMergeGroupMemberReady(member),
+    );
+
+  const saveCandidate = (group: VibeMergeGroupRecord, candidate: VibeMergeGroupCandidate | null) =>
+    store
+      .saveMergeGroup({ ...group, candidate })
+      .pipe(Effect.mapError(storeFailure("saving the merge group")));
+
+  const saveGroupCandidate: VibeBoardsShape["saveGroupCandidate"] = (groupId, candidate) =>
+    withLock(
+      Effect.gen(function* () {
+        const state = yield* groupById(groupId);
+        if (state === null || isMergeGroupLanding(state)) return false;
+        if (candidate !== null && !candidateStands(state, candidate)) return false;
+        yield* saveCandidate(state.group, candidate);
+        return true;
+      }),
+    );
+
+  const beginGroupLanding: VibeBoardsShape["beginGroupLanding"] = (groupId, commit) =>
+    withLock(
+      Effect.gen(function* () {
+        const state = yield* groupById(groupId);
+        const candidate = state?.group.candidate;
+        if (
+          !state ||
+          !candidate ||
+          isMergeGroupLanding(state) ||
+          candidate.commit !== commit ||
+          !candidateStands(state, candidate)
+        ) {
+          return false;
+        }
+        const { projectId } = state.group;
+        if ((yield* ensureBoard(projectId)).status !== "running") return false;
+        if (!vibeCanActivate(yield* activationGate(projectId), candidate.leadItemId)) return false;
+        yield* saveCandidate(state.group, { ...candidate, landingAt: yield* nowIso });
+        return true;
+      }),
+    );
+
+  const endGroupLanding: VibeBoardsShape["endGroupLanding"] = (groupId) =>
+    withLock(
+      Effect.gen(function* () {
+        const state = yield* groupById(groupId);
+        if (!state?.group.candidate) return;
+        const { landingAt: _landing, ...candidate } = state.group.candidate;
+        yield* saveCandidate(state.group, candidate);
+      }),
+    );
+
+  const recordGroupLanded: VibeBoardsShape["recordGroupLanded"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const state = yield* groupById(input.groupId);
+        const candidate = state?.group.candidate;
+        if (!state || !candidate || candidate.commit !== input.candidateCommit) return null;
+        const now = yield* nowIso;
+        const { projectId } = state.group;
+        const paused = (yield* ensureBoard(projectId)).status !== "running";
+        const members = state.members.toSorted(
+          (a, b) =>
+            Number(b.itemId === candidate.leadItemId) - Number(a.itemId === candidate.leadItemId),
+        );
+        return yield* store.withTransaction(
+          Effect.gen(function* () {
+            const open = (yield* store.listShippingReleases(projectId)).filter((release) =>
+              members.some(({ itemId }) => isOpenReleaseMember(release, itemId)),
+            );
+            if (open.length === 0) {
+              yield* store.insertRelease(
+                makeInitialReleaseRecord({
+                  releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                  projectId,
+                  baseBranch: candidate.targetBranch as VibeReleaseRecord["baseBranch"],
+                  workspaceRoot: candidate.repositoryRoot,
+                  releaseVersion: null,
+                  status: "shipping",
+                  autoApproved: true,
+                  itemIds: members.map(({ itemId }) => itemId),
+                  itemTitles: members.map(({ title }) => title),
+                  landedCommits: [],
+                  createdAt: now,
+                  shippedAt: null,
+                }),
+              );
+            } else if (paused) {
+              // A paused board starts no deploy, so this landing only waits to be deployed.
+              for (const release of open) {
+                yield* store.saveRelease({ ...release, deployExecution: null });
+              }
+            }
+            const landed: Array<VibeItemRecord> = [];
+            let autoDeployQueued = false;
+            let releaseVersionSkip: VibeReleaseVersionSkip | null = null;
+            for (const [index, member] of members.entries()) {
+              const recorded = yield* recordLandedItem(
+                // The lead's release check names the version, and its release gives it to the rest.
+                index === 0 ? member : { ...member, releaseVersion: null },
+                {
+                  targetBranch: candidate.targetBranch,
+                  commit: input.commit,
+                  noChanges: input.noChanges,
+                  changes: input.changes,
+                  redeploy: [],
+                },
+                now,
+                input.legacyScope,
+              );
+              landed.push(recorded.done);
+              autoDeployQueued ||= recorded.autoDeployQueued;
+              releaseVersionSkip ??= recorded.releaseVersionSkip;
+            }
+            yield* store.deleteMergeGroup(input.groupId);
+            return { landed, autoDeployQueued, releaseVersionSkip };
+          }),
+        );
+      }).pipe(Effect.mapError(mapLeaseError("recording the group's landing"))),
+    );
 
   const parkHeldMerge: VibeBoardsShape["parkHeldMerge"] = (itemId) =>
     withLock(
@@ -10812,6 +11666,14 @@ export const make = Effect.gen(function* () {
         if (resettingItems.has(itemId)) {
           return yield* new VibeInvalidRequestError({ detail: RESETTING_REFUSAL });
         }
+        yield* refuseWhileGroupLands(item);
+        const group = yield* mergeGroupState(item);
+        const carrier = group?.members.find((member) => member.status === "merging");
+        if (carrier) {
+          return yield* new VibeInvalidRequestError({
+            detail: `This item is merging together with "${carrier.title}". Cancel that merge first, then delete it.`,
+          });
+        }
         const heldReleases = yield* deployHeldReleases(item);
         if (heldReleases.length > 0 && !options?.abandonDeploy && !options?.dropHolds) {
           return yield* new VibeInvalidRequestError({
@@ -10848,6 +11710,15 @@ export const make = Effect.gen(function* () {
                 else yield* store.deleteDeployHoldsForItem(item.itemId);
               }
               if (record) yield* store.rememberDeletedWorktree(record);
+              if (group !== null) {
+                yield* loseMergeGroupMemberTx({
+                  store,
+                  now,
+                  state: group,
+                  lost: item,
+                  addSystemNote: addLeaseSystemNote,
+                });
+              }
               yield* settleMergeWaitsTx(item.projectId);
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
@@ -10864,13 +11735,14 @@ export const make = Effect.gen(function* () {
           if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
           if (reviewerThreadId) yield* interruptThreadIfRunning(reviewerThreadId);
         }
-        return { item, itemReviews, record };
+        return { item, itemReviews, record, candidate: group?.group.candidate ?? null };
       }),
     );
   const afterItemDeleted = ({
     item,
     itemReviews,
     record,
+    candidate,
   }: Effect.Success<ReturnType<typeof deleteItemLocked>>) =>
     Effect.gen(function* () {
       yield* reconcileResourceLeases();
@@ -10878,6 +11750,7 @@ export const make = Effect.gen(function* () {
       yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
       yield* archiveDeletedItemThreads(item, itemReviews);
       yield* cleanUpItemReviewWorktreeBestEffort(item);
+      yield* removeGroupCheckout(candidate);
       if (record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(record));
       yield* dropSavedWork({ itemId: item.itemId });
     });
@@ -11666,6 +12539,7 @@ export const make = Effect.gen(function* () {
               "Investigate the failures in Release History, then use Abandon deploy & delete to record them as abandoned, or Cancel blocker while it holds the board to leave them open.",
           });
         }
+        yield* refuseWhileGroupLands(item);
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
         // The ticket it waited for is gone: retrying goes on without it, under the usual
@@ -11731,7 +12605,7 @@ export const make = Effect.gen(function* () {
               item.attention.message.startsWith(
                 "There is no model configured for the Release Agent",
               )));
-        if (isReleaseAttention) {
+        if (isReleaseAttention && item.mergeGroupId == null) {
           // A merge that landed before it stopped needs no slot, audit or merge.
           const landed = yield* retryLandedMerge(item, board, now);
           if (landed !== null) return landed;
@@ -13040,7 +13914,10 @@ export const make = Effect.gen(function* () {
               yield* store.saveItem(saved);
               if (saved.status === "done") yield* store.deleteDeployHoldsForItem(saved.itemId);
               // The owner's approval is saved with its release; only the merge waits.
-              if (saved.status === "merging" && isVibeMergeHeld(saved)) {
+              if (
+                saved.status === "merging" &&
+                (isVibeMergeHeld(saved) || saved.mergeGroupId != null)
+              ) {
                 return yield* parkMerge(saved, now);
               }
               return saved;
@@ -13056,11 +13933,13 @@ export const make = Effect.gen(function* () {
           ? " Marked Staged."
           : accepted.status === "ready-to-release" && accepted.mergeAfter
             ? ` ${describeMergeAfter(accepted, accepted.mergeAfter)}.`
-            : shouldMergeNow
-              ? waitingOnPriorityBlocker
-                ? ` ${formatVibeQueuedBehindBlocker(gateBlockerInfo(gate), releaseTargetBranch ?? item.baseBranch ?? "base branch")}`
-                : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
-              : " Staged in Release for approval.";
+            : accepted.mergeGroupId != null
+              ? " It waits in Staged for the tickets it merges together with."
+              : shouldMergeNow
+                ? waitingOnPriorityBlocker
+                  ? ` ${formatVibeQueuedBehindBlocker(gateBlockerInfo(gate), releaseTargetBranch ?? item.baseBranch ?? "base branch")}`
+                  : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
+                : " Staged in Release for approval.";
         yield* addNote({
           item: accepted,
           kind: "system",
@@ -13250,13 +14129,14 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
       ]);
+      const mergeGroup = yield* mergeGroupView(item);
       const [ownerCriteria, reviewerThreadExistsById] = [
         ownerCriteriaStatus(item, latestOpenReview(reviews)),
         yield* resolveExistingReviewerThreads(reviews),
       ];
       return {
         item: {
-          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait),
+          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait, mergeGroup),
           ...liveCheckoutFields(item),
         },
         notes,
@@ -16095,6 +16975,7 @@ export const make = Effect.gen(function* () {
             lowestGrade,
             reviewSummary,
             releaseApprovedAt: item.releaseApprovedAt ?? null,
+            ...(mergeGroups.has(item.itemId) ? { mergeGroup: mergeGroups.get(item.itemId)! } : {}),
           };
           if (item.workspaceKind !== "worktree" || !item.worktreePath || !compareBranch) {
             return {
@@ -16142,9 +17023,20 @@ export const make = Effect.gen(function* () {
           };
         });
 
-      const allStaged = items.filter(
-        (item) => item.status === "ready-to-release" && item.mergeAfter == null,
+      const groupStates = yield* listMergeGroupStates(store, projectId).pipe(
+        Effect.mapError(storeFailure("reading merge groups")),
       );
+      const mergeGroups = mergeGroupsByItem(groupStates);
+      const shippableGroups = new Set(
+        groupStates.filter(isMergeGroupReady).map(({ group }) => group.groupId),
+      );
+      const allStaged = items.filter(
+        (item) =>
+          item.status === "ready-to-release" &&
+          item.mergeAfter == null &&
+          (item.mergeGroupId == null || shippableGroups.has(item.mergeGroupId)),
+      );
+      const groupedItems = yield* listGroupedItems(items, groupStates, context);
       const heldItems = yield* listHeldItems(items, context);
       const stagedRoots = yield* Effect.forEach(allStaged, (item) =>
         itemRepositoryRoot(item, context),
@@ -16164,6 +17056,7 @@ export const make = Effect.gen(function* () {
       const shippingRecords = items.filter(
         (item) =>
           item.status === "merging" ||
+          (isMergeGroupMemberReady(item) && mergeGroups.get(item.itemId)?.merging === true) ||
           ((item.status === "working" || item.status === "reviewing") &&
             item.releaseApprovedAt != null),
       );
@@ -16238,6 +17131,7 @@ export const make = Effect.gen(function* () {
         stagedItems,
         shippingItems,
         heldItems,
+        ...(groupedItems.length > 0 ? { groupedItems } : {}),
         overlappingFiles,
         totalFiles: NonNegativeInt.make(uniqueFiles.size),
         totalAdditions: NonNegativeInt.make(totalAdditions),
@@ -16267,6 +17161,43 @@ export const make = Effect.gen(function* () {
       }
       return held;
     });
+
+  /** Staged items of the selected repository that wait for the rest of their merge group. */
+  const listGroupedItems = (
+    items: ReadonlyArray<VibeItemRecord>,
+    states: ReadonlyArray<MergeGroupState>,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const views = mergeGroupsByItem(states.filter((state) => !isMergeGroupReady(state)));
+      const grouped: Array<VibeMergeGroupedItem> = [];
+      for (const item of items) {
+        const mergeGroup = views.get(item.itemId);
+        if (!mergeGroup || mergeGroup.merging || !isMergeGroupMemberReady(item)) continue;
+        const root = yield* itemRepositoryRoot(item, context);
+        if (sameVibeWorkspacePath(root, context.workspaceRoot)) {
+          grouped.push({ itemId: item.itemId, title: item.title, mergeGroup });
+        }
+      }
+      return grouped;
+    });
+
+  /** Why a release that names `selected` cannot ship this group, or `null`. */
+  const groupShipRefusal = (state: MergeGroupState, selected: ReadonlySet<VibeItemId>) => {
+    const named = state.members.filter(({ itemId }) => selected.has(itemId));
+    const missing = state.members.filter(({ itemId }) => !selected.has(itemId));
+    if (named.length === 0) return null;
+    if (missing.length > 0) {
+      return `${quotedTitles(named)} ${named.length === 1 ? "merges" : "merge"} together with ${quotedTitles(missing)}, so ${named.length === 1 ? "it" : "they"} cannot ship alone. Ship the whole group, or undo the group first.`;
+    }
+    if (state.members.some(({ status }) => status === "merging") || isMergeGroupLanding(state)) {
+      return `${quotedTitles(state.members)} are merging together already.`;
+    }
+    const waiting = state.members.filter((member) => !isMergeGroupMemberReady(member));
+    return waiting.length === 0
+      ? null
+      : `${quotedTitles(state.members)} merge together, and ${quotedTitles(waiting)} ${waiting.length === 1 ? "is" : "are"} not ready yet. Wait for ${waiting.length === 1 ? "it" : "them"}, or undo the group to ship the others.`;
+  };
 
   const shipRelease: VibeBoardsShape["shipRelease"] = (input) =>
     withLock(
@@ -16301,7 +17232,30 @@ export const make = Effect.gen(function* () {
             item.status === "ready-to-release" &&
             (filterIds === null || filterIds.has(item.itemId)),
         );
-        const requested = staged.filter((item) => item.mergeAfter == null);
+        const groupStates = yield* listMergeGroupStates(store, input.projectId).pipe(
+          Effect.mapError(storeFailure("reading merge groups")),
+        );
+        if (filterIds !== null) {
+          for (const state of groupStates) {
+            const refusal = groupShipRefusal(state, filterIds);
+            if (refusal !== null) return yield* new VibeInvalidRequestError({ detail: refusal });
+          }
+        }
+        const readyGroups = groupStates.filter(isMergeGroupReady);
+        const readyGroupIds = new Set(readyGroups.map(({ group }) => group.groupId));
+        const requested = staged.filter(
+          (item) =>
+            item.mergeAfter == null &&
+            (item.mergeGroupId == null || readyGroupIds.has(item.mergeGroupId)),
+        );
+        const groupedItems = yield* listGroupedItems(staged, groupStates, context);
+        // One ticket carries its group's merge. The others stay in Staged until all have landed.
+        const carried = new Set(
+          readyGroups.flatMap(({ members }) => {
+            const lead = members.find((member) => member.mergePriority) ?? members[0];
+            return members.flatMap(({ itemId }) => (itemId === lead?.itemId ? [] : [itemId]));
+          }),
+        );
         const heldItems = yield* listHeldItems(staged, context);
         const targets = yield* Effect.filter(requested, (item) =>
           Effect.map(itemRepositoryRoot(item, context), (root) =>
@@ -16318,7 +17272,12 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({
             detail:
               heldItems.length === 0
-                ? "There are no Staged items ready to ship in this release."
+                ? groupedItems.length === 0
+                  ? "There are no Staged items ready to ship in this release."
+                  : clip(
+                      `Nothing to ship yet: ${quotedTitles(groupedItems)} ${groupedItems.length === 1 ? "waits" : "wait"} for the tickets ${groupedItems.length === 1 ? "it merges" : "they merge"} together with. Undo a group to ship its tickets one by one.`,
+                      VIBE_NOTE_MAX_LENGTH,
+                    )
                 : clip(
                     `Nothing to ship: ${heldItems.length === 1 ? "this merge is" : "these merges are"} held on purpose. ${heldItems
                       .map(
@@ -16364,7 +17323,7 @@ export const make = Effect.gen(function* () {
         const promotions = targets.map(
           (item): VibeItemRecord => ({
             ...item,
-            status: "merging",
+            status: carried.has(item.itemId) ? "ready-to-release" : "merging",
             releaseApprovedAt: now,
             releaseTargetBranch: baseBranch,
             releaseThreadId: null,
@@ -16391,8 +17350,9 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: next,
             kind: "system",
-            text:
-              board.autoReleaseReview !== false
+            text: carried.has(next.itemId)
+              ? `Approved for release into ${baseBranch ?? "base branch"}, together with the tickets it merges with.`
+              : board.autoReleaseReview !== false
                 ? `Approved for release into ${baseBranch ?? "base branch"}; starting Release Agent audit.`
                 : `Approved for release; merging into ${baseBranch ?? "base branch"}.`,
           });
@@ -16401,6 +17361,7 @@ export const make = Effect.gen(function* () {
           releaseId: recorded.releaseId,
           shippedCount: NonNegativeInt.make(targets.length),
           ...(heldItems.length > 0 ? { heldItems } : {}),
+          ...(groupedItems.length > 0 ? { groupedItems } : {}),
         } satisfies VibeReleaseShipResult;
       }),
     ).pipe(Effect.tap(() => finishChange(input.projectId)));
@@ -16414,6 +17375,7 @@ export const make = Effect.gen(function* () {
             detail: "Only items staged in Release can be sent back for revisions.",
           });
         }
+        yield* refuseWhileGroupLands(item);
         yield* requireActivation(item.projectId, item.itemId);
         const now = yield* nowIso;
         const trimmedFeedback = input.feedback?.trim() ?? "";
@@ -17318,6 +18280,21 @@ export const make = Effect.gen(function* () {
     const waits = new Map(
       (yield* store.listMergeWaits(projectId)).map((wait) => [wait.itemId, wait]),
     );
+    // A group waits in Staged as one, with its approval, and starts again when the board runs.
+    for (const { members } of yield* listMergeGroupStates(store, projectId)) {
+      for (const member of members) {
+        if (member.status !== "merging") continue;
+        const parked = yield* parkMerge(member, now);
+        if (member.releaseThreadId !== null) {
+          yield* savePauseInterrupt(projectId, member.releaseThreadId);
+        }
+        yield* writeNote({
+          item: parked,
+          kind: "system",
+          text: "The board was paused, so this group's merge stopped. It starts again when the board runs.",
+        });
+      }
+    }
     const { stopped } = yield* pauseActiveItems(projectId, now, {
       boardPause: true,
       activity: "The board was paused, so this item returned to the queue.",
@@ -17446,21 +18423,33 @@ export const make = Effect.gen(function* () {
             detail: "This chat is not auditing a Vibe release item.",
           });
         }
-        const item = found.value;
-        if (item.status !== "merging" || item.releaseThreadId !== input.threadId) {
+        const lead = found.value;
+        if (lead.status !== "merging" || lead.releaseThreadId !== input.threadId) {
           return yield* new VibeInvalidRequestError({
             detail: "This release audit is already closed.",
           });
         }
-        if (item.releaseDecision !== null) {
+        if (lead.releaseDecision !== null) {
           return yield* new VibeInvalidRequestError({
             detail: "A release decision was already submitted for this pass.",
           });
         }
-        if (input.verdict === "approve" && item.releaseConflictFiles.length > 0) {
+        if (input.verdict === "approve" && lead.releaseConflictFiles.length > 0) {
           return yield* new VibeInvalidRequestError({
             detail:
               "Git merge conflicts remain unresolved against the target branch. Call vibe_submit_release_decision with verdict='request_changes' so the Builder resolves them first.",
+          });
+        }
+
+        const group = yield* mergeGroupState(lead);
+        const members = group?.members ?? [lead];
+        const item =
+          input.itemId === undefined || input.verdict === "approve"
+            ? lead
+            : members.find((member) => member.itemId === input.itemId);
+        if (item === undefined) {
+          return yield* new VibeInvalidRequestError({
+            detail: `Ticket "${input.itemId}" is not part of this release check. Use one of: ${members.map((member) => `${member.itemId} ("${clipTitle(member.title)}")`).join(", ")}.`,
           });
         }
 
@@ -17547,15 +18536,42 @@ export const make = Effect.gen(function* () {
 
         const blocker = input.blocker === true;
         const issues = input.issues?.trim() ?? "";
+        if (group !== null && input.itemId === undefined) {
+          // Nobody can say which ticket to change, so the owner decides.
+          const problem = issues.length > 0 ? `${cleanSummary} ${issues}` : cleanSummary;
+          const message = clip(
+            `The release check of ${quotedTitles(members)} together found a problem: ${problem.replace(/\s+/gu, " ")} Nothing landed, and every ticket keeps its passed review. Send the ticket that needs the fix back to its Builder, retry the merge, or undo the group.`,
+            VIBE_NOTE_MAX_LENGTH,
+          );
+          const stopped: VibeItemRecord = {
+            ...lead,
+            ...CLEARED_RELEASE_AUDIT_FIELDS,
+            releaseSummary: cleanSummary,
+            status: "needs-you",
+            attention: { kind: "merge-blocked", message, at: now },
+            updatedAt: now,
+          };
+          yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* store.saveItem(stopped);
+                yield* parkOpenReleasesForItem(lead);
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("stopping the group's merge")));
+          yield* addNoteAfterSave({ item: stopped, kind: "system", text: `Needs you: ${message}` });
+          return stopped;
+        }
+        const mates = group === null ? null : describeGroupMates(group, item);
         const mergeResolution: VibeMergeResolution = {
           source: "release-kickback",
           targetBranch,
           conflictFiles: item.releaseConflictFiles.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
           reviewedCommit: yield* passedReviewCommit(item.itemId),
-          detail: clip(
+          detail: `${clip(
             issues.length > 0 ? `${cleanSummary}\n\nRequired fixes:\n${issues}` : cleanSummary,
-            VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
-          ),
+            VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH - (mates === null ? 0 : mates.length + 2),
+          )}${mates === null ? "" : `\n\n${mates}`}`,
           since: now,
         };
         const promptText = vibeWorkerMergeResolutionPrompt({
@@ -17582,6 +18598,8 @@ export const make = Effect.gen(function* () {
           ...item,
           ...CLEARED_REVIEW_FIELDS,
           ...CLEARED_PROMPT_FIELDS,
+          // The group's next check reads a new candidate, so it gets a new chat.
+          ...(group === null ? {} : CLEARED_RELEASE_AUDIT_FIELDS),
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
@@ -17612,6 +18630,13 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               yield* store.saveItem(kickedBack);
               yield* parkOpenReleasesForItem(item);
+              if (item.itemId !== lead.itemId) {
+                const parked = yield* parkMerge(lead, now);
+                yield* addLeaseSystemNote(
+                  parked,
+                  `The release check of the group sent "${item.title}" back for a fix. Nothing landed. This ticket keeps its passed review and waits in Staged.`,
+                );
+              }
               if (!blocker) return null;
               return yield* pauseActiveItems(item.projectId, now, {
                 except: item.itemId,
@@ -19775,6 +20800,14 @@ export const make = Effect.gen(function* () {
     setMergeAfter,
     liftMergeAfter,
     parkHeldMerge,
+    setMergeGroup,
+    clearMergeGroup,
+    admitGroupMerge,
+    saveGroupCandidate,
+    beginGroupLanding,
+    endGroupLanding,
+    recordGroupLanded,
+    removeGroupCheckout,
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,
     recordReleaseMember,

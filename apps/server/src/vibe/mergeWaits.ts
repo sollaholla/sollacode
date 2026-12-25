@@ -32,7 +32,7 @@ import type {
 } from "../persistence/Services/VibeStore.ts";
 import { extractQueuedSteeringSection } from "./vibePrompts.ts";
 
-function clipTitle(title: string): string {
+export function clipTitle(title: string): string {
   return title.length > VIBE_ITEM_TITLE_MAX_LENGTH
     ? title.slice(0, VIBE_ITEM_TITLE_MAX_LENGTH)
     : title;
@@ -91,7 +91,50 @@ type MergeWaitEdge = Pick<
   "itemId" | "targetItemId" | "targetItemTitle" | "state"
 >;
 
-/** Everything on a board that waits for another item to merge: Builders and held merges. */
+type MergeWaitNode = Pick<VibeItemRecord, "itemId" | "title">;
+
+/**
+ * Everything on a board that waits for another item to merge: Builders and held merges. Tickets
+ * that merge together wait and land as one, so each group is one node, under the ID of its first
+ * ticket; `grouping` adds a group that is not saved yet.
+ */
+export const listMergeWaitGraph = (
+  store: VibeStoreShape,
+  projectId: ProjectId,
+  grouping: ReadonlyArray<MergeWaitNode> = [],
+) =>
+  Effect.gen(function* () {
+    const edges = yield* listMergeWaitEdges(store, projectId);
+    const groups = new Map<string, Array<MergeWaitNode>>([["", [...grouping]]]);
+    const joining = new Set(grouping.map(({ itemId }) => itemId));
+    for (const item of yield* store.listMergeGroupItems(projectId)) {
+      if (item.mergeGroupId == null || joining.has(item.itemId)) continue;
+      const group = groups.get(item.mergeGroupId);
+      if (group) group.push(item);
+      else groups.set(item.mergeGroupId, [item]);
+    }
+    const nodes = new Map<VibeItemId, MergeWaitNode>();
+    for (const members of groups.values()) {
+      const [first] = members;
+      if (first === undefined) continue;
+      const node = { itemId: first.itemId, title: formatVibeTitles(members.map((m) => m.title)) };
+      for (const member of members) nodes.set(member.itemId, node);
+    }
+    const titles = new Map<VibeItemId, string>();
+    const nodeOf = (itemId: VibeItemId) => nodes.get(itemId)?.itemId ?? itemId;
+    const contracted = edges.map((edge): MergeWaitEdge => {
+      const targetItemId = nodeOf(edge.targetItemId);
+      titles.set(targetItemId, edge.targetItemTitle);
+      return { ...edge, itemId: nodeOf(edge.itemId), targetItemId };
+    });
+    for (const node of nodes.values()) titles.set(node.itemId, node.title);
+    return {
+      edges: contracted,
+      nodeOf,
+      titleOf: (itemId: VibeItemId) => titles.get(itemId) ?? itemId,
+    };
+  });
+
 const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
   Effect.gen(function* () {
     const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
@@ -113,20 +156,29 @@ const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
 
 /** Refuses a wait that would come back to the item it starts from, naming the circle. */
 const refuseMergeWaitCycle = (
-  edges: ReadonlyArray<MergeWaitEdge>,
-  from: Pick<VibeItemRecord, "itemId" | "title">,
-  target: Pick<VibeItemRecord, "itemId" | "title">,
+  { edges, nodeOf, titleOf }: Effect.Success<ReturnType<typeof listMergeWaitGraph>>,
+  from: MergeWaitNode,
+  target: MergeWaitNode,
   advice: string,
 ) => {
-  const cycle = findMergeWaitCycle(edges, from.itemId, target.itemId);
+  const [fromNode, targetNode] = [nodeOf(from.itemId), nodeOf(target.itemId)];
+  if (fromNode === targetNode && from.itemId !== target.itemId) {
+    return Effect.fail(
+      new VibeInvalidRequestError({
+        detail: `"${from.title}" and "${target.title}" merge together, so neither can wait for the other to merge. Undo their group first.`,
+      }),
+    );
+  }
+  const cycle = findMergeWaitCycle(edges, fromNode, targetNode);
   if (cycle === null) return Effect.void;
-  const titles = new Map(edges.map((edge) => [edge.targetItemId, edge.targetItemTitle] as const));
-  titles.set(from.itemId, from.title);
-  titles.set(target.itemId, target.title);
+  const titles = new Map([
+    [from.itemId, from.title],
+    [target.itemId, target.title],
+  ]);
   const chain = cycle
     .map((id) => {
-      const title = titles.get(id);
-      return title ? `"${title}" (${id})` : id;
+      const title = titles.get(id) ?? titleOf(id);
+      return title === id ? id : `"${title}" (${id})`;
     })
     .join(" -> ");
   return Effect.fail(
@@ -356,7 +408,10 @@ const reconcileHeldItem = (input: {
         : [];
     if (goneTargets.length > 0 && staged) {
       const names = formatVibeTitles(goneTargets.map(({ title }) => `"${title}"`));
-      const message = `This merge was held until ${names} landed, but ${goneTargets.length === 1 ? "that ticket was" : "those tickets were"} deleted or given up. Nothing landed. Retry merge to go on without ${goneTargets.length === 1 ? "it" : "them"}, set a new hold, or delete the item.`;
+      const lead = next.mergedTogether
+        ? `This ticket was to merge together with ${names}`
+        : `This merge was held until ${names} landed`;
+      const message = `${lead}, but ${goneTargets.length === 1 ? "that ticket was" : "those tickets were"} deleted or given up. Nothing landed. Retry merge to go on without ${goneTargets.length === 1 ? "it" : "them"}, set a new hold, or delete the item.`;
       yield* save(
         { ...next, brokenAt: now },
         { status: "needs-you", attention: { kind: "merge-blocked", message, at: now } },
@@ -662,7 +717,7 @@ export const requestMergeWaitTx = (input: {
     }
 
     yield* refuseMergeWaitCycle(
-      yield* listMergeWaitEdges(store, item.projectId),
+      yield* listMergeWaitGraph(store, item.projectId),
       item,
       target,
       "Resolve the ordering conflict or proceed without waiting.",
@@ -781,7 +836,7 @@ export const buildMergeAfter = (input: {
       return { condition: { kind: "time", at: DateTime.formatIso(at.value) }, ...hold };
     }
 
-    const edges = yield* listMergeWaitEdges(store, item.projectId);
+    const graph = yield* listMergeWaitGraph(store, item.projectId);
     const targets: Array<VibeMergeAfterTarget> = [];
     for (const itemId of new Set(condition.itemIds)) {
       if (itemId === item.itemId) return yield* refuse("A ticket cannot merge after itself.");
@@ -804,7 +859,7 @@ export const buildMergeAfter = (input: {
       const landed = hasLanded(target);
       if (!landed) {
         yield* refuseMergeWaitCycle(
-          edges,
+          graph,
           item,
           target,
           "Two tickets cannot wait for each other. Lift the other hold first, or choose another ticket.",

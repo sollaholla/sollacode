@@ -778,6 +778,8 @@ export const ServerConfig = Schema.Struct({
   vibeBoardSnooze: Schema.optionalKey(Schema.Boolean),
   /** Whether Vibe tickets can hold their merge (`vibe.item.setMergeAfter`). */
   vibeMergeAfter: Schema.optionalKey(Schema.Boolean),
+  /** Whether Vibe tickets can merge together (`vibe.item.setMergeGroup`). */
+  vibeMergeGroups: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
   threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
 });

@@ -41,7 +41,9 @@ import {
   VibeReview,
   VibeItemId,
   type VibeItemMergeWaitResolution,
+  VibeActor,
   type VibeMergeAfter,
+  VibeMergeGroupId,
   type VibeQuestionRole,
   type VibeItemMergeWaitState,
   type VibeWorktreeRetentionInput,
@@ -127,6 +129,8 @@ export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   /** Written only by `saveItemReset`; `saveItem` never changes it. */
   reset: Schema.optionalKey(VibeItemResetState),
+  /** The merge group the item is in. Written only by `setMergeGroup`; see `saveItem`. */
+  mergeGroupId: Schema.optionalKey(Schema.NullOr(VibeMergeGroupId)),
   inspection: Schema.optionalKey(Inspection),
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   /**
@@ -174,6 +178,44 @@ export const VibeItemRecord = Schema.Struct({
   releaseConflictFiles: Schema.Array(Schema.String),
 });
 export type VibeItemRecord = typeof VibeItemRecord.Type;
+
+/**
+ * The combined state of a merge group: the target branch with every member merged in, checked
+ * out in a folder of its own. It is what the release check looks at and what lands.
+ */
+export const VibeMergeGroupCandidate = Schema.Struct({
+  /** The member whose merge step and release chat carry the group. */
+  leadItemId: VibeItemId,
+  repositoryRoot: Schema.String,
+  checkout: Schema.String,
+  targetBranch: Schema.String,
+  targetCommit: Schema.String,
+  commit: Schema.String,
+  /** What each member contributed, in merge order. A member that changed makes it out of date. */
+  members: Schema.Array(
+    Schema.Struct({
+      itemId: VibeItemId,
+      commit: Schema.String,
+      fingerprint: Schema.String,
+    }),
+  ),
+  /**
+   * Set right before the target branch moves to `commit` and cleared by recording the outcome.
+   * After a crash in between, whether the branch has `commit` says if every member landed or none.
+   */
+  landingAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeMergeGroupCandidate = typeof VibeMergeGroupCandidate.Type;
+
+export const VibeMergeGroupRecord = Schema.Struct({
+  groupId: VibeMergeGroupId,
+  projectId: ProjectId,
+  reason: Schema.NullOr(Schema.String),
+  setBy: Schema.NullOr(VibeActor),
+  setAt: IsoDateTime,
+  candidate: Schema.NullOr(VibeMergeGroupCandidate),
+});
+export type VibeMergeGroupRecord = typeof VibeMergeGroupRecord.Type;
 
 export interface DeletedWorktree {
   readonly keepWorktree?: boolean;
@@ -871,8 +913,9 @@ export interface VibeStoreShape {
   >;
   readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   /**
-   * Never changes the item's merge hold, so a record read earlier cannot bring an ended hold
-   * back; only landing the item clears it here. See `setMergeAfter`.
+   * Never changes the item's merge hold or merge group, so a record read earlier cannot bring an
+   * ended one back; only landing the item clears them here. See `setMergeAfter` and
+   * `setMergeGroup`.
    */
   readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   /** The only way to set, change or (with `null`) end an item's merge hold. */
@@ -884,6 +927,25 @@ export interface VibeStoreShape {
   readonly listMergeAfterItems: (
     projectId?: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** The only way to put an item in a merge group or, with `null`, take it out of one. */
+  readonly setMergeGroup: (
+    itemId: VibeItemId,
+    groupId: VibeMergeGroupId | null,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Every item in a merge group, oldest first, across boards unless one is named. */
+  readonly listMergeGroupItems: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly listMergeGroups: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeMergeGroupRecord>, ProjectionRepositoryError>;
+  readonly saveMergeGroup: (
+    group: VibeMergeGroupRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Removes the group and takes every item out of it. */
+  readonly deleteMergeGroup: (
+    groupId: VibeMergeGroupId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /**
    * Atomically persists confirmed live worker progress on an active item
    * without touching `updated_at` or clobbering concurrent lane/review edits.
