@@ -14646,9 +14646,19 @@ describe("VibeBoardPage", () => {
             control.clientWidth,
           );
         }
-        expect(Math.abs(toggleRect.left - headerRect.left - 12), contextLabel).toBeLessThanOrEqual(
-          1,
-        );
+        // Select comes first when there is something to select, and the toggle follows it.
+        const select = header.querySelector<HTMLElement>("#vibe-bulk-toggle-queue");
+        const selectRect = select?.getBoundingClientRect();
+        expect(
+          Math.abs((selectRect ?? toggleRect).left - headerRect.left - 12),
+          contextLabel,
+        ).toBeLessThanOrEqual(1);
+        if (selectRect) {
+          expect(
+            Math.abs(toggleRect.left - selectRect.right - 8),
+            contextLabel,
+          ).toBeLessThanOrEqual(1);
+        }
         expect(
           Math.abs(headerRect.right - newItemRect.right - 12),
           contextLabel,
@@ -17850,13 +17860,21 @@ describe("VibeBoardPage", () => {
           const emptyHeight = box(bar).height;
           expect(emptyHeight).toBeLessThanOrEqual(72);
 
-          // A tap on the title and one on the resting footer both select the card.
+          // Taps on the title, on a resting button and on the card's own padding all select it.
           const cardRoot = (itemId: string) => ui.card(itemId).closest<HTMLElement>(".group")!;
           await pointer.tap(centerOf(ui.card("q0")));
           await vi.waitFor(() => expect(ui.selected()).toEqual(["q0"]));
           const footer = box(cardRoot("q1").querySelector('[data-slot="vibe-card-footer"]')!);
           await pointer.tap({ x: footer.left + 24, y: footer.top + footer.height / 2 });
           await vi.waitFor(() => expect(ui.selected()).toEqual(["q0", "q1"]));
+          const edge = box(cardRoot("q1"));
+          for (const [point, selected] of [
+            [{ x: edge.right - 5, y: edge.bottom - 5 }, ["q0"]],
+            [{ x: edge.left + 5, y: edge.top + 5 }, ["q0", "q1"]],
+          ] as const) {
+            await pointer.tap(point);
+            await vi.waitFor(() => expect(ui.selected()).toEqual(selected));
+          }
           // The first selected ticket does not push the list away under the finger.
           expect(box(bar).height).toBeCloseTo(emptyHeight, 0);
           expect(box(ui.card("q0")).top - firstTop).toBeCloseTo(emptyHeight, 0);
@@ -17897,6 +17915,44 @@ describe("VibeBoardPage", () => {
           await vi.waitFor(() => expect(ui.count()).toBe("12 selected"));
           await pointer.tap(centerOf(ui.buttonIn(bar, "Done")!));
           await vi.waitFor(() => expect(ui.bar()).toBeNull());
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser)(
+      "keeps New item beside the button while Manual dequeue has a time at 320 px",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(320, 780);
+        const board = {
+          ...makeSnapshot({ autoDequeue: false, autoDequeueResumesAt: null }).board,
+        };
+        const ui = await openBoard([...fullQueue(2), makeItem("s", "ready-to-release")], { board });
+        try {
+          const header = ui.container.querySelector('[data-slot="vibe-queue-column-header"]')!;
+          const controls = [...header.querySelectorAll("button")].filter(isVisible);
+          expect(controls.map((control) => control.textContent)).toEqual([
+            "Select",
+            "Manual dequeue",
+            "Until…",
+            "New item",
+          ]);
+          expectClear(controls, box(header));
+          expect(centerOf(controls.at(-1)!).y).toBeCloseTo(centerOf(controls[0]!).y, 0);
+          expect(box(header).right - box(controls.at(-1)!).right).toBeCloseTo(12, 0);
+
+          await ui.press(
+            [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+              (tab) => tab.firstElementChild?.textContent === "Staged",
+            ),
+          );
+          const staged = ui.container.querySelector('[data-slot="vibe-done-column-header"]')!;
+          const stagedControls = [...staged.querySelectorAll("button")].filter(isVisible);
+          expect(stagedControls[0]).toBe(ui.toggle("done"));
+          expectClear(stagedControls, box(staged));
         } finally {
           await ui.close();
         }

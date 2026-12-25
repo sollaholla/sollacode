@@ -1911,8 +1911,10 @@ function VibeItemCard({
               : scheduleInfo.isFutureHeld
                 ? "border-dashed border-indigo-500/35 bg-indigo-500/[0.025] hover:border-indigo-500/55 hover:shadow-xs dark:bg-indigo-500/[0.04]"
                 : "border-border/80 hover:border-primary/40 hover:shadow-xs",
-        bulkSelecting && "relative select-none",
+        bulkSelecting && "cursor-pointer select-none",
       )}
+      // The whole card takes the tap while selecting, also from the checkbox button inside it.
+      onClick={bulkSelecting ? (event) => onBulkToggle?.(item.itemId, event.shiftKey) : undefined}
     >
       <div className="flex min-w-0 items-start gap-1.5">
         {bulkSelecting ? (
@@ -2001,14 +2003,8 @@ function VibeItemCard({
                   "aria-label": `Select ${item.title}`,
                 }
               : {})}
-            onClick={
-              bulkSelecting ? (event) => onBulkToggle?.(item.itemId, event.shiftKey) : onSelect
-            }
-            className={cn(
-              "flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring",
-              // The whole card is the target, over the controls below, which rest meanwhile.
-              bulkSelecting && "after:absolute after:inset-0 after:rounded-xl",
-            )}
+            onClick={bulkSelecting ? undefined : onSelect}
+            className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
           >
             {cardBody}
           </button>
@@ -8266,7 +8262,7 @@ export function VibeBoardPage({
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:mr-auto">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
                             <Tooltip>
                               <TooltipTrigger
                                 render={
@@ -8863,7 +8859,7 @@ export function VibeBoardPage({
                             </span>
                           </div>
                           {snapshot?.usesWorktrees && board ? (
-                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:mr-auto">
+                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
