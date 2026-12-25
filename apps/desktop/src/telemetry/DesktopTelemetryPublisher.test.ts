@@ -163,6 +163,7 @@ describe("DesktopTelemetryPublisher", () => {
           DesktopTelemetryPublisher.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
+                DesktopState.layer,
                 makeElectronAppLayer([]),
                 idlePowerLayer,
                 Layer.succeed(HostMemoryReader, reader),
@@ -204,7 +205,9 @@ describe("DesktopTelemetryPublisher", () => {
     }).pipe(
       Effect.provide(
         DesktopTelemetryPublisher.layer.pipe(
-          Layer.provide(Layer.mergeAll(makeElectronAppLayer([]), idlePowerLayer)),
+          Layer.provide(
+            Layer.mergeAll(DesktopState.layer, makeElectronAppLayer([]), idlePowerLayer),
+          ),
         ),
       ),
     ),
