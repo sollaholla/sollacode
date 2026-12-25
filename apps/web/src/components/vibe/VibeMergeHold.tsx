@@ -287,8 +287,8 @@ export function VibeMergeHoldSection({
               ? "Retry merge goes on without it."
               : `${staged ? "" : "Its work and review carry on. "}${
                   mergesByItself
-                    ? "It merges by itself after that."
-                    : "After that it waits in Staged for your approval."
+                    ? "Once the hold ends, it merges by itself."
+                    : "Once the hold ends, it waits in Staged for your approval."
                 }`}
           </p>
         </div>

@@ -393,7 +393,10 @@ const VibeKnownActor = Schema.Union([
 export const VibeActor = orFutureKind(VibeKnownActor, ["owner", "chat"]);
 export type VibeActor = typeof VibeActor.Type;
 
-/** A ticket a merge hold waits for. `landed` and `gone` are final, even if its row is removed. */
+/**
+ * A ticket a merge hold waits for. `landed` is final, even if its row is removed. `gone` means it
+ * was deleted or given up; one that is retried before the held merge needs it is `waiting` again.
+ */
 export const VibeMergeAfterTarget = Schema.Struct({
   itemId: VibeItemId,
   title: Schema.String,

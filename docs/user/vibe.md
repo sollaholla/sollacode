@@ -776,7 +776,7 @@ A hold is not an approval. On a board with **Manual release**, an item you have 
 
 **When a hold needs you:**
 
-- If an item it waits for is deleted or given up, the held item moves to **Needs you** and names that item. Choose **Retry merge** to merge without it, or change the hold.
+- If an item it waits for is deleted or given up, the held item moves to **Needs you** and names that item. One that is still being built or reviewed carries on first, with a note on its card, and asks once only the merge is left. Choose **Retry merge** to merge without it, or change the hold.
 - If the other item will not move by itself, the card says so in the same words as [a Builder's wait](#waiting-on-another-item-to-merge), such as **Needs Start**.
 
 **What cannot be held.** Vibe refuses a circle, where items would end up waiting for each other, and counts the waits Builders set themselves. It also refuses a deploy recovery that is holding the board, because everything else waits for that one, and items that work directly in the project folder, because they have no separate merge.

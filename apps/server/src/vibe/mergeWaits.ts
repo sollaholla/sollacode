@@ -18,7 +18,6 @@ import {
 import {
   formatVibeMergeAfterLabel,
   formatVibeTitles,
-  vibeMergeAfterWaitingTargets,
   vibeRecoveryAwaitsRedeploy,
 } from "@t3tools/shared/vibe";
 import * as DateTime from "effect/DateTime";
@@ -97,7 +96,10 @@ const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
   Effect.gen(function* () {
     const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
     for (const { itemId, mergeAfter } of yield* store.listMergeAfterItems(projectId)) {
-      for (const target of vibeMergeAfterWaitingTargets(mergeAfter)) {
+      if (mergeAfter?.condition.kind !== "items") continue;
+      // A ticket that was given up can be retried, and is then waited for again.
+      for (const target of mergeAfter.condition.targets) {
+        if (target.state === "landed") continue;
         edges.push({
           itemId,
           targetItemId: target.itemId,
@@ -248,7 +250,7 @@ const advanceMergeAfter = (
   load: (itemId: VibeItemId) => Effect.Effect<VibeItemRecord | null, ProjectionRepositoryError>,
 ): Effect.Effect<VibeMergeAfter, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    if (mergeAfter.metAt !== undefined) return mergeAfter;
+    if (mergeAfter.metAt !== undefined || mergeAfter.brokenAt !== undefined) return mergeAfter;
     const { condition } = mergeAfter;
     if (condition.kind === "time") {
       return Date.parse(condition.at) <= Date.parse(now)
@@ -257,7 +259,7 @@ const advanceMergeAfter = (
     }
     if (condition.kind !== "items") return mergeAfter;
     const targets = yield* Effect.forEach(condition.targets, (target) =>
-      target.state !== "waiting"
+      target.state === "landed"
         ? Effect.succeed(target)
         : Effect.map(load(target.itemId), (live): VibeMergeAfterTarget => {
             if (live === null) return { ...target, state: "gone" };

@@ -13257,9 +13257,21 @@ describe("VibeBoardPage", () => {
             },
             { ...schema, title: long },
             { ...schema, itemId: "api" as VibeItemId, title: "Ship the API" },
+            ...(
+              [
+                ["timed", { kind: "time", at: new Date(2026, 11, 28, 9).toISOString() }],
+                ["gated", { kind: "release" }],
+              ] as const
+            ).map(([id, condition]) => ({
+              ...held,
+              itemId: id as VibeItemId,
+              title: `Raise the prices ${id}`,
+              mergeAfter: { ...held.mergeAfter!, condition, reason: "waits for the launch" },
+            })),
             ...["one", "two", "three", "four", "five"].map((id) => ({
               ...makeItem(id, "queued"),
               title: `Follow-up ${id}`,
+              workspaceKind: "worktree" as const,
             })),
           ],
         });
@@ -13281,11 +13293,19 @@ describe("VibeBoardPage", () => {
             if (width < 768) await act(async () => lane("Staged").click());
             const card = board.card("held");
             const bounds = card.getBoundingClientRect();
-            const line = board.find("vibe-item-merge-hold-held")!;
-            within(line, bounds);
-            for (const text of card.querySelectorAll(".truncate, .line-clamp-2")) {
-              expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+            for (const id of ["held", "timed", "gated"]) {
+              const line = board.find(`vibe-item-merge-hold-${id}`)!;
+              within(line, bounds);
+              expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+              // Two lines at most.
+              expect(line.getBoundingClientRect().height).toBeLessThanOrEqual(48);
             }
+            expect(board.find("vibe-item-merge-hold-timed")?.textContent).toMatch(
+              /^Merges \D*28.*9:00.*: waits for the launch$/u,
+            );
+            expect(board.find("vibe-item-merge-hold-gated")?.textContent).toBe(
+              "Merge held until released: waits for the launch",
+            );
             expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 
             // The card's own menu on a phone, the "…" button on a wider screen. Never both.
@@ -13339,6 +13359,33 @@ describe("VibeBoardPage", () => {
             await act(async () => userEvent.keyboard("{Escape}"));
             await vi.waitFor(() => expect(dialog()).toBeNull());
             await vi.waitFor(() => expect(document.activeElement?.id).toBe("vibe-item-card-held"));
+
+            // A queued card has a menu of its own on a phone, and the entry is in there.
+            if (width < 768) await act(async () => lane("Queue").click());
+            const queued = document.getElementById("vibe-item-card-one")!;
+            const reorder = board.container.querySelector<HTMLElement>(
+              '[aria-label="Reorder or move Follow-up one"]',
+            )!;
+            const more = board.find("vibe-item-more-one")!;
+            expect(more.checkVisibility()).toBe(width >= 768);
+            const opener = width < 768 ? reorder : more;
+            await pointer.click(centerOf(opener));
+            const start = await vi.waitFor(() => {
+              const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(
+                (candidate) => candidate.textContent === "Merge after…",
+              );
+              expect(found).toHaveLength(1);
+              expect(found[0]!.checkVisibility()).toBe(true);
+              return found[0]!;
+            });
+            await settle(200);
+            within(start, { left: 0, right: width });
+            await pointer.click(centerOf(start));
+            await vi.waitFor(() => expect(dialog().textContent).toContain("Follow-up one"));
+            await settle(300);
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+            await vi.waitFor(() => expect(document.activeElement).toBe(queued));
           }
         } finally {
           await board.close();

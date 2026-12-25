@@ -201,7 +201,9 @@ describe("a merge hold in a ticket's details", () => {
       expect(section()!.textContent).toContain(`Merges after ${SCHEMA.title}`);
       expect(section()!.textContent).toContain(HELD.mergeAfter!.reason);
       expect(section()!.textContent).toContain("Release planning");
-      expect(section()!.textContent).toContain("waits in Staged for your approval");
+      expect(section()!.textContent).toContain(
+        "Once the hold ends, it waits in Staged for your approval.",
+      );
       expect(document.body.textContent).toContain("Merge held");
       expect(document.body.textContent).not.toContain("Ready to release");
       const bounds = section()!.getBoundingClientRect();

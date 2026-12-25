@@ -5,7 +5,7 @@ if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !==
   Element.prototype.getAnimations = () => [];
 }
 
-import { VIBE_COMPUTER_BUSY_PREFIX } from "@t3tools/shared/vibe";
+import { formatVibeMergeStopped, VIBE_COMPUTER_BUSY_PREFIX } from "@t3tools/shared/vibe";
 import { VibeInvalidRequestError, VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
@@ -4497,9 +4497,9 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         },
       });
     for (const [mergeWhenMet, releaseApproval, outcome] of [
-      [false, "manual", "After that it waits in Staged for your approval."],
-      [true, "manual", "It merges by itself after that."],
-      [false, "auto", "It merges by itself after that."],
+      [false, "manual", "Once the hold ends, it waits in Staged for your approval."],
+      [true, "manual", "Once the hold ends, it merges by itself."],
+      [false, "auto", "Once the hold ends, it merges by itself."],
     ] as const) {
       const panel = await renderPanel({ item: held(mergeWhenMet), releaseApproval });
       try {
@@ -4774,6 +4774,83 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
       expect(panel.container.textContent).not.toContain("update Solla Code there");
     } finally {
       await panel.unmount();
+    }
+  });
+
+  it("offers Retry merge whoever stopped the merge, and says when a ticket it waited for is gone", async () => {
+    const at = "2026-12-10T10:07:00.000Z";
+    const chat = {
+      kind: "chat",
+      threadId: "chat-planning" as ThreadId,
+      title: "Plan the spring release",
+    } as const;
+    const gone =
+      'This merge was held until "Add shared schema" landed, but that ticket was deleted.';
+    for (const [item, message, held] of [
+      [
+        {
+          attention: {
+            kind: "merge-blocked",
+            message: formatVibeMergeStopped(chat, "main"),
+            at,
+            stoppedBy: chat,
+          },
+        },
+        'The chat "Plan the spring release" stopped the merge into main',
+        false,
+      ],
+      // Saved before the app recorded who stopped it.
+      [
+        {
+          attention: {
+            kind: "merge-blocked",
+            message: "You cancelled the merge into main. Nothing landed.",
+            at,
+          },
+        },
+        "You cancelled the merge into main",
+        false,
+      ],
+      [
+        {
+          attention: { kind: "merge-blocked", message: gone, at },
+          mergeAfter: {
+            condition: {
+              kind: "items",
+              targets: [
+                { itemId: "schema" as VibeItemId, title: "Add shared schema", state: "gone" },
+              ],
+            },
+            mergeWhenMet: false,
+            setBy: chat,
+            setAt: at,
+            brokenAt: at,
+          },
+        },
+        gone,
+        true,
+      ],
+    ] satisfies ReadonlyArray<readonly [Partial<VibeItem>, string, boolean]>) {
+      const panel = await renderPanel({
+        item: makeItem({ status: "needs-you", workspaceKind: "worktree", ...item }),
+        onEditMergeAfter: () => {},
+      });
+      try {
+        const labels = [...panel.container.querySelectorAll("button")].map((button) =>
+          button.textContent?.trim(),
+        );
+        expect(panel.container.textContent).toContain(message);
+        expect(labels).toContain("Retry merge");
+        // Lifting a hold on a ticket that is gone is what Retry merge does.
+        expect(labels).not.toContain("Lift hold");
+        expect(labels.includes("Change")).toBe(held);
+        expect(labels.includes("Merge after…")).toBe(!held);
+        if (item.attention.stoppedBy) {
+          expect(panel.container.textContent).not.toContain("You cancelled");
+        }
+      } finally {
+        await panel.unmount();
+      }
     }
   });
 

@@ -100,6 +100,7 @@ import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { handleVibeBoard, VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
 import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
 import type { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
+import * as Clock from "effect/Clock";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -172,6 +173,7 @@ import {
   VibeScheduler,
   VibeSchedulerLive,
   make as makeScheduler,
+  VIBE_POLL_INTERVAL_MS,
 } from "./VibeScheduler.ts";
 import {
   markProcessShuttingDown,
@@ -33268,6 +33270,41 @@ describe("VibeScheduler merges held on purpose", () => {
     ),
   );
 
+  it.effect("merges when its time comes on a quiet board, on the scheduler's own timer", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const { itemId } = yield* startItem(world, "Announce the sale");
+            const at = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 }));
+            yield* boards.setMergeAfter({ itemId, condition: { kind: "time", at } }, owner);
+            yield* passReview(world, itemId);
+            yield* passes;
+            yield* scheduler.start();
+            yield* TestClock.adjust(Duration.seconds(50));
+            yield* assertHeld(world, itemId);
+
+            // Only the clock moves from here on. Git runs in real time between the ticks.
+            const liveClock = Clock.Clock.defaultValue();
+            const deadline = (yield* liveClock.currentTimeMillis) + 20_000;
+            while (
+              (yield* getItem(itemId)).status !== "done" &&
+              (yield* liveClock.currentTimeMillis) < deadline
+            ) {
+              yield* TestClock.adjust(Duration.millis(VIBE_POLL_INTERVAL_MS));
+              yield* liveClock.sleep(Duration.millis(20));
+            }
+            assert.strictEqual((yield* getItem(itemId)).status, "done");
+            assert.isTrue(landedOnMain(world, itemId));
+            assert.isAtLeast(yield* Clock.currentTimeMillis, Date.parse(at));
+          }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("merges once released, and a paused board lands it only when it runs again", () =>
     heldMerges("auto", (world, boot) =>
       Effect.gen(function* () {
@@ -33465,6 +33502,58 @@ describe("VibeScheduler merges held on purpose", () => {
 
           const retried = yield* boards.retryItem(waiting.itemId, "front");
           assert.strictEqual(retried.status, "merging");
+          yield* passes;
+          assert.strictEqual((yield* getItem(waiting.itemId)).status, "done");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("waits again for a ticket that was given up and then retried", () =>
+    heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const waiting = yield* startItem(world, "Show the new field");
+          const target = yield* startItem(world, "Add shared schema");
+          const targetState = Effect.map(getItem(waiting.itemId), ({ mergeAfter }) =>
+            mergeAfter?.condition.kind === "items"
+              ? mergeAfter.condition.targets.map(({ state }) => state)
+              : null,
+          );
+          yield* boards.setMergeAfter(
+            { itemId: waiting.itemId, condition: { kind: "items", itemIds: [target.itemId] } },
+            owner,
+          );
+          const before = yield* getItem(target.itemId);
+          yield* store.saveItem({
+            ...before,
+            status: "needs-you",
+            attention: {
+              kind: "reviewer-edit-cancelled",
+              message: "You cancelled the paused review.",
+              at: before.updatedAt,
+            },
+          });
+          yield* boards.reconcileMergeWaits(projectId);
+          assert.deepStrictEqual(yield* targetState, ["gone"]);
+
+          // Retried: it cannot be held after the ticket that waits for it, even before the next pass.
+          yield* store.saveItem(before);
+          const circle = yield* Effect.flip(
+            boards.setMergeAfter(
+              { itemId: target.itemId, condition: { kind: "items", itemIds: [waiting.itemId] } },
+              owner,
+            ),
+          );
+          assert.include("detail" in circle ? circle.detail : "", "Dependency cycle detected");
+          yield* boards.reconcileMergeWaits(projectId);
+          assert.deepStrictEqual(yield* targetState, ["waiting"]);
+
+          yield* passReview(world, waiting.itemId);
+          yield* assertHeld(world, waiting.itemId);
+          yield* passReview(world, target.itemId);
           yield* passes;
           assert.strictEqual((yield* getItem(waiting.itemId)).status, "done");
         }),
