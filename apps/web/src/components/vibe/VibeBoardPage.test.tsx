@@ -293,6 +293,9 @@ const fixture = vi.hoisted(() => ({
     _tag: "Success" as const,
     value: { worktreeRemoved: true, savedWorkRef: null, notes: [] },
   })),
+  updateItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
+  requeueItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
+  deleteItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   navigate: vi.fn(),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
@@ -632,6 +635,9 @@ vi.mock("../../state/vibe", () => ({
     decideHold: { _tag: "decideHold" },
     previewItemReset: { _tag: "previewItemReset" },
     resetItem: { _tag: "resetItem" },
+    updateItem: { _tag: "updateItem" },
+    requeueItem: { _tag: "requeueItem" },
+    deleteItem: { _tag: "deleteItem" },
   },
 }));
 
@@ -667,6 +673,9 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
     if (cmd?._tag === "previewItemReset") return fixture.previewItemReset;
     if (cmd?._tag === "resetItem") return fixture.resetItem;
+    if (cmd?._tag === "updateItem") return fixture.updateItem;
+    if (cmd?._tag === "requeueItem") return fixture.requeueItem;
+    if (cmd?._tag === "deleteItem") return fixture.deleteItem;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
     if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
     if (cmd?._tag === "terminalWrite") return fixture.terminalWrite;
@@ -872,14 +881,14 @@ function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
   return {
     root,
-    async render(environmentId = ENV_ID) {
+    async render(environmentId = ENV_ID, projectId = PROJECT_ID) {
       await act(async () => {
         fixture.publishProjectThreads();
         root.render(
           <AppAtomRegistryProvider>
             <TooltipProvider>
               <SidebarProvider className="h-full">
-                <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
+                <VibeBoardPage environmentId={environmentId} projectId={projectId} />
               </SidebarProvider>
             </TooltipProvider>
           </AppAtomRegistryProvider>,
@@ -9984,7 +9993,7 @@ describe("VibeBoardPage", () => {
             const scroller = scrollerOf(row);
             const view = scroller.getBoundingClientRect();
             const start = centerOf(row.querySelector('[aria-label^="Reorder Ticket 2"]')!);
-            const drag = await pointer.drag(start);
+            const drag = await pointer.startDrag(start);
             await drag.moveTo({ x: start.x, y: start.y + 20 });
             await drag.moveTo({ x: start.x + 40, y: view.bottom - 12 });
             await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(5_000), {
@@ -15246,9 +15255,19 @@ describe("VibeBoardPage", () => {
             control.clientWidth,
           );
         }
-        expect(Math.abs(toggleRect.left - headerRect.left - 12), contextLabel).toBeLessThanOrEqual(
-          1,
-        );
+        // Select comes first when there is something to select, and the toggle follows it.
+        const select = header.querySelector<HTMLElement>("#vibe-bulk-toggle-queue");
+        const selectRect = select?.getBoundingClientRect();
+        expect(
+          Math.abs((selectRect ?? toggleRect).left - headerRect.left - 12),
+          contextLabel,
+        ).toBeLessThanOrEqual(1);
+        if (selectRect) {
+          expect(
+            Math.abs(toggleRect.left - selectRect.right - 8),
+            contextLabel,
+          ).toBeLessThanOrEqual(1);
+        }
         expect(
           Math.abs(headerRect.right - newItemRect.right - 12),
           contextLabel,
@@ -17805,5 +17824,1541 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  describe("search inside a lane", () => {
+    const named = (
+      id: string,
+      status: VibeItem["status"],
+      title: string,
+      rest: Partial<VibeItem> = {},
+    ): VibeItem => ({ ...makeItem(id, status), title, ...rest });
+    const queue = [
+      named("q0", "queued", "Rename the header"),
+      named("q1", "queued", "Fix the login redirect", { priority: "high" }),
+      named("q2", "queued", "Dark mode colors", { description: "Covers the login page." }),
+      named("q3", "queued", "Speed up the board"),
+      named("q4", "queued", "Login"),
+    ].map((item, position) => ({ ...item, position }));
+
+    async function open(items: ReadonlyArray<VibeItem>, usesWorktrees = true) {
+      const snapshot = makeSnapshot({ items, usesWorktrees });
+      fixture.boardResult = AsyncResult.success(snapshot);
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      const button = (label: string) =>
+        container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      const bar = (lane: string) =>
+        container.querySelector<HTMLElement>(`[role="search"][aria-label="Search ${lane}"]`);
+      const input = (lane: string) => bar(lane)!.querySelector("input")!;
+      return {
+        ...board,
+        snapshot,
+        container,
+        button,
+        bar,
+        input,
+        click: (element: HTMLElement) => act(async () => element.click()),
+        press: (lane: string, key: string) =>
+          act(async () => {
+            input(lane).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+          }),
+        /** Opens the lane's search when it is closed, then replaces what is typed in it. */
+        async type(lane: string, value: string) {
+          if (!bar(lane)) await act(async () => button(`Search ${lane}`)!.click());
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+              input(lane),
+              value,
+            );
+            input(lane).dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        },
+        count: (lane: string) => bar(lane)?.querySelector('[role="status"]')?.textContent,
+        cards: () =>
+          [...container.querySelectorAll('[id^="vibe-item-card-"]')].map((card) =>
+            card.id.slice("vibe-item-card-".length),
+          ),
+        marked: (id: string) =>
+          [...container.querySelectorAll(`#vibe-item-card-${id} mark`)].map(
+            (mark) => mark.textContent,
+          ),
+        text: (label: string) =>
+          [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+            (entry) => entry.textContent?.trim() === label && entry.checkVisibility?.() !== false,
+          ),
+        tab: (label: string) =>
+          [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((entry) =>
+            entry.textContent?.startsWith(label),
+          )!,
+        async close() {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    }
+
+    it("shows the best matches first, counts and marks them, and leaves the other lanes alone", async () => {
+      const board = await open([...queue, named("w", "working", "Login screen")]);
+      try {
+        expect(board.bar("Queue")).toBeNull();
+        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("false");
+        await board.click(board.button("Search Queue")!);
+        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(board.input("Queue"));
+        expect(board.count("Queue")).toBe("");
+        expect(board.cards()).toEqual(["q0", "q1", "q2", "q3", "q4", "w"]);
+
+        await board.type("Queue", "login");
+        // Exact title, word in a title, description. The working ticket is in another lane.
+        expect(board.cards()).toEqual(["q4", "q1", "q2", "w"]);
+        expect(board.count("Queue")).toBe("3 of 5 tickets match");
+        expect(board.marked("q4")).toEqual(["Login"]);
+        expect(board.marked("q1")).toEqual(["login"]);
+        expect(board.marked("q2")).toEqual([]);
+        expect(board.marked("w")).toEqual([]);
+        // The lane still says how many tickets it has.
+        expect(board.tab("Queue").textContent).toBe("Queue5");
+
+        await board.type("Queue", "high");
+        expect(board.cards()).toEqual(["q1", "w"]);
+        await board.type("Queue", "   ");
+        expect(board.cards()).toEqual(["q0", "q1", "q2", "q3", "q4", "w"]);
+        expect(board.count("Queue")).toBe("");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("searches every lane on its own, and keeps Needs you on screen when nothing in it matches", async () => {
+      const board = await open([
+        queue[0]!,
+        named("n1", "needs-you", "Pick a color"),
+        named("n2", "needs-you", "Approve the copy"),
+        named("w1", "working", "Build the menu"),
+        named("w2", "working", "Build the footer"),
+        named("r1", "reviewing", "Check the menu"),
+        named("r2", "reviewing", "Check the footer"),
+      ]);
+      try {
+        await board.type("Needs you", "copy");
+        await board.type("In progress", "footer");
+        await board.type("In review", "menu");
+        expect(board.cards()).toEqual(["q0", "n2", "w2", "r1"]);
+
+        await board.type("Needs you", "zebra");
+        expect(board.cards()).toEqual(["q0", "w2", "r1"]);
+        expect(board.count("Needs you")).toBe("0 of 2 tickets match");
+        expect(board.tab("Needs you").textContent).toBe("Needs you2");
+        expect(board.container.textContent).toContain("No tickets match “zebra”");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("clears from the empty result, the clear button and Escape, and gives the focus back", async () => {
+      const board = await open(queue);
+      const all = ["q0", "q1", "q2", "q3", "q4"];
+      try {
+        await board.type("Queue", "zebra");
+        expect(board.cards()).toEqual([]);
+        expect(board.container.textContent).not.toContain("Queue is empty");
+        await board.click(board.text("Clear search")!);
+        expect(board.cards()).toEqual(all);
+        expect(board.input("Queue").value).toBe("");
+        expect(document.activeElement).toBe(board.input("Queue"));
+
+        await board.type("Queue", "login");
+        await board.click(board.button("Clear search")!);
+        expect(board.cards()).toEqual(all);
+        // With nothing left to clear, the same button closes the bar.
+        await board.click(board.button("Close search")!);
+        expect(board.bar("Queue")).toBeNull();
+        expect(document.activeElement).toBe(board.button("Search Queue"));
+
+        await board.type("Queue", "login");
+        await board.press("Queue", "Escape");
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).not.toBeNull();
+        await board.press("Queue", "Escape");
+        expect(board.bar("Queue")).toBeNull();
+
+        // Closing the bar never leaves a hidden filter behind.
+        await board.type("Queue", "login");
+        await board.click(board.button("Search Queue")!);
+        expect(board.bar("Queue")).toBeNull();
+        expect(board.cards()).toEqual(all);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("starts without a search on another project or computer", async () => {
+      const board = await open(queue);
+      const all = ["q0", "q1", "q2", "q3", "q4"];
+      try {
+        await board.type("Queue", "login");
+        expect(board.cards()).toHaveLength(3);
+        await board.render(ENV_ID, "proj-2" as ProjectId);
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).toBeNull();
+
+        await board.type("Queue", "login");
+        await board.render("env-2" as EnvironmentId, "proj-2" as ProjectId);
+        expect(board.cards()).toEqual(all);
+        expect(board.bar("Queue")).toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("finds shipped tickets in the closed archive, and closes it again afterwards", async () => {
+      const board = await open([
+        named("s1", "ready-to-release", "Staged login"),
+        named("s2", "ready-to-release", "Staged menu"),
+        named("d1", "done", "Shipped login"),
+        named("d2", "done", "Shipped footer"),
+      ]);
+      const archive = () =>
+        [...board.container.querySelectorAll("button")].find((entry) =>
+          /^Shipped archive|of 2 shipped$/.test(entry.textContent ?? ""),
+        )!;
+      try {
+        expect(board.cards()).toEqual(["s1", "s2"]);
+        await board.type("Staged", "login");
+        expect(board.cards()).toEqual(["s1", "d1"]);
+        expect(board.count("Staged")).toBe("2 of 4 tickets match");
+        expect(archive().textContent).toBe("1 of 2 shipped");
+        expect(archive().disabled).toBe(true);
+
+        // Only a shipped ticket matches: no word about an empty lane above it.
+        await board.type("Staged", "footer");
+        expect(board.cards()).toEqual(["d2"]);
+        expect(board.container.textContent).not.toMatch(/Nothing staged|No tickets match/);
+
+        await board.type("Staged", "");
+        expect(board.cards()).toEqual(["s1", "s2"]);
+        expect(archive().textContent).toBe("Shipped archive (2)View");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("offers no drag handle in a searched queue, and moves by the whole queue's order", async () => {
+      const board = await open(queue);
+      const menu = async (title: string) => {
+        await board.click(board.button(`Reorder or move ${title}`)!);
+        return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      };
+      const labels = (entries: ReadonlyArray<HTMLElement>) =>
+        entries.map((entry) => entry.textContent);
+      try {
+        expect(board.button("Reorder Login")).not.toBeNull();
+        await board.type("Queue", "login");
+        for (const title of ["Login", "Fix the login redirect", "Dark mode colors"]) {
+          expect(board.button(`Reorder ${title}`), title).toBeNull();
+        }
+        // "Login" is first in the results but last in the queue.
+        const entries = await menu("Login");
+        expect(labels(entries)).toEqual(["Move to top", "Move to bottom", "Start now"]);
+        expect(entries.map((entry) => entry.hasAttribute("data-disabled"))).toEqual([
+          false,
+          true,
+          false,
+        ]);
+        await board.click(entries[0]!);
+        expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+          input: { itemId: "q4", beforeItemId: "q0" },
+        });
+
+        await board.type("Queue", "");
+        expect(board.button("Reorder Login")).not.toBeNull();
+        expect(labels(await menu("Rename the header"))).toContain("Move down");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("redraws neither the board nor cards that stay while typing in a lane of 300", async () => {
+      const board = await open(
+        Array.from({ length: 300 }, (_, index) =>
+          named(`t${index}`, "queued", `Ticket ${index} ${index % 3 ? "header" : "footer"}`, {
+            position: index,
+          }),
+        ),
+      );
+      try {
+        // Only the cards near the screen are mounted, so the count tells what the search found.
+        expect(board.cards()).toEqual(Array.from({ length: 20 }, (_, index) => `t${index}`));
+        await board.type("Queue", "f");
+        const footers = Array.from({ length: 20 }, (_, index) => `t${index * 3}`);
+        expect(board.count("Queue")).toBe("100 of 300 tickets match");
+        expect(board.cards()).toEqual(footers);
+        fixture.boardRedraws = 0;
+        fixture.redrawnCards.length = 0;
+        for (const text of ["fo", "foo", "foot", "footer"]) await board.type("Queue", text);
+        expect(board.count("Queue")).toBe("100 of 300 tickets match");
+        expect(board.cards()).toEqual(footers);
+        expect(board.marked("t0")).toEqual(["footer"]);
+        expect(fixture.boardRedraws).toBe(0);
+        expect(fixture.redrawnCards).toEqual([]);
+
+        await board.type("Queue", "");
+        expect(board.cards()).toEqual(Array.from({ length: 20 }, (_, index) => `t${index}`));
+        expect(fixture.boardRedraws).toBe(0);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps a steer note being written through every search, until it is given up", async () => {
+      const board = await open(
+        Array.from({ length: 60 }, (_, index) =>
+          named(`t${index}`, "queued", index === 45 ? "Needle" : `Ticket ${index}`, {
+            position: index,
+          }),
+        ),
+      );
+      const note = () =>
+        board.container.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Steering instruction for Needle"]',
+        );
+      try {
+        await board.type("Queue", "needle");
+        expect(board.cards()).toEqual(["t45"]);
+        await board.click(board.button("Steer Needle")!);
+        const write = (text: string) =>
+          act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              note(),
+              text,
+            );
+            note()!.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        await write("Use the new colors");
+        await board.type("Queue", "");
+        // Back in its own place, far below the mounted cards, between its two neighbours.
+        expect(board.cards()).toEqual([
+          ...Array.from({ length: 20 }, (_, index) => `t${index}`),
+          "t44",
+          "t45",
+          "t46",
+        ]);
+        expect(note()?.value).toBe("Use the new colors");
+
+        // A search that finds other tickets lists them first and does not count this one.
+        await board.type("Queue", "ticket 59");
+        expect(board.cards()).toEqual(["t59", "t45"]);
+        expect(board.count("Queue")).toBe("1 of 60 tickets match");
+        expect(note()?.value).toBe("Use the new colors");
+
+        // Emptying the note doesn't take the card away from under the cursor. Closing it does.
+        await write("");
+        expect(board.cards()).toEqual(["t59", "t45"]);
+        await board.click(board.text("Cancel")!);
+        expect(board.cards()).toEqual(["t59"]);
+      } finally {
+        await board.close();
+      }
+    });
+
+    describe("while selecting several tickets", () => {
+      const card = (id: string) => document.getElementById(`vibe-item-card-${id}`)!;
+      const bulkBar = () => document.querySelector<HTMLElement>("[data-vibe-bulk-bar]");
+      const selectedCount = () => bulkBar()?.querySelector('[role="status"]')?.textContent;
+      const selected = () =>
+        [...document.querySelectorAll('[role="checkbox"][aria-checked="true"]')].map((entry) =>
+          entry.id.slice("vibe-item-card-".length),
+        );
+      const click = (id: string, shiftKey = false) =>
+        act(async () => {
+          card(id).dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey }));
+        });
+
+      it("selects, counts and deletes only what the search found", async () => {
+        fixture.deleteItem.mockReset();
+        fixture.deleteItem.mockResolvedValue({ _tag: "Success" });
+        const board = await open(queue);
+        try {
+          await board.click(board.button("Select tickets in Queue")!);
+          await board.type("Queue", "login");
+          await board.click(board.text("Select all")!);
+          expect(selected()).toEqual(["q4", "q1", "q2"]);
+          expect(selectedCount()).toBe("3 selected");
+          expect(board.text("Select all")!.disabled).toBe(true);
+
+          // What the next search hides is dropped, and does not come back with the full lane.
+          await board.type("Queue", "login redirect");
+          expect(selectedCount()).toBe("1 selected");
+          await board.type("Queue", "");
+          expect(board.cards()).toHaveLength(5);
+          expect(selected()).toEqual(["q1"]);
+          expect(board.text("Select all")!.disabled).toBe(false);
+
+          await board.type("Queue", "login");
+          await board.click(board.text("Select all")!);
+          await board.click(board.text("Delete…")!);
+          await act(async () =>
+            [...document.querySelectorAll<HTMLElement>('[role="alertdialog"] button')]
+              .find((button) => button.textContent === "Delete 3 tickets")!
+              .click(),
+          );
+          expect(
+            fixture.deleteItem.mock.calls
+              .map(([args]) => (args as { input: { itemId: string } }).input.itemId)
+              .toSorted(),
+          ).toEqual(["q1", "q2", "q4"]);
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("takes a Shift-click range in the order on screen", async () => {
+        const board = await open([
+          ...queue,
+          named("n1", "needs-you", "Old login menu"),
+          named("n2", "needs-you", "Footer"),
+          named("n3", "needs-you", "Login"),
+          named("c1", "needs-you", "Login page", {
+            attention: {
+              kind: "reviewer-edit-cancelled",
+              message: "Cancelled.",
+              at: "2026-12-10T11:00:00.000Z",
+            },
+          }),
+          named("c2", "needs-you", "Cancelled login", {
+            attention: {
+              kind: "reviewer-edit-cancelled",
+              message: "Cancelled.",
+              at: "2026-12-10T11:00:00.000Z",
+            },
+          }),
+        ]);
+        try {
+          await board.type("Queue", "login");
+          await board.click(board.button("Select tickets in Queue")!);
+          // In the queue itself, q2 and q3 are between these two.
+          await click("q4");
+          await click("q1", true);
+          expect(selected()).toEqual(["q4", "q1"]);
+
+          await board.type("Needs you", "login");
+          await board.click(board.button("Select tickets in Needs you")!);
+          await click("n1");
+          await click("c1", true);
+          expect(selected()).toEqual(["n1", "c1"]);
+          await board.click(board.text("Select all")!);
+          expect(selected()).toEqual(["n3", "n1", "c1", "c2"]);
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("keeps selecting when nothing matches, and never lets a card be dragged", async () => {
+        const board = await open(queue);
+        const grips = () =>
+          board.container.querySelectorAll(
+            '[aria-label^="Reorder "]:not([aria-label^="Reorder or move "])',
+          ).length;
+        try {
+          await board.click(board.button("Select tickets in Queue")!);
+          await board.type("Queue", "zebra");
+          expect(board.cards()).toEqual([]);
+          expect(selectedCount()).toBe("0 selected");
+          expect(board.text("Select all")!.disabled).toBe(true);
+          await board.type("Queue", "login");
+          expect(board.cards()).toEqual(["q4", "q1", "q2"]);
+          expect(grips()).toBe(0);
+          await board.click(board.text("Done")!);
+          expect(bulkBar()).toBeNull();
+          expect(grips()).toBe(0);
+          await board.type("Queue", "");
+          expect(grips()).toBe(5);
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("leaves a ticket that is only there for its steer note out of Select all", async () => {
+        const board = await open(queue);
+        try {
+          await board.click(board.button("Steer Speed up the board")!);
+          await board.type("Queue", "login");
+          expect(board.cards()).toEqual(["q4", "q1", "q2", "q3"]);
+          await board.click(board.button("Select tickets in Queue")!);
+          await board.click(board.text("Select all")!);
+          expect(selected()).toEqual(["q4", "q1", "q2"]);
+          expect(board.text("Select all")!.disabled).toBe(true);
+          // It is on screen, so it can still be picked by hand.
+          await click("q3");
+          expect(selected()).toEqual(["q4", "q1", "q2", "q3"]);
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("redraws the board only when the search hides a selected ticket", async () => {
+        const board = await open(queue);
+        try {
+          await board.click(board.button("Select tickets in Queue")!);
+          await click("q1");
+          fixture.boardRedraws = 0;
+          for (const text of ["l", "lo", "login"]) await board.type("Queue", text);
+          expect(selected()).toEqual(["q1"]);
+          expect(fixture.boardRedraws).toBe(0);
+          await board.type("Queue", "dark");
+          expect(selectedCount()).toBe("0 selected");
+          expect(fixture.boardRedraws).toBeGreaterThan(0);
+        } finally {
+          await board.close();
+        }
+      });
+    });
+
+    it("starts a new search at the top of the lane", async () => {
+      const board = await open(queue);
+      const lane = () => board.bar("Queue")!.parentElement!.nextElementSibling!;
+      try {
+        await board.type("Queue", "login");
+        lane().scrollTop = 200;
+        await board.type("Queue", "login r");
+        expect(lane().scrollTop).toBe(0);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("keeps a search going while the board updates", async () => {
+      const board = await open(queue);
+      try {
+        await board.type("Queue", "login");
+        fixture.boardResult = AsyncResult.success({
+          ...board.snapshot,
+          items: [
+            ...board.snapshot.items.map((item) =>
+              item.itemId === "q1" ? { ...item, title: "Fix the redirect" } : item,
+            ),
+            named("q5", "queued", "Login on phones", { position: 5 }),
+          ],
+        });
+        await board.render();
+        expect(board.cards()).toEqual(["q4", "q5", "q2"]);
+        expect(board.count("Queue")).toBe("3 of 6 tickets match");
+        expect(board.input("Queue").value).toBe("login");
+      } finally {
+        await board.close();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "lets a card be dragged to another place only while the queue is not searched",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(1280, 800);
+        const board = await open(queue);
+        const pointer = await createPointer();
+        const card = (id: string) => board.container.querySelector(`#vibe-item-card-${id}`)!;
+        /** Where the drag handle is, or was before the search took it away. */
+        const grip = (id: string) => {
+          const box = card(id).getBoundingClientRect();
+          return { x: box.left - 14, y: box.top + 12 };
+        };
+        try {
+          await pointer.drag(centerOf(board.button("Reorder Login")!), grip("q0"));
+          await vi.waitFor(() =>
+            expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+              input: { itemId: "q4", beforeItemId: "q0" },
+            }),
+          );
+
+          fixture.moveItem.mockClear();
+          await board.type("Queue", "login");
+          expect(board.cards()).toEqual(["q4", "q1", "q2"]);
+          await pointer.drag(centerOf(card("q2")), centerOf(card("q4")));
+          await pointer.drag(grip("q2"), grip("q4"));
+          await settle(100);
+          expect(fixture.moveItem).not.toHaveBeenCalled();
+        } finally {
+          await board.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser)(
+      "fits every lane's search on phones and in narrow columns, with compact controls",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const long = "Unbreakable".repeat(10);
+        const lanes = [
+          ["Queue", "Queue"],
+          ["Needs you", "Needs you"],
+          ["In progress", "In progress"],
+          ["In review", "In review"],
+          ["Staged", "Staged"],
+        ] as const;
+        const board = await open([
+          ...queue,
+          named("n1", "needs-you", "Pick a login color"),
+          named("w1", "working", "Build the login menu"),
+          named("r1", "reviewing", "Check the login menu"),
+          named("s1", "ready-to-release", "Staged login"),
+          ...Array.from({ length: 120 }, (_, index) =>
+            named(`d${index}`, "done", `Login ${index}`),
+          ),
+        ]);
+        const inside = (element: Element, outer: DOMRect) => {
+          const box = element.getBoundingClientRect();
+          expect(box.width).toBeGreaterThan(0);
+          expect(box.left).toBeGreaterThanOrEqual(outer.left - 0.5);
+          expect(box.right).toBeLessThanOrEqual(outer.right + 0.5);
+          return box;
+        };
+        try {
+          for (const width of [1280, 430, 375, 320]) {
+            const phone = width < 768;
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            for (const [tab, lane] of lanes) {
+              if (phone) await board.click(board.tab(tab));
+              const trigger = board.button(`Search ${lane}`)!;
+              expect(trigger.checkVisibility(), `${lane} at ${width}`).toBe(true);
+              await board.type(lane, "login");
+              const header = board.bar(lane)!.parentElement!.getBoundingClientRect();
+              inside(trigger, header);
+              const bar = inside(board.bar(lane)!, header);
+              expect(bar.height).toBeLessThanOrEqual(32);
+              const input = board.input(lane);
+              expect(inside(input, bar).width).toBeGreaterThan(60);
+              // iOS zooms in on anything smaller.
+              if (phone) expect(parseFloat(getComputedStyle(input).fontSize)).toBe(16);
+              for (const control of [trigger, board.button("Clear search")!]) {
+                expect(control.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+              }
+              inside(board.bar(lane)!.querySelector('[role="status"]')!, bar);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              if (lane === "Staged") {
+                // The button sits with the lane's other controls, and the archive's count is readable.
+                const branch = board.container.querySelector(
+                  '[title^="Configure target merge branch"]',
+                )!;
+                expect(
+                  Math.abs(centerOf(trigger).y - centerOf(branch).y),
+                  `Staged at ${width}`,
+                ).toBeLessThanOrEqual(2);
+                const archived = [...board.container.querySelectorAll("button .truncate")].find(
+                  (entry) => entry.textContent === "120 of 120 shipped",
+                )!;
+                expect(archived.scrollWidth).toBeLessThanOrEqual(archived.clientWidth);
+              }
+
+              await board.type(lane, long);
+              const clear = board.text("Clear search")!;
+              inside(clear, header);
+              expect(clear.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              await board.click(trigger);
+              expect(board.bar(lane)).toBeNull();
+            }
+          }
+        } finally {
+          await board.close();
+        }
+      },
+    );
+  });
+
+  describe("selecting several tickets", () => {
+    const failure = (message: string) => ({
+      _tag: "Failure",
+      cause: Cause.fail(new Error(message)),
+    });
+    const queue = (count: number, fields: (index: number) => Partial<VibeItem> = () => ({})) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...makeItem(`q${index}`, "queued"),
+        position: index,
+        ...fields(index),
+      }));
+    const tags = (...values: ReadonlyArray<string>) => values as ReadonlyArray<VibeTag>;
+
+    beforeEach(() => {
+      for (const command of [fixture.updateItem, fixture.requeueItem, fixture.deleteItem]) {
+        command.mockReset();
+        command.mockResolvedValue({ _tag: "Success" });
+      }
+      fixture.previewItemReset.mockClear();
+      fixture.resetItem.mockClear();
+    });
+
+    async function openBoard(items: ReadonlyArray<VibeItem>, options: object = {}) {
+      const show = (next: ReadonlyArray<VibeItem>) => {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({ items: next, usesWorktrees: true }),
+          ...options,
+        });
+      };
+      show(items);
+      const toasts = vi.spyOn(toastManager, "add");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+
+      const buttonIn = (scope: ParentNode, label: string) =>
+        [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label,
+        );
+      const press = (element: HTMLElement | undefined, init: MouseEventInit = {}) => {
+        expect(element).toBeDefined();
+        return act(async () => {
+          element!.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, ...init }),
+          );
+        });
+      };
+      const toggle = (lane: string) =>
+        document.getElementById(`vibe-bulk-toggle-${lane}`) as HTMLButtonElement | null;
+      const bar = () => container.querySelector<HTMLElement>("[data-vibe-bulk-bar]");
+      const card = (itemId: string) =>
+        document.getElementById(`vibe-item-card-${itemId}`) as HTMLButtonElement;
+      const ui = {
+        container,
+        toasts,
+        render: board.render,
+        buttonIn,
+        press,
+        toggle,
+        bar,
+        card,
+        update: async (next: ReadonlyArray<VibeItem>) => {
+          show(next);
+          await board.render();
+        },
+        select: async (lane: string, ...itemIds: ReadonlyArray<string>) => {
+          await press(toggle(lane)!);
+          for (const itemId of itemIds) await press(card(itemId));
+        },
+        selected: () =>
+          [
+            ...container.querySelectorAll<HTMLElement>('[role="checkbox"][aria-checked="true"]'),
+          ].map((entry) => entry.id.replace("vibe-item-card-", "")),
+        count: () => bar()?.querySelector('[role="status"]')?.textContent,
+        inBar: (label: string) => press(buttonIn(bar()!, label)),
+        /** Opens one of the bar's menus and picks an entry. */
+        pick: async (menu: string, entry: string) => {
+          await press(buttonIn(bar()!, menu));
+          await press(
+            [
+              ...document.querySelectorAll<HTMLElement>(
+                '[role="menuitem"], [role="menuitemradio"]',
+              ),
+            ].find((option) => option.textContent?.trim() === entry),
+          );
+        },
+        escape: (target: EventTarget = document.body) =>
+          act(async () => {
+            target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          }),
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+      return ui;
+    }
+
+    const inputs = (command: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } }) =>
+      command.mock.calls.map(([args]) => (args as { readonly input: unknown }).input);
+
+    it("starts and ends in the Queue, Needs you and Staged headers, and only there", async () => {
+      const ui = await openBoard([
+        ...queue(2),
+        makeItem("w", "working"),
+        makeItem("r", "reviewing"),
+        {
+          ...makeItem("n", "needs-you"),
+          attention: { kind: "no-submit", message: "Stopped.", at: "2026-12-10T11:00:00.000Z" },
+        },
+        makeItem("s", "ready-to-release"),
+      ]);
+      try {
+        expect(ui.container.querySelectorAll('[id^="vibe-bulk-toggle-"]')).toHaveLength(3);
+        for (const [lane, itemId] of [
+          ["queue", "q0"],
+          ["needs-you", "n"],
+          ["done", "s"],
+        ] as const) {
+          expect(ui.toggle(lane)!.getAttribute("aria-pressed")).toBe("false");
+          await ui.press(ui.toggle(lane)!);
+          expect(ui.toggle(lane)!.getAttribute("aria-pressed")).toBe("true");
+          expect(ui.bar()!.dataset.vibeBulkBar).toBe(lane);
+          // Only this lane's cards have a checkbox, in front of everything else in the card.
+          const boxes = [...ui.container.querySelectorAll('[data-slot="vibe-card-bulk-checkbox"]')];
+          expect(boxes).toHaveLength(lane === "queue" ? 2 : 1);
+          expect(boxes.every((box) => box.parentElement!.firstElementChild === box)).toBe(true);
+          await ui.press(ui.card(itemId));
+          expect(ui.selected()).toEqual([itemId]);
+        }
+
+        await ui.press(ui.toggle("done")!);
+        expect(ui.bar()).toBeNull();
+        expect(ui.container.querySelector('[role="checkbox"]')).toBeNull();
+
+        // Done leaves too, and starting again starts with nothing selected.
+        await ui.select("queue", "q1");
+        await ui.inBar("Done");
+        expect(ui.bar()).toBeNull();
+        expect(document.activeElement).toBe(ui.toggle("queue"));
+        await ui.press(ui.toggle("queue")!);
+        expect(ui.count()).toBe("0 selected");
+
+        // Outside select mode a card opens its details again.
+        await ui.inBar("Done");
+        await ui.press(ui.card("q0"));
+        expect(document.querySelector('[aria-label="Item details"]')?.textContent).toBe("Item q0");
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("has no Select button in an empty lane", async () => {
+      const ui = await openBoard([makeItem("w", "working")]);
+      try {
+        expect(ui.toggle("queue")).toBeNull();
+        expect(ui.toggle("done")).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("turns the whole card into the checkbox and stops dragging and card actions", async () => {
+      const ui = await openBoard(queue(2));
+      const cardRoot = () => ui.card("q0").closest<HTMLElement>(".group")!;
+      try {
+        expect(cardRoot().querySelector('[aria-label^="Reorder or move"]')).not.toBeNull();
+        await ui.select("queue", "q0");
+        expect(ui.card("q0").getAttribute("aria-label")).toBe("Select Item q0");
+        expect(document.querySelector('[aria-label="Item details"]')).toBeNull();
+        expect(
+          cardRoot().querySelector(
+            '[aria-label^="Reorder or move"], [aria-roledescription="sortable"]',
+          ),
+        ).toBeNull();
+        expect(
+          cardRoot().querySelector('[data-slot="vibe-card-footer"]')!.hasAttribute("inert"),
+        ).toBe(true);
+        await ui.press(ui.card("q0"));
+        expect(ui.selected()).toEqual([]);
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("selects all 45 tickets of a lane that mounts only some, a range, and clears them", async () => {
+      const items = queue(45);
+      const ui = await openBoard(items);
+      try {
+        await ui.press(ui.toggle("queue")!);
+        await ui.inBar("Select all");
+        expect(ui.count()).toBe("45 selected");
+        expect(ui.selected()).toEqual(items.slice(0, 20).map((item) => item.itemId));
+        expect(ui.buttonIn(ui.bar()!, "Select all")!.disabled).toBe(true);
+        await ui.inBar("Clear");
+        expect(ui.count()).toBe("0 selected");
+
+        await ui.press(ui.card("q3"));
+        await ui.press(ui.card("q18"), { shiftKey: true });
+        expect(ui.count()).toBe("16 selected");
+        await ui.press(ui.card("q12"), { shiftKey: true });
+        expect(ui.count()).toBe("9 selected");
+        expect(ui.selected().at(-1)).toBe("q11");
+
+        // A board update keeps the selection, and drops only tickets that left the lane.
+        await ui.update(
+          items.map((item) => (item.itemId === "q5" ? { ...item, status: "working" } : item)),
+        );
+        expect(ui.count()).toBe("8 selected");
+        await ui.update(items);
+        expect(ui.selected()).not.toContain("q5");
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("redraws only the card that was toggled", async () => {
+      const ui = await openBoard(queue(30));
+      try {
+        await ui.press(ui.toggle("queue")!);
+        fixture.redrawnCards.length = 0;
+        await ui.press(ui.card("q4"));
+        expect(new Set(fixture.redrawnCards)).toEqual(new Set(["q4"]));
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("selects only what a filter shows, and forgets what it hides", async () => {
+      const ui = await openBoard(
+        queue(4, (index) => ({ priority: index % 2 === 0 ? "high" : "low" })),
+      );
+      const filter = async (label: string) => {
+        const drawer = ui.container.querySelector('[data-slot="vibe-tag-filter-drawer"]')!;
+        await ui.press(
+          [...drawer.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((button) =>
+            button.textContent?.includes(label),
+          ),
+        );
+      };
+      try {
+        await ui.press(
+          ui.container.querySelector<HTMLElement>('[data-testid="vibe-board-filter-toggle"]')!,
+        );
+        await ui.press(ui.toggle("queue")!);
+        await ui.inBar("Select all");
+        await filter("High");
+        expect(ui.selected()).toEqual(["q0", "q2"]);
+        await filter("High");
+        // The two that were hidden are not selected behind the person's back.
+        expect(ui.count()).toBe("2 selected");
+
+        await filter("Low");
+        await ui.inBar("Select all");
+        await ui.inBar("Delete…");
+        await ui.press(
+          ui.buttonIn(document.querySelector('[role="alertdialog"]')!, "Delete 2 tickets"),
+        );
+        expect(inputs(fixture.deleteItem)).toEqual([{ itemId: "q1" }, { itemId: "q3" }]);
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("starts over when another board opens", async () => {
+      const ui = await openBoard(queue(2));
+      try {
+        await ui.select("queue", "q0");
+        await ui.render("env-2" as EnvironmentId);
+        expect(ui.bar()).toBeNull();
+        await ui.render();
+        expect(ui.bar()).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("ends when a phone shows another lane", async () => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(max-width: 767px)"
+          ? {
+              ...matchMedia(query),
+              matches: true,
+              addEventListener: () => {},
+              removeEventListener: () => {},
+            }
+          : matchMedia(query),
+      );
+      const ui = await openBoard([...queue(2), makeItem("s", "ready-to-release")]);
+      const lane = (label: string) =>
+        [
+          ...ui.container.querySelectorAll<HTMLElement>(
+            '[aria-label="Board columns"] [role="tab"]',
+          ),
+        ].find((tab) => tab.firstElementChild?.textContent === label);
+      try {
+        await ui.press(lane("Queue"));
+        await ui.select("queue", "q0");
+        expect(ui.count()).toBe("1 selected");
+        await ui.press(lane("Staged"));
+        expect(ui.bar()).toBeNull();
+        await ui.press(lane("Queue"));
+        expect(ui.bar()).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("ends with Escape, but not from a text field or an open menu", async () => {
+      const ui = await openBoard(queue(2));
+      const input = document.createElement("input");
+      document.body.append(input);
+      try {
+        await ui.select("queue", "q0");
+        await ui.escape(input);
+        expect(ui.count()).toBe("1 selected");
+        await ui.press(ui.buttonIn(ui.bar()!, "Priority"));
+        await ui.escape(document.querySelector('[role="menu"]')!);
+        expect(ui.count()).toBe("1 selected");
+        await ui.escape();
+        expect(ui.bar()).toBeNull();
+      } finally {
+        input.remove();
+        await ui.close();
+      }
+    });
+
+    it("sets priority, type and Fast mode, and sends nothing for tickets that already match", async () => {
+      const ui = await openBoard(queue(3, (index) => (index === 0 ? { priority: "high" } : {})));
+      try {
+        await ui.select("queue", "q0", "q1", "q2");
+        await ui.pick("Priority", "High");
+        expect(inputs(fixture.updateItem)).toEqual([
+          { itemId: "q1", priority: "high" },
+          { itemId: "q2", priority: "high" },
+        ]);
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: "success", title: "Priority set on 3 tickets" }),
+        );
+        // Edits keep the selection for the next one.
+        expect(ui.count()).toBe("3 selected");
+
+        fixture.updateItem.mockClear();
+        await ui.pick("Type", "Bug");
+        expect(inputs(fixture.updateItem)).toHaveLength(3);
+        expect(inputs(fixture.updateItem)[0]).toEqual({ itemId: "q0", itemType: "bug" });
+
+        fixture.updateItem.mockClear();
+        await ui.pick("Fast mode", "Fast");
+        expect(inputs(fixture.updateItem)[2]).toEqual({ itemId: "q2", fastMode: true });
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("adds and removes tags without touching each ticket's other tags", async () => {
+      const ui = await openBoard(
+        queue(2, (index) => ({ tags: [...tags(...(index === 0 ? ["ui", "old"] : ["old"]))] })),
+      );
+      try {
+        await ui.select("queue", "q0", "q1");
+        await ui.inBar("Tags…");
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        const pill = (label: string) =>
+          [...dialog.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(
+            (entry) => entry.textContent === label,
+          )!;
+        expect(pill("ui").getAttribute("aria-checked")).toBe("mixed");
+        expect(pill("old").getAttribute("aria-checked")).toBe("true");
+        expect(ui.buttonIn(dialog, "Apply to 2 tickets")!.disabled).toBe(true);
+        await ui.press(pill("ui"));
+        await ui.press(pill("old"));
+        expect(dialog.textContent).toContain("Adds ui. Removes old.");
+        await ui.press(ui.buttonIn(dialog, "Apply to 2 tickets"));
+        expect(inputs(fixture.updateItem)).toEqual([
+          { itemId: "q0", tags: ["ui"] },
+          { itemId: "q1", tags: ["ui"] },
+        ]);
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("pauses, resumes and clears schedules on the tickets that have one, and sets one on all", async () => {
+      const schedule = {
+        kind: "once",
+        timezone: "UTC",
+        runAt: "2026-12-11T09:00:00.000Z",
+        enabled: true,
+      } as const;
+      const ui = await openBoard(queue(3, (index) => (index < 2 ? { schedule } : {})));
+      try {
+        await ui.select("queue", "q0", "q1", "q2");
+        await ui.pick("Schedule", "Pause 2 of 3");
+        expect(inputs(fixture.updateItem)).toEqual([
+          { itemId: "q0", schedule: { ...schedule, enabled: false } },
+          { itemId: "q1", schedule: { ...schedule, enabled: false } },
+        ]);
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            title: "Schedule paused on 2 tickets",
+            description: "1 ticket left as it was.",
+          }),
+        );
+        fixture.updateItem.mockClear();
+        await ui.pick("Schedule", "Clear 2 of 3");
+        expect(inputs(fixture.updateItem)).toEqual([
+          { itemId: "q0", schedule: null },
+          { itemId: "q1", schedule: null },
+        ]);
+        fixture.updateItem.mockClear();
+        await ui.pick("Schedule", "Set…");
+        await ui.press(ui.buttonIn(document.querySelector('[role="dialog"]')!, "Set schedule"));
+        expect(inputs(fixture.updateItem)).toEqual(
+          ["q0", "q1", "q2"].map((itemId) => ({
+            itemId,
+            schedule: expect.objectContaining({ kind: "once" }),
+          })),
+        );
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("moves the selected tickets together, in queue order, past tickets a filter hides", async () => {
+      const ui = await openBoard(queue(5));
+      try {
+        await ui.select("queue", "q4", "q2");
+        await ui.pick("Move", "To top");
+        expect(inputs(fixture.moveItem)).toEqual([
+          { itemId: "q2", beforeItemId: "q0" },
+          { itemId: "q4", beforeItemId: "q0" },
+        ]);
+        fixture.moveItem.mockClear();
+        await ui.pick("Move", "To bottom");
+        expect(inputs(fixture.moveItem)).toEqual([{ itemId: "q2", beforeItemId: "q4" }]);
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("deletes only after a confirmation that names the tickets, then leaves select mode", async () => {
+      const ui = await openBoard(
+        queue(3, (index) =>
+          index === 1
+            ? { workspaceKind: "worktree", worktreePath: "/Users/me/acme-q1", branch: "vibe/q1" }
+            : {},
+        ),
+      );
+      const confirm = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+      try {
+        await ui.select("queue", "q0", "q1");
+        await ui.inBar("Delete…");
+        expect(confirm()!.textContent).toContain("Delete 2 tickets?");
+        expect(confirm()!.textContent).toContain("Item q1");
+        expect(confirm()!.textContent).not.toContain("Item q2");
+        expect(confirm()!.textContent).toContain("1 worktree and its branch are removed too");
+        await ui.press(ui.buttonIn(confirm()!, "Cancel"));
+        expect(fixture.deleteItem).not.toHaveBeenCalled();
+        expect(ui.count()).toBe("2 selected");
+
+        await ui.inBar("Delete…");
+        await ui.press(ui.buttonIn(confirm()!, "Delete 2 tickets"));
+        expect(inputs(fixture.deleteItem)).toEqual([{ itemId: "q0" }, { itemId: "q1" }]);
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: "success", title: "Deleted 2 tickets" }),
+        );
+        expect(ui.bar()).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("shows progress, keeps failed tickets selected with the reason, and can try them again", async () => {
+      const ui = await openBoard(queue(3));
+      let release = () => {};
+      const waiting = new Promise<void>((resolve) => (release = resolve));
+      fixture.deleteItem.mockImplementation(async (args) => {
+        const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
+        if (itemId === "q0") return { _tag: "Success" };
+        await waiting;
+        return itemId === "q1" ? failure("An agent just started on it.") : { _tag: "Success" };
+      });
+      const confirmDelete = async (label: string) => {
+        await ui.inBar("Delete…");
+        await ui.press(ui.buttonIn(document.querySelector('[role="alertdialog"]')!, label));
+      };
+      try {
+        await ui.select("queue", "q0", "q1", "q2");
+        await confirmDelete("Delete 3 tickets");
+        expect(ui.count()).toBe("Deleting 1 of 3…");
+        expect(ui.bar()!.getAttribute("aria-busy")).toBe("true");
+        expect(ui.buttonIn(ui.bar()!, "Done")!.disabled).toBe(true);
+        expect(ui.toggle("queue")!.disabled).toBe(true);
+        // Nothing can be toggled, or left with Escape, while it runs.
+        await ui.press(ui.card("q2"));
+        await ui.escape();
+        expect(ui.selected()).toContain("q2");
+
+        await act(async () => release());
+        expect(ui.selected()).toEqual(["q1"]);
+        const failed = ui.container.querySelector('[data-slot="vibe-bulk-failures"]')!;
+        expect(failed.textContent).toContain("1 ticket failed and is still selected");
+        expect(failed.textContent).toContain("Item q1: An agent just started on it.");
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            type: "error",
+            title: "1 of 3 tickets failed",
+            description: expect.stringContaining("Deleted 2 tickets."),
+          }),
+        );
+
+        fixture.deleteItem.mockReset();
+        fixture.deleteItem.mockResolvedValue({ _tag: "Success" });
+        await confirmDelete("Delete 1 ticket");
+        expect(inputs(fixture.deleteItem)).toEqual([{ itemId: "q1" }]);
+        expect(ui.bar()).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("requeues the tickets in Needs you that can go back, and leaves questions alone", async () => {
+      const paused = (itemId: string, kind: "no-submit" | "owner-question") =>
+        ({
+          ...makeItem(itemId, "needs-you"),
+          attention: { kind, message: "Stopped.", at: "2026-12-10T11:00:00.000Z" },
+        }) as VibeItem;
+      const ui = await openBoard([
+        paused("a", "no-submit"),
+        paused("b", "owner-question"),
+        paused("c", "no-submit"),
+      ]);
+      try {
+        await ui.press(ui.toggle("needs-you")!);
+        await ui.inBar("Select all");
+        await ui.inBar("Requeue 2 of 3");
+        expect(inputs(fixture.requeueItem)).toEqual([{ itemId: "a" }, { itemId: "c" }]);
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({ description: "1 ticket left as it was." }),
+        );
+        expect(ui.bar()).toBeNull();
+      } finally {
+        await ui.close();
+      }
+    });
+
+    it("resets after checking each worktree, and says which one cannot be reset", async () => {
+      const ui = await openBoard(
+        queue(3, (index) =>
+          index < 2
+            ? {
+                workspaceKind: "worktree",
+                worktreePath: `/Users/me/acme-q${index}`,
+                branch: `vibe/q${index}`,
+              }
+            : {},
+        ),
+      );
+      const usual = fixture.previewItemReset.getMockImplementation()!;
+      fixture.previewItemReset.mockImplementation((async (args: unknown) => {
+        const preview = await usual(args);
+        const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
+        return itemId === "q1"
+          ? { ...preview, value: { ...preview.value, refusal: "Its checkout is in use." } }
+          : { ...preview, value: { ...preview.value, uncommittedFiles: 2 } };
+      }) as unknown as typeof usual);
+      try {
+        await ui.select("queue", "q0", "q1", "q2");
+        await ui.inBar("Reset 2 of 3…");
+        const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+        expect(confirm.textContent).toContain("Reset 1 ticket?");
+        expect(confirm.textContent).toContain("2 uncommitted files");
+        expect(confirm.textContent).toContain("Item q1: Its checkout is in use.");
+        expect(fixture.resetItem).not.toHaveBeenCalled();
+        await ui.press(ui.buttonIn(confirm, "Reset 1 ticket"));
+        expect(inputs(fixture.resetItem)).toEqual([{ itemId: "q0" }]);
+      } finally {
+        fixture.previewItemReset.mockImplementation(usual);
+        await ui.close();
+      }
+    });
+
+    /** Long titles, tags and a worktree, so cards and headers are as full as they get. */
+    const fullQueue = (count: number) =>
+      queue(count, (index) => ({
+        title: `Keep the import running when ticket ${index} loses its connection halfway`,
+        priority: index % 2 === 0 ? "high" : "low",
+        itemType: "bug",
+        tags: [...tags("ui", "imports")],
+        workspaceKind: "worktree",
+        worktreePath: `/Users/me/acme-q${index}`,
+        branch: `vibe/q${index}`,
+      }));
+    const box = (element: Element) => element.getBoundingClientRect();
+    const isVisible = (element: Element) => box(element).width > 0;
+    /** Every visible one is inside `within`, painted on top at its centre, and clear of the others. */
+    const expectClear = (elements: ReadonlyArray<Element>, within: DOMRect) => {
+      const boxes = elements.map(box).filter((rect) => rect.width > 0);
+      expect(boxes.length).toBeGreaterThan(0);
+      for (const [index, rect] of boxes.entries()) {
+        const label = elements[index]!.textContent ?? "";
+        expect(rect.left, label).toBeGreaterThanOrEqual(within.left - 0.5);
+        expect(rect.right, label).toBeLessThanOrEqual(within.right + 0.5);
+        for (const other of boxes.slice(index + 1)) {
+          const x = Math.min(rect.right, other.right) - Math.max(rect.left, other.left);
+          const y = Math.min(rect.bottom, other.bottom) - Math.max(rect.top, other.top);
+          expect(Math.min(x, y), label).toBeLessThanOrEqual(0.5);
+        }
+      }
+    };
+    const isHit = (element: Element) => {
+      const { x, y } = centerOf(element);
+      return element.contains(document.elementFromPoint(x, y));
+    };
+
+    defineTest.runIf(inBrowser).each([320, 390, 430])(
+      "keeps the button, bar and cards compact and reachable at %i px",
+      async (width) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, 780);
+        const pointer = await createPointer();
+        const ui = await openBoard(fullQueue(12));
+        try {
+          const header = ui.container.querySelector('[data-slot="vibe-queue-column-header"]')!;
+          const toggle = ui.toggle("queue")!;
+          const controls = () => [...header.querySelectorAll("button")].filter(isVisible);
+          const headerHeight = box(header).height;
+          expect(headerHeight).toBeLessThanOrEqual(40);
+          expect(controls()[0]).toBe(toggle);
+          expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
+          expect(box(toggle).height).toBeLessThanOrEqual(24);
+          expectClear(controls(), box(header));
+
+          const firstTop = box(ui.card("q0")).top;
+          // The browser sends a tap's click a moment after the finger lifts.
+          await pointer.tap(centerOf(toggle));
+          await vi.waitFor(() => expect(ui.bar()).not.toBeNull());
+          expect(box(header).height).toBe(headerHeight);
+          const bar = ui.bar()!;
+          const emptyHeight = box(bar).height;
+          expect(emptyHeight).toBeLessThanOrEqual(72);
+
+          // Taps on the title, on a resting button and on the card's own padding all select it.
+          const cardRoot = (itemId: string) => ui.card(itemId).closest<HTMLElement>(".group")!;
+          await pointer.tap(centerOf(ui.card("q0")));
+          await vi.waitFor(() => expect(ui.selected()).toEqual(["q0"]));
+          const footer = box(cardRoot("q1").querySelector('[data-slot="vibe-card-footer"]')!);
+          await pointer.tap({ x: footer.left + 24, y: footer.top + footer.height / 2 });
+          await vi.waitFor(() => expect(ui.selected()).toEqual(["q0", "q1"]));
+          const edge = box(cardRoot("q1"));
+          for (const [point, selected] of [
+            [{ x: edge.right - 5, y: edge.bottom - 5 }, ["q0"]],
+            [{ x: edge.left + 5, y: edge.top + 5 }, ["q0", "q1"]],
+          ] as const) {
+            await pointer.tap(point);
+            await vi.waitFor(() => expect(ui.selected()).toEqual(selected));
+          }
+          // The first selected ticket does not push the list away under the finger.
+          expect(box(bar).height).toBeCloseTo(emptyHeight, 0);
+          expect(box(ui.card("q0")).top - firstTop).toBeCloseTo(emptyHeight, 0);
+          for (const itemId of ["q0", "q2"]) {
+            const root = cardRoot(itemId);
+            const checkbox = box(root.querySelector('[data-slot="vibe-card-bulk-checkbox"]')!);
+            expect(checkbox.right).toBeLessThanOrEqual(box(ui.card(itemId)).left);
+            expect(checkbox.left - box(root).left).toBeLessThanOrEqual(20);
+          }
+
+          // One row of actions that only scrolls sideways, and gets to the last one.
+          const actions = bar.querySelector<HTMLElement>('[data-slot="vibe-bulk-actions"]')!;
+          const buttons = [...actions.querySelectorAll("button")];
+          expect(new Set(buttons.map((button) => Math.round(box(button).top))).size).toBe(1);
+          expect(getComputedStyle(actions).overflowY).toBe("hidden");
+          expect(actions.scrollHeight).toBeLessThanOrEqual(actions.clientHeight);
+          expect(actions.scrollWidth).toBeGreaterThan(actions.clientWidth);
+          expect(isHit(buttons[0]!)).toBe(true);
+          actions.scrollLeft = actions.scrollWidth;
+          expect(buttons.at(-1)!.textContent).toBe("Delete…");
+          expect(isHit(buttons.at(-1)!)).toBe(true);
+          const summary = [...bar.firstElementChild!.children];
+          expectClear(summary, box(bar));
+          expect(new Set(summary.map((entry) => Math.round(centerOf(entry).y))).size).toBe(1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+          // Scrolled down the lane, the bar stays on top and still takes taps.
+          const scrollport = ui.container.querySelector<HTMLElement>(boardScrollportSelector)!;
+          await act(async () => {
+            scrollport.scrollTop = scrollport.scrollHeight;
+          });
+          await settle(50);
+          expect(scrollport.scrollTop).toBeGreaterThan(300);
+          expect(ui.count()).toBe("2 selected");
+          expect(box(bar).top).toBeCloseTo(box(scrollport).top, 0);
+          const selectAll = ui.buttonIn(bar, "Select all")!;
+          expect(isHit(selectAll)).toBe(true);
+          await pointer.tap(centerOf(selectAll));
+          await vi.waitFor(() => expect(ui.count()).toBe("12 selected"));
+          await pointer.tap(centerOf(ui.buttonIn(bar, "Done")!));
+          await vi.waitFor(() => expect(ui.bar()).toBeNull());
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser).each([320, 390])(
+      "keeps the bar of Needs you on top of the scrolled lane at %i px",
+      async (width) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, 700);
+        const pointer = await createPointer();
+        const ui = await openBoard(
+          Array.from({ length: 12 }, (_, index) => ({
+            ...makeItem(`n${index}`, "needs-you"),
+            title: `Keep the import running when ticket ${index} loses its connection halfway`,
+            attention: {
+              kind: "no-submit",
+              message: "The builder stopped before handing in its work.",
+              at: "2026-12-10T11:00:00.000Z",
+            },
+          })),
+        );
+        try {
+          await ui.press(
+            [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+              (tab) => tab.firstElementChild?.textContent === "Needs you",
+            ),
+          );
+          const toggle = ui.toggle("needs-you")!;
+          const header = toggle.parentElement!.parentElement!;
+          expect(box(header).height).toBeLessThanOrEqual(40);
+          expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
+          await pointer.tap(centerOf(toggle));
+          await vi.waitFor(() => expect(ui.bar()).not.toBeNull());
+          await pointer.tap(centerOf(ui.card("n0")));
+          await vi.waitFor(() => expect(ui.count()).toBe("1 selected"));
+
+          const scrollport = ui.container.querySelector<HTMLElement>(boardScrollportSelector)!;
+          await act(async () => {
+            scrollport.scrollTop = scrollport.scrollHeight;
+          });
+          await settle(50);
+          expect(scrollport.scrollTop).toBeGreaterThan(300);
+          const bar = ui.bar()!;
+          expect(box(bar).top).toBeCloseTo(box(scrollport).top, 0);
+          expect(ui.count()).toBe("1 selected");
+          await pointer.tap(centerOf(ui.card("n11")));
+          await vi.waitFor(() => expect(ui.selected()).toEqual(["n0", "n11"]));
+          const requeue = ui.buttonIn(bar, "Requeue")!;
+          expect(isHit(requeue)).toBe(true);
+          await pointer.tap(centerOf(requeue));
+          await vi.waitFor(() => expect(fixture.requeueItem).toHaveBeenCalledTimes(2));
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser).each([320, 375, 390])(
+      "keeps the Queue and Staged headers on one row in their longest form at %i px",
+      async (width) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, 780);
+        const board = {
+          ...makeSnapshot({ autoDequeue: false, autoDequeueResumesAt: null }).board,
+        };
+        const ui = await openBoard([...fullQueue(2), makeItem("s", "ready-to-release")], { board });
+        try {
+          const header = ui.container.querySelector('[data-slot="vibe-queue-column-header"]')!;
+          const controls = [...header.querySelectorAll("button")].filter(isVisible);
+          expect(
+            controls.map((control) => control.textContent || control.getAttribute("aria-label")),
+          ).toEqual(["Select", "Manual dequeue", "Until…", "Search Queue", "New item"]);
+          expectClear(controls, box(header));
+          const rows = (elements: ReadonlyArray<Element>) =>
+            new Set(elements.map((element) => Math.round(centerOf(element).y))).size;
+          expect(rows(controls)).toBe(1);
+          expect(box(header).right - box(controls.at(-1)!).right).toBeCloseTo(12, 0);
+
+          await ui.press(
+            [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+              (tab) => tab.firstElementChild?.textContent === "Staged",
+            ),
+          );
+          const staged = ui.container.querySelector('[data-slot="vibe-done-column-header"]')!;
+          const stagedControls = [...staged.querySelectorAll("button")].filter(isVisible);
+          expect(stagedControls[0]).toBe(ui.toggle("done"));
+          expect(stagedControls.at(-1)!.getAttribute("aria-label")).toBe("Search Staged");
+          expectClear(stagedControls, box(staged));
+          expect(rows(stagedControls)).toBe(1);
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser)(
+      "selects a range that starts on a card scrolled far away",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(1440, 860);
+        const ui = await openBoard(fullQueue(60));
+        try {
+          await ui.press(ui.toggle("queue")!);
+          await ui.press(ui.card("q1"));
+          const body = ui.card("q0").closest<HTMLElement>('[class~="md:overflow-y-auto"]')!;
+          await vi.waitFor(async () => {
+            body.scrollTop = body.scrollHeight;
+            await settle(20);
+            expect(ui.card("q59")).not.toBeNull();
+          });
+          // The cards in the middle of the range are not mounted at either end.
+          expect(ui.card("q30")).toBeNull();
+          await ui.press(ui.card("q58"), { shiftKey: true });
+          expect(ui.count()).toBe("58 selected");
+          expect(ui.selected()).not.toContain("q59");
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser).each([1024, 1440])(
+      "fits the bar inside each lane on a %i px desktop",
+      async (width) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, 860);
+        const pointer = await createPointer();
+        const ui = await openBoard([
+          ...fullQueue(12),
+          {
+            ...makeItem("n", "needs-you"),
+            attention: { kind: "no-submit", message: "Stopped.", at: "2026-12-10T11:00:00.000Z" },
+          },
+          makeItem("s", "ready-to-release"),
+        ]);
+        try {
+          for (const [lane, itemId] of [
+            ["done", "s"],
+            ["needs-you", "n"],
+            ["queue", "q0"],
+          ] as const) {
+            const toggle = ui.toggle(lane)!;
+            // The lanes do not all fit next to each other here.
+            toggle.scrollIntoView({ block: "nearest", inline: "center" });
+            const header = toggle.parentElement!.parentElement!;
+            expect(header.querySelector("button")).toBe(toggle);
+            expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
+            const headerHeight = box(header).height;
+            await pointer.click(centerOf(toggle));
+            expect(box(header).height).toBe(headerHeight);
+            await pointer.click(centerOf(ui.card(itemId)));
+            expect(ui.selected()).toEqual([itemId]);
+            const bar = ui.bar()!;
+            expectClear([...bar.querySelectorAll("button")], box(bar));
+            for (const button of bar.querySelectorAll("button:not(:disabled)")) {
+              expect(isHit(button), button.textContent!).toBe(true);
+            }
+          }
+          // Lane headers without the button line up with the ones that have it.
+          const nameTop = (label: string) =>
+            box(
+              [...ui.container.querySelectorAll("span")].find(
+                (span) => span.textContent === label && isVisible(span),
+              )!,
+            ).top;
+          expect(nameTop("In progress")).toBe(nameTop("Queue"));
+          expect(nameTop("In progress")).toBe(nameTop("Needs you"));
+          // The lane scrolls under the bar.
+          const bar = ui.bar()!;
+          const top = box(bar).top;
+          const body = ui.card("q0").closest<HTMLElement>('[class~="md:overflow-y-auto"]')!;
+          body.scrollTop = body.scrollHeight;
+          expect(body.scrollTop).toBeGreaterThan(300);
+          expect(box(bar).top).toBe(top);
+        } finally {
+          await ui.close();
+        }
+      },
+    );
   });
 });

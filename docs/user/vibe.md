@@ -40,6 +40,18 @@ Long columns load only the cards near the part you are looking at, so a board wi
 
 For visual work, keep the item open to watch **Verification screenshots** update as agents generate images or share previews in chat. Tap a thumbnail to open the gallery. **Attachments** stays reserved for images you supply at intake or via **Add image**, paste, or drop.
 
+### Searching a lane
+
+Select the magnifying glass at the top of a lane to search only that lane. The board shows the matching tickets with the best match first, marks what matched in their titles, and counts them, such as **4 of 82**.
+
+- The search covers titles, descriptions, tags, type, priority and ticket IDs. Type several words in any order to narrow it down: `high login` finds high-priority tickets about login.
+- Small typos and shortened words still match, such as `serach` or `srch` for "search". In descriptions, only typos are forgiven.
+- In **Staged**, the search also looks through the shipped archive and opens it for you.
+- Select **×** or press Escape to clear the search, and again to close it. When nothing matches, **Clear search** brings the whole lane back. Each lane keeps its own search until you open another board.
+- A ticket whose steer box is open, or holds a note you haven't sent, stays at the end of the list, so the note isn't lost.
+
+While **Queue** is searched, cards can't be dragged, because the order on screen is not the queue's order. **Start** still works, and on a phone the card's menu still has **Move to top** and **Move to bottom**, which count the whole queue.
+
 ### Reading a board from a chat
 
 An agent reads a board with the `vibe_board` tool. `get_board` returns a short overview, never more than 32 KB however big the board is:
@@ -215,6 +227,20 @@ Items that an earlier version parked under **Needs you** with a question move ba
 - **A stop inside a chat returns the item to Queue**: If a Builder or Reviewer chat is stopped from the chat itself, its item goes to the back of **Queue** instead of waiting under **Needs you**. It keeps its branch and files. A stopped Builder is told to check the chat for newer instructions first, and a stopped review [comes next again](#when-a-review-is-cancelled). With **Auto** on it starts again when its turn comes, which is straight away if nothing else is queued. To keep it from starting again, use **Stop** on the card or pause the board. A chat that ended without anyone asking for a stop still waits under **Needs you**.
 - **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
 - **Active Auto-route visibility**: In-flight **Auto-route** intake chats appear at the top of the **Queue** column with live routing status, a direct **Open chat** link to jump into the triage thread, and a **Cancel** action to interrupt the request cleanly. Cards clear automatically once routing finishes or is cancelled, without affecting regular queue ordering or counts. A request you cancel is never reported as failed. One that ends on its own without creating or matching an item still shows **Auto-route failed** with **Retry**. Once every waiting request is done, the Auto-route chat moves to the archive so it doesn't stay in your sidebar. It stays put while it is still working or is waiting for your answer or approval. **Open chat** on a failed card still opens it from the archive.
+
+### Changing several tickets at once
+
+The checklist button at the left of the **Queue**, **Needs you** and **Staged** headers (labelled **Select** on wider phones) starts selecting in that lane. Every card gets a checkbox, and a click or tap anywhere on a card selects it instead of opening it. Shift-click selects everything in between. **Select all** takes the tickets the lane shows, so with a filter on, only the matching ones.
+
+The bar under the header changes all selected tickets together:
+
+- **Queue**: move to the top or bottom, priority, type, tags, Fast mode, schedule, reset and delete.
+- **Needs you**: requeue, priority, type, tags, Fast mode, schedule and delete.
+- **Staged**: priority, type, tags and delete.
+
+Under **Tags…**, a dash marks a tag only some of the tickets have. It stays that way unless you select it. **Reset…** and **Delete…** list the tickets and ask first. A label such as **Requeue 2 of 3** means the action fits only two of the selected tickets, and the third is left as it is. A ticket whose merge is running, or that holds a failed deploy, can't be deleted here.
+
+If some tickets fail, the rest still go through. The failed ones stay selected with the reason, so you can try again. Leave with **Done**, the button in the header, or **Escape**. Showing another lane on a phone or opening another board also ends the selection. Cards in that lane can't be dragged while you select.
 
 ### Ending Manual dequeue at a set time
 

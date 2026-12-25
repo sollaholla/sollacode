@@ -64,6 +64,19 @@ export async function createPointer() {
         await Promise.all([sendTouch("touchStart", [point]), sendTouch("touchEnd", [])]);
       });
     },
+    /** Drags with the button held, slowly enough for the page to follow, then lets go. */
+    async drag(from: Point, to: Point) {
+      const steps = 8;
+      await mouse("mouseMoved", from);
+      await mouse("mousePressed", from);
+      for (let step = 1; step <= steps; step += 1) {
+        const at = (start: number, end: number) => start + ((end - start) * step) / steps;
+        await mouse("mouseMoved", { x: at(from.x, to.x), y: at(from.y, to.y) }, true);
+        await settle(20);
+      }
+      await mouse("mouseReleased", to);
+      await mouse("mouseMoved", { x: 1, y: 1 });
+    },
     /** Clicks, holding the button down for `holdMs`, then moves the pointer out of the way. */
     async click(point: Point, holdMs = 0) {
       await mouse("mouseMoved", point);
@@ -73,7 +86,7 @@ export async function createPointer() {
       await mouse("mouseMoved", { x: 1, y: 1 });
     },
     /** Presses at `from` and keeps holding. The caller moves on from there and lets go. */
-    async drag(from: Point) {
+    async startDrag(from: Point) {
       await mouse("mouseMoved", from);
       await mouse("mousePressed", from);
       return {

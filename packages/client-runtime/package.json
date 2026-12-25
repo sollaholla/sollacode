@@ -427,6 +427,10 @@
       "types": "./src/state/vibeSchedule.ts",
       "default": "./src/state/vibeSchedule.ts"
     },
+    "./state/vibe-ticket-search": {
+      "types": "./src/state/vibeTicketSearch.ts",
+      "default": "./src/state/vibeTicketSearch.ts"
+    },
     "./files/file-path": {
       "types": "./src/files/filePath.ts",
       "default": "./src/files/filePath.ts"

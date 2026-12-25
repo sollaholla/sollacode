@@ -183,6 +183,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type ComponentProps,
   type HTMLAttributes,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -289,6 +290,9 @@ import {
   type VibeBoardSteerOutcome,
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
+import { VibeBulkBar, VibeBulkSelectToggle } from "./VibeBulkSelect";
+import { useVibeBulkSelect } from "./useVibeBulkSelect";
+import type { VibeBulkLane } from "./vibeBulkSelection";
 import { useAutoDequeueResumeLabel, VibeAutoDequeueTimer } from "./VibeAutoDequeueTimer";
 import {
   VibeStuckBadge,
@@ -323,6 +327,7 @@ import {
   type VibeMergeGroupHandlers,
 } from "./VibeMergeGroup";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { ColumnEmptyState } from "./VibeColumnEmptyState";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
@@ -341,6 +346,16 @@ import {
 } from "./VibeItemSteerControl";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
+import {
+  useKeepWhileSearching,
+  VibeLaneBody,
+  VibeLaneMatches,
+  VibeLaneNoMatches,
+  VibeLaneSearchButton,
+  VibeLaneSearchField,
+  VibeSearchableLane,
+  VibeTicketTitle,
+} from "./VibeLaneSearch";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -380,6 +395,7 @@ import {
   applyOptimisticQueueOrder,
   DONE_DROPPABLE_ID,
   IN_PROGRESS_DROPPABLE_ID,
+  isQueueReorderLocked,
   isVibeItemSwappable,
   QUEUE_DROPPABLE_ID,
   reorderQueuedIds,
@@ -478,8 +494,12 @@ const VIBE_LANE_MODE_PILL_AUTO_CLASS =
 const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
   "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
+/** On the smallest phones a lane header keeps to one row by leaving out the icons beside its labels. */
+const VIBE_LANE_HEADER_LABEL_ONLY_CLASS = "max-[359px]:[&>svg]:hidden";
+
 const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
   VIBE_LANE_MODE_PILL_BASE_CLASS,
+  VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
   "relative focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
 );
 const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
@@ -596,6 +616,9 @@ const DRAG_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 const NO_RELEASES: ReadonlyArray<VibeReleaseHistoryEntry> = [];
 const NO_ITEMS: ReadonlyArray<VibeItem> = [];
 
+/** On a phone the lane tabs name the lane, so this only holds its search. */
+const LANE_HEADER_CLASS =
+  "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b px-3 py-1.5 md:px-3.5 md:py-2.5";
 const COLUMN_BODY_CLASS = cn(
   "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3",
   NO_SCROLL_ANCHORING,
@@ -1300,6 +1323,8 @@ function VibeItemCard({
   mergeHoldTooltip,
   scheduleNowMs,
   isOverlay,
+  bulkSelected,
+  onBulkToggle,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
@@ -1342,7 +1367,11 @@ function VibeItemCard({
   /** The board's clock, for a card that shows how long ago or how soon something is. */
   readonly scheduleNowMs?: number | undefined;
   readonly isOverlay?: boolean | undefined;
+  /** Whether the card is selected while its lane selects several; `undefined` the rest of the time. */
+  readonly bulkSelected?: boolean | undefined;
+  readonly onBulkToggle?: ((itemId: VibeItemId, range: boolean) => void) | undefined;
 }) {
+  const bulkSelecting = bulkSelected !== undefined;
   const steer = useVibeItemSteer({
     item,
     environmentId,
@@ -1355,6 +1384,10 @@ function VibeItemCard({
       steer.confirmation !== null ||
       steer.draft.length > 0 ||
       steer.attachments.length > 0,
+  );
+  useKeepWhileSearching(
+    item.itemId,
+    steer.open || steer.sending || steer.draft.trim() !== "" || steer.attachments.length > 0,
   );
   const nowMs = scheduleNowMs ?? Date.now();
   const scheduleInfo = getVibeItemSchedulePresentation(item, nowMs);
@@ -1393,7 +1426,7 @@ function VibeItemCard({
     item.worktreeBytes !== undefined ||
     attachmentsCount > 0,
   );
-  const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
+  const hasMobileActions = !isOverlay && !bulkSelecting && (mobileActions?.length ?? 0) > 0;
   const editContainedIn = mergeHold?.editContainedIn;
   const mergeActions = isOverlay
     ? []
@@ -1448,7 +1481,7 @@ function VibeItemCard({
     <>
       <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
         <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-body font-medium leading-snug text-foreground">
-          {item.title}
+          <VibeTicketTitle item={item} />
         </span>
         {cancelled ? (
           <span
@@ -1909,17 +1942,37 @@ function VibeItemCard({
         "group flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
         isOverlay
           ? "border-primary/60 bg-card shadow-lg"
-          : selected
+          : (bulkSelected ?? selected)
             ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
             : stalledEscalation
               ? "border-rose-500/45 bg-rose-500/[0.03] hover:border-rose-500/65 hover:shadow-xs dark:bg-rose-500/[0.05]"
               : scheduleInfo.isFutureHeld
                 ? "border-dashed border-indigo-500/35 bg-indigo-500/[0.025] hover:border-indigo-500/55 hover:shadow-xs dark:bg-indigo-500/[0.04]"
                 : "border-border/80 hover:border-primary/40 hover:shadow-xs",
+        bulkSelecting && "cursor-pointer select-none",
       )}
+      // The whole card takes the tap while selecting, also from the checkbox button inside it.
+      onClick={bulkSelecting ? (event) => onBulkToggle?.(item.itemId, event.shiftKey) : undefined}
     >
       <div className="flex min-w-0 items-start gap-1.5">
-        {isOverlay ? (
+        {bulkSelecting ? (
+          <span
+            aria-hidden="true"
+            data-slot="vibe-card-bulk-checkbox"
+            className="mt-0.5 flex shrink-0 items-center justify-center p-0.75"
+          >
+            <span
+              className={cn(
+                "flex size-4 items-center justify-center rounded-[.25rem] border",
+                bulkSelected
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-zinc-500 bg-background dark:bg-input/32",
+              )}
+            >
+              {bulkSelected ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
+            </span>
+          </span>
+        ) : isOverlay ? (
           <span
             aria-hidden="true"
             className="mt-0.5 hidden shrink-0 items-center justify-center rounded-md p-1 text-muted-foreground/70 md:flex"
@@ -1981,7 +2034,14 @@ function VibeItemCard({
           <button
             id={vibeItemCardFocusId(item.itemId)}
             type="button"
-            onClick={onSelect}
+            {...(bulkSelecting
+              ? {
+                  role: "checkbox",
+                  "aria-checked": bulkSelected,
+                  "aria-label": `Select ${item.title}`,
+                }
+              : {})}
+            onClick={bulkSelecting ? undefined : onSelect}
             className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
           >
             {cardBody}
@@ -1991,7 +2051,11 @@ function VibeItemCard({
       {hasFooterRow ? (
         <div
           data-slot="vibe-card-footer"
-          className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+          inert={bulkSelecting}
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2",
+            bulkSelecting && "opacity-55",
+          )}
         >
           {hasWorkflowChats && environmentId && workflowChats ? (
             <VibeCardWorkflowChatActions
@@ -2194,12 +2258,17 @@ function VibeItemCard({
           ) : null}
         </div>
       ) : null}
-      {!isOverlay ? <VibeItemSteerPanel item={item} steer={steer} variant="card" /> : null}
+      {isOverlay ? null : (
+        <div inert={bulkSelecting} className="contents">
+          <VibeItemSteerPanel item={item} steer={steer} variant="card" />
+        </div>
+      )}
     </div>
   );
 }
 
 const QUEUED_DRAG_DATA: VibeDragItemData = { kind: "queued" };
+const LOCKED_QUEUED_DRAG_DATA: VibeDragItemData = { kind: "queued", reorderLocked: true };
 const NO_SWAP_OPTIONS: ReadonlyArray<SwappableActiveOption> = [];
 
 /** What cards in long lists can do. The board passes one unchanging object to all of them. */
@@ -2214,6 +2283,8 @@ interface VibeCardActions {
     ...args: Parameters<VibeItemSteerHandler>
   ) => ReturnType<VibeItemSteerHandler>;
   readonly retry: (item: VibeItem) => void;
+  /** Selects or deselects the card while its lane selects several. */
+  readonly bulkToggle: (itemId: VibeItemId, range: boolean) => void;
   readonly unblock: VibeUnblockHandler;
   readonly mergeHold: VibeMergeHoldHandlers;
   readonly mergeGroup: VibeMergeGroupHandlers;
@@ -2236,6 +2307,8 @@ interface VibeListCardProps {
   /** Whether this board can merge tickets together at all. */
   readonly canGroupMerges: boolean;
   readonly actions: VibeCardActions;
+  /** Whether the card is selected while its lane selects several; `undefined` the rest of the time. */
+  readonly bulkSelected?: boolean | undefined;
 }
 
 /**
@@ -2264,6 +2337,7 @@ const BoardListCard = memo(function BoardListCard({
       latestReview={reviews?.at(-1)}
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onBulkToggle={actions.bulkToggle}
       onSteer={canSteer ? (...args) => actions.steer(item, ...args) : undefined}
       onRetry={canRetry ? () => actions.retry(item) : undefined}
       onUnblock={actions.unblock}
@@ -2276,6 +2350,8 @@ const BoardListCard = memo(function BoardListCard({
 interface QueuedCardProps extends VibeListCardProps {
   readonly isFirst: boolean;
   readonly isLast: boolean;
+  /** While the lane is searched its neighbors are not the queue's, so only top and bottom stay. */
+  readonly reorderLocked: boolean;
   /** Why the board's priority blocker keeps this item waiting, or `null` when it can start. */
   readonly holdMessage: string | null;
   readonly busy: boolean;
@@ -2292,6 +2368,7 @@ const QueuedCard = memo(function QueuedCard({
   actions,
   isFirst,
   isLast,
+  reorderLocked,
   holdMessage,
   busy,
   capacityLabel,
@@ -2300,7 +2377,7 @@ const QueuedCard = memo(function QueuedCard({
   canHoldMerges,
   canGroupMerges,
   ...card
-}: QueuedCardProps & { readonly dragHandleProps: Record<string, unknown> }) {
+}: QueuedCardProps & { readonly dragHandleProps: Record<string, unknown> | undefined }) {
   const { item, recentReleases, scheduleNowMs } = card;
   const held = holdMessage !== null;
   // A vetoed hold is parked; Escalate or Reinstate resumes it.
@@ -2318,20 +2395,24 @@ const QueuedCard = memo(function QueuedCard({
       disabled: isFirst,
       onSelect: () => actions.move(item.itemId, "top"),
     },
-    {
-      id: "move-up",
-      label: "Move up",
-      icon: <ArrowUpIcon className="size-4" />,
-      disabled: isFirst,
-      onSelect: () => actions.move(item.itemId, "up"),
-    },
-    {
-      id: "move-down",
-      label: "Move down",
-      icon: <ArrowDownIcon className="size-4" />,
-      disabled: isLast,
-      onSelect: () => actions.move(item.itemId, "down"),
-    },
+    ...(reorderLocked
+      ? []
+      : [
+          {
+            id: "move-up",
+            label: "Move up",
+            icon: <ArrowUpIcon className="size-4" />,
+            disabled: isFirst,
+            onSelect: () => actions.move(item.itemId, "up"),
+          },
+          {
+            id: "move-down",
+            label: "Move down",
+            icon: <ArrowDownIcon className="size-4" />,
+            disabled: isLast,
+            onSelect: () => actions.move(item.itemId, "down"),
+          },
+        ]),
     {
       id: "move-bottom",
       label: "Move to bottom",
@@ -2388,6 +2469,7 @@ const QueuedCard = memo(function QueuedCard({
       latestReview={reviews?.at(-1)}
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
+      onBulkToggle={actions.bulkToggle}
       onStart={canSwapStart || contained ? undefined : () => actions.start(item)}
       startDisabled={held || parked || busy || nothingToSwap}
       startTooltip={startTooltip}
@@ -2406,11 +2488,16 @@ const QueuedCard = memo(function QueuedCard({
 });
 
 const SortableQueuedCard = memo(function SortableQueuedCard(props: QueuedCardProps) {
+  const selecting = props.bulkSelected !== undefined;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.item.itemId,
-    data: QUEUED_DRAG_DATA,
+    data: props.reorderLocked ? LOCKED_QUEUED_DRAG_DATA : QUEUED_DRAG_DATA,
+    disabled: selecting || props.reorderLocked,
   });
-  const dragHandleProps = useMemo(() => ({ ...attributes, ...listeners }), [attributes, listeners]);
+  const dragHandleProps = useMemo(
+    () => (props.reorderLocked ? undefined : { ...attributes, ...listeners }),
+    [attributes, listeners, props.reorderLocked],
+  );
   return (
     <div
       ref={setNodeRef}
@@ -2463,6 +2550,8 @@ function DraggableActiveCard({
   roleModelConfig,
   mobileActions,
   scheduleNowMs,
+  bulkSelected,
+  onBulkToggle,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
@@ -2493,13 +2582,17 @@ function DraggableActiveCard({
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly scheduleNowMs?: number | undefined;
+  readonly bulkSelected?: boolean | undefined;
+  readonly onBulkToggle?: ((itemId: VibeItemId, range: boolean) => void) | undefined;
 }) {
   const isActiveStatus =
     item.status === "working" ||
     item.status === "reviewing" ||
     item.status === "waiting-resource" ||
     item.status === "waiting-merge";
-  const canDrag = isActiveStatus || (item.status === "needs-you" && canAcceptToDone);
+  const canDrag =
+    bulkSelected === undefined &&
+    (isActiveStatus || (item.status === "needs-you" && canAcceptToDone));
   const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: item.itemId,
@@ -2545,12 +2638,20 @@ function DraggableActiveCard({
         dragHandleLabel={dragHandleLabel}
         mobileActions={mobileActions}
         scheduleNowMs={scheduleNowMs}
+        bulkSelected={bulkSelected}
+        onBulkToggle={onBulkToggle}
       />
     </div>
   );
 }
 
+type LaneSearchProps = Pick<
+  ComponentProps<typeof VibeSearchableLane>,
+  "boardKey" | "lane" | "searchItems" | "tagStyles"
+>;
+
 function InProgressDropColumn({
+  search,
   hidden,
   panelProps,
   draggingQueuedItem,
@@ -2558,6 +2659,7 @@ function InProgressDropColumn({
   header,
   children,
 }: {
+  readonly search: LaneSearchProps;
   readonly hidden: boolean;
   readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingQueuedItem: boolean;
@@ -2570,7 +2672,8 @@ function InProgressDropColumn({
     disabled: !draggingQueuedItem,
   });
   return (
-    <div
+    <VibeSearchableLane
+      {...search}
       ref={setNodeRef}
       {...panelProps}
       className={cn(
@@ -2584,25 +2687,27 @@ function InProgressDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_BODY_CLASS}>
+      <VibeLaneBody className={COLUMN_BODY_CLASS}>
         {draggingQueuedItem ? (
           <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-caption font-medium text-sky-700 dark:text-sky-300">
             {dropHint ?? "Drop here to start now"}
           </div>
         ) : null}
         {children}
-      </div>
-    </div>
+      </VibeLaneBody>
+    </VibeSearchableLane>
   );
 }
 
 function DoneDropColumn({
+  search,
   hidden,
   panelProps,
   draggingAcceptableItem,
   header,
   children,
 }: {
+  readonly search: LaneSearchProps;
   readonly hidden: boolean;
   readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingAcceptableItem: boolean;
@@ -2614,7 +2719,8 @@ function DoneDropColumn({
     disabled: !draggingAcceptableItem,
   });
   return (
-    <div
+    <VibeSearchableLane
+      {...search}
       ref={setNodeRef}
       {...panelProps}
       className={cn(
@@ -2628,19 +2734,20 @@ function DoneDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_BODY_CLASS}>
+      <VibeLaneBody className={COLUMN_BODY_CLASS}>
         {draggingAcceptableItem ? (
           <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-caption font-medium text-emerald-700 dark:text-emerald-300">
             Drop here to accept as Staged
           </div>
         ) : null}
         {children}
-      </div>
-    </div>
+      </VibeLaneBody>
+    </VibeSearchableLane>
   );
 }
 
 function QueueDropColumn({
+  search,
   hidden,
   panelProps,
   draggingActiveItem,
@@ -2648,6 +2755,7 @@ function QueueDropColumn({
   header,
   children,
 }: {
+  readonly search: LaneSearchProps;
   readonly hidden: boolean;
   readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingActiveItem: boolean;
@@ -2660,7 +2768,8 @@ function QueueDropColumn({
     disabled: !draggingActiveItem,
   });
   return (
-    <div
+    <VibeSearchableLane
+      {...search}
       ref={setNodeRef}
       {...panelProps}
       className={cn(
@@ -2674,40 +2783,15 @@ function QueueDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_BODY_CLASS}>
+      <VibeLaneBody className={COLUMN_BODY_CLASS}>
         {draggingActiveItem ? (
           <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-caption font-medium text-primary">
             {dropHint ?? "Drop here to move back to Queue"}
           </div>
         ) : null}
         {children}
-      </div>
-    </div>
-  );
-}
-
-function ColumnEmptyState({
-  icon,
-  title,
-  description,
-  action,
-}: {
-  readonly icon: ReactNode;
-  readonly title: string;
-  readonly description: string;
-  readonly action?: ReactNode;
-}) {
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/70 px-4 py-8 text-center">
-      <div className="mb-2 flex size-8 items-center justify-center rounded-full bg-muted/70 text-muted-foreground/80">
-        {icon}
-      </div>
-      <div className="text-xs font-medium text-foreground/85">{title}</div>
-      <p className="mt-1 max-w-[15rem] text-caption leading-relaxed text-muted-foreground">
-        {description}
-      </p>
-      {action ? <div className="mt-3">{action}</div> : null}
-    </div>
+      </VibeLaneBody>
+    </VibeSearchableLane>
   );
 }
 
@@ -3593,6 +3677,60 @@ export function VibeBoardPage({
     () => ({ ...serverColumns, queued: displayedQueued }),
     [displayedQueued, serverColumns],
   );
+  const effectiveMobileColumn: MobileColumnKey =
+    mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const [attentionItems, cancelledItems] = useMemo(() => {
+    const isCancelled = (item: VibeItem) => item.attention?.kind === "reviewer-edit-cancelled";
+    return [
+      columns.needsYou.filter((item) => !isCancelled(item)),
+      columns.needsYou.filter(isCancelled),
+    ];
+  }, [columns.needsYou]);
+  /** Each lane's lists from top to bottom. A search sorts every list by itself. */
+  const bulkLists = useMemo(
+    () => ({
+      queue: [columns.queued],
+      "needs-you": [attentionItems, cancelledItems],
+      done: [columns.done],
+    }),
+    [attentionItems, cancelledItems, columns.done, columns.queued],
+  );
+  const bulkLanes = useMemo(
+    () => ({
+      queue: columns.queued,
+      "needs-you": bulkLists["needs-you"].flat(),
+      done: columns.done,
+    }),
+    [bulkLists, columns.done, columns.queued],
+  );
+  const heldDeployItemIds = useMemo(
+    () => new Set((snapshot?.deployHolds ?? []).map((hold) => hold.itemId)),
+    [snapshot?.deployHolds],
+  );
+  const bulk = useVibeBulkSelect({
+    environmentId,
+    projectId,
+    items: snapshot?.items,
+    lanes: bulkLanes,
+    shownLane: mobileLayout ? effectiveMobileColumn : null,
+    allowedTags: snapshot?.board.allowedTags,
+    heldDeployItemIds,
+  });
+  /** Hidden while a lane has nothing to select, so an empty lane keeps a clean header. */
+  const bulkToggle = (lane: VibeBulkLane) =>
+    bulkLanes[lane].length > 0 || bulk.lane === lane ? (
+      <VibeBulkSelectToggle bulk={bulk} lane={lane} />
+    ) : null;
+  const bulkBar = (lane: VibeBulkLane) =>
+    bulk.lane === lane ? (
+      <VibeBulkBar
+        bulk={bulk}
+        lane={lane}
+        lists={bulkLists[lane]}
+        environmentId={environmentId}
+        board={snapshot?.board}
+      />
+    ) : null;
   const working = useMemo(() => {
     let waiting = 0;
     for (const item of columns.inProgress) {
@@ -5393,6 +5531,10 @@ export function VibeBoardPage({
 
     // Reordering inside the Queue
     if (activeItem.status !== "queued" || activeId === overId) return;
+    // A search can start while a card is held. The order on screen is then not the queue's.
+    if (isQueueReorderLocked(active.data.current) || isQueueReorderLocked(over.data.current)) {
+      return;
+    }
     const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
     if (oldIndex === -1) return;
     if (overId === QUEUE_DROPPABLE_ID) {
@@ -5657,6 +5799,7 @@ export function VibeBoardPage({
     },
     steer: handleSteerItem,
     retry: (item) => void handleRetryItem(item),
+    bulkToggle: bulk.toggle,
     unblock: handleUnblock,
     mergeHold: {
       edit: (itemId) => openMergeDialog("merge-after", itemId),
@@ -5680,6 +5823,7 @@ export function VibeBoardPage({
       move: (...args) => latestCardActions.current.move(...args),
       steer: (...args) => latestCardActions.current.steer(...args),
       retry: (...args) => latestCardActions.current.retry(...args),
+      bulkToggle: (...args) => latestCardActions.current.bulkToggle(...args),
       unblock: (...args) => latestCardActions.current.unblock(...args),
       mergeHold: {
         edit: (...args) => latestCardActions.current.mergeHold.edit(...args),
@@ -5719,6 +5863,17 @@ export function VibeBoardPage({
     roleModelConfig: listRoleModelConfig,
     canHoldMerges,
     canGroupMerges,
+  });
+  // With worktrees nearly all finished tickets are in the archive, so a search has to look there too.
+  const stagedAndShipped = useMemo(
+    () => [...columns.done, ...columns.shippedArchive],
+    [columns.done, columns.shippedArchive],
+  );
+  const laneSearch = (lane: string, searchItems: ReadonlyArray<VibeItem>): LaneSearchProps => ({
+    boardKey: `${environmentId}:${projectId}`,
+    lane,
+    searchItems,
+    tagStyles: cardTagStyles,
   });
   const snapshotSteering = snapshot?.steering ?? null;
   const boardSteeringActive = useBoardSteeringActive(environmentId, snapshotSteering);
@@ -6053,8 +6208,6 @@ export function VibeBoardPage({
     [clearNewAttachments, updateAutoIntakeModel],
   );
 
-  const effectiveMobileColumn: MobileColumnKey =
-    mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
   const selectMobileColumn = (next: MobileColumnKey) => {
     setMobileColumn(next);
     writeRememberedMobileColumn(environmentId, projectId, next);
@@ -6087,14 +6240,6 @@ export function VibeBoardPage({
   const laneShown = (key: MobileColumnKey) => !mobileLayout || effectiveMobileColumn === key;
   /** Dragging needs the card it started on, and closing the details returns the focus to theirs. */
   const pinnedCards = [draggingItemId, selectedItemId];
-  const attentionItems = useMemo(
-    () => columns.needsYou.filter((item) => item.attention?.kind !== "reviewer-edit-cancelled"),
-    [columns.needsYou],
-  );
-  const cancelledItems = useMemo(
-    () => columns.needsYou.filter((item) => item.attention?.kind === "reviewer-edit-cancelled"),
-    [columns.needsYou],
-  );
   const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
     readonly key: MobileColumnKey;
@@ -8159,6 +8304,7 @@ export function VibeBoardPage({
                 <>
                   {/* Queue column (sortable + droppable target for active items) */}
                   <QueueDropColumn
+                    search={laneSearch("Queue", columns.queued)}
                     hidden={effectiveMobileColumn !== "queue"}
                     panelProps={columnPanelProps("queue")}
                     draggingActiveItem={draggingActiveItem}
@@ -8168,106 +8314,115 @@ export function VibeBoardPage({
                         : "Drop here to move back to Queue"
                     }
                     header={
-                      <div
-                        data-slot="vibe-queue-column-header"
-                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
-                      >
-                        <div className="hidden min-w-0 items-center gap-2 md:flex">
-                          <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60" />
-                          <span className="text-xs font-semibold tracking-tight text-foreground">
-                            Queue
-                          </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
-                            {columns.queued.length}
-                          </span>
-                          {scheduledQueuedCount > 0 ? (
-                            <span
-                              data-slot="vibe-queue-scheduled-count"
-                              title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
-                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-micro font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
-                            >
-                              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              {scheduledQueuedCount}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={autoDequeue}
-                                  aria-label="Toggle automatic dequeue"
-                                  onClick={() =>
-                                    void updateBoard({
-                                      environmentId,
-                                      input: { projectId, autoDequeue: !autoDequeue },
-                                    })
-                                  }
-                                  className={cn(
-                                    VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                    autoDequeue
-                                      ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
-                                      : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                  )}
-                                />
-                              }
-                            >
-                              {autoDequeue ? (
-                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              ) : (
-                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                              )}
-                              {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
-                            </TooltipTrigger>
-                            <TooltipPopup>
-                              {autoDequeue
-                                ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
-                                : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
-                            </TooltipPopup>
-                          </Tooltip>
-                          {/* Older servers never send the field, and could not keep a time. */}
-                          {!autoDequeue && board?.autoDequeueResumesAt !== undefined ? (
-                            <VibeAutoDequeueTimer
-                              resumesAt={board.autoDequeueResumesAt}
-                              onSave={handleSaveAutoDequeueTime}
-                              className={cn(
-                                VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                              )}
-                            />
-                          ) : null}
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label="Add item to queue"
-                                  className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
-                                  onClick={() => setCreateOpen(true)}
-                                />
-                              }
-                            >
-                              <PlusIcon className="size-3.5" />
-                            </TooltipTrigger>
-                            <TooltipPopup>Add item to queue</TooltipPopup>
-                          </Tooltip>
-                        </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          data-testid="vibe-queue-mobile-new-item"
-                          className="h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden"
-                          onClick={() => setCreateOpen(true)}
+                      <>
+                        <div
+                          data-slot="vibe-queue-column-header"
+                          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
                         >
-                          <PlusIcon className="size-3" aria-hidden="true" />
-                          New item
-                        </Button>
-                      </div>
+                          <div className="contents min-w-0 items-center gap-2 md:flex">
+                            {bulkToggle("queue")}
+                            <span className="hidden size-2 shrink-0 rounded-full bg-muted-foreground/60 md:inline" />
+                            <span className="hidden text-xs font-semibold tracking-tight text-foreground md:inline">
+                              Queue
+                            </span>
+                            <span className="hidden rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground md:inline">
+                              {columns.queued.length}
+                            </span>
+                            {scheduledQueuedCount > 0 ? (
+                              <span
+                                data-slot="vibe-queue-scheduled-count"
+                                title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
+                                className="hidden items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-micro font-medium tabular-nums text-indigo-700 md:inline-flex dark:text-indigo-300"
+                              >
+                                <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                {scheduledQueuedCount}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={autoDequeue}
+                                    aria-label="Toggle automatic dequeue"
+                                    onClick={() =>
+                                      void updateBoard({
+                                        environmentId,
+                                        input: { projectId, autoDequeue: !autoDequeue },
+                                      })
+                                    }
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      autoDequeue
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {autoDequeue ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {autoDequeue
+                                  ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
+                                  : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
+                              </TooltipPopup>
+                            </Tooltip>
+                            {/* Older servers never send the field, and could not keep a time. */}
+                            {!autoDequeue && board?.autoDequeueResumesAt !== undefined ? (
+                              <VibeAutoDequeueTimer
+                                resumesAt={board.autoDequeueResumesAt}
+                                onSave={handleSaveAutoDequeueTime}
+                                className={cn(
+                                  VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                  VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                )}
+                              />
+                            ) : null}
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label="Add item to queue"
+                                    className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
+                                    onClick={() => setCreateOpen(true)}
+                                  />
+                                }
+                              >
+                                <PlusIcon className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup>Add item to queue</TooltipPopup>
+                            </Tooltip>
+                            <VibeLaneSearchButton />
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            data-testid="vibe-queue-mobile-new-item"
+                            className={cn(
+                              "h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden",
+                              VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
+                            )}
+                            onClick={() => setCreateOpen(true)}
+                          >
+                            <PlusIcon className="size-3" aria-hidden="true" />
+                            New item
+                          </Button>
+                          <VibeLaneSearchField />
+                        </div>
+                        {bulkBar("queue")}
+                      </>
                     }
                   >
                     {!autoDequeue ? (
@@ -8359,29 +8514,39 @@ export function VibeBoardPage({
                         ))}
                       </section>
                     ) : null}
-                    <SortableContext items={queuedItemIds} strategy={verticalListSortingStrategy}>
-                      <WindowedCards
-                        key={projectId}
-                        items={columns.queued}
-                        active={laneShown("queue")}
-                        pinned={pinnedCards}
-                      >
-                        {(item, index) => (
-                          <SortableQueuedCard
-                            {...cardData(item)}
-                            notes={notesByItem.get(item.itemId)}
-                            actions={cardActions}
-                            isFirst={index === 0}
-                            isLast={index === columns.queued.length - 1}
-                            holdMessage={heldByBlocker(item) ? namedHoldMessage : null}
-                            busy={pendingItemIds.has(item.itemId)}
-                            capacityLabel={slotsFull ? capacityLabel : null}
-                            swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
-                            addSlotOffer={addSlotOffer}
-                          />
-                        )}
-                      </WindowedCards>
-                    </SortableContext>
+                    <VibeLaneMatches items={columns.queued}>
+                      {(shown, query) => (
+                        <SortableContext
+                          items={queuedItemIds}
+                          strategy={verticalListSortingStrategy}
+                        >
+                          <WindowedCards
+                            key={projectId}
+                            items={shown}
+                            active={laneShown("queue")}
+                            pinned={pinnedCards}
+                          >
+                            {(item) => (
+                              <SortableQueuedCard
+                                {...cardData(item)}
+                                notes={notesByItem.get(item.itemId)}
+                                actions={cardActions}
+                                isFirst={item === columns.queued[0]}
+                                isLast={item === columns.queued.at(-1)}
+                                reorderLocked={query !== ""}
+                                holdMessage={heldByBlocker(item) ? namedHoldMessage : null}
+                                busy={pendingItemIds.has(item.itemId)}
+                                capacityLabel={slotsFull ? capacityLabel : null}
+                                swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
+                                addSlotOffer={addSlotOffer}
+                                bulkSelected={bulk.selectedIn("queue", item.itemId)}
+                              />
+                            )}
+                          </WindowedCards>
+                        </SortableContext>
+                      )}
+                    </VibeLaneMatches>
+                    <VibeLaneNoMatches />
                     {columns.queued.length === 0 &&
                     activeAutoIntakes.length === 0 &&
                     queuedAutoIntakeRuns.length === 0 ? (
@@ -8406,7 +8571,11 @@ export function VibeBoardPage({
 
                   {/* Needs you / Cancelled column (only when non-empty) */}
                   {columns.needsYou.length > 0 ? (
-                    <div
+                    <VibeSearchableLane
+                      {...laneSearch(
+                        attentionItems.length > 0 ? "Needs you" : "Cancelled",
+                        columns.needsYou,
+                      )}
                       {...columnPanelProps("needs-you")}
                       className={cn(
                         "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
@@ -8418,17 +8587,18 @@ export function VibeBoardPage({
                     >
                       <div
                         className={cn(
-                          "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                          LANE_HEADER_CLASS,
                           attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
                         )}
                       >
                         <div className="flex items-center gap-2">
+                          {bulkToggle("needs-you")}
                           {attentionItems.length > 0 ? (
-                            <span className="size-2 rounded-full bg-amber-500" />
+                            <span className="hidden size-2 rounded-full bg-amber-500 md:inline" />
                           ) : null}
                           <span
                             className={cn(
-                              "text-xs font-semibold tracking-tight",
+                              "hidden text-xs font-semibold tracking-tight md:inline",
                               attentionItems.length > 0
                                 ? "text-amber-800 dark:text-amber-300"
                                 : "text-muted-foreground",
@@ -8438,7 +8608,7 @@ export function VibeBoardPage({
                           </span>
                           <span
                             className={cn(
-                              "rounded-full px-2 py-0.5 text-caption font-medium tabular-nums",
+                              "hidden rounded-full px-2 py-0.5 text-caption font-medium tabular-nums md:inline",
                               attentionItems.length > 0
                                 ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                 : "bg-muted text-muted-foreground",
@@ -8449,95 +8619,120 @@ export function VibeBoardPage({
                               : cancelledItems.length}
                           </span>
                         </div>
+                        <VibeLaneSearchButton className="max-md:ml-auto" />
+                        <VibeLaneSearchField />
                       </div>
-                      <div className={COLUMN_BODY_CLASS}>
-                        <WindowedCards
-                          key={projectId}
-                          items={attentionItems}
-                          active={laneShown("needs-you")}
-                          windowed={false}
-                        >
-                          {(item) => {
-                            const acceptEligible = canAcceptBoardItem(item);
-                            return (
-                              <DraggableActiveCard
-                                mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                                mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                                environmentId={environmentId}
-                                item={item}
-                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                notes={notesByItem.get(item.itemId)}
-                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                                recentReleases={recentReleases}
-                                workflowChats={resolveVibeItemWorkflowChats({
-                                  item,
-                                  reviews: reviewsByItem.get(item.itemId),
-                                  recentReleases,
-                                })}
-                                tagStyles={board?.tagStyles}
-                                selected={selectedItemId === item.itemId}
-                                canAcceptToDone={acceptEligible}
-                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                                onRetry={() => void handleRetryItem(item)}
-                                retryPending={pendingItemIds.has(item.itemId)}
-                                onSteer={(message, attachments) =>
-                                  handleSteerItem(item, message, attachments)
-                                }
-                                roleModelConfig={itemRoleModelConfig}
-                                scheduleNowMs={cardClock(item)}
-                                mobileActions={
-                                  acceptEligible
-                                    ? [
-                                        {
-                                          id: "accept-done",
-                                          label: "Accept as Staged…",
-                                          icon: <CheckCircle2Icon className="size-4" />,
-                                          onSelect: () => setPendingDoneDropItem(item),
-                                        },
-                                      ]
-                                    : undefined
-                                }
-                              />
-                            );
-                          }}
-                        </WindowedCards>
-                        {cancelledItems.length > 0 ? (
-                          <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
-                            {attentionItems.length > 0 ? (
-                              <h3 className="text-xs font-medium text-muted-foreground">
-                                Cancelled ({cancelledItems.length})
-                              </h3>
-                            ) : null}
+                      {bulkBar("needs-you")}
+                      <VibeLaneBody className={COLUMN_BODY_CLASS}>
+                        <VibeLaneMatches items={attentionItems}>
+                          {(shown) => (
                             <WindowedCards
                               key={projectId}
-                              items={cancelledItems}
+                              items={shown}
                               active={laneShown("needs-you")}
-                              pinned={pinnedCards}
+                              windowed={false}
                             >
-                              {(item) => (
-                                <BoardListCard
-                                  {...cardData(item)}
-                                  actions={cardActions}
-                                  canRetry
-                                  retryPending={pendingItemIds.has(item.itemId)}
-                                />
-                              )}
+                              {(item) => {
+                                const acceptEligible = canAcceptBoardItem(item);
+                                return (
+                                  <DraggableActiveCard
+                                    mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                                    mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                                    environmentId={environmentId}
+                                    item={item}
+                                    latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                    notes={notesByItem.get(item.itemId)}
+                                    latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                    recentReleases={recentReleases}
+                                    workflowChats={resolveVibeItemWorkflowChats({
+                                      item,
+                                      reviews: reviewsByItem.get(item.itemId),
+                                      recentReleases,
+                                    })}
+                                    tagStyles={board?.tagStyles}
+                                    selected={selectedItemId === item.itemId}
+                                    canAcceptToDone={acceptEligible}
+                                    onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                    onRetry={() => void handleRetryItem(item)}
+                                    retryPending={pendingItemIds.has(item.itemId)}
+                                    onSteer={(message, attachments) =>
+                                      handleSteerItem(item, message, attachments)
+                                    }
+                                    roleModelConfig={itemRoleModelConfig}
+                                    scheduleNowMs={cardClock(item)}
+                                    bulkSelected={bulk.selectedIn("needs-you", item.itemId)}
+                                    onBulkToggle={bulk.toggle}
+                                    mobileActions={
+                                      acceptEligible
+                                        ? [
+                                            {
+                                              id: "accept-done",
+                                              label: "Accept as Staged…",
+                                              icon: <CheckCircle2Icon className="size-4" />,
+                                              onSelect: () => setPendingDoneDropItem(item),
+                                            },
+                                          ]
+                                        : undefined
+                                    }
+                                  />
+                                );
+                              }}
                             </WindowedCards>
-                          </section>
-                        ) : null}
-                      </div>
-                    </div>
+                          )}
+                        </VibeLaneMatches>
+                        <VibeLaneMatches items={cancelledItems}>
+                          {(shown) =>
+                            shown.length > 0 ? (
+                              <section
+                                aria-label="Cancelled items"
+                                className="flex flex-col gap-2.5"
+                              >
+                                {attentionItems.length > 0 ? (
+                                  <h3 className="text-xs font-medium text-muted-foreground">
+                                    Cancelled ({shown.length})
+                                  </h3>
+                                ) : null}
+                                <WindowedCards
+                                  key={projectId}
+                                  items={shown}
+                                  active={laneShown("needs-you")}
+                                  pinned={pinnedCards}
+                                >
+                                  {(item) => (
+                                    <BoardListCard
+                                      {...cardData(item)}
+                                      actions={cardActions}
+                                      canRetry
+                                      retryPending={pendingItemIds.has(item.itemId)}
+                                      bulkSelected={bulk.selectedIn("needs-you", item.itemId)}
+                                    />
+                                  )}
+                                </WindowedCards>
+                              </section>
+                            ) : null
+                          }
+                        </VibeLaneMatches>
+                        <VibeLaneNoMatches />
+                      </VibeLaneBody>
+                    </VibeSearchableLane>
                   ) : null}
 
                   {/* In progress (draggable back to Queue; droppable from Queue to start/swap) */}
                   <InProgressDropColumn
+                    search={laneSearch("In progress", columns.inProgress)}
                     hidden={effectiveMobileColumn !== "in-progress"}
                     panelProps={columnPanelProps("in-progress")}
                     draggingQueuedItem={canDropDraggedQueuedToInProgress}
                     dropHint={inProgressDropHint}
                     header={
-                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                        <div className="flex items-center gap-2">
+                      <div
+                        className={cn(
+                          LANE_HEADER_CLASS,
+                          "border-border/70",
+                          columns.inProgress.length === 0 && "max-md:hidden",
+                        )}
+                      >
+                        <div className="hidden items-center gap-2 md:flex">
                           <span className="size-2 rounded-full bg-sky-500" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             In progress
@@ -8559,116 +8754,125 @@ export function VibeBoardPage({
                             <TooltipPopup>{working.description}</TooltipPopup>
                           </Tooltip>
                         </div>
+                        <VibeLaneSearchButton className="max-md:ml-auto" />
+                        <VibeLaneSearchField />
                       </div>
                     }
                   >
-                    <WindowedCards
-                      key={projectId}
-                      items={columns.inProgress}
-                      active={laneShown("in-progress")}
-                      windowed={false}
-                    >
-                      {(item) => {
-                        const hasKnownStatus = isKnownVibeItemStatus(item.status);
-                        const acceptEligible = canAcceptBoardItem(item);
-                        const canClearWait =
-                          item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
-                        const stuckWait = stuckWaits.get(item.itemId);
-                        const unblockLabel = stuckWait ? vibeUnblockLabel(item, stuckWait) : null;
-                        return (
-                          <DraggableActiveCard
-                            mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                            mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                            environmentId={environmentId}
-                            item={item}
-                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                            notes={notesByItem.get(item.itemId)}
-                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                            recentReleases={recentReleases}
-                            workflowChats={resolveVibeItemWorkflowChats({
-                              item,
-                              reviews: reviewsByItem.get(item.itemId),
-                              recentReleases,
-                            })}
-                            tagStyles={board?.tagStyles}
-                            selected={selectedItemId === item.itemId}
-                            canAcceptToDone={acceptEligible}
-                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                            onClearMergeWait={
-                              canClearWait ? () => void handleClearMergeWait(item) : undefined
-                            }
-                            clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
-                            stuckWait={stuckWait}
-                            onUnblock={cardActions.unblock}
-                            onStop={
-                              hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
-                            }
-                            stopDisabled={pendingItemIds.has(item.itemId)}
-                            stopTooltip={
-                              autoDequeue
-                                ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
-                                : "Stop and return to queue"
-                            }
-                            onSteer={
-                              hasKnownStatus
-                                ? (message, attachments) =>
-                                    handleSteerItem(item, message, attachments)
-                                : undefined
-                            }
-                            roleModelConfig={itemRoleModelConfig}
-                            scheduleNowMs={cardClock(item)}
-                            mobileActions={[
-                              ...(stuckWait && unblockLabel
-                                ? [
-                                    {
-                                      id: "unblock",
-                                      label: unblockLabel,
-                                      icon: (
-                                        <VibeUnblockIcon stuck={stuckWait} className="size-4" />
-                                      ),
-                                      disabled: stuckWait.pending,
-                                      onSelect: () => handleUnblock(stuckWait),
-                                    },
-                                  ]
-                                : []),
-                              ...(canClearWait
-                                ? [
-                                    {
-                                      id: "clear-merge-wait",
-                                      label: "Resume without it",
-                                      icon: <PlayIcon className="size-4" />,
-                                      disabled: pendingItemIds.has(item.itemId),
-                                      onSelect: () => void handleClearMergeWait(item),
-                                    },
-                                  ]
-                                : []),
-                              ...(hasKnownStatus
-                                ? [
-                                    {
-                                      id: "return-queue",
-                                      label: "Stop & return to queue",
-                                      icon: <Undo2Icon className="size-4" />,
-                                      disabled: pendingItemIds.has(item.itemId),
-                                      onSelect: () => void handleStopActiveItem(item),
-                                    },
-                                  ]
-                                : []),
-                              ...(acceptEligible
-                                ? [
-                                    {
-                                      id: "accept-done",
-                                      label: "Accept as Staged…",
-                                      icon: <CheckCircle2Icon className="size-4" />,
-                                      separatorBefore: true,
-                                      onSelect: () => setPendingDoneDropItem(item),
-                                    },
-                                  ]
-                                : []),
-                            ]}
-                          />
-                        );
-                      }}
-                    </WindowedCards>
+                    <VibeLaneMatches items={columns.inProgress}>
+                      {(shown) => (
+                        <WindowedCards
+                          key={projectId}
+                          items={shown}
+                          active={laneShown("in-progress")}
+                          windowed={false}
+                        >
+                          {(item) => {
+                            const hasKnownStatus = isKnownVibeItemStatus(item.status);
+                            const acceptEligible = canAcceptBoardItem(item);
+                            const canClearWait =
+                              item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
+                            const stuckWait = stuckWaits.get(item.itemId);
+                            const unblockLabel = stuckWait
+                              ? vibeUnblockLabel(item, stuckWait)
+                              : null;
+                            return (
+                              <DraggableActiveCard
+                                mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                                mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                                environmentId={environmentId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                notes={notesByItem.get(item.itemId)}
+                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                recentReleases={recentReleases}
+                                workflowChats={resolveVibeItemWorkflowChats({
+                                  item,
+                                  reviews: reviewsByItem.get(item.itemId),
+                                  recentReleases,
+                                })}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                canAcceptToDone={acceptEligible}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                onClearMergeWait={
+                                  canClearWait ? () => void handleClearMergeWait(item) : undefined
+                                }
+                                clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
+                                stuckWait={stuckWait}
+                                onUnblock={cardActions.unblock}
+                                onStop={
+                                  hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
+                                }
+                                stopDisabled={pendingItemIds.has(item.itemId)}
+                                stopTooltip={
+                                  autoDequeue
+                                    ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                                    : "Stop and return to queue"
+                                }
+                                onSteer={
+                                  hasKnownStatus
+                                    ? (message, attachments) =>
+                                        handleSteerItem(item, message, attachments)
+                                    : undefined
+                                }
+                                roleModelConfig={itemRoleModelConfig}
+                                scheduleNowMs={cardClock(item)}
+                                mobileActions={[
+                                  ...(stuckWait && unblockLabel
+                                    ? [
+                                        {
+                                          id: "unblock",
+                                          label: unblockLabel,
+                                          icon: (
+                                            <VibeUnblockIcon stuck={stuckWait} className="size-4" />
+                                          ),
+                                          disabled: stuckWait.pending,
+                                          onSelect: () => handleUnblock(stuckWait),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(canClearWait
+                                    ? [
+                                        {
+                                          id: "clear-merge-wait",
+                                          label: "Resume without it",
+                                          icon: <PlayIcon className="size-4" />,
+                                          disabled: pendingItemIds.has(item.itemId),
+                                          onSelect: () => void handleClearMergeWait(item),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(hasKnownStatus
+                                    ? [
+                                        {
+                                          id: "return-queue",
+                                          label: "Stop & return to queue",
+                                          icon: <Undo2Icon className="size-4" />,
+                                          disabled: pendingItemIds.has(item.itemId),
+                                          onSelect: () => void handleStopActiveItem(item),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(acceptEligible
+                                    ? [
+                                        {
+                                          id: "accept-done",
+                                          label: "Accept as Staged…",
+                                          icon: <CheckCircle2Icon className="size-4" />,
+                                          separatorBefore: true,
+                                          onSelect: () => setPendingDoneDropItem(item),
+                                        },
+                                      ]
+                                    : []),
+                                ]}
+                              />
+                            );
+                          }}
+                        </WindowedCards>
+                      )}
+                    </VibeLaneMatches>
+                    <VibeLaneNoMatches />
                     {columns.inProgress.length === 0 ? (
                       <ColumnEmptyState
                         icon={<HammerIcon className="size-4" />}
@@ -8687,15 +8891,22 @@ export function VibeBoardPage({
                   </InProgressDropColumn>
 
                   {/* In review (draggable back to Queue) */}
-                  <div
+                  <VibeSearchableLane
+                    {...laneSearch("In review", columns.inReview)}
                     {...columnPanelProps("in-review")}
                     className={cn(
                       "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
                       effectiveMobileColumn !== "in-review" && "max-md:hidden",
                     )}
                   >
-                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                      <div className="flex items-center gap-2">
+                    <div
+                      className={cn(
+                        LANE_HEADER_CLASS,
+                        "border-border/70",
+                        columns.inReview.length === 0 && "max-md:hidden",
+                      )}
+                    >
+                      <div className="hidden items-center gap-2 md:flex">
                         <span className="size-2 rounded-full bg-violet-500" />
                         <span className="text-xs font-semibold tracking-tight text-foreground">
                           In review
@@ -8704,71 +8915,78 @@ export function VibeBoardPage({
                           {columns.inReview.length}
                         </span>
                       </div>
+                      <VibeLaneSearchButton className="max-md:ml-auto" />
+                      <VibeLaneSearchField />
                     </div>
-                    <div className={COLUMN_BODY_CLASS}>
-                      <WindowedCards
-                        key={projectId}
-                        items={columns.inReview}
-                        active={laneShown("in-review")}
-                        windowed={false}
-                      >
-                        {(item) => {
-                          const acceptEligible = canAcceptBoardItem(item);
-                          return (
-                            <DraggableActiveCard
-                              mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                              mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                              environmentId={environmentId}
-                              item={item}
-                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                              notes={notesByItem.get(item.itemId)}
-                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                              recentReleases={recentReleases}
-                              workflowChats={resolveVibeItemWorkflowChats({
-                                item,
-                                reviews: reviewsByItem.get(item.itemId),
-                                recentReleases,
-                              })}
-                              tagStyles={board?.tagStyles}
-                              selected={selectedItemId === item.itemId}
-                              canAcceptToDone={acceptEligible}
-                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                              onStop={() => void handleStopActiveItem(item)}
-                              stopDisabled={pendingItemIds.has(item.itemId)}
-                              stopTooltip={
-                                autoDequeue
-                                  ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
-                                  : "Stop review and return to queue"
-                              }
-                              onSteer={(message, attachments) =>
-                                handleSteerItem(item, message, attachments)
-                              }
-                              scheduleNowMs={cardClock(item)}
-                              roleModelConfig={itemRoleModelConfig}
-                              mobileActions={[
-                                {
-                                  id: "return-queue",
-                                  label: "Stop & return to queue",
-                                  icon: <Undo2Icon className="size-4" />,
-                                  disabled: pendingItemIds.has(item.itemId),
-                                  onSelect: () => void handleStopActiveItem(item),
-                                },
-                                ...(acceptEligible
-                                  ? [
-                                      {
-                                        id: "accept-done",
-                                        label: "Accept as Staged…",
-                                        icon: <CheckCircle2Icon className="size-4" />,
-                                        separatorBefore: true,
-                                        onSelect: () => setPendingDoneDropItem(item),
-                                      },
-                                    ]
-                                  : []),
-                              ]}
-                            />
-                          );
-                        }}
-                      </WindowedCards>
+                    <VibeLaneBody className={COLUMN_BODY_CLASS}>
+                      <VibeLaneMatches items={columns.inReview}>
+                        {(shown) => (
+                          <WindowedCards
+                            key={projectId}
+                            items={shown}
+                            active={laneShown("in-review")}
+                            windowed={false}
+                          >
+                            {(item) => {
+                              const acceptEligible = canAcceptBoardItem(item);
+                              return (
+                                <DraggableActiveCard
+                                  mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                                  mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                                  environmentId={environmentId}
+                                  item={item}
+                                  latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                  notes={notesByItem.get(item.itemId)}
+                                  latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                  recentReleases={recentReleases}
+                                  workflowChats={resolveVibeItemWorkflowChats({
+                                    item,
+                                    reviews: reviewsByItem.get(item.itemId),
+                                    recentReleases,
+                                  })}
+                                  tagStyles={board?.tagStyles}
+                                  selected={selectedItemId === item.itemId}
+                                  canAcceptToDone={acceptEligible}
+                                  onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                  onStop={() => void handleStopActiveItem(item)}
+                                  stopDisabled={pendingItemIds.has(item.itemId)}
+                                  stopTooltip={
+                                    autoDequeue
+                                      ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                                      : "Stop review and return to queue"
+                                  }
+                                  onSteer={(message, attachments) =>
+                                    handleSteerItem(item, message, attachments)
+                                  }
+                                  scheduleNowMs={cardClock(item)}
+                                  roleModelConfig={itemRoleModelConfig}
+                                  mobileActions={[
+                                    {
+                                      id: "return-queue",
+                                      label: "Stop & return to queue",
+                                      icon: <Undo2Icon className="size-4" />,
+                                      disabled: pendingItemIds.has(item.itemId),
+                                      onSelect: () => void handleStopActiveItem(item),
+                                    },
+                                    ...(acceptEligible
+                                      ? [
+                                          {
+                                            id: "accept-done",
+                                            label: "Accept as Staged…",
+                                            icon: <CheckCircle2Icon className="size-4" />,
+                                            separatorBefore: true,
+                                            onSelect: () => setPendingDoneDropItem(item),
+                                          },
+                                        ]
+                                      : []),
+                                  ]}
+                                />
+                              );
+                            }}
+                          </WindowedCards>
+                        )}
+                      </VibeLaneMatches>
+                      <VibeLaneNoMatches />
                       {columns.inReview.length === 0 ? (
                         <ColumnEmptyState
                           icon={<ShieldCheckIcon className="size-4" />}
@@ -8776,120 +8994,140 @@ export function VibeBoardPage({
                           description="Each submitted item gets a fresh independent reviewer."
                         />
                       ) : null}
-                    </div>
-                  </div>
+                    </VibeLaneBody>
+                  </VibeSearchableLane>
 
                   {/* Done (also droppable to accept an in-progress / in-review / needs-you item as-is) */}
                   <DoneDropColumn
+                    search={laneSearch("Staged", stagedAndShipped)}
                     hidden={effectiveMobileColumn !== "done"}
                     panelProps={columnPanelProps("done")}
                     draggingAcceptableItem={draggingAcceptableItem}
                     header={
-                      <div
-                        data-slot="vibe-done-column-header"
-                        className={cn(
-                          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
-                          !(snapshot?.usesWorktrees && board) && "hidden md:flex",
-                        )}
-                      >
-                        <div className="hidden min-w-0 items-center gap-2 md:flex">
-                          <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
-                          <span className="text-xs font-semibold tracking-tight text-foreground">
-                            Staged
-                          </span>
-                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground">
-                            {columns.done.length}
-                          </span>
-                        </div>
-                        {snapshot?.usesWorktrees && board ? (
-                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={releaseApproval === "auto"}
-                                    aria-label="Toggle automatic merge"
-                                    onClick={() =>
-                                      void updateBoard({
-                                        environmentId,
-                                        input: {
-                                          projectId,
-                                          releaseApproval:
-                                            releaseApproval === "auto" ? "manual" : "auto",
-                                        },
-                                      })
-                                    }
-                                    className={cn(
-                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                      releaseApproval === "auto"
-                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
-                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                    )}
-                                  />
-                                }
-                              >
-                                {releaseApproval === "auto" ? (
-                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                )}
-                                {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
-                              </TooltipTrigger>
-                              <TooltipPopup>
-                                {releaseApproval === "auto"
-                                  ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
-                                  : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
-                              </TooltipPopup>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={deployMode === "auto"}
-                                    aria-label="Toggle automatic deploy"
-                                    disabled={deployToggleDisabled}
-                                    title={deployToggleDisabled ? deployModeTooltip : undefined}
-                                    onClick={() => void handleToggleDeployMode()}
-                                    className={cn(
-                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
-                                      autoDeployInactive
-                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
-                                        : deployMode === "auto"
+                      <>
+                        <div
+                          data-slot="vibe-done-column-header"
+                          className={cn(
+                            "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
+                            !(snapshot?.usesWorktrees && board) &&
+                              stagedAndShipped.length === 0 &&
+                              "max-md:hidden",
+                          )}
+                        >
+                          <div className="contents min-w-0 items-center gap-2 md:flex">
+                            {bulkToggle("done")}
+                            <span className="hidden size-2 shrink-0 rounded-full bg-emerald-500 md:inline" />
+                            <span className="hidden text-xs font-semibold tracking-tight text-foreground md:inline">
+                              Staged
+                            </span>
+                            <span className="hidden rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground md:inline">
+                              {columns.done.length}
+                            </span>
+                          </div>
+                          {snapshot?.usesWorktrees && board ? (
+                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={releaseApproval === "auto"}
+                                      aria-label="Toggle automatic merge"
+                                      onClick={() =>
+                                        void updateBoard({
+                                          environmentId,
+                                          input: {
+                                            projectId,
+                                            releaseApproval:
+                                              releaseApproval === "auto" ? "manual" : "auto",
+                                          },
+                                        })
+                                      }
+                                      className={cn(
+                                        VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                        releaseApproval === "auto"
                                           ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
                                           : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
-                                    )}
-                                  />
-                                }
-                              >
-                                {deployMode === "auto" ? (
-                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                      )}
+                                    />
+                                  }
+                                >
+                                  {releaseApproval === "auto" ? (
+                                    <SparklesIcon
+                                      className="size-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                  )}
+                                  {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
+                                </TooltipTrigger>
+                                <TooltipPopup>
+                                  {releaseApproval === "auto"
+                                    ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
+                                    : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                </TooltipPopup>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={deployMode === "auto"}
+                                      aria-label="Toggle automatic deploy"
+                                      disabled={deployToggleDisabled}
+                                      title={deployToggleDisabled ? deployModeTooltip : undefined}
+                                      onClick={() => void handleToggleDeployMode()}
+                                      className={cn(
+                                        VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                        autoDeployInactive
+                                          ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
+                                          : deployMode === "auto"
+                                            ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                            : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                      )}
+                                    />
+                                  }
+                                >
+                                  {deployMode === "auto" ? (
+                                    <SparklesIcon
+                                      className="size-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                  )}
+                                  {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
+                                </TooltipTrigger>
+                                <TooltipPopup>{deployModeTooltip}</TooltipPopup>
+                              </Tooltip>
+                              <button
+                                type="button"
+                                onClick={() => openReleaseDialog("current")}
+                                title="Configure target merge branch and ship Release"
+                                className={cn(
+                                  "relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                                  VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
                                 )}
-                                {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
-                              </TooltipTrigger>
-                              <TooltipPopup>{deployModeTooltip}</TooltipPopup>
-                            </Tooltip>
-                            <button
-                              type="button"
-                              onClick={() => openReleaseDialog("current")}
-                              title="Configure target merge branch and ship Release"
-                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
-                            >
-                              <GitBranchIcon className="size-2.5 shrink-0" />
-                              <span className="truncate">
-                                <RedactedInlineText
-                                  text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
-                                />
-                              </span>
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
+                              >
+                                <GitBranchIcon className="size-2.5 shrink-0" />
+                                <span className="truncate">
+                                  <RedactedInlineText
+                                    text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                                  />
+                                </span>
+                              </button>
+                              <VibeLaneSearchButton />
+                            </div>
+                          ) : (
+                            <VibeLaneSearchButton className="ml-auto" />
+                          )}
+                          <VibeLaneSearchField />
+                        </div>
+                        {bulkBar("done")}
+                      </>
                     }
                   >
                     {activeDeployCount > 0 && manualDeployBannerStatus !== "running" ? (
@@ -9121,59 +9359,80 @@ export function VibeBoardPage({
                         ) : null}
                       </div>
                     ) : null}
-                    <WindowedCards
-                      key={projectId}
-                      items={columns.done}
-                      active={laneShown("done")}
-                      pinned={pinnedCards}
-                    >
-                      {(item) => (
-                        <BoardListCard
-                          {...cardData(item)}
-                          notes={notesByItem.get(item.itemId)}
-                          actions={cardActions}
-                          canSteer
-                          mergeHoldTooltip={
-                            vibeWaitsToMerge(item) && heldByBlocker(item) ? namedHoldMessage : null
-                          }
-                          stuckWait={stuckWaits.get(item.itemId)}
-                        />
+                    <VibeLaneMatches items={columns.done}>
+                      {(shown, query) => (
+                        <>
+                          <WindowedCards
+                            key={projectId}
+                            items={shown}
+                            active={laneShown("done")}
+                            pinned={pinnedCards}
+                          >
+                            {(item) => (
+                              <BoardListCard
+                                {...cardData(item)}
+                                notes={notesByItem.get(item.itemId)}
+                                actions={cardActions}
+                                canSteer
+                                mergeHoldTooltip={
+                                  vibeWaitsToMerge(item) && heldByBlocker(item)
+                                    ? namedHoldMessage
+                                    : null
+                                }
+                                stuckWait={stuckWaits.get(item.itemId)}
+                                bulkSelected={bulk.selectedIn("done", item.itemId)}
+                              />
+                            )}
+                          </WindowedCards>
+                          {/* A search that only finds shipped tickets says so in the archive below. */}
+                          {columns.done.length === 0 && query === "" ? (
+                            <ColumnEmptyState
+                              icon={<LayersIcon className="size-4" />}
+                              title={
+                                columns.shippedArchive.length > 0
+                                  ? "All staged items shipped"
+                                  : "Nothing staged yet"
+                              }
+                              description={
+                                snapshot?.usesWorktrees
+                                  ? "Passed items stay here on their worktrees until Release merges and archives them."
+                                  : "Items land here after meeting your target grade or being accepted."
+                              }
+                            />
+                          ) : null}
+                        </>
                       )}
-                    </WindowedCards>
-                    {columns.done.length === 0 ? (
-                      <ColumnEmptyState
-                        icon={<LayersIcon className="size-4" />}
-                        title={
-                          columns.shippedArchive.length > 0
-                            ? "All staged items shipped"
-                            : "Nothing staged yet"
-                        }
-                        description={
-                          snapshot?.usesWorktrees
-                            ? "Passed items stay here on their worktrees until Release merges and archives them."
-                            : "Items land here after meeting your target grade or being accepted."
-                        }
-                      />
-                    ) : null}
+                    </VibeLaneMatches>
+                    <VibeLaneNoMatches />
                     {columns.shippedArchive.length > 0 || hasCleanupActions ? (
                       <div className="mt-1 border-t border-border/60 pt-2">
                         <div className="flex items-center gap-1">
                           {columns.shippedArchive.length > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setShowShippedArchive((prev) => !prev)}
-                              className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-caption font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                            >
-                              <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                                <span className="truncate">
-                                  Shipped archive ({columns.shippedArchive.length})
-                                </span>
-                              </span>
-                              <span className="shrink-0 text-micro">
-                                {showShippedArchive ? "Hide" : "View"}
-                              </span>
-                            </button>
+                            <VibeLaneMatches items={columns.shippedArchive}>
+                              {(shown, query) => (
+                                <button
+                                  type="button"
+                                  // A search opens the archive by itself, so there is nothing to toggle.
+                                  disabled={query !== ""}
+                                  onClick={() => setShowShippedArchive((prev) => !prev)}
+                                  className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-caption font-medium text-muted-foreground transition-colors enabled:hover:bg-muted/60 enabled:hover:text-foreground"
+                                >
+                                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                                    <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="truncate">
+                                      {query
+                                        ? `${shown.length} of ${columns.shippedArchive.length} shipped`
+                                        : `Shipped archive (${columns.shippedArchive.length})`}
+                                    </span>
+                                  </span>
+                                  {query ? null : (
+                                    <span className="shrink-0 text-micro">
+                                      {showShippedArchive ? "Hide" : "View"}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                            </VibeLaneMatches>
                           ) : (
                             <span className="min-w-0 flex-1 truncate px-1 text-caption text-muted-foreground">
                               {keptWorktreeCount > 0
@@ -9231,17 +9490,23 @@ export function VibeBoardPage({
                             or resolve in Clean up
                           </p>
                         ) : null}
-                        {columns.shippedArchive.length > 0 && showShippedArchive ? (
-                          <WindowedCards
-                            key={projectId}
-                            items={columns.shippedArchive}
-                            active={laneShown("done")}
-                            pinned={pinnedCards}
-                            className="mt-1.5 gap-2"
-                          >
-                            {(item) => <BoardListCard {...cardData(item)} actions={cardActions} />}
-                          </WindowedCards>
-                        ) : null}
+                        <VibeLaneMatches items={columns.shippedArchive}>
+                          {(shown, query) =>
+                            shown.length > 0 && (showShippedArchive || query) ? (
+                              <WindowedCards
+                                key={projectId}
+                                items={shown}
+                                active={laneShown("done")}
+                                pinned={pinnedCards}
+                                className="mt-1.5 gap-2"
+                              >
+                                {(item) => (
+                                  <BoardListCard {...cardData(item)} actions={cardActions} />
+                                )}
+                              </WindowedCards>
+                            ) : null
+                          }
+                        </VibeLaneMatches>
                       </div>
                     ) : null}
                   </DoneDropColumn>
