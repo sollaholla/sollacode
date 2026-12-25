@@ -1,6 +1,8 @@
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { PreviewAccountProvider } from "@t3tools/contracts";
+
 export class BrowserSessionPartitionDerivationError extends Schema.TaggedErrorClass<BrowserSessionPartitionDerivationError>()(
   "BrowserSessionPartitionDerivationError",
   {
@@ -61,6 +63,19 @@ export class BrowserSessionDownloadDirectoryError extends Schema.TaggedErrorClas
     return `Refused desktop preview download directory ${this.directory}: ${this.reason}`;
   }
 }
+
+/** Our own limit on carrying one cookie to a linked profile, not a refusal by Chromium. */
+export class BrowserAccountSyncThrottledError extends Schema.TaggedErrorClass<BrowserAccountSyncThrottledError>()(
+  "BrowserAccountSyncThrottledError",
+  {
+    provider: PreviewAccountProvider,
+  },
+) {
+  override get message(): string {
+    return `Throttled rapid linked cookie updates for ${this.provider}.`;
+  }
+}
+export const isBrowserAccountSyncThrottledError = Schema.is(BrowserAccountSyncThrottledError);
 
 export const BrowserSessionGetSessionError = Schema.Union([
   BrowserSessionPartitionDerivationError,
