@@ -323,8 +323,10 @@ export function VibeSteerAttachmentStrip({
       aria-label={`Attached images (${attachments.length} of ${maxAttachments})`}
       className={cn(
         "flex w-full min-w-0 items-center gap-1.5 overflow-x-auto",
+        // Cards sit in a scrolling list, so the compact strip leaves out `touch-pan-x` and
+        // `overscroll-y-none`: either one stops a vertical swipe that starts here from scrolling it.
         compact
-          ? "py-0.5"
+          ? "flex-nowrap overflow-y-hidden overscroll-x-contain py-0.5"
           : "border-b border-border/60 bg-muted/25 px-2 py-1.5 sm:max-h-24 sm:flex-wrap sm:overflow-y-auto",
         className,
       )}

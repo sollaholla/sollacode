@@ -654,4 +654,52 @@ describe("VibeItemSteerControl", () => {
       revokeObjectURLSpy.mockRestore();
     }
   });
+
+  it("locks the card's image strip to sideways scrolling and leaves the detail strip wrapping", async () => {
+    const stripClasses = async (variant: "card" | "detail") => {
+      const { container, unmount } = await renderHarness({
+        item: makeItem(),
+        onSteer: async () => ({ ok: true, delivery: "thread" }),
+        variant,
+      });
+      try {
+        await act(async () => {
+          container.querySelector<HTMLButtonElement>("button")!.click();
+        });
+        await act(async () => {
+          dispatchImagePaste(container.querySelector("textarea")!, [makePngFile("mockup.png")]);
+        });
+        await flushAsync();
+        const strip = container.querySelector('[data-slot="vibe-steer-attachments"]')!;
+        return [...strip.classList];
+      } finally {
+        await unmount();
+      }
+    };
+
+    const card = await stripClasses("card");
+    expect(card).toEqual(
+      expect.arrayContaining([
+        "flex-nowrap",
+        "overflow-x-auto",
+        "overflow-y-hidden",
+        "overscroll-x-contain",
+      ]),
+    );
+    // Either of these would stop a vertical swipe that starts on the strip from scrolling the list.
+    expect(card).not.toContain("touch-pan-x");
+    expect(card).not.toContain("overscroll-y-none");
+
+    const detail = await stripClasses("detail");
+    expect(detail).toEqual(
+      expect.arrayContaining([
+        "overflow-x-auto",
+        "sm:max-h-24",
+        "sm:flex-wrap",
+        "sm:overflow-y-auto",
+      ]),
+    );
+    expect(detail).not.toContain("flex-nowrap");
+    expect(detail).not.toContain("overflow-y-hidden");
+  });
 });

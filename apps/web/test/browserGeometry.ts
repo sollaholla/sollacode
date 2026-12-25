@@ -9,6 +9,8 @@ export interface Point {
   readonly y: number;
 }
 
+type TouchType = "touchStart" | "touchMove" | "touchEnd";
+
 /**
  * Real pointer input through DevTools, in this frame's coordinates. Unlike `element.click()` it goes
  * through hit testing on press and again on release. Browser runs only.
@@ -26,13 +28,13 @@ export async function createPointer() {
     const scale = frame.width / innerWidth;
     return { x: frame.left + x * scale, y: frame.top + y * scale };
   }
-  function sendTouch(type: "touchStart" | "touchEnd", points: ReadonlyArray<Point>) {
+  function sendTouch(type: TouchType, points: ReadonlyArray<Point>) {
     return session.send("Input.dispatchTouchEvent", {
       type,
       touchPoints: points.map(toTopLevel),
     });
   }
-  function touch(type: "touchStart" | "touchEnd", points: ReadonlyArray<Point>) {
+  function touch(type: TouchType, points: ReadonlyArray<Point>) {
     return act(async () => {
       await sendTouch(type, points);
     });

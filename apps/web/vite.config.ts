@@ -121,6 +121,7 @@ const vibeGeometryTestProject = {
       "src/components/vibe/VibeHostResourcesGeometry.browser.tsx",
       "src/components/vibe/VibeItemDetailPanelAttachmentsGeometry.browser.tsx",
       "src/components/vibe/VibeBackgroundLimitNotice.browser.tsx",
+      "src/components/vibe/VibeSteerAttachmentStrip.browser.tsx",
       "src/components/ui/button.browser.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/onboarding/Onboarding.browser.tsx",
