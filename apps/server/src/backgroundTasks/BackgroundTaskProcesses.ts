@@ -406,7 +406,12 @@ export const make = Effect.fn("BackgroundTaskProcesses.make")(function* (
 
   const notice: BackgroundTaskProcesses["Service"]["notice"] = (threadId) =>
     Effect.gen(function* () {
-      yield* Deferred.await(restartChecked).pipe(Effect.timeoutOption(RESTART_CHECK_WAIT));
+      const checked = yield* Deferred.await(restartChecked).pipe(
+        Effect.timeoutOption(RESTART_CHECK_WAIT),
+      );
+      // It failed or hangs. The next message must not wait for it again; what
+      // it still finds goes with a later one.
+      if (Option.isNone(checked)) yield* Deferred.succeed(restartChecked, undefined);
       const encoded = yield* readNotice(threadId);
       if (encoded === undefined) return undefined;
       const tasks = yield* decodeNotice(encoded);

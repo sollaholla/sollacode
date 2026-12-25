@@ -3169,7 +3169,9 @@ describe("ProviderCommandReactor", () => {
       expect(
         shown
           .filter((activity) => activity.kind === "task.completed")
-          .map((activity) => activity.payload),
+          .map((activity) => activity.payload as { readonly taskId: string })
+          // Written in the same millisecond, so their order is not fixed.
+          .toSorted((left, right) => left.taskId.localeCompare(right.taskId)),
       ).toEqual([
         {
           taskId: "task-build",

@@ -248,6 +248,8 @@ it.layer(SqlitePersistenceMemory, { excludeTestServices: false })(
         const waiting = yield* stuck.tasks.notice(threadId).pipe(Effect.forkChild);
         yield* TestClock.adjust("30 seconds");
         expect(yield* Fiber.join(waiting)).toBeUndefined();
+        // Only the first message waits for a check that never finishes.
+        expect(yield* stuck.tasks.notice(threadId)).toBeUndefined();
         yield* stuck.quit;
       }),
     );
