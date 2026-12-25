@@ -57,7 +57,7 @@ describe("SteppedCards", () => {
     expect(html.match(/<i>/g)).toHaveLength(20);
   });
 
-  it("steps through a list that grows back, and keeps the cards it has to", async () => {
+  it("steps through a list that grows back, without letting go of the cards on screen", async () => {
     const items = Array.from({ length: 100 }, (_, index) => index);
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -65,7 +65,7 @@ describe("SteppedCards", () => {
     const render = (list: ReadonlyArray<number>, restartKey: string) =>
       flushSync(() =>
         root.render(
-          <SteppedCards items={list} restartKey={restartKey} keep={(item) => item === 70}>
+          <SteppedCards items={list} restartKey={restartKey}>
             {(item) => <i key={item} id={String(item)} />}
           </SteppedCards>,
         ),
@@ -76,7 +76,7 @@ describe("SteppedCards", () => {
       expect(shown()).toEqual([70, 5, 90]);
       render(items, "");
       // Not all 100 at once.
-      expect(shown()).toEqual([...items.slice(0, 20), 70]);
+      expect(shown()).toEqual([...items.slice(0, 20), 70, 90]);
       await vi.waitFor(() => expect(shown()).toEqual(items));
       expect(container.querySelector('[id="70"]')).toBe(card);
     } finally {

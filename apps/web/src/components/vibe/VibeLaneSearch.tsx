@@ -285,19 +285,15 @@ export function VibeLaneSearchField() {
 
 /**
  * Hands `children` the tickets of `items` to show: all of them, or the matches with the best first
- * while a search is on. Tickets being steered follow the matches, and `keep` tells them apart.
- * `query` is empty without a search, and new for every new set of results.
+ * while a search is on, then those being steered. `query` is empty without a search, and new for
+ * every new set of results.
  */
 export function VibeLaneMatches({
   items,
   children,
 }: {
   readonly items: ReadonlyArray<VibeItem>;
-  readonly children: (
-    shown: ReadonlyArray<VibeItem>,
-    query: string,
-    keep: (item: VibeItem) => boolean,
-  ) => ReactNode;
+  readonly children: (shown: ReadonlyArray<VibeItem>, query: string) => ReactNode;
 }) {
   const { matches, query, kept } = useLaneSearchResults();
   const shown = useMemo(() => {
@@ -310,7 +306,7 @@ export function VibeLaneMatches({
       ...items.filter((item) => kept.has(item.itemId) && !matches.has(item.itemId)),
     ];
   }, [items, matches, kept]);
-  return children(shown, matches === null ? "" : query, (item) => kept.has(item.itemId));
+  return children(shown, matches === null ? "" : query);
 }
 
 /** Says that a search found nothing in this lane, and offers the way back. */
