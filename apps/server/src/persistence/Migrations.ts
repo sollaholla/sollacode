@@ -102,6 +102,7 @@ import Migration0170 from "./Migrations/170_SharedConversationCheckpointImages.t
 import Migration0171 from "./Migrations/171_VibeBackupWorktrees.ts";
 import Migration0172 from "./Migrations/172_VibeReviewOpenQuestion.ts";
 import Migration0173 from "./Migrations/173_VibeAutoDequeueResumesAt.ts";
+import Migration0174 from "./Migrations/174_VibeRestartCut.ts";
 import Migration0161 from "./Migrations/161_VibeInspection.ts";
 import Migration0160 from "./Migrations/160_SharedConversationCheckpoints.ts";
 import Migration0149 from "./Migrations/149_VibeReleaseVersionSkip.ts";
@@ -373,6 +374,7 @@ export const migrationEntries = [
   [171, "VibeBackupWorktrees", Migration0171],
   [172, "VibeReviewOpenQuestion", Migration0172],
   [173, "VibeAutoDequeueResumesAt", Migration0173],
+  [174, "VibeRestartCut", Migration0174],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

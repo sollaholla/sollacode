@@ -31,6 +31,7 @@ import {
   validToken,
   type JobProcess,
 } from "./processHost.ts";
+import { restartCutMessage } from "./restartCut.ts";
 
 interface Session {
   launcher: string | null;
@@ -633,7 +634,11 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                     nextInterrupts >= VIBE_CONSECUTIVE_INTERRUPT_STALL_THRESHOLD;
                   if (shouldStall) {
                     const roleLabel = role(row.thread_id);
-                    const stallMessage = `${roleLabel} interrupted ${nextInterrupts} consecutive times with no progress. Inspect the latest logs or click Retry to continue.`;
+                    const attempts = `${roleLabel} interrupted ${nextInterrupts} consecutive times with no progress.`;
+                    const cutByRestart = row.epoch !== epoch;
+                    const stallMessage = cutByRestart
+                      ? `${restartCutMessage(stateRow.status === "reviewing" ? "reviewer" : isVibeAdvisorThreadId(row.thread_id) ? "advisor" : "builder")} ${attempts}`
+                      : `${attempts} Inspect the latest logs or click Retry to continue.`;
                     if (stateRow.status === "reviewing" && stateRow.active_review_id !== null) {
                       yield* sql`
                         UPDATE vibe_reviews
@@ -651,6 +656,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                           attention_kind='turn-failed',
                           attention_message=${stallMessage},
                           attention_at=${created},
+                          restart_cut_at=${cutByRestart ? created : null},
                           updated_at=${created}
                       WHERE item_id=${item.item_id}
                     `;

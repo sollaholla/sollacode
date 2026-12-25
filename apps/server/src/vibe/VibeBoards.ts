@@ -9307,7 +9307,8 @@ export const make = Effect.gen(function* () {
                     })(),
                     updatedAt: now,
                   }
-                : { ...item, position, updatedAt: now };
+                : // Placed by hand, so an earlier restart no longer decides its turn.
+                  { ...item, position, restartCutAt: null, updatedAt: now };
 
               yield* store.saveItem(next);
               if (cancellingRelease) {
@@ -10865,6 +10866,7 @@ export const make = Effect.gen(function* () {
         mergedCommit: null,
         submittedSummary: null,
         attention: null,
+        restartCutAt: null,
         workspaceKind: null,
         repositoryRoot: null,
         branch: null,
@@ -11564,6 +11566,7 @@ export const make = Effect.gen(function* () {
           ...(resumesReview ? {} : { resumeReviewId: null }),
           status: "queued",
           position,
+          ...(placement === "end" ? { restartCutAt: null } : {}),
           attention: null,
           ...(wasCommitBlocked || migrateFolder
             ? CLEARED_REVIEW_FIELDS

@@ -551,6 +551,10 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 
 ## Interrupted jobs
 
+When Solla quits, updates or crashes, every item that was being worked on or reviewed picks up again by itself when Solla opens. It keeps its chat and its agent slot, so queued items don't overtake it. An item you stopped before the restart stays stopped.
+
+If an agent can't resume, its card moves to **Needs you** and says that Solla restarted while it was working. **Retry now** puts it ahead of queued work that hasn't started, whatever its priority. Merge-priority holds and a paused board still come first. Moving the item in the queue yourself, or to the end, gives up that place.
+
 Deploys start immediately unless the board sets a [pre-install wait](#wait-for-running-vibe-work-before-installing). When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
 
 Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. Windows tracks every process in the session's job. On macOS, a detached process that clears its environment is found only through a launcher or an intermediate process that Vibe recorded while it was running, so a tool started through a short-lived shell with a cleared environment may be missed. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.

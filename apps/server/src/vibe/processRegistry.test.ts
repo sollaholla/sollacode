@@ -49,6 +49,7 @@ import {
   VIBE_PROCESS_STOP_TIMEOUT_MS,
   VibeInactiveOwnerError,
 } from "./processRegistry.ts";
+import { restartCutMessage } from "./restartCut.ts";
 import * as Option from "effect/Option";
 import { windowsJobCommand } from "./windowsJobs.ts";
 
@@ -1199,10 +1200,17 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           worker_activity_state: string | null;
           consecutive_interrupt_count: number;
           attention_kind: string | null;
+          attention_message: string | null;
+          restart_cut_at: string | null;
         }>`
-          SELECT status, worker_activity_state, consecutive_interrupt_count, attention_kind
+          SELECT status, worker_activity_state, consecutive_interrupt_count, attention_kind,
+            attention_message, restart_cut_at
           FROM vibe_items WHERE item_id='a'
         `;
+        // Every interrupt here came from a new server, so the card says so.
+        assert.include(stalledItem?.attention_message, restartCutMessage("builder"));
+        assert.include(stalledItem?.attention_message, "3 consecutive times");
+        assert.isNotNull(stalledItem?.restart_cut_at);
         assert.equal(stalledItem?.status, "needs-you");
         assert.equal(stalledItem?.worker_activity_state, "stalled");
         assert.equal(stalledItem?.consecutive_interrupt_count, 3);

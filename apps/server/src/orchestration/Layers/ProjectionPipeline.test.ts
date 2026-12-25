@@ -9890,6 +9890,227 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
       }),
     );
 
+    const seedVibeOwner = (input: {
+      readonly role: "builder" | "advisor" | "reviewer";
+      readonly threadId: string;
+      readonly itemStatus?: string;
+      readonly promptedAt?: string;
+      readonly finishedAt?: string;
+    }) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { role, threadId } = input;
+        const promptedAt = input.promptedAt ?? "2026-03-02T10:00:01.000Z";
+        const finishedAt = input.finishedAt ?? null;
+        const itemId = `item-${threadId}`;
+        yield* sql`
+          INSERT OR IGNORE INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
+            created_at, updated_at
+          ) VALUES ('project-recovery', 'running', 2, 'A', 3, ${promptedAt}, ${promptedAt})
+        `;
+        yield* sql`
+          INSERT INTO vibe_items (
+            item_id, project_id, title, description, status, position, review_round_limit,
+            worker_thread_id, prompt_message_id, prompt_dispatched_at, submitted_at,
+            advisor_thread_id, advisor_prompt_dispatched_at, active_review_id,
+            created_at, updated_at
+          ) VALUES (
+            ${itemId}, 'project-recovery', 'Paint the fence', '',
+            ${input.itemStatus ?? (role === "reviewer" ? "reviewing" : "working")}, 1, 3,
+            ${role === "builder" ? threadId : `builder-of-${threadId}`}, 'prompt',
+            ${promptedAt}, ${role === "builder" ? finishedAt : null},
+            ${role === "advisor" ? threadId : null}, ${role === "advisor" ? promptedAt : null},
+            ${role === "reviewer" ? `review-${threadId}` : null}, ${promptedAt}, ${promptedAt}
+          )
+        `;
+        if (role !== "reviewer") return;
+        yield* sql`
+          INSERT INTO vibe_reviews (
+            review_id, item_id, round, reviewer_thread_id, status, target_grade, grades_json,
+            prompt_message_id, prompt_dispatched_at, graded_at, created_at
+          ) VALUES (
+            ${`review-${threadId}`}, ${itemId}, 1, ${threadId}, 'running', 'A', '[]',
+            'prompt', ${promptedAt}, ${finishedAt}, ${promptedAt}
+          )
+        `;
+      });
+
+    /** Seeds a chat the way quitting leaves it, then boots twice. */
+    const bootAfterQuit = (input: {
+      readonly threadId: string;
+      readonly turnState?: "interrupted" | "running";
+      readonly stop?: {
+        readonly type: "thread.turn-interrupt-requested" | "thread.session-stop-requested";
+        readonly actor: "client" | "server";
+        readonly at: string;
+      };
+    }) =>
+      Effect.gen(function* () {
+        const projectionPipeline = yield* OrchestrationProjectionPipeline;
+        const sql = yield* SqlClient.SqlClient;
+        const { threadId, stop } = input;
+        const running = input.turnState === "running";
+        const turnId = `turn-${threadId}`;
+        yield* seedThread({
+          threadId,
+          turnId,
+          assistantMessageId: `assistant-${threadId}`,
+          turnState: input.turnState ?? "interrupted",
+          isStreaming: running ? 1 : 0,
+          sessionStatus: running ? "running" : "interrupted",
+          activeTurnId: running ? turnId : null,
+          completedAt: running ? null : "2026-03-02T10:00:30.000Z",
+          assistantText: "Halfway through the change.",
+          pendingMessageId: `message-${threadId}`,
+        });
+        if (stop) {
+          yield* sql`
+            INSERT INTO orchestration_events (
+              event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+              command_id, actor_kind, payload_json, metadata_json
+            ) VALUES (
+              ${`stop-${threadId}`}, 'thread', ${threadId}, 1, ${stop.type}, ${stop.at},
+              ${`stop-command-${threadId}`}, ${stop.actor},
+              ${`{"threadId":"${threadId}","createdAt":"${stop.at}"}`}, '{}'
+            )
+          `;
+        }
+        yield* projectionPipeline.reconcileOrphanedInFlightWork;
+        yield* projectionPipeline.reconcileOrphanedInFlightWork;
+        const [turn] = yield* sql<{ readonly state: string }>`
+          SELECT state FROM projection_turns WHERE thread_id = ${threadId}
+        `;
+        const work = yield* sql<{ readonly kind: string }>`
+          SELECT kind FROM thread_work_obligations WHERE thread_id = ${threadId}
+        `;
+        return { state: turn?.state, work: work.map((row) => row.kind) };
+      });
+
+    const resumed = { state: "incomplete", work: ["startup-resume"] };
+    const leftStopped = { state: "interrupted", work: [] };
+
+    for (const role of ["builder", "advisor", "reviewer"] as const) {
+      for (const turnState of ["interrupted", "running"] as const) {
+        it.effect(
+          `resumes a working ${role} once after a ${turnState === "running" ? "crash" : "clean quit"}`,
+          () =>
+            Effect.gen(function* () {
+              const threadId = `quit-${role}-${turnState}`;
+              yield* seedVibeOwner({ role, threadId });
+              assert.deepEqual(yield* bootAfterQuit({ threadId, turnState }), resumed);
+            }),
+        );
+      }
+    }
+
+    for (const [name, stop] of [
+      [
+        "Stop",
+        {
+          type: "thread.turn-interrupt-requested",
+          actor: "client",
+          at: "2026-03-02T10:00:29.000Z",
+        },
+      ],
+      [
+        "Stop while the provider was still starting",
+        {
+          type: "thread.turn-interrupt-requested",
+          actor: "client",
+          at: "2026-03-02T10:00:01.500Z",
+        },
+      ],
+      [
+        "ended session",
+        {
+          type: "thread.session-stop-requested",
+          actor: "client",
+          at: "2026-03-02T10:00:29.000Z",
+        },
+      ],
+    ] as const) {
+      it.effect(`leaves a builder stopped after a person's ${name} just before the quit`, () =>
+        Effect.gen(function* () {
+          const threadId = `quit-stopped-${name}`;
+          yield* seedVibeOwner({ role: "builder", threadId });
+          assert.deepEqual(yield* bootAfterQuit({ threadId, stop }), leftStopped);
+        }),
+      );
+      it.effect(`does not resume a crashed builder over a person's ${name}`, () =>
+        Effect.gen(function* () {
+          const threadId = `crash-stopped-${name}`;
+          yield* seedVibeOwner({ role: "builder", threadId });
+          assert.deepEqual(yield* bootAfterQuit({ threadId, turnState: "running", stop }), {
+            state: "incomplete",
+            work: [],
+          });
+        }),
+      );
+    }
+
+    it.effect("resumes a builder over a Stop meant for earlier work", () =>
+      Effect.gen(function* () {
+        const threadId = "quit-older-stop";
+        yield* seedVibeOwner({ role: "builder", threadId });
+        const stop = {
+          type: "thread.turn-interrupt-requested",
+          actor: "client",
+          at: "2026-03-02T09:59:00.000Z",
+        } as const;
+        assert.deepEqual(yield* bootAfterQuit({ threadId, stop }), resumed);
+      }),
+    );
+
+    it.effect("resumes a builder whose stale session the server ended", () =>
+      Effect.gen(function* () {
+        const threadId = "quit-server-stop";
+        yield* seedVibeOwner({ role: "builder", threadId });
+        const stop = {
+          type: "thread.session-stop-requested",
+          actor: "server",
+          at: "2026-03-02T10:00:29.000Z",
+        } as const;
+        assert.deepEqual(yield* bootAfterQuit({ threadId, stop }), resumed);
+      }),
+    );
+
+    for (const [name, owner] of [
+      ["an ordinary chat", null],
+      ["a queued item", { role: "builder", itemStatus: "queued" }],
+      ["a handed-in builder", { role: "builder", finishedAt: "2026-03-02T10:00:20.000Z" }],
+      ["a graded review", { role: "reviewer", finishedAt: "2026-03-02T10:00:20.000Z" }],
+      [
+        "a turn from before the last prompt",
+        { role: "builder", promptedAt: "2026-03-02T11:00:00.000Z" },
+      ],
+    ] as const) {
+      it.effect(`leaves an interrupted turn alone for ${name}`, () =>
+        Effect.gen(function* () {
+          const threadId = `quit-not-owned-${name}`;
+          if (owner) yield* seedVibeOwner({ threadId, ...owner });
+          assert.deepEqual(yield* bootAfterQuit({ threadId }), leftStopped);
+        }),
+      );
+    }
+
+    it.effect("leaves a turn the silence watchdog ended to its own recovery", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = "quit-silence";
+        yield* seedVibeOwner({ role: "builder", threadId });
+        yield* sql`
+          INSERT INTO projection_thread_activities (
+            activity_id, thread_id, turn_id, kind, tone, summary, payload_json, created_at
+          ) VALUES (
+            'silence', ${threadId}, ${`turn-${threadId}`}, 'provider.silence.restart', 'info',
+            'Restarted', '{"silentForMs":900000}', '2026-03-02T10:00:25.000Z'
+          )
+        `;
+        assert.deepEqual(yield* bootAfterQuit({ threadId }), leftStopped);
+      }),
+    );
+
     it.effect("does not re-arm a terminal local provider timeout on restart", () =>
       Effect.gen(function* () {
         const projectionPipeline = yield* OrchestrationProjectionPipeline;

@@ -454,6 +454,7 @@ const ItemDbRow = Schema.Struct({
   submittedAt: Schema.NullOr(IsoDateTime),
   resumeReviewId: Schema.NullOr(VibeReviewId),
   briefChangedAt: Schema.NullOr(IsoDateTime),
+  restartCutAt: Schema.NullOr(IsoDateTime),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,
@@ -700,6 +701,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     resumeNote: row.resumeNote,
     submittedAt: row.submittedAt,
     ...(row.resumeReviewId ? { resumeReviewId: row.resumeReviewId } : {}),
+    ...(row.restartCutAt ? { restartCutAt: row.restartCutAt } : {}),
     ...(row.briefChangedAt ? { briefChangedAt: row.briefChangedAt } : {}),
     advisorPromptMessageId: row.advisorPromptMessageId,
     advisorPromptDispatchedAt: row.advisorPromptDispatchedAt,
@@ -728,6 +730,15 @@ const mapStoreError = (operation: string) => (cause: unknown) =>
   Schema.isSchemaError(cause)
     ? toPersistenceDecodeError(`${operation}:decode`)(cause)
     : toPersistenceSqlError(`${operation}:query`)(cause);
+
+/**
+ * 0 for a priority-scheduled run that has not started (`isVibePriorityRunDue`), else 1.
+ * Queries that sort by it already leave out paused schedules and runs that are not due.
+ */
+const PRIORITY_RUN_RANK =
+  "CASE WHEN started_at IS NULL AND worker_thread_id IS NULL" +
+  " AND (CASE WHEN json_valid(schedule_json) THEN json_extract(schedule_json, '$.priority') END) = 1" +
+  " THEN 0 ELSE 1 END";
 
 const ITEM_COLUMNS = `
   repository_root AS "repositoryRoot",
@@ -761,6 +772,7 @@ const ITEM_COLUMNS = `
   submitted_summary AS "submittedSummary",
   submitted_at AS "submittedAt",
   resume_review_id AS "resumeReviewId",
+  restart_cut_at AS "restartCutAt",
   brief_changed_at AS "briefChangedAt",
   advisor_prompt_message_id AS "advisorPromptMessageId",
   advisor_prompt_dispatched_at AS "advisorPromptDispatchedAt",
@@ -1243,14 +1255,6 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     const notHoldVetoed = sql.literal(
       "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL" +
         " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdVetoedAt') END) IS NULL",
-    );
-
-    // 0 for a priority-scheduled run that has not started (`isVibePriorityRunDue`), else 1.
-    // Queries that sort by it already leave out paused schedules and runs that are not due.
-    const priorityRunRank = sql.literal(
-      "CASE WHEN started_at IS NULL AND worker_thread_id IS NULL" +
-        " AND (CASE WHEN json_valid(schedule_json) THEN json_extract(schedule_json, '$.priority') END) = 1" +
-        " THEN 0 ELSE 1 END",
     );
 
     const nextQueuedItemRow = SqlSchema.findOneOption({
@@ -1756,6 +1760,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         // Both describe the current hand-in, so clearing it clears them too.
         resumeReviewId: item.submittedAt === null ? null : (item.resumeReviewId ?? null),
         briefChangedAt: item.submittedAt === null ? null : (item.briefChangedAt ?? null),
+        // Only holds its place while it waits; running again ends it.
+        restartCutAt:
+          item.status === "needs-you" || item.status === "queued"
+            ? (item.restartCutAt ?? null)
+            : null,
         advisorPromptMessageId: item.advisorPromptMessageId,
         advisorPromptDispatchedAt: item.advisorPromptDispatchedAt,
         advisorPromptAttempts: item.advisorPromptAttempts,
@@ -1818,7 +1827,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             item_id, project_id, title, description, deploy_recovery_json, merge_resolution_json, status, position, worker_thread_id,
             advisor_thread_id, workspace_kind, branch, base_branch, worktree_path, review_round,
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
-            prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at, resume_review_id, brief_changed_at,
+            prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at, resume_review_id, brief_changed_at, restart_cut_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json,
             release_audit_json, inspection_json, review_acknowledgment_json, merged_commit,
@@ -1839,7 +1848,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.reviewRoundLimit}, ${values.reviewInvalidatedThroughRound}, ${values.activeReviewId}, ${values.promptSeq},
             ${values.promptText}, ${values.promptMessageId}, ${values.promptDispatchedAt},
             ${values.promptAttempts}, ${values.resumeNote}, ${values.submittedSummary},
-            ${values.submittedAt}, ${values.resumeReviewId}, ${values.briefChangedAt}, ${values.advisorPromptMessageId},
+            ${values.submittedAt}, ${values.resumeReviewId}, ${values.briefChangedAt}, ${values.restartCutAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
             ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.inspection}, ${values.reviewAcknowledgment},
@@ -1885,6 +1894,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             submitted_summary = ${values.submittedSummary},
             submitted_at = ${values.submittedAt},
             resume_review_id = ${values.resumeReviewId},
+            restart_cut_at = ${values.restartCutAt},
             brief_changed_at = ${values.briefChangedAt},
             advisor_prompt_message_id = ${values.advisorPromptMessageId},
             advisor_prompt_dispatched_at = ${values.advisorPromptDispatchedAt},
@@ -2941,7 +2951,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map((row) => ProjectId.make(row.projectId))),
           Effect.mapError(mapStoreError("VibeStore.listProjectsWithWaitingItems")),
         ),
-      nextQueuedItemId: (projectId, nowIso, skip) =>
+      nextQueuedItemId: (projectId, nowIso, skip, boardFull) =>
         sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"
         FROM (
@@ -2980,7 +2990,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
               )
             ORDER BY
-              ${priorityRunRank},
+              ${sql.literal(
+                boardFull
+                  ? `${PRIORITY_RUN_RANK}, restart_cut_at IS NULL`
+                  : `restart_cut_at IS NULL, ${PRIORITY_RUN_RANK}`,
+              )},
               CASE priority
                 WHEN 'blocker' THEN 0
                 WHEN 'high' THEN 1
@@ -3972,46 +3986,79 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       getThreadState,
       getPromptTurn: (input) =>
         promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
-      turnInterruption: (threadId, turnId) =>
-        // Startup resumes have their own message. Anchor the stop to the actual
-        // interrupted turn, never to the initial prompt in a reused chat.
-        sql<{ stop: string | null; silentForMs: number | null }>`
-          WITH source AS (
+      turnInterruption: (threadId, turnId, serverStartedAt) =>
+        sql<{
+          readonly turnStop: number;
+          readonly sessionStop: number;
+          readonly superseded: number;
+          readonly silentForMs: number | null;
+          readonly completedAt: string | null;
+        }>`
+          WITH ended AS (
+            SELECT * FROM projection_turns
+            WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+            LIMIT 1
+          ), source AS (
             SELECT MAX(sequence) AS seq FROM orchestration_events
             INDEXED BY idx_orch_events_turn_start_message
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
               AND event_type = 'thread.turn-start-requested'
-              AND json_extract(payload_json, '$.messageId') = (
-                SELECT pending_message_id FROM projection_turns
-                WHERE thread_id = ${threadId} AND turn_id = ${turnId}
-                LIMIT 1
-              )
-          )
-          SELECT (
-            SELECT event_type FROM orchestration_events
-            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND sequence > source.seq AND event_type IN (
+              AND json_extract(payload_json, '$.messageId') = (SELECT pending_message_id FROM ended)
+          ), stop AS (
+            -- What ended the turn: the first of these after the message that began it.
+            SELECT event_type FROM orchestration_events AS event
+            WHERE event.aggregate_kind = 'thread' AND event.stream_id = ${threadId}
+              AND event.sequence > (SELECT seq FROM source)
+              AND event.event_type IN (
                 'thread.turn-interrupt-requested','thread.session-stop-requested',
                 'thread.turn-start-requested'
               )
-              AND (event_type <> 'thread.turn-interrupt-requested'
-                OR json_extract(payload_json, '$.turnId') IS NULL
-                OR json_extract(payload_json, '$.turnId') = ${turnId})
-            ORDER BY sequence LIMIT 1
-          ) AS stop, (
-            SELECT json_extract(payload_json, '$.silentForMs')
-            FROM projection_thread_activities
-            WHERE thread_id = ${threadId} AND turn_id = ${turnId}
-              AND kind = 'provider.silence.restart'
-            ORDER BY created_at DESC LIMIT 1
-          ) AS silentForMs FROM source WHERE source.seq IS NOT NULL
+              -- The server ends a stale session itself. Only an interrupted turn blames that.
+              AND (event.event_type <> 'thread.session-stop-requested'
+                OR event.actor_kind = 'client'
+                OR (SELECT state FROM ended) = 'interrupted')
+              AND (event.event_type <> 'thread.turn-interrupt-requested'
+                OR json_extract(event.payload_json, '$.turnId') IS NULL
+                OR json_extract(event.payload_json, '$.turnId') = ${turnId})
+              -- A follow-up the running turn took in did not replace it.
+              AND NOT (
+                event.event_type = 'thread.turn-start-requested'
+                AND EXISTS (
+                  SELECT 1 FROM projection_thread_activities AS delivered
+                  WHERE delivered.thread_id = ${threadId}
+                    AND delivered.turn_id = ${turnId}
+                    AND delivered.kind = 'message.delivered'
+                    AND json_extract(delivered.payload_json, '$.messageId') =
+                      json_extract(event.payload_json, '$.messageId')
+                )
+              )
+            ORDER BY event.sequence LIMIT 1
+          )
+          SELECT
+            COALESCE((SELECT event_type = 'thread.turn-interrupt-requested' FROM stop), 0) AS "turnStop",
+            COALESCE((SELECT event_type = 'thread.session-stop-requested' FROM stop), 0) AS "sessionStop",
+            COALESCE((SELECT event_type = 'thread.turn-start-requested' FROM stop), 0) AS "superseded",
+            (
+              SELECT json_extract(payload_json, '$.silentForMs')
+              FROM projection_thread_activities
+              WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+                AND kind = 'provider.silence.restart'
+              ORDER BY created_at DESC LIMIT 1
+            ) AS "silentForMs",
+            ended.completed_at AS "completedAt"
+          FROM ended
         `.pipe(
           Effect.map(([row]) => {
-            if (row?.stop === "thread.turn-interrupt-requested") return "turn" as const;
-            if (row?.stop === "thread.session-stop-requested") return "session" as const;
-            if (row?.stop !== null) return null;
+            if (!row) return null;
+            if (row.turnStop) return "turn" as const;
+            if (row.sessionStop) return "session" as const;
             const ms = row.silentForMs;
-            return typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+            if (!row.superseded && typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0)
+              return ms;
+            const endedAt = Date.parse(row.completedAt ?? "");
+            return serverStartedAt !== undefined && endedAt <= serverStartedAt
+              ? ("restart" as const)
+              : null;
           }),
           Effect.mapError(mapStoreError("VibeStore.turnInterruption")),
         ),

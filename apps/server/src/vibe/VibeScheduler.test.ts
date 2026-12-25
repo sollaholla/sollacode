@@ -84,7 +84,7 @@ import {
   VibeVerification,
 } from "./verification/VibeVerification.ts";
 import type { HandInTypecheck } from "./verification/handInTypecheck.ts";
-import { assert, describe, it } from "@effect/vitest";
+import { afterEach, assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -173,6 +173,11 @@ import {
   VibeSchedulerLive,
   make as makeScheduler,
 } from "./VibeScheduler.ts";
+import {
+  markProcessShuttingDown,
+  resetProcessShutdownForTesting,
+} from "../provider/processShutdown.ts";
+import { restartCutMessage } from "./restartCut.ts";
 
 const decodeBoardUpdate = Schema.decodeUnknownEffect(VibeBoardUpdateInput);
 const isDeployedCommit = Schema.is(VibeDeployedCommit);
@@ -5056,6 +5061,314 @@ describe("VibeScheduler in a folder project", () => {
       const builderTurn = lastTurnStart(world);
       assert.strictEqual(builderTurn.threadId, working.workerThreadId);
       assert.include(builderTurn.message.text, "Resilient build");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+});
+
+describe("Vibe after a restart", () => {
+  /** Settles the prompt's turn the way a quit (`interrupted`) or crash (`incomplete`) leaves it. */
+  const cutShort = (
+    world: World,
+    threadId: ThreadId,
+    messageId: MessageId,
+    state: "interrupted" | "incomplete",
+  ) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* settleTurn(world, { threadId, messageId, state });
+      yield* sql`UPDATE projection_turns SET completed_at = ${DateTime.formatIso(yield* DateTime.now)}
+        WHERE thread_id = ${threadId} AND turn_id = ${`turn-${messageId}`}`;
+    });
+  let sequence = 0;
+  const recordEvent = (
+    threadId: ThreadId,
+    kind:
+      | "thread.turn-start-requested"
+      | "thread.turn-interrupt-requested"
+      | "thread.session-stop-requested",
+    options: { readonly messageId?: string; readonly actor?: "client" | "server" } = {},
+  ) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const id = `restart-event-${++sequence}`;
+      yield* sql`INSERT INTO orchestration_events
+        (event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json)
+        VALUES (${id},'thread',${threadId},${sequence},${kind},${DateTime.formatIso(yield* DateTime.now)},
+          ${id},${options.actor ?? "client"},
+          ${yield* encodeUnknownJson({ threadId, messageId: options.messageId })},'{}')`;
+    });
+  /** Starts a new scheduler over the same database, as Solla does when it opens again. */
+  const restart = Effect.gen(function* () {
+    resetProcessShutdownForTesting();
+    yield* TestClock.adjust(Duration.seconds(20));
+    return yield* makeScheduler;
+  });
+  type Restarted = Effect.Success<typeof restart>;
+  const pastGrace = (scheduler: Restarted, graceMs = VIBE_RESTART_RESUME_GRACE_MS) =>
+    Effect.gen(function* () {
+      yield* scheduler.drain;
+      yield* TestClock.adjust(Duration.millis(graceMs + 1));
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+    });
+  afterEach(() => resetProcessShutdownForTesting());
+
+  for (const state of ["interrupted", "incomplete"] as const) {
+    it.effect(
+      `keeps a builder at work after a ${state === "interrupted" ? "clean quit" : "crash"}`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+          const item = yield* startItem(world);
+          const waiting = yield* boards.createItem({
+            projectId,
+            title: "Never started",
+            description: "",
+            priority: "blocker",
+          });
+          assert.ok(item.workerThreadId && item.promptMessageId);
+          if (state === "interrupted") markProcessShuttingDown();
+          yield* cutShort(world, item.workerThreadId, item.promptMessageId, state);
+          if (state === "interrupted") {
+            // The old server still runs while its chats close, and must not read that as a stop.
+            yield* drainSettled;
+            yield* drainSettled;
+            assert.deepStrictEqual(yield* getItem(item.itemId), item);
+          }
+
+          const restarted = yield* restart;
+          yield* pastGrace(restarted);
+          yield* pastGrace(restarted);
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.isNull(resumed.attention);
+          assert.strictEqual(resumed.workerThreadId, item.workerThreadId);
+          assert.strictEqual((yield* getItem(waiting.itemId)).status, "queued");
+          const sent = turnStarts(world);
+          assert.lengthOf(sent, 2);
+          assert.strictEqual(sent[1]?.threadId, item.workerThreadId);
+          assert.include(sent[1]?.message.text ?? "", "Solla restarted while this Vibe item");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
+
+  it.effect("sends nothing while the chat's own startup resume is on its way", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const threadId = item.workerThreadId!;
+      yield* cutShort(world, threadId, item.promptMessageId!, "incomplete");
+      const restarted = yield* restart;
+      world.shells.set(threadId, {
+        ...world.shells.get(threadId)!,
+        pendingWork: { kind: "startup-resume" } as never,
+      });
+      yield* pastGrace(restarted);
+      yield* pastGrace(restarted);
+      assert.lengthOf(turnStarts(world), 1);
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  for (const stop of ["thread.turn-interrupt-requested", "thread.session-stop-requested"] as const)
+    for (const state of ["interrupted", "incomplete"] as const)
+      it.effect(`honours a person's ${stop} before a restart (${state})`, () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          const threadId = item.workerThreadId!;
+          const messageId = item.promptMessageId!;
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          yield* recordEvent(threadId, "thread.turn-start-requested", { messageId });
+          // A follow-up the running turn took in must not hide the Stop after it.
+          yield* recordEvent(threadId, "thread.turn-start-requested", { messageId: "follow-up" });
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO projection_thread_activities
+            (activity_id,thread_id,turn_id,kind,tone,summary,payload_json,created_at)
+            VALUES ('delivered',${threadId},${`turn-${messageId}`},'message.delivered','info','',
+              '{"messageId":"follow-up"}',${DateTime.formatIso(yield* DateTime.now)})`;
+          yield* recordEvent(threadId, stop);
+          yield* cutShort(world, threadId, messageId, state);
+          yield* pastGrace(yield* restart);
+          const stopped = yield* getItem(item.itemId);
+          assert.strictEqual(stopped.status, "queued");
+          assert.isNull(stopped.attention);
+          assert.isUndefined(stopped.restartCutAt);
+          assert.lengthOf(turnStarts(world), 1);
+        }).pipe(Effect.provide(makeLayer(world)));
+      });
+
+  it.effect("resumes a builder whose stale session the server itself ended", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const threadId = item.workerThreadId!;
+      const messageId = item.promptMessageId!;
+      yield* recordEvent(threadId, "thread.turn-start-requested", { messageId });
+      yield* recordEvent(threadId, "thread.session-stop-requested", { actor: "server" });
+      yield* cutShort(world, threadId, messageId, "incomplete");
+      yield* pastGrace(yield* restart);
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+      assert.lengthOf(turnStarts(world), 2);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("resumes an advisor where it left off", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({
+        projectId,
+        advisorModelSelection: {
+          instanceId: ProviderInstanceId.make("advisor-provider"),
+          model: "advisor-deep",
+        },
+      });
+      const { itemId } = yield* boards.createItem({ projectId, title: "Advised", description: "" });
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      yield* scheduler.drain;
+      const advising = yield* getItem(itemId);
+      const threadId = advising.advisorThreadId!;
+      yield* cutShort(world, threadId, advising.advisorPromptMessageId!, "interrupted");
+      const before = turnStarts(world).length;
+      yield* pastGrace(yield* restart);
+      const resumed = yield* getItem(itemId);
+      assert.strictEqual(resumed.status, "working");
+      assert.strictEqual(resumed.advisorThreadId, threadId);
+      assert.lengthOf(turnStarts(world), before + 1);
+      assert.strictEqual(lastTurnStart(world).threadId, threadId);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("keeps every working item ahead of queued ones, within the agent limit", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const working = [yield* startItem(world, "First"), yield* startItem(world, "Second")];
+        const queued = [];
+        for (const title of ["Third", "Fourth"])
+          queued.push(
+            yield* boards.createItem({ projectId, title, description: "", priority: "blocker" }),
+          );
+        markProcessShuttingDown();
+        for (const item of working)
+          yield* cutShort(world, item.workerThreadId!, item.promptMessageId!, "interrupted");
+        yield* drainSettled;
+        const restarted = yield* restart;
+        yield* pastGrace(restarted);
+        yield* pastGrace(restarted);
+        for (const item of working) {
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.lengthOf(
+            turnStarts(world).filter((command) => command.threadId === item.workerThreadId),
+            2,
+          );
+        }
+        for (const item of queued)
+          assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+      }),
+    ),
+  );
+
+  it.effect("names the restart when it cannot resume, and Retry goes first", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const store = yield* VibeStore;
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+      const item = yield* startItem(world);
+      yield* store.saveItem({ ...item, promptAttempts: VIBE_MAX_PROMPT_RETRIES });
+      yield* cutShort(world, item.workerThreadId!, item.promptMessageId!, "interrupted");
+      const restarted = yield* restart;
+      yield* pastGrace(restarted, VIBE_NO_SUBMIT_GRACE_MS);
+      const cut = yield* getItem(item.itemId);
+      assert.strictEqual(cut.status, "needs-you");
+      assert.strictEqual(cut.attention?.message, restartCutMessage("builder"));
+      assert.lengthOf(turnStarts(world), 1);
+
+      yield* boards.updateBoard({ projectId, autoDequeue: false });
+      const urgent = yield* boards.createItem({
+        projectId,
+        title: "Urgent but never started",
+        description: "",
+        priority: "blocker",
+      });
+      yield* boards.retryItem(item.itemId, "front");
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const next = store.nextQueuedItemId(projectId, now);
+      assert.strictEqual(yield* next, item.itemId);
+
+      // On a full board only a due priority-scheduled run can start, so it is found first.
+      const hold = yield* getItem(urgent.itemId);
+      yield* store.saveItem({
+        ...hold,
+        schedule: { kind: "interval", everyMinutes: 60, priority: true },
+      });
+      assert.strictEqual(yield* next, item.itemId);
+      assert.strictEqual(
+        yield* store.nextQueuedItemId(projectId, now, undefined, true),
+        urgent.itemId,
+      );
+
+      // A merge hold still comes before it.
+      yield* store.saveItem({ ...hold, mergePriority: true });
+      assert.strictEqual(yield* next, urgent.itemId);
+      yield* store.saveItem(hold);
+
+      // Moving it by hand gives up the place, and so does running again.
+      yield* boards.moveItem({ itemId: item.itemId, beforeItemId: null });
+      assert.strictEqual(yield* next, urgent.itemId);
+      yield* store.saveItem({ ...cut, status: "queued", attention: null });
+      assert.strictEqual(yield* next, item.itemId);
+      yield* store.saveItem({ ...cut, status: "working", attention: null });
+      yield* store.saveItem({ ...(yield* getItem(item.itemId)), status: "queued" });
+      assert.strictEqual(yield* next, urgent.itemId);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("names the restart when the resume itself was never delivered", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      yield* cutShort(world, item.workerThreadId!, item.promptMessageId!, "incomplete");
+      const restarted = yield* restart;
+      yield* pastGrace(restarted);
+      assert.lengthOf(turnStarts(world), 2);
+      for (let attempt = 0; attempt <= VIBE_MAX_PROMPT_RETRIES; attempt++) {
+        yield* TestClock.adjust(Duration.minutes(30));
+        yield* restarted.drain;
+      }
+      const cut = yield* getItem(item.itemId);
+      assert.strictEqual(cut.status, "needs-you");
+      assert.include(cut.attention?.message ?? "", restartCutMessage("builder"));
+      assert.ok(cut.restartCutAt);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("names the restart when a review cannot resume", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* cutShort(world, review.reviewerThreadId, review.promptMessageId, "interrupted");
+      yield* store.saveReview({ ...review, promptAttempts: VIBE_MAX_PROMPT_RETRIES });
+      yield* pastGrace(yield* restart);
+      const cut = yield* getItem(item.itemId);
+      assert.strictEqual(cut.status, "needs-you");
+      assert.strictEqual(cut.attention?.message, restartCutMessage("reviewer"));
+      assert.ok(cut.restartCutAt);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 });

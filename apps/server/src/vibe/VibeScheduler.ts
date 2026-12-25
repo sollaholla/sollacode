@@ -201,6 +201,8 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { HostMemoryProbe, makeHostMemoryShort } from "./hostMemory.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
+import { RESTART_RESUME_LEAD, restartCutMessage } from "./restartCut.ts";
+import { isProcessShuttingDown, watchProcessShutdown } from "../provider/processShutdown.ts";
 import {
   checkDeployAdmission,
   describeGrantedLeases,
@@ -859,6 +861,14 @@ export const make = Effect.gen(function* () {
   const connectedComputers = yield* Effect.serviceOption(VibeConnectedComputers);
   const store = boards.store;
   const started = yield* Ref.make(false);
+  /** A turn that ended before this with no recorded cause was cut short by the restart. */
+  const schedulerStartedAt = yield* Clock.currentTimeMillis;
+  const turnInterruption = (threadId: ThreadId, turnId: TurnId | null | undefined) =>
+    turnId
+      ? store
+          .turnInterruption(threadId, turnId, schedulerStartedAt)
+          .pipe(Effect.orElseSucceed(() => null))
+      : Effect.succeed(null);
   const drainLock = yield* Semaphore.make(1);
   /**
    * Serializes merges and shared Release Agent claims per project and repository
@@ -1764,6 +1774,8 @@ export const make = Effect.gen(function* () {
       readonly keepResumableReview?: boolean;
       /** Markdown for the item's notes when `message` (plain text) would render badly there. */
       readonly noteText?: string;
+      /** A restart ended the work, so Retry goes ahead of queued work that never started. */
+      readonly cutByRestart?: boolean;
     },
   ) =>
     Effect.gen(function* () {
@@ -1791,6 +1803,7 @@ export const make = Effect.gen(function* () {
               ...(options?.invalidateReviews
                 ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current) }
                 : {}),
+              restartCutAt: options?.cutByRestart ? now : null,
               attention: {
                 kind,
                 message,
@@ -4960,7 +4973,14 @@ export const make = Effect.gen(function* () {
             observed.shell.latestTurn?.turnId === observed.prompt.turnId
               ? observed.prompt.turnId
               : null;
-          if (observed.state === "interrupted") {
+          const cause = yield* turnInterruption(advisorThreadId, observed.shell.latestTurn?.turnId);
+          const cutByRestart =
+            (observed.state === "interrupted" && cause === "restart") ||
+            (observed.state === "incomplete" && cause !== "turn" && cause !== "session");
+          if (
+            (observed.state === "interrupted" || observed.state === "incomplete") &&
+            !cutByRestart
+          ) {
             const finalized = yield* readAdvisorGuidance({
               since: consultationSince,
               turnId: consultationTurnId,
@@ -5008,7 +5028,7 @@ export const make = Effect.gen(function* () {
             });
             return;
           }
-          if (observed.state === "incomplete") {
+          if (cutByRestart) {
             const finalized = yield* readAdvisorGuidance({
               since: consultationSince,
               turnId: consultationTurnId,
@@ -5578,6 +5598,7 @@ export const make = Effect.gen(function* () {
           }
           return;
         case "not-started": {
+          const resumingAfterRestart = item.promptText?.startsWith(RESTART_RESUME_LEAD) === true;
           if (
             observed.cancelled ||
             item.promptAttempts >= VIBE_MAX_PROMPT_RETRIES ||
@@ -5586,10 +5607,12 @@ export const make = Effect.gen(function* () {
             yield* needsYou(
               item,
               "dispatch-failed",
-              (item.promptSeq > 1 && shell.value.latestTurn === null
-                ? "The fresh builder could not start. Check its chat for the delivery error. "
-                : "") + builderStartFailure(observed.cancelled, observed.reason),
-              { builderAttempt: true },
+              resumingAfterRestart
+                ? `${restartCutMessage("builder")} ${builderStartFailure(observed.cancelled, observed.reason)}`
+                : (item.promptSeq > 1 && shell.value.latestTurn === null
+                    ? "The fresh builder could not start. Check its chat for the delivery error. "
+                    : "") + builderStartFailure(observed.cancelled, observed.reason),
+              { builderAttempt: true, cutByRestart: resumingAfterRestart },
             );
             return;
           }
@@ -5630,23 +5653,27 @@ export const make = Effect.gen(function* () {
             vibeThreadHasActiveTurn(observed.shell)
           )
             return;
-          if (observed.state === "interrupted") {
-            const turnId = observed.builderTurnId ?? observed.shell.latestTurn?.turnId;
-            const reason = turnId
-              ? yield* store
-                  .turnInterruption(item.workerThreadId, turnId)
-                  .pipe(Effect.orElseSucceed(() => null))
-              : null;
-            if (reason === "turn" || reason === "session") {
-              if (!(yield* builderStillEngaged(item.workerThreadId, false)))
-                yield* boards.requeueStopped(item, null);
-              return;
-            }
+          const cause =
+            observed.state === "completed"
+              ? null
+              : yield* turnInterruption(
+                  item.workerThreadId,
+                  observed.builderTurnId ?? observed.shell.latestTurn?.turnId,
+                );
+          if (
+            (observed.state === "interrupted" || observed.state === "incomplete") &&
+            (cause === "turn" || cause === "session")
+          ) {
+            if (!(yield* builderStillEngaged(item.workerThreadId, false)))
+              yield* boards.requeueStopped(item, null);
+            return;
+          }
+          if (observed.state === "interrupted" && cause !== "restart") {
             yield* needsYou(
               item,
               "stopped",
-              typeof reason === "number"
-                ? silenceRestartFailure(reason, "builder")
+              typeof cause === "number"
+                ? silenceRestartFailure(cause, "builder")
                 : "The builder was interrupted. No reason was recorded.",
               { builderAttempt: true },
             );
@@ -5730,12 +5757,17 @@ export const make = Effect.gen(function* () {
                 }
               }
             }
-            yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.", {
-              builderAttempt: true,
-            });
+            const failure = lastError ?? "The agent's turn failed.";
+            const cutByRestart = cause === "restart";
+            yield* needsYou(
+              item,
+              "turn-failed",
+              cutByRestart ? `${restartCutMessage("builder")} Last error: ${failure}` : failure,
+              { builderAttempt: true, cutByRestart },
+            );
             return;
           }
-          if (observed.state === "incomplete") {
+          if (observed.state === "incomplete" || cause === "restart") {
             const latestTurnId =
               observed.builderTurnId ?? observed.shell.latestTurn?.turnId ?? null;
             if (
@@ -5749,7 +5781,8 @@ export const make = Effect.gen(function* () {
                 `${VIBE_PROMPT_MESSAGE_ID_PREFIX}resume:${item.itemId}:${randomSuffix()}`,
               );
               const resumeText =
-                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line." +
+                RESTART_RESUME_LEAD +
+                " Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line." +
                 (item.inspection ? "\n" + inspectionGuide : "");
               const saved = yield* patchItem(item, (latest, now) =>
                 sameBuilderAttempt(latest, item)
@@ -5799,6 +5832,13 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.settledForMs < VIBE_NO_SUBMIT_GRACE_MS) return;
+          if (cause === "restart") {
+            yield* needsYou(item, "stopped", restartCutMessage("builder"), {
+              builderAttempt: true,
+              cutByRestart: true,
+            });
+            return;
+          }
           yield* needsYou(
             item,
             "no-submit",
@@ -5833,6 +5873,7 @@ export const make = Effect.gen(function* () {
     detail: string,
     /** `interrupted` is `human` for a round that ended early: Retry may resume unchanged work. */
     action: "retest" | "human" | "interrupted" = "retest",
+    cutByRestart = false,
   ) {
     const saved = yield* boards
       .withLock(
@@ -5854,6 +5895,7 @@ export const make = Effect.gen(function* () {
             const next: VibeItemRecord = {
               ...current,
               status: action === "retest" ? "working" : "needs-you",
+              restartCutAt: cutByRestart ? now : null,
               attention:
                 action !== "retest"
                   ? {
@@ -7364,12 +7406,18 @@ export const make = Effect.gen(function* () {
               prompt.state !== observed.state ||
               review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES
             ) {
-              const cause =
-                interrupted && latestTurnId
-                  ? yield* store
-                      .turnInterruption(threadId, latestTurnId)
-                      .pipe(Effect.orElseSucceed(() => null))
-                  : null;
+              const cause = yield* turnInterruption(threadId, latestTurnId);
+              const cutByRestart = cause === "restart";
+              if (cutByRestart) {
+                yield* invalidateVerdict(
+                  item,
+                  review,
+                  restartCutMessage("reviewer"),
+                  "interrupted",
+                  cutByRestart,
+                );
+                return;
+              }
               const reason =
                 review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES
                   ? "The review was interrupted before grades were submitted and automatic retries are exhausted."
@@ -9130,6 +9178,8 @@ export const make = Effect.gen(function* () {
 
   const stepItem = (record: VibeItemRecord, resolved: VibeResolvedDirectories) =>
     Effect.gen(function* () {
+      // Quitting ends every chat. Read as a stop, that would lose the item its place.
+      if (isProcessShuttingDown()) return;
       if (record.status !== "merging") {
         mergeWaits.delete(record.itemId);
         mergeStepFailures.delete(record.itemId);
@@ -9250,6 +9300,7 @@ export const make = Effect.gen(function* () {
    * item `choosePriorityRunSwap` picks.
    */
   const claim = Effect.fnUntraced(function* (resolved: VibeResolvedDirectories) {
+    if (isProcessShuttingDown()) return;
     const allBoards = yield* store.listBoards();
     const holders = yield* boards.slotHolders();
     const holdingProjects = new Set(holders.map((item) => item.projectId));
@@ -9351,6 +9402,7 @@ export const make = Effect.gen(function* () {
               .filter((item) => blockerId === null || item.itemId === blockerId)
               .toSorted(
                 (a, b) =>
+                  Number(b.restartCutAt != null) - Number(a.restartCutAt != null) ||
                   Number(isVibePriorityRunDue(b, nowMs)) - Number(isVibePriorityRunDue(a, nowMs)) ||
                   vibeItemPriorityRank(a.priority) - vibeItemPriorityRank(b.priority),
               )
@@ -9542,7 +9594,7 @@ export const make = Effect.gen(function* () {
             const claimNow = yield* nowIso;
             const queuedNextId = manualBoard
               ? null
-              : yield* store.nextQueuedItemId(board.projectId, claimNow, waitingForSpace);
+              : yield* store.nextQueuedItemId(board.projectId, claimNow, waitingForSpace, full);
             const queuedNext =
               queuedNextId === null ? null : Option.getOrNull(yield* store.getItem(queuedNextId));
             const memoryHeld = holdForMemory || (memoryShort && slotsTaken() > 0);
@@ -12706,6 +12758,9 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      yield* Effect.acquireRelease(Effect.sync(watchProcessShutdown), (unwatch) =>
+        Effect.sync(unwatch),
+      );
       yield* boards.rememberConfiguredBackupWorktreesDir;
       if (store.processes)
         yield* Effect.forkScoped(

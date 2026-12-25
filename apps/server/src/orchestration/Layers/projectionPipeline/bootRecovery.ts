@@ -8,7 +8,7 @@ import {
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNKNOWN_REASON,
 } from "../../../persistence/Services/ThreadWorkObligations.ts";
-import { interruptAppliesToTurns } from "../../turnInterrupts.ts";
+import { interruptAppliesToTurns, personStoppedTurn } from "../../turnInterrupts.ts";
 import { makeBootRecoveryBackfill } from "./bootRecoveryBackfill.ts";
 import { type ProjectionPipelineContext } from "./pipelineContext.ts";
 
@@ -528,6 +528,70 @@ export function makeBootRecovery(ctx: ProjectionPipelineContext) {
     // scheduler recovers those states explicitly. Reviving terminal rows at
     // boot made AGENT_STOP, Stop, supersession, and successful completion all
     // capable of silently dispatching the same resume prompt again.
+
+    // A quit takes the provider down first, and most providers then report the
+    // turn as interrupted, which reads as a Stop and is never resumed. For a
+    // Vibe builder, advisor or reviewer the item says otherwise: the scheduler
+    // moves an item on within seconds of its chat stopping, so one that still
+    // owns the chat was cut short by the quit. Give its turn the state a crash
+    // leaves. A recorded Stop, and a turn the silence watchdog ended, keep
+    // theirs. An ordinary chat has no such owner and is left alone.
+    const cutShortVibeTurns = yield* sql<{ readonly threadId: string }>`
+      UPDATE projection_turns AS turn
+      SET state = 'incomplete'
+      WHERE turn.state = 'interrupted'
+        AND turn.turn_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM projection_threads AS thread
+          WHERE thread.thread_id = turn.thread_id
+            AND thread.latest_turn_id = turn.turn_id
+            AND thread.deleted_at IS NULL
+            AND thread.archived_at IS NULL
+            AND COALESCE(thread.settled_override, '') != 'settled'
+        )
+        AND turn.thread_id IN (
+          SELECT owner.thread_id FROM (
+            SELECT
+              COALESCE(item.advisor_thread_id, item.worker_thread_id) AS thread_id,
+              CASE WHEN item.advisor_thread_id IS NULL
+                THEN item.prompt_dispatched_at
+                ELSE item.advisor_prompt_dispatched_at
+              END AS prompted_at,
+              item.submitted_at AS finished_at
+            FROM vibe_items AS item
+            WHERE item.status = 'working'
+            UNION ALL
+            SELECT review.reviewer_thread_id, review.prompt_dispatched_at, review.graded_at
+            FROM vibe_items AS item
+            INNER JOIN vibe_reviews AS review
+              ON review.review_id = item.active_review_id
+              AND review.item_id = item.item_id
+              AND review.status = 'running'
+            WHERE item.status = 'reviewing'
+          ) AS owner
+          -- An older turn belongs to work that was already retried, and a role
+          -- that handed in or graded has nothing left to resume.
+          WHERE turn.completed_at >= owner.prompted_at
+            AND (owner.finished_at IS NULL OR owner.finished_at < owner.prompted_at)
+        )
+        AND NOT ${personStoppedTurn(sql, "turn")}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM projection_thread_activities AS silence
+          WHERE silence.thread_id = turn.thread_id
+            AND silence.turn_id = turn.turn_id
+            AND silence.kind = 'provider.silence.restart'
+        )
+      RETURNING thread_id AS "threadId"
+    `;
+    for (const { threadId } of cutShortVibeTurns) {
+      yield* sql`
+        UPDATE projection_thread_sessions
+        SET status = 'stopped', active_turn_id = NULL, updated_at = ${settledAt}
+        WHERE thread_id = ${threadId} AND status = 'interrupted'
+      `;
+    }
 
     // The recovery scan already ran inside `bootstrap`, before these rows
     // settled, so it could not see them. Re-run it now that they have.

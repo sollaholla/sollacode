@@ -154,6 +154,12 @@ export const VibeItemRecord = Schema.Struct({
    * resumed. Dropped whenever `submittedAt` is cleared.
    */
   briefChangedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /**
+   * When a restart cut this item's work short and it could not resume. While it waits
+   * for the person, or in the queue after Retry, it goes ahead of work that never
+   * started. Dropped once it runs again.
+   */
+  restartCutAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,
@@ -614,6 +620,8 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     nowIso: string,
     skip?: ReadonlySet<VibeItemId>,
+    /** Every slot is taken, so only a due priority-scheduled run could start: put it first. */
+    boardFull?: boolean,
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
   /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
   readonly listDueScheduledItems: (
@@ -1057,11 +1065,16 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
-  /** Explicit stop target or the watchdog's measured silence in milliseconds. */
+  /**
+   * What ended a turn: an explicit stop, the watchdog's measured silence in
+   * milliseconds, or null when nothing says. Pass when this server started to
+   * learn that a turn with no recorded cause ended before that, in a restart.
+   */
   readonly turnInterruption: (
     threadId: ThreadId,
     turnId: TurnId,
-  ) => Effect.Effect<"turn" | "session" | number | null, ProjectionRepositoryError>;
+    serverStartedAt?: number,
+  ) => Effect.Effect<"turn" | "session" | "restart" | number | null, ProjectionRepositoryError>;
   /** Check durable stop intent relative to this prompt, even in a reused chat. */
   readonly reviewInterruption: (input: {
     /** Startup recovery checks the exact unbound cancellation separately. */

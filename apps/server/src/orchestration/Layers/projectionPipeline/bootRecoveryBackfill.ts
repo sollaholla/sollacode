@@ -28,6 +28,7 @@ import {
   threadLostBackgroundTaskAtRestart,
   threadWorkObligationId,
 } from "../../agentModeContinuation.ts";
+import { personStoppedTurn } from "../../turnInterrupts.ts";
 import { type ProjectionPipelineContext } from "./pipelineContext.ts";
 
 export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
@@ -150,6 +151,20 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
         ) AS "hasLaterRealUserTurn"
     `;
     return rows[0]?.hasLaterRealUserTurn ?? 0;
+  });
+
+  /** Whether a person stopped this turn. A restart must not undo their Stop. */
+  const stoppedByPerson = Effect.fn("stoppedByPerson")(function* (
+    threadId: string,
+    turnId: string,
+  ) {
+    const rows = yield* sql<{ readonly stopped: number }>`
+      SELECT ${personStoppedTurn(sql, "turn")} AS "stopped"
+      FROM projection_turns AS turn
+      WHERE turn.thread_id = ${threadId} AND turn.turn_id = ${turnId}
+      LIMIT 1
+    `;
+    return rows[0]?.stopped === 1;
   });
 
   /**
@@ -478,7 +493,7 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
                     pendingMessageId: row.pendingMessageId,
                   }),
                   reactiveInteractionModeOk: true,
-                  reactiveInterrupted: false,
+                  reactiveInterrupted: yield* stoppedByPerson(row.threadId, row.turnId),
                 }
               : yield* Effect.gen(function* () {
                   const causalSource = yield* resolveTurnCausalSource({
@@ -516,7 +531,9 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
                     hasCausalSource: true,
                     hasLaterRealUserTurn: causality.hasLaterRealUserTurn ? 1 : 0,
                     reactiveInteractionModeOk: causality.interactionMode === "agent",
-                    reactiveInterrupted: causality.hasLaterUserInterrupt,
+                    reactiveInterrupted:
+                      causality.hasLaterUserInterrupt ||
+                      (yield* stoppedByPerson(row.threadId, row.turnId)),
                   };
                 })
             : {
