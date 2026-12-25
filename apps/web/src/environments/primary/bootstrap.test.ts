@@ -257,6 +257,31 @@ describe("environmentBootstrap", () => {
     });
   });
 
+  it("never asks the desktop when the caller already read the topology", () => {
+    const readSync = vi.fn(() => []);
+    vi.stubGlobal("window", {
+      location: new URL("http://127.0.0.1:5733/"),
+      desktopBridge: { getLocalEnvironmentBootstraps: readSync },
+    });
+
+    expect(readPrimaryEnvironmentTarget(null)).toEqual({
+      source: "window-origin",
+      target: { httpBaseUrl: "http://127.0.0.1:5733/", wsBaseUrl: "ws://127.0.0.1:5733/" },
+    });
+    expect(
+      readPrimaryEnvironmentTarget({
+        id: "primary",
+        label: "Local environment",
+        httpBaseUrl: "http://127.0.0.1:3773",
+        wsBaseUrl: "ws://127.0.0.1:3773",
+      }),
+    ).toEqual({
+      source: "desktop-managed",
+      target: { httpBaseUrl: "http://127.0.0.1:3773/", wsBaseUrl: "ws://127.0.0.1:3773/" },
+    });
+    expect(readSync).not.toHaveBeenCalled();
+  });
+
   it("preserves an unsupported window-origin protocol", () => {
     vi.stubGlobal("window", {
       location: { origin: "file:///tmp/t3code/" },

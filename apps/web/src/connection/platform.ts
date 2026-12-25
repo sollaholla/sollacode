@@ -53,8 +53,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { acknowledgeRpcRequest, trackRpcRequestSent } from "../rpc/requestLatencyState";
 import {
   desktopLocalConnectionId,
-  readDesktopSecondaryBootstrapsResult,
-  type DesktopSecondaryBootstrapsRead,
+  type DesktopLocalTopologyRead,
+  readDesktopLocalTopology,
 } from "./desktopLocal";
 import { connectionStorageLayer } from "./storage";
 
@@ -495,10 +495,14 @@ const loadSecondaryConnectionRegistration = Effect.fn(
   };
 });
 
-// Poll cadence for the desktop bootstrap topology. There is no change event on
-// the bridge, so the renderer polls; successful registrations are cached by a
-// signature of their endpoint + token until bearer credentials approach expiry.
+// Pause between polls of the desktop bootstrap topology. There is no change
+// event on the bridge, so the renderer polls; successful registrations are
+// cached by a signature of their endpoint + token until bearer credentials
+// approach expiry. The pause starts once the previous poll has finished, so
+// polls never overlap, which the cache's read-then-write relies on.
 const PLATFORM_POLL_INTERVAL = "3 seconds";
+// A reply that never arrives would otherwise stop the poll for good.
+const TOPOLOGY_READ_TIMEOUT = "10 seconds";
 const SECONDARY_BEARER_REFRESH_SKEW_MS = 5_000;
 
 export function secondaryBearerExpiresAtEpochMs(
@@ -537,7 +541,7 @@ export type PrimaryEnvironmentTargetRead =
     };
 
 export function readPrimaryEnvironmentTargetResult(
-  readTarget: () => PrimaryEnvironmentTarget | null = readPrimaryEnvironmentTarget,
+  readTarget: () => PrimaryEnvironmentTarget | null,
 ): PrimaryEnvironmentTargetRead {
   try {
     return { _tag: "Success", target: readTarget() };
@@ -578,7 +582,7 @@ export function canRetainCachedPlatformRegistrationAfterRefreshFailure(
 
 export function secondaryRegistrationsToRetainAfterTopologyRead(
   previous: ReadonlyMap<string, CachedPlatformRegistration>,
-  topologyRead: DesktopSecondaryBootstrapsRead,
+  topologyRead: DesktopLocalTopologyRead,
   nowEpochMs: number,
 ): ReadonlyMap<string, CachedPlatformRegistration> {
   if (topologyRead._tag === "Success") {
@@ -591,124 +595,160 @@ export function secondaryRegistrationsToRetainAfterTopologyRead(
   );
 }
 
-const platformConnectionSourceLayer = Layer.effect(
-  PlatformConnectionSource,
-  Effect.gen(function* () {
-    if (isHostedStaticApp()) {
-      return PlatformConnectionSource.of({
-        registrations: Stream.empty,
-      });
+/**
+ * Polls the host for its platform-managed environments and publishes their
+ * registrations. The reads are injectable so the poll can be driven without a
+ * desktop bridge or a server.
+ */
+export const createPlatformConnectionSource = Effect.fnUntraced(function* (options?: {
+  readonly readTopology?: () => Promise<DesktopLocalTopologyRead>;
+  readonly loadPrimary?: typeof loadPrimaryConnectionRegistration;
+  readonly loadSecondary?: typeof loadSecondaryConnectionRegistration;
+}) {
+  const readTopology = options?.readTopology ?? readDesktopLocalTopology;
+  const loadPrimary = options?.loadPrimary ?? loadPrimaryConnectionRegistration;
+  const loadSecondary = options?.loadSecondary ?? loadSecondaryConnectionRegistration;
+  const cacheRef = yield* Ref.make(new Map<string, CachedPlatformRegistration>());
+
+  const readTopologyWithinTimeout = Effect.promise(readTopology).pipe(
+    Effect.timeoutOption(TOPOLOGY_READ_TIMEOUT),
+    Effect.map(
+      Option.getOrElse(
+        (): DesktopLocalTopologyRead => ({
+          _tag: "Failure",
+          cause: new Error("The desktop did not answer the topology read in time."),
+        }),
+      ),
+    ),
+  );
+
+  // Resolve the full set of platform-managed environments the host currently
+  // reports: the primary (same-origin cookie auth) plus any desktop-local
+  // backends running alongside it (bearer auth). Reused registrations come
+  // from the cache; a failed entry is skipped and retried on the next poll.
+  const buildPlatformRegistrations = Effect.gen(function* () {
+    const topologyRead = yield* readTopologyWithinTimeout;
+    const previous = yield* Ref.get(cacheRef);
+    // Taken after the read, so a slow reply cannot hide an expired credential.
+    const nowEpochMs = yield* Clock.currentTimeMillis;
+    const next = new Map<string, CachedPlatformRegistration>();
+    const registrations: Array<PlatformConnectionRegistration> = [];
+
+    // Only a successful read may resolve a target: after a failed one, falling
+    // through to the window origin would move the primary to another address.
+    const primaryTopologyRead =
+      topologyRead._tag === "Failure"
+        ? topologyRead
+        : readPrimaryEnvironmentTargetResult(() =>
+            readPrimaryEnvironmentTarget(topologyRead.primary),
+          );
+    const retainedPrimary = primaryRegistrationToRetainAfterTopologyRead(
+      previous,
+      primaryTopologyRead,
+    );
+    if (retainedPrimary !== undefined) {
+      next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, retainedPrimary);
+      registrations.push(retainedPrimary.registration);
     }
-    const cacheRef = yield* Ref.make(new Map<string, CachedPlatformRegistration>());
 
-    // Resolve the full set of platform-managed environments the host currently
-    // reports: the primary (same-origin cookie auth) plus any desktop-local
-    // backends running alongside it (bearer auth). Reused registrations come
-    // from the cache; a failed entry is skipped and retried on the next poll.
-    const buildPlatformRegistrations = Effect.gen(function* () {
-      const previous = yield* Ref.get(cacheRef);
-      const nowEpochMs = yield* Clock.currentTimeMillis;
-      const next = new Map<string, CachedPlatformRegistration>();
-      const registrations: Array<PlatformConnectionRegistration> = [];
-
-      const primaryTopologyRead = readPrimaryEnvironmentTargetResult();
-      const retainedPrimary = primaryRegistrationToRetainAfterTopologyRead(
-        previous,
-        primaryTopologyRead,
-      );
-      if (retainedPrimary !== undefined) {
-        next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, retainedPrimary);
-        registrations.push(retainedPrimary.registration);
-      }
-
-      if (primaryTopologyRead._tag === "Failure") {
+    if (primaryTopologyRead._tag === "Failure") {
+      // A failed topology read is reported once, below.
+      if (topologyRead._tag === "Success") {
         yield* Effect.logWarning("Could not read the primary environment topology.", {
           cause: primaryTopologyRead.cause,
         });
-      } else if (primaryTopologyRead.target !== null) {
-        const primaryTarget = primaryTopologyRead.target;
-        const signature = `primary|${primaryTarget.target.httpBaseUrl}|${primaryTarget.target.wsBaseUrl}`;
-        const cached = previous.get(PRIMARY_LOCAL_ENVIRONMENT_ID);
+      }
+    } else if (primaryTopologyRead.target !== null) {
+      const primaryTarget = primaryTopologyRead.target;
+      const signature = `primary|${primaryTarget.target.httpBaseUrl}|${primaryTarget.target.wsBaseUrl}`;
+      const cached = previous.get(PRIMARY_LOCAL_ENVIRONMENT_ID);
+      if (
+        cached !== undefined &&
+        canReuseCachedPlatformRegistration(cached, signature, nowEpochMs)
+      ) {
+        next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cached);
+        registrations.push(cached.registration);
+      } else {
+        const built = yield* loadPrimary(primaryTarget).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning("Could not discover the primary environment.", { error }),
+          ),
+          Effect.option,
+        );
+        if (Option.isSome(built)) {
+          const cacheEntry = { signature, registration: built.value };
+          next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cacheEntry);
+          registrations.push(built.value);
+        }
+      }
+    }
+
+    for (const [id, cached] of secondaryRegistrationsToRetainAfterTopologyRead(
+      previous,
+      topologyRead,
+      nowEpochMs,
+    )) {
+      next.set(id, cached);
+      registrations.push(cached.registration);
+    }
+
+    if (topologyRead._tag === "Failure") {
+      yield* Effect.logWarning("Could not read the desktop-local environment topology.", {
+        cause: topologyRead.cause,
+      });
+    } else {
+      for (const bootstrap of topologyRead.bootstraps) {
+        const signature = `${bootstrap.httpBaseUrl}|${bootstrap.wsBaseUrl}|${bootstrap.bootstrapToken ?? ""}`;
+        const cached = previous.get(bootstrap.id);
         if (
           cached !== undefined &&
           canReuseCachedPlatformRegistration(cached, signature, nowEpochMs)
         ) {
-          next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cached);
+          next.set(bootstrap.id, cached);
           registrations.push(cached.registration);
-        } else {
-          const built = yield* loadPrimaryConnectionRegistration(primaryTarget).pipe(
-            Effect.tapError((error) =>
-              Effect.logWarning("Could not discover the primary environment.", { error }),
-            ),
-            Effect.option,
-          );
-          if (Option.isSome(built)) {
-            const cacheEntry = { signature, registration: built.value };
-            next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cacheEntry);
-            registrations.push(built.value);
-          }
+          continue;
+        }
+        const built = yield* loadSecondary(bootstrap).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning("Could not connect a desktop-local backend.", {
+              id: bootstrap.id,
+              error,
+            }),
+          ),
+          Effect.option,
+        );
+        if (Option.isSome(built)) {
+          const cacheEntry = { signature, ...built.value };
+          next.set(bootstrap.id, cacheEntry);
+          registrations.push(built.value.registration);
+        } else if (
+          cached !== undefined &&
+          canRetainCachedPlatformRegistrationAfterRefreshFailure(cached, signature, nowEpochMs)
+        ) {
+          next.set(bootstrap.id, cached);
+          registrations.push(cached.registration);
         }
       }
+    }
 
-      const topologyRead = readDesktopSecondaryBootstrapsResult();
-      for (const [id, cached] of secondaryRegistrationsToRetainAfterTopologyRead(
-        previous,
-        topologyRead,
-        nowEpochMs,
-      )) {
-        next.set(id, cached);
-        registrations.push(cached.registration);
-      }
+    yield* Ref.set(cacheRef, next);
+    return registrations as ReadonlyArray<PlatformConnectionRegistration>;
+  }).pipe(Effect.provide(FetchHttpClient.layer));
 
-      if (topologyRead._tag === "Failure") {
-        yield* Effect.logWarning("Could not read the desktop-local backend topology.", {
-          cause: topologyRead.cause,
-        });
-      } else {
-        for (const bootstrap of topologyRead.bootstraps) {
-          const signature = `${bootstrap.httpBaseUrl}|${bootstrap.wsBaseUrl}|${bootstrap.bootstrapToken ?? ""}`;
-          const cached = previous.get(bootstrap.id);
-          if (
-            cached !== undefined &&
-            canReuseCachedPlatformRegistration(cached, signature, nowEpochMs)
-          ) {
-            next.set(bootstrap.id, cached);
-            registrations.push(cached.registration);
-            continue;
-          }
-          const built = yield* loadSecondaryConnectionRegistration(bootstrap).pipe(
-            Effect.tapError((error) =>
-              Effect.logWarning("Could not connect a desktop-local backend.", {
-                id: bootstrap.id,
-                error,
-              }),
-            ),
-            Effect.option,
-          );
-          if (Option.isSome(built)) {
-            const cacheEntry = { signature, ...built.value };
-            next.set(bootstrap.id, cacheEntry);
-            registrations.push(built.value.registration);
-          } else if (
-            cached !== undefined &&
-            canRetainCachedPlatformRegistrationAfterRefreshFailure(cached, signature, nowEpochMs)
-          ) {
-            next.set(bootstrap.id, cached);
-            registrations.push(cached.registration);
-          }
-        }
-      }
+  return PlatformConnectionSource.of({
+    registrations: Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
+      Stream.mapEffect(() => buildPlatformRegistrations),
+    ),
+  });
+});
 
-      yield* Ref.set(cacheRef, next);
-      return registrations as ReadonlyArray<PlatformConnectionRegistration>;
-    }).pipe(Effect.provide(FetchHttpClient.layer));
-
-    return PlatformConnectionSource.of({
-      registrations: Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
-        Stream.mapEffect(() => buildPlatformRegistrations),
-      ),
-    });
-  }),
+const platformConnectionSourceLayer = Layer.effect(
+  PlatformConnectionSource,
+  Effect.suspend(() =>
+    isHostedStaticApp()
+      ? Effect.succeed(PlatformConnectionSource.of({ registrations: Stream.empty }))
+      : createPlatformConnectionSource(),
+  ),
 );
 
 const environmentOwnedDataCleanupLayer = Layer.succeed(

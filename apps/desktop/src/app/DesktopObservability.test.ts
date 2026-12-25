@@ -6,6 +6,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as IpcChannels from "../ipc/channels.ts";
+import * as DesktopIpc from "../ipc/DesktopIpc.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
@@ -36,6 +38,10 @@ const TraceRecordLine = Schema.Struct({
 
 const decodeTraceRecordLine = Schema.decodeUnknownSync(Schema.fromJsonString(TraceRecordLine));
 
+class PromptCheckError extends Schema.TaggedErrorClass<PromptCheckError>()("PromptCheckError", {
+  detail: Schema.String,
+}) {}
+
 const environmentInput = (baseDir: string) =>
   ({
     dirname: "/repo/apps/desktop/dist-electron",
@@ -61,6 +67,54 @@ const makeEnvironmentLayer = (baseDir: string, isDevelopment = true) =>
       ),
     ),
   );
+
+describe("shouldPersistDesktopEffectSpan", () => {
+  type SpanRecord = Parameters<typeof DesktopObservability.shouldPersistDesktopEffectSpan>[0];
+  const poll: SpanRecord = {
+    name: "desktop.ipc.invoke",
+    attributes: { channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL },
+    durationMs: 2,
+    events: [],
+    exit: { _tag: "Success" },
+  };
+  const persists = (overrides: Partial<SpanRecord>) =>
+    DesktopObservability.shouldPersistDesktopEffectSpan({ ...poll, ...overrides });
+
+  it("drops every span of a fast successful routine poll", () => {
+    for (const channel of [
+      IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+      IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+    ]) {
+      assert.isFalse(persists({ name: "desktop.ipc.invoke", attributes: { channel } }));
+      assert.isFalse(persists({ name: "desktop.ipc.method", attributes: { channel } }));
+    }
+    for (const name of [
+      "desktop.ipc.window.collectLocalEnvironmentBootstraps",
+      "desktop.backendConfiguration.resolvePrimaryLabel",
+      "desktop.ipc.hostElevation.pollPrompt",
+    ]) {
+      assert.isFalse(persists({ name, attributes: {} }));
+    }
+    assert.isFalse(persists({ durationMs: 999 }));
+  });
+
+  it("keeps a routine poll that failed, was interrupted, was slow, or logged something", () => {
+    assert.isTrue(persists({ exit: { _tag: "Failure", cause: "boom" } }));
+    assert.isTrue(persists({ exit: { _tag: "Interrupted", cause: "stopped" } }));
+    assert.isTrue(persists({ durationMs: 1_000 }));
+    assert.isTrue(persists({ events: [{ name: "a warning", timeUnixNano: "1", attributes: {} }] }));
+  });
+
+  it("keeps blocking reads and every other channel", () => {
+    const channel = IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL;
+    assert.isTrue(persists({ name: "desktop.ipc.invokeSync", attributes: { channel } }));
+    assert.isTrue(persists({ name: "desktop.ipc.method", attributes: { channel } }));
+    assert.isTrue(
+      persists({ attributes: { channel: IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL } }),
+    );
+    assert.isTrue(persists({ attributes: {} }));
+  });
+});
 
 describe("DesktopObservability", () => {
   it("advances a retained output offset instead of repeatedly copying a full head chunk", () => {
@@ -131,6 +185,89 @@ describe("DesktopObservability", () => {
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici)),
     ),
+  );
+
+  it.effect(
+    "leaves successful routine polls out of desktop.trace.ndjson but keeps failed ones",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-desktop-poll-trace-test-",
+        });
+        const environmentLayer = makeEnvironmentLayer(baseDir);
+        const tracePath = yield* Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          return environment.path.join(environment.logDir, "desktop.trace.ndjson");
+        }).pipe(Effect.provide(environmentLayer));
+
+        const listeners = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
+        const ipc = DesktopIpc.make({
+          removeHandler: () => {},
+          handle: (channel, listener) => {
+            listeners.set(channel, listener);
+          },
+          removeAllListeners: () => {},
+          on: () => {},
+        });
+        const method = (channel: string, handler: Effect.Effect<string, PromptCheckError>) =>
+          DesktopIpc.makeIpcMethod({
+            channel,
+            payload: Schema.Undefined,
+            result: Schema.String,
+            handler: () => handler,
+          });
+        const invoke = (channel: string) =>
+          Effect.tryPromise(async () => listeners.get(channel)?.({}, undefined));
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* ipc.handle(
+              method(
+                IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+                Effect.succeed("ok"),
+              ),
+            );
+            yield* ipc.handle(
+              method(
+                IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+                Effect.fail(new PromptCheckError({ detail: "helper unavailable" })),
+              ),
+            );
+            yield* ipc.handle(
+              method(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL, Effect.succeed("ok")),
+            );
+
+            assert.equal(
+              yield* invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL),
+              "ok",
+            );
+            const failedPoll = yield* Effect.exit(
+              invoke(IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL),
+            );
+            assert.equal(failedPoll._tag, "Failure");
+            yield* invoke(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL);
+          }).pipe(
+            Effect.provide(DesktopObservability.layer.pipe(Layer.provideMerge(environmentLayer))),
+          ),
+        );
+
+        const written = (yield* fileSystem.readFileString(tracePath))
+          .trim()
+          .split("\n")
+          .map((line) => decodeTraceRecordLine(line))
+          .filter((record) => ["desktop.ipc.invoke", "desktop.ipc.method"].includes(record.name))
+          .map((record) => `${record.name} ${String(record.attributes.channel)}`);
+        assert.sameMembers(written, [
+          `desktop.ipc.invoke ${IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL}`,
+          `desktop.ipc.method ${IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL}`,
+          `desktop.ipc.invoke ${IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL}`,
+          `desktop.ipc.method ${IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL}`,
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici)),
+      ),
   );
 
   it.effect("buffers backend child output and persists it only when a failure is reported", () =>

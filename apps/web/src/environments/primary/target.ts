@@ -239,8 +239,9 @@ function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
   };
 }
 
-function resolveDesktopPrimaryTarget(): PrimaryEnvironmentTarget | null {
-  const desktopBootstrap = getDesktopLocalEnvironmentBootstrap();
+function resolveDesktopPrimaryTarget(
+  desktopBootstrap: DesktopEnvironmentBootstrap | null,
+): PrimaryEnvironmentTarget | null {
   if (!desktopBootstrap) {
     return null;
   }
@@ -289,9 +290,17 @@ export function resolvePrimaryEnvironmentHttpUrl(
   return url.toString();
 }
 
-export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget {
+/**
+ * Resolve the primary target: desktop-managed, then configured, then the window
+ * origin. Called without a bootstrap it asks the desktop with a blocking read,
+ * which is only acceptable at startup. Recurring callers read the topology
+ * asynchronously and pass its primary, using `null` (not `undefined`) for none.
+ */
+export function readPrimaryEnvironmentTarget(
+  desktopBootstrap: DesktopEnvironmentBootstrap | null = getDesktopLocalEnvironmentBootstrap(),
+): PrimaryEnvironmentTarget {
   return (
-    resolveDesktopPrimaryTarget() ??
+    resolveDesktopPrimaryTarget(desktopBootstrap) ??
     resolveConfiguredPrimaryTarget() ??
     resolveWindowOriginPrimaryTarget()
   );

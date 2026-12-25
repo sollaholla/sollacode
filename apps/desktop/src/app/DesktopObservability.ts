@@ -1,5 +1,9 @@
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
-import { makeLocalFileTracer, makeTraceSink } from "@t3tools/shared/observability";
+import {
+  type EffectTraceRecord,
+  makeLocalFileTracer,
+  makeTraceSink,
+} from "@t3tools/shared/observability";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +23,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as Tracer from "effect/Tracer";
 import { OtlpExporter, OtlpSerialization, OtlpTracer } from "effect/unstable/observability";
 
+import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const DESKTOP_LOG_FILE_MAX_BYTES = 10 * 1024 * 1024;
@@ -568,6 +573,44 @@ const desktopLoggerLayer = Layer.mergeAll(
   Layer.succeed(References.MinimumLogLevel, "Info"),
 );
 
+const ROUTINE_POLL_SLOW_MS = 1_000;
+
+const ROUTINE_POLL_CHANNELS: ReadonlySet<unknown> = new Set([
+  IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+  IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+]);
+
+const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
+  "desktop.ipc.window.collectLocalEnvironmentBootstraps",
+  "desktop.backendConfiguration.resolvePrimaryLabel",
+  "desktop.ipc.hostElevation.pollPrompt",
+]);
+
+/**
+ * Whether a finished span is written to `desktop.trace.ndjson`. The window polls
+ * the main process every few seconds, and those polls were about 70% of the
+ * file. They are written only when they fail, take a second or longer (a healthy
+ * admin-prompt poll often passes 100 ms), or carry a log, since desktop warnings
+ * are saved only as span events. The blocking bootstrap channel is deliberately
+ * not listed, so a blocking poll would show up if one came back.
+ */
+export function shouldPersistDesktopEffectSpan(
+  record: Pick<EffectTraceRecord, "attributes" | "durationMs" | "events" | "exit" | "name">,
+): boolean {
+  if (
+    record.exit._tag !== "Success" ||
+    record.durationMs >= ROUTINE_POLL_SLOW_MS ||
+    record.events.length > 0
+  ) {
+    return true;
+  }
+  const isIpcSpan = record.name === "desktop.ipc.invoke" || record.name === "desktop.ipc.method";
+  return !(
+    ROUTINE_POLL_SPANS.has(record.name) ||
+    (isIpcSpan && ROUTINE_POLL_CHANNELS.has(record.attributes.channel))
+  );
+}
+
 const tracerLayer = Layer.unwrap(
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -598,6 +641,7 @@ const tracerLayer = Layer.unwrap(
       maxFiles: DESKTOP_LOG_FILE_MAX_FILES,
       batchWindowMs: DESKTOP_TRACE_BATCH_WINDOW_MS,
       sink,
+      shouldPersist: shouldPersistDesktopEffectSpan,
       ...(delegate ? { delegate } : {}),
     });
 
