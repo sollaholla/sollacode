@@ -44,6 +44,8 @@ import {
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
+  isVibeContained,
+  isVibeContainedUnreviewedBroken,
   isVibeMergeCancelled,
   isVibeReleaseRetestPause,
   isVibeReleaseContentCompacted,
@@ -98,6 +100,7 @@ import {
   VIBE_COMPUTER_BUSY_PREFIX,
   VIBE_RELEASE_RETEST_PREFIX,
   isVibeComputerBusyPause,
+  vibeItemCanReset,
 } from "./vibe.ts";
 
 const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
@@ -560,6 +563,53 @@ describe("vibe columns", () => {
       expect(
         words(after({ kind: "release" }, { metAt: at }), [], { boardStatus: "paused" }),
       ).toEqual(["Ready to merge, but the board is paused.", "Ready to merge · Board paused"]);
+    });
+
+    it("follows a contained ticket to the one that contains it, never to itself", () => {
+      const inside = (id: string, container: string, fields: Partial<VibeItem> = {}) =>
+        item(id, "queued", {
+          mergeAfter: {
+            condition: {
+              kind: "contained",
+              target: {
+                itemId: VibeItemId.make(container),
+                title: `Ticket ${container}`,
+                state: "waiting",
+              },
+            },
+            mergeWhenMet: false,
+            setAt: at,
+          },
+          ...fields,
+        });
+      const words = (items: readonly [VibeItem, ...VibeItem[]]) => {
+        const stuck = findVibeStuckWaits({
+          items,
+          boardStatus: "running",
+          autoDequeue: false,
+          nowMs,
+        }).get(items[0].itemId);
+        if (!stuck) return null;
+        const { lead, need } = formatVibeStuckBadge(items[0], stuck);
+        return [describeVibeStuckWait(items[0], stuck), `${lead} · ${need}`];
+      };
+      for (const status of ["queued", "ready-to-release"] as const) {
+        const a = inside("A", "B", { status });
+        expect(words([a, item("B", "working")])).toBeNull();
+        expect(words([a, item("B", "done")])).toBeNull();
+        expect(words([a])).toBeNull();
+        expect(words([a, item("B", "queued")])).toEqual([
+          "Contained in Ticket B, which is queued and needs Start.",
+          "Contained in Ticket B · Needs Start",
+        ]);
+        expect(words([a, inside("B", "C"), item("C", "needs-you")])).toEqual([
+          "Contained in Ticket B. That is held up by Ticket C, which needs you.",
+          "Held up by Ticket C · Needs you",
+        ]);
+      }
+      // A ticket that waits for a contained one is never told to start it.
+      expect(stuckOn([waiter, inside("B", "C"), item("C", "working")])).toBeNull();
+      expect(stuckOn([waiter, inside("B", "C"), item("C", "queued")])).toBe("C needs-start start");
     });
 
     it("puts it into words, and leaves an ordinary wait's wording alone", () => {
@@ -2576,6 +2626,59 @@ describe("merges held on purpose", () => {
     );
     // A kind this version does not know.
     expect(label({ kind: "season" } as never)).toBe("Merge held");
+  });
+
+  it("knows a contained ticket while it waits, and once it needs the owner", () => {
+    const target = { itemId: VibeItemId.make("item-0"), title: "Add shared schema" } as const;
+    const landed = { commit: "a".repeat(40), branch: "main" };
+    const waiting = { kind: "contained", target: { ...target, state: "waiting" } } as const;
+    const checking = {
+      kind: "contained",
+      target: { ...target, state: "landed" },
+      landed,
+    } as const;
+    expect(label(waiting, "queued")).toBe("Contained in Add shared schema");
+    expect(label(checking)).toBe(
+      "Contained in Add shared schema, which landed. Checking its commits",
+    );
+    expect(label({ ...checking, checkFailed: { at, attempts: 1 } })).toBe(
+      "Contained in Add shared schema, which landed. Git could not check it yet",
+    );
+    expect(
+      label({ kind: "contained", target: { ...target, state: "gone" } }, "needs-you", {
+        brokenAt: at,
+      }),
+    ).toBe("Contained in Add shared schema, which will not land");
+    expect(label(checking, "needs-you", { brokenAt: at })).toBe(
+      "Contained in Add shared schema, which landed. This one was not closed",
+    );
+
+    const mark = { condition: checking, mergeWhenMet: false, setAt: at };
+    expect(isVibeContained({ mergeAfter: mark })).toBe(true);
+    expect(isVibeContained({ mergeAfter: { ...mark, condition: { kind: "release" } } })).toBe(
+      false,
+    );
+    expect(isVibeContained({})).toBe(false);
+    const stopped = (resumeStatus: "queued" | "merging", brokenAt = at) => ({
+      status: "needs-you" as const,
+      attention: { kind: "merge-blocked" as const, message: "Part is missing.", at, resumeStatus },
+      mergeAfter: { ...mark, brokenAt },
+    });
+    expect(isVibeContained(stopped("queued"))).toBe(false);
+    expect(isVibeContainedUnreviewedBroken(stopped("queued"))).toBe(true);
+    expect(isVibeContainedUnreviewedBroken(stopped("merging"))).toBe(false);
+    // A later stop is about something else.
+    expect(isVibeContainedUnreviewedBroken(stopped("queued", "2026-06-01T11:00:00.000Z"))).toBe(
+      false,
+    );
+
+    const queued = {
+      status: "queued",
+      workspaceKind: "worktree",
+      worktreePath: "/repo/a",
+    } as const;
+    expect(vibeItemCanReset(queued)).toBe(true);
+    expect(vibeItemCanReset({ ...queued, mergeAfter: mark })).toBe(false);
   });
 
   it("names who stopped a merge, and still knows merges cancelled before that was kept", () => {

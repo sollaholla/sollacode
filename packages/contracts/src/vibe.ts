@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TurnId,
@@ -415,12 +416,31 @@ const VibeKnownMergeAfterCondition = Schema.Union([
     at: IsoDateTime,
   }),
   Schema.Struct({ kind: Schema.Literal("release") }),
+  /**
+   * The ticket's work is contained in another ticket. Nothing starts or merges it. Once the other
+   * ticket lands, Git decides: with every commit on the target branch it closes by itself,
+   * otherwise it needs the owner. It never gets `metAt`, which would merge it.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("contained"),
+    target: VibeMergeAfterTarget,
+    /** What the other ticket landed, kept so its row can be cleared before the check. */
+    landed: Schema.optionalKey(
+      Schema.Struct({ commit: TrimmedNonEmptyString, branch: TrimmedNonEmptyString }),
+    ),
+    /** Git could not answer. The check runs again, less often after every attempt. */
+    checkFailed: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, attempts: PositiveInt })),
+  }),
 ]);
-/** What ends a merge hold: other tickets landing, a time, or someone releasing it. */
+/**
+ * What ends a merge hold: other tickets landing, a time, someone releasing it, or, for a ticket
+ * contained in another one, that ticket landing with its work.
+ */
 export const VibeMergeAfterCondition = orFutureKind(VibeKnownMergeAfterCondition, [
   "items",
   "time",
   "release",
+  "contained",
 ]);
 export type VibeMergeAfterCondition = typeof VibeMergeAfterCondition.Type;
 
@@ -442,7 +462,10 @@ export const VibeMergeAfter = Schema.Struct({
   setAt: IsoDateTime,
   /** When the condition was met, while the merge still waits for its review or for the board. */
   metAt: Schema.optionalKey(IsoDateTime),
-  /** When the ticket moved to Needs you because a ticket it waited for is gone. */
+  /**
+   * When the ticket moved to Needs you because a ticket it waited for is gone, or landed without
+   * all the work it was said to contain.
+   */
   brokenAt: Schema.optionalKey(IsoDateTime),
 });
 export type VibeMergeAfter = typeof VibeMergeAfter.Type;
@@ -1982,6 +2005,14 @@ export const VibeItemSetMergeAfterInput = Schema.Struct({
   mergeWhenMet: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeItemSetMergeAfterInput = typeof VibeItemSetMergeAfterInput.Type;
+
+/** Marks a ticket's work as contained in another ticket on its board, or takes the mark off. */
+export const VibeItemSetContainedInInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** Replaces an earlier mark. `null` takes it off. */
+  containedInItemId: Schema.NullOr(VibeItemId),
+});
+export type VibeItemSetContainedInInput = typeof VibeItemSetContainedInInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,

@@ -1363,6 +1363,16 @@ describe("Vibe merges held on purpose", () => {
       },
       { kind: "time", at },
       { kind: "release" },
+      {
+        kind: "contained",
+        target: { itemId: "item-2", title: "Add shared schema", state: "waiting" },
+      },
+      {
+        kind: "contained",
+        target: { itemId: "item-2", title: "Add shared schema", state: "landed" },
+        landed: { commit: "a".repeat(40), branch: "main" },
+        checkFailed: { at, attempts: 2 },
+      },
     ]) {
       const mergeAfter = {
         condition,

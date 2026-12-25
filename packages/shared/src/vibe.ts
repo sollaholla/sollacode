@@ -1091,10 +1091,48 @@ export function isVibeMergeAfterBroken(
   );
 }
 
+type VibeContainedCondition = Extract<VibeMergeAfter["condition"], { readonly kind: "contained" }>;
+
+/**
+ * What a ticket's mark says when its work is contained in another ticket, or `null` without one.
+ * The mark stays on a ticket that needs the owner because the other one did not bring it along.
+ */
+export function vibeContainedIn(
+  item: Partial<Pick<VibeItem, "mergeAfter">>,
+): VibeContainedCondition | null {
+  const condition = item.mergeAfter?.condition;
+  return condition?.kind === "contained" ? condition : null;
+}
+
+/**
+ * True while a ticket waits for the ticket that contains its work, or for Git to check that it
+ * came along. Nothing may start, ship or reset it until then.
+ */
+export function isVibeContained(item: Partial<Pick<VibeItem, "mergeAfter">>): boolean {
+  return vibeContainedIn(item) !== null && item.mergeAfter?.brokenAt === undefined;
+}
+
+/**
+ * True when a contained ticket that had not passed its review needs the owner, because the other
+ * ticket did not bring its work along. Retry puts it back in the queue; there is nothing to merge.
+ */
+export function isVibeContainedUnreviewedBroken(
+  item: Pick<VibeItem, "status" | "attention"> & Partial<Pick<VibeItem, "mergeAfter">>,
+): boolean {
+  return (
+    vibeContainedIn(item) !== null &&
+    isVibeMergeAfterBroken(item) &&
+    item.attention?.resumeStatus === "queued"
+  );
+}
+
 /** The tickets a merge hold still waits for. */
 export function vibeMergeAfterWaitingTargets(
   mergeAfter: VibeMergeAfter | null | undefined,
 ): ReadonlyArray<VibeMergeAfterTarget> {
+  if (mergeAfter?.condition.kind === "contained") {
+    return mergeAfter.condition.target.state === "waiting" ? [mergeAfter.condition.target] : [];
+  }
   return mergeAfter?.condition.kind === "items"
     ? mergeAfter.condition.targets.filter((target) => target.state === "waiting")
     : [];
@@ -1137,6 +1175,17 @@ export function formatVibeMergeAfterLabel(
       return `Merges ${formatTime(condition.at)}`;
     case "release":
       return "Merge held until released";
+    case "contained": {
+      const { target, landed, checkFailed } = condition;
+      const label = `Contained in ${target.title}`;
+      if (target.state === "gone") return `${label}, which will not land`;
+      if (landed === undefined) return label;
+      if (item.mergeAfter.brokenAt !== undefined)
+        return `${label}, which landed. This one was not closed`;
+      return checkFailed
+        ? `${label}, which landed. Git could not check it yet`
+        : `${label}, which landed. Checking its commits`;
+    }
     default:
       return "Merge held";
   }
@@ -1406,7 +1455,8 @@ export type VibeItemAcceptEligibilityInput = Pick<
   | "submittedSummary"
   | "worktreePath"
   | "mergePriority"
->;
+> &
+  Partial<Pick<VibeItem, "mergeAfter">>;
 
 /**
  * Returns a plain-language reason why an item cannot currently be accepted as-is,
@@ -1448,6 +1498,9 @@ export function getVibeItemAcceptIneligibilityReason(
     return "Queued items have not started yet. Start the item first.";
   }
   if (item.status === "needs-you") {
+    if (isVibeContainedUnreviewedBroken(item)) {
+      return "This item has not passed its review yet. Use Retry now to put it back in the queue.";
+    }
     if (item.attention?.kind === "merge-blocked" && !isVibeReleaseRetestPause(item.attention)) {
       return "This item already finished review and is blocked on merging. Use Retry merge instead.";
     }
@@ -1857,6 +1910,7 @@ export function findVibeStuckWaits(input: {
       item.status === "waiting-merge" ||
       item.status === "waiting-resource" ||
       item.status === "merging" ||
+      isVibeContained(item) ||
       isVibeStagedBehindHold(item),
   );
   if (waiting.length === 0) return found;
@@ -1882,6 +1936,12 @@ export function findVibeStuckWaits(input: {
       if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
       return usageLimited ? stoppedAt(usageLimited, "usage-limit") : null;
     };
+    // It has no work of its own to get moving, whatever else the board waits for.
+    if (item.status !== "needs-you" && isVibeContained(item)) {
+      const [container] = vibeMergeAfterWaitingTargets(item.mergeAfter);
+      const target = container && byId.get(container.itemId);
+      return target && !vibeItemEndsMergeWaits(target) ? next(target) : null;
+    }
     switch (item.status) {
       case "waiting-merge": {
         if (item.mergeWait?.state === "ready") return waitingForPickup();
@@ -1985,6 +2045,12 @@ export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWai
     return `Ready to ${item.status === "ready-to-release" ? "merge" : "resume"}, but the board is paused.`;
   }
   const cause = `${stuck.title}, which ${VIBE_STUCK_COPY[stuck.reason].clause}.`;
+  const container = isVibeContained(item) ? vibeContainedIn(item)?.target : undefined;
+  if (container) {
+    return container.itemId === stuck.itemId
+      ? `Contained in ${cause}`
+      : `Contained in ${container.title}. That is held up by ${cause}`;
+  }
   if (vibeMergesAfterStuck(item, stuck)) return `Merges after ${cause}`;
   if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
   if (item.status === "merging") return `Waiting to merge, held up by ${cause}`;
@@ -2004,6 +2070,9 @@ export function formatVibeStuckBadge(
   const need = VIBE_STUCK_COPY[stuck.reason].badge;
   if (stuck.itemId === item.itemId) {
     return { lead: `Ready to ${item.status === "ready-to-release" ? "merge" : "resume"}`, need };
+  }
+  if (isVibeContained(item) && vibeContainedIn(item)?.target.itemId === stuck.itemId) {
+    return { lead: `Contained in ${stuck.title}`, need };
   }
   if (vibeMergesAfterStuck(item, stuck)) return { lead: `Merges after ${stuck.title}`, need };
   if (vibeStuckOnTarget(item, stuck)) return { lead: `Waiting on ${stuck.title}`, need };
@@ -2215,10 +2284,14 @@ export function isVibeReleaseOpen(status: VibeReleaseHistoryEntry["status"]): bo
  * still refuse, for example while a deploy or one of the item's chats uses the worktree.
  */
 export function vibeItemCanReset(
-  item: Pick<VibeItem, "status" | "workspaceKind" | "worktreePath">,
+  item: Pick<VibeItem, "status" | "workspaceKind" | "worktreePath"> &
+    Partial<Pick<VibeItem, "mergeAfter">>,
 ): boolean {
   return (
-    item.status === "queued" && item.workspaceKind === "worktree" && item.worktreePath !== null
+    item.status === "queued" &&
+    !isVibeContained(item) &&
+    item.workspaceKind === "worktree" &&
+    item.worktreePath !== null
   );
 }
 

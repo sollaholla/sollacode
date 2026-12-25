@@ -42,6 +42,7 @@ import {
   VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemSetContainedInInput,
   VibeItemSetMergeAfterInput,
   VibeItemStartInput,
   VibeItemHoldDecisionInput,
@@ -162,6 +163,16 @@ export const WsVibeItemSetMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemSetMergeAf
 /** Ends a merge hold now, as if its condition had been met. */
 export const WsVibeItemLiftMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemLiftMergeAfter, {
   payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/**
+ * Marks a ticket's work as contained in another ticket, or takes the mark off. A marked ticket
+ * waits, and closes by itself once the other one lands with all its commits.
+ */
+export const WsVibeItemSetContainedInRpc = Rpc.make(WS_METHODS.vibeItemSetContainedIn, {
+  payload: VibeItemSetContainedInInput,
   success: VibeItem,
   error: VibeRpcError,
 });
