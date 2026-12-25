@@ -9,9 +9,19 @@ import {
   type VibeError,
   type VibeItemId,
   type VibeItemMergeWait,
+  type VibeActor,
+  type VibeItemSetMergeAfterInput,
   type VibeItemStatus,
+  type VibeMergeAfter,
+  type VibeMergeAfterTarget,
 } from "@t3tools/contracts";
-import { vibeRecoveryAwaitsRedeploy } from "@t3tools/shared/vibe";
+import {
+  formatVibeMergeAfterLabel,
+  formatVibeTitles,
+  vibeMergeAfterWaitingTargets,
+  vibeRecoveryAwaitsRedeploy,
+} from "@t3tools/shared/vibe";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -44,6 +54,21 @@ export function isVibeItemCancelled(
   return item?.status === "needs-you" && item.attention?.kind === "reviewer-edit-cancelled";
 }
 
+/** Whether work that waits on this item's merge can go ahead. */
+const hasLanded = (item: VibeItemRecord) =>
+  item.status === "done" || vibeRecoveryAwaitsRedeploy(item);
+
+/** A UTC time for notes and chats, which have no viewer whose time zone could be used. */
+export const formatUtcMinute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+
+/** What holds an item's merge, in words, for its notes and for chats. */
+export const describeMergeAfter = (
+  item: Pick<VibeItemRecord, "status">,
+  mergeAfter: VibeMergeAfter,
+) =>
+  formatVibeMergeAfterLabel({ status: item.status, mergeAfter }, formatUtcMinute) +
+  (mergeAfter.reason ? `: ${mergeAfter.reason}` : "");
+
 /** Converts a persisted merge-wait row to the client-facing `VibeItemMergeWait` payload. */
 export function toVibeItemMergeWait(
   row: VibeMergeWaitRow,
@@ -62,9 +87,54 @@ export function toVibeItemMergeWait(
   };
 }
 
+type MergeWaitEdge = Pick<
+  VibeMergeWaitRow,
+  "itemId" | "targetItemId" | "targetItemTitle" | "state"
+>;
+
+/** Everything on a board that waits for another item to merge: Builders and held merges. */
+const listMergeWaitEdges = (store: VibeStoreShape, projectId: ProjectId) =>
+  Effect.gen(function* () {
+    const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
+    for (const { itemId, mergeAfter } of yield* store.listMergeAfterItems(projectId)) {
+      for (const target of vibeMergeAfterWaitingTargets(mergeAfter)) {
+        edges.push({
+          itemId,
+          targetItemId: target.itemId,
+          targetItemTitle: target.title,
+          state: "waiting",
+        });
+      }
+    }
+    return edges;
+  });
+
+/** Refuses a wait that would come back to the item it starts from, naming the circle. */
+const refuseMergeWaitCycle = (
+  edges: ReadonlyArray<MergeWaitEdge>,
+  from: Pick<VibeItemRecord, "itemId" | "title">,
+  target: Pick<VibeItemRecord, "itemId" | "title">,
+  advice: string,
+) => {
+  const cycle = findMergeWaitCycle(edges, from.itemId, target.itemId);
+  if (cycle === null) return Effect.void;
+  const titles = new Map(edges.map((edge) => [edge.targetItemId, edge.targetItemTitle] as const));
+  titles.set(from.itemId, from.title);
+  titles.set(target.itemId, target.title);
+  const chain = cycle
+    .map((id) => {
+      const title = titles.get(id);
+      return title ? `"${title}" (${id})` : id;
+    })
+    .join(" -> ");
+  return Effect.fail(
+    new VibeInvalidRequestError({ detail: `Dependency cycle detected: ${chain}. ${advice}` }),
+  );
+};
+
 /**
  * Checks whether adding a wait edge `fromItemId -> toTargetItemId` introduces a direct
- * or transitive dependency cycle among currently waiting items.
+ * or transitive dependency cycle among currently waiting items. An item can wait for several.
  * Returns the cycle path `[fromItemId, toTargetItemId, ..., fromItemId]`, or `null` if acyclic.
  */
 export function findMergeWaitCycle(
@@ -75,29 +145,27 @@ export function findMergeWaitCycle(
   if (fromItemId === toTargetItemId) {
     return [fromItemId, toTargetItemId];
   }
-  const waitingTargetByItem = new Map<VibeItemId, VibeItemId>();
+  const targetsByItem = new Map<VibeItemId, Array<VibeItemId>>();
   for (const wait of waits) {
     if (wait.state !== "waiting") continue;
-    if (wait.itemId === fromItemId) continue;
-    waitingTargetByItem.set(wait.itemId, wait.targetItemId);
+    const targets = targetsByItem.get(wait.itemId);
+    if (targets) targets.push(wait.targetItemId);
+    else targetsByItem.set(wait.itemId, [wait.targetItemId]);
   }
-  const path: Array<VibeItemId> = [fromItemId, toTargetItemId];
-  const visited = new Set<VibeItemId>([toTargetItemId]);
-  let cursor: VibeItemId | undefined = toTargetItemId;
-  while (cursor !== undefined) {
-    const next = waitingTargetByItem.get(cursor);
-    if (next === undefined) {
-      return null;
+  // Each visited item remembers who led to it, so the path can be read back.
+  const reachedFrom = new Map<VibeItemId, VibeItemId>([[toTargetItemId, fromItemId]]);
+  const pending = [toTargetItemId];
+  for (let current = pending.shift(); current !== undefined; current = pending.shift()) {
+    for (const next of targetsByItem.get(current) ?? []) {
+      if (next === fromItemId) {
+        const path = [current, fromItemId];
+        while (path[0] !== fromItemId) path.unshift(reachedFrom.get(path[0]!)!);
+        return path;
+      }
+      if (reachedFrom.has(next)) continue;
+      reachedFrom.set(next, current);
+      pending.push(next);
     }
-    path.push(next);
-    if (next === fromItemId) {
-      return path;
-    }
-    if (visited.has(next)) {
-      return null;
-    }
-    visited.add(next);
-    cursor = next;
   }
   return null;
 }
@@ -173,11 +241,154 @@ export interface MergeWaitReconcileOutcome {
   readonly promotedAny: boolean;
 }
 
+/** The hold with each target's latest state, and `metAt` once its condition is met. */
+const advanceMergeAfter = (
+  mergeAfter: VibeMergeAfter,
+  now: IsoDateTime,
+  load: (itemId: VibeItemId) => Effect.Effect<VibeItemRecord | null, ProjectionRepositoryError>,
+): Effect.Effect<VibeMergeAfter, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    if (mergeAfter.metAt !== undefined) return mergeAfter;
+    const { condition } = mergeAfter;
+    if (condition.kind === "time") {
+      return Date.parse(condition.at) <= Date.parse(now)
+        ? { ...mergeAfter, metAt: now }
+        : mergeAfter;
+    }
+    if (condition.kind !== "items") return mergeAfter;
+    const targets = yield* Effect.forEach(condition.targets, (target) =>
+      target.state !== "waiting"
+        ? Effect.succeed(target)
+        : Effect.map(load(target.itemId), (live): VibeMergeAfterTarget => {
+            if (live === null) return { ...target, state: "gone" };
+            return {
+              itemId: target.itemId,
+              title: clipTitle(live.title),
+              state: hasLanded(live) ? "landed" : isVibeItemCancelled(live) ? "gone" : "waiting",
+            };
+          }),
+    );
+    if (
+      targets.every(
+        (target, index) =>
+          target.state === condition.targets[index]!.state &&
+          target.title === condition.targets[index]!.title,
+      ) &&
+      targets.some((target) => target.state !== "landed")
+    ) {
+      return mergeAfter;
+    }
+    return {
+      ...mergeAfter,
+      condition: { ...condition, targets },
+      ...(targets.every((target) => target.state === "landed") ? { metAt: now } : {}),
+    };
+  });
+
+/** Why a hold ended, for the middle of a sentence. */
+const describeHoldEnd = ({ condition }: VibeMergeAfter) => {
+  switch (condition.kind) {
+    case "items": {
+      const landed = condition.targets.filter((target) => target.state === "landed");
+      return `${formatVibeTitles(landed.map(({ title }) => `"${title}"`))} landed`;
+    }
+    case "time":
+      return `it was held until ${formatUtcMinute(condition.at)}`;
+    default:
+      return "it was released";
+  }
+};
+
 /**
- * Reconciles persisted merge waits against live item states:
+ * Brings one held item up to date. A hold that is met before the item's review has passed is
+ * dropped, unless it also stands for the release approval; a met hold on a Staged item is left
+ * for `VibeBoards` to merge. A hold that can no longer be met needs the owner, once the merge is
+ * all that is left. Returns whether anything changed.
+ */
+const reconcileHeldItem = (input: {
+  readonly store: VibeStoreShape;
+  readonly now: IsoDateTime;
+  readonly item: VibeItemRecord & { readonly mergeAfter: VibeMergeAfter };
+  readonly load: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<VibeItemRecord | null, ProjectionRepositoryError>;
+  readonly addSystemNote: (
+    item: VibeItemRecord,
+    text: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+}) =>
+  Effect.gen(function* () {
+    const { store, now, item, load, addSystemNote } = input;
+    const save = (mergeAfter: VibeMergeAfter | null, patch: Partial<VibeItemRecord> = {}) =>
+      Effect.andThen(
+        store.saveItem({ ...item, ...patch, updatedAt: now }),
+        store.setMergeAfter(item.itemId, mergeAfter),
+      );
+    if (item.deployRecovery && item.mergePriority) {
+      yield* save(null);
+      yield* addSystemNote(
+        item,
+        "Ended the merge hold: this ticket now repairs a failed deploy, and the board waits for it.",
+      );
+      return true;
+    }
+    const staged = item.status === "ready-to-release";
+    const next = yield* advanceMergeAfter(item.mergeAfter, now, load);
+    if (next.metAt !== undefined) {
+      if (!staged && !next.mergeWhenMet) {
+        yield* save(null);
+        yield* addSystemNote(
+          item,
+          `The merge hold ended: ${describeHoldEnd(next)}. This ticket's own work carries on.`,
+        );
+        return true;
+      }
+      if (next === item.mergeAfter) return false;
+      yield* save(next);
+      yield* addSystemNote(item, `The merge hold ended: ${describeHoldEnd(next)}.`);
+      return true;
+    }
+    const goneTargets =
+      next.condition.kind === "items"
+        ? next.condition.targets.filter((target) => target.state === "gone")
+        : [];
+    if (goneTargets.length > 0 && staged) {
+      const names = formatVibeTitles(goneTargets.map(({ title }) => `"${title}"`));
+      const message = `This merge was held until ${names} landed, but ${goneTargets.length === 1 ? "that ticket was" : "those tickets were"} deleted or given up. Nothing landed. Retry merge to go on without ${goneTargets.length === 1 ? "it" : "them"}, set a new hold, or delete the item.`;
+      yield* save(
+        { ...next, brokenAt: now },
+        { status: "needs-you", attention: { kind: "merge-blocked", message, at: now } },
+      );
+      yield* addSystemNote(item, `Needs you: ${message}`);
+      return true;
+    }
+    if (next === item.mergeAfter) return false;
+    yield* save(next);
+    const known = new Set(
+      item.mergeAfter.condition.kind === "items"
+        ? item.mergeAfter.condition.targets
+            .filter((target) => target.state === "gone")
+            .map((target) => target.itemId)
+        : [],
+    );
+    const lost = goneTargets.filter((target) => !known.has(target.itemId));
+    if (lost.length > 0 && item.status !== "needs-you") {
+      yield* addSystemNote(
+        item,
+        `${formatVibeTitles(lost.map(({ title }) => `"${title}"`))} was deleted or given up, and this merge is held until it lands. The work carries on; the merge will need you.`,
+      );
+    }
+    return true;
+  });
+
+/**
+ * Reconciles everything that waits for another item to merge against live item states:
  * - Removes stale waits whose waiting item left `waiting-merge` or was deleted.
  * - Unblocks (`state = 'ready'`) waiters whose dependency merged/completed, was deleted,
  *   or was cancelled, recording a clear board note so nothing is ever stranded silently.
+ * - Brings each merge hold up to date with its targets and the clock (`reconcileHeldItem`).
+ *
+ * Run it before deleting or re-queuing a landed item too, so nobody misses that landing.
  */
 export const reconcileMergeWaitsTx = (input: {
   readonly store: VibeStoreShape;
@@ -191,9 +402,10 @@ export const reconcileMergeWaitsTx = (input: {
   Effect.gen(function* () {
     const { store, now, projectId, addSystemNote } = input;
     const waits = yield* store.listMergeWaits(projectId);
+    const heldItems = yield* store.listMergeAfterItems(projectId);
     const changedProjects = new Set<ProjectId>();
     let promotedAny = false;
-    if (waits.length === 0) {
+    if (waits.length === 0 && heldItems.length === 0) {
       return { changedProjects, promotedAny };
     }
 
@@ -205,6 +417,15 @@ export const reconcileMergeWaitsTx = (input: {
         itemCache.set(itemId, found);
         return found;
       });
+
+    for (const item of heldItems) {
+      const { mergeAfter } = item;
+      if (mergeAfter == null) continue;
+      const held = { ...item, mergeAfter };
+      if (yield* reconcileHeldItem({ store, now, item: held, load: loadItem, addSystemNote })) {
+        changedProjects.add(item.projectId);
+      }
+    }
 
     for (const wait of waits) {
       const waiter = yield* loadItem(wait.itemId);
@@ -271,7 +492,7 @@ export const reconcileMergeWaitsTx = (input: {
         continue;
       }
 
-      if (target.status === "done" || vibeRecoveryAwaitsRedeploy(target)) {
+      if (hasLanded(target)) {
         const resolution = target.mergedCommit ? ("merged" as const) : ("done" as const);
         yield* store.updateMergeWait({
           itemId: wait.itemId,
@@ -411,7 +632,7 @@ export const requestMergeWaitTx = (input: {
     const normalizedReason = normalizeMergeWaitReason(input.reason);
 
     // If the target item already merged/completed, do not park the caller.
-    if (target.status === "done" || vibeRecoveryAwaitsRedeploy(target)) {
+    if (hasLanded(target)) {
       const branch = target.baseBranch ?? item.baseBranch ?? "the target branch";
       return {
         result: {
@@ -438,28 +659,14 @@ export const requestMergeWaitTx = (input: {
       });
     }
 
-    const projectWaits = yield* store.listMergeWaits(item.projectId);
-    const cycle = findMergeWaitCycle(projectWaits, item.itemId, target.itemId);
-    if (cycle !== null) {
-      const titles = new Map<VibeItemId, string>([
-        [item.itemId, item.title],
-        [target.itemId, target.title],
-      ]);
-      for (const wait of projectWaits) {
-        titles.set(wait.targetItemId, wait.targetItemTitle);
-      }
-      const chain = cycle
-        .map((id) => {
-          const title = titles.get(id);
-          return title ? `"${title}" (${id})` : id;
-        })
-        .join(" -> ");
-      return yield* new VibeInvalidRequestError({
-        detail: `Dependency cycle detected: ${chain}. Resolve the ordering conflict or proceed without waiting.`,
-      });
-    }
+    yield* refuseMergeWaitCycle(
+      yield* listMergeWaitEdges(store, item.projectId),
+      item,
+      target,
+      "Resolve the ordering conflict or proceed without waiting.",
+    );
 
-    const existing = projectWaits.find((wait) => wait.itemId === item.itemId) ?? null;
+    const existing = Option.getOrNull(yield* store.getMergeWait(item.itemId));
     if (
       item.status === "waiting-merge" &&
       existing !== null &&
@@ -531,6 +738,86 @@ export const requestMergeWaitTx = (input: {
       changedProjects,
       wake,
       reconcileResources: releasedResources.length > 0,
+    };
+  });
+
+/**
+ * Checks a requested merge hold and builds what to save. A target that already landed counts as
+ * met; a hold whose targets have all landed comes back with `metAt` set.
+ */
+export const buildMergeAfter = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly request: Pick<VibeItemSetMergeAfterInput, "condition" | "reason" | "mergeWhenMet">;
+  readonly by: VibeActor;
+  readonly now: IsoDateTime;
+}): Effect.Effect<VibeMergeAfter, VibeError | ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, item, request, by, now } = input;
+    const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+    const reason = normalizeMergeWaitReason(request.reason);
+    const hold = {
+      ...(reason === null ? {} : { reason }),
+      mergeWhenMet: request.mergeWhenMet === true,
+      setBy: by,
+      setAt: now,
+    };
+    const { condition } = request;
+    if (condition.kind === "release") return { condition, ...hold };
+    if (condition.kind === "time") {
+      const at = /(?:Z|[+-]\d{2}:?\d{2})$/iu.test(condition.at)
+        ? DateTime.make(condition.at)
+        : Option.none();
+      if (Option.isNone(at)) {
+        return yield* refuse(
+          "Give the time as an ISO date and time with its time zone, such as 2026-12-28T09:00:00-05:00.",
+        );
+      }
+      if (at.value.epochMilliseconds <= Date.parse(now)) {
+        return yield* refuse("Choose a time in the future to hold the merge until.");
+      }
+      return { condition: { kind: "time", at: DateTime.formatIso(at.value) }, ...hold };
+    }
+
+    const edges = yield* listMergeWaitEdges(store, item.projectId);
+    const targets: Array<VibeMergeAfterTarget> = [];
+    for (const itemId of new Set(condition.itemIds)) {
+      if (itemId === item.itemId) return yield* refuse("A ticket cannot merge after itself.");
+      const target = Option.getOrNull(yield* store.getItem(itemId));
+      if (target === null) {
+        return yield* new VibeNotFoundError({
+          detail: `Target item "${itemId}" was not found on this board.`,
+        });
+      }
+      if (target.projectId !== item.projectId) {
+        return yield* refuse(
+          `"${target.title}" is on another board. A ticket can only merge after tickets on its own board.`,
+        );
+      }
+      if (isVibeItemCancelled(target)) {
+        return yield* refuse(
+          `"${target.title}" was given up and will not land unless it is retried. Choose another ticket.`,
+        );
+      }
+      const landed = hasLanded(target);
+      if (!landed) {
+        yield* refuseMergeWaitCycle(
+          edges,
+          item,
+          target,
+          "Two tickets cannot wait for each other. Lift the other hold first, or choose another ticket.",
+        );
+      }
+      targets.push({
+        itemId,
+        title: clipTitle(target.title),
+        state: landed ? "landed" : "waiting",
+      });
+    }
+    return {
+      condition: { kind: "items", targets },
+      ...hold,
+      ...(targets.every((target) => target.state === "landed") ? { metAt: now } : {}),
     };
   });
 

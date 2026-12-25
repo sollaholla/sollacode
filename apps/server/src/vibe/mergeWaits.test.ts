@@ -1174,4 +1174,47 @@ describe("Vibe item merge waits", () => {
       }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
     }),
   );
+
+  it.effect("circles between a Builder's wait and a held merge are refused from both sides", () =>
+    withTempRepos(({ rootA, rootB }) => {
+      const world = makeWorld(rootA, rootB);
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          status: "running",
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        const create = (title: string) =>
+          boards.createItem({ projectId: projectA, title, description: "" });
+        const holdAfter = (itemId: VibeItemId, target: VibeItemId) =>
+          boards.setMergeAfter(
+            { itemId, condition: { kind: "items", itemIds: [target] } },
+            { kind: "owner" },
+          );
+        const builder = yield* create("Build dashboard");
+        const middle = yield* create("Add shared schema");
+        const last = yield* create("Fix login redirect");
+        yield* scheduler.drain;
+        const worker = Option.getOrThrow(yield* store.getItem(builder.itemId)).workerThreadId!;
+
+        // builder waits for middle, middle is held after last: last cannot be held after builder.
+        yield* holdAfter(middle.itemId, last.itemId);
+        yield* callMergeWait(worker, { action: "wait", itemId: middle.itemId });
+        const heldLast = yield* Effect.flip(holdAfter(last.itemId, builder.itemId));
+        assert.include("detail" in heldLast ? heldLast.detail : "", "Dependency cycle detected");
+
+        // The other way round: a Builder cannot wait for a ticket held after its own.
+        yield* callMergeWait(worker, { action: "clear" });
+        yield* holdAfter(last.itemId, builder.itemId);
+        const waiting = yield* Effect.flip(
+          callMergeWait(worker, { action: "wait", itemId: middle.itemId }),
+        );
+        assert.include(waiting.detail, "Dependency cycle detected");
+      }).pipe(Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-1" })));
+    }),
+  );
 });

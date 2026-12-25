@@ -373,6 +373,19 @@ describe("what a row says an item is waiting on", () => {
       "Needs 5 GB free.",
     ],
     ["approval", { status: "ready-to-release" }, "Release approval"],
+    [
+      "its merge hold",
+      {
+        status: "ready-to-release",
+        mergeAfter: {
+          condition: { kind: "time", at: "2026-12-28T14:00:00.000Z" },
+          reason: "launch day",
+          mergeWhenMet: false,
+          setAt: at,
+        },
+      },
+      "Merges 2026-12-28 14:00 UTC: launch day",
+    ],
     ["its release", { status: "ready-to-release", releaseApprovedAt: at }, "Its release to start"],
     [
       "its next run",

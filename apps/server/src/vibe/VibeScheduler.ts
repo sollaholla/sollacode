@@ -210,7 +210,11 @@ import {
   acquireItemRequiredResourcesTx,
   pendingResourceWaitThreadId,
 } from "./hostResources.ts";
-import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
+import {
+  buildMergeWaitResumeNote,
+  buildMergeWaitResumeSystemNote,
+  describeMergeAfter,
+} from "./mergeWaits.ts";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
@@ -6191,9 +6195,10 @@ export const make = Effect.gen(function* () {
                     });
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
-                  if (release) yield* boards.recordRelease({ ...release, createdAt: now });
-                  else if (nextItem.status === "merging") {
-                    yield* boards.resumeItemReleases(item.projectId, nextItem.itemId);
+                  // A held merge joins a release when its hold ends.
+                  if (nextItem.status === "merging") {
+                    if (release) yield* boards.recordRelease({ ...release, createdAt: now });
+                    else yield* boards.resumeItemReleases(item.projectId, nextItem.itemId);
                   }
                   yield* store.saveItem(nextItem);
                   if (nextItem.status === "done") {
@@ -6293,11 +6298,17 @@ export const make = Effect.gen(function* () {
         const saved = yield* finalizePassedReview(
           (latest, now) => ({
             ...latest,
-            status: shouldMergeNow ? "merging" : "ready-to-release",
+            // `mergeAfter` is read here, under the lock: a hold can be set while this step runs.
+            // A held merge waits in Staged and keeps the approval it already has.
+            ...(latest.mergeAfter
+              ? { status: "ready-to-release" as const }
+              : {
+                  status: shouldMergeNow ? ("merging" as const) : ("ready-to-release" as const),
+                  releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
+                  releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
+                }),
             reviewAcknowledgment: null,
             activeReviewId: null,
-            releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
-            releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
             releaseThreadId: null,
             releaseDecision: null,
             releasePromptMessageId: null,
@@ -6325,17 +6336,24 @@ export const make = Effect.gen(function* () {
         );
         if (saved === null) return;
         yield* boards.changed(item.projectId);
-        if (shouldMergeNow) yield* boards.wake;
+        const merging = saved.status === "merging";
+        if (merging) yield* boards.wake;
         yield* note(
           item,
-          shouldMergeNow
+          merging
             ? alreadyApproved || item.mergePriority
               ? `Passed re-review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Resuming release into ${effectiveTargetBranch ?? "base branch"}.`
               : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
-            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Staged on its worktree — ready for Release.`,
+            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Staged on its worktree${
+                saved.mergeAfter
+                  ? `. ${describeMergeAfter(saved, saved.mergeAfter)}.`
+                  : " — ready for Release."
+              }`,
         );
         if (saved.status === "ready-to-release") {
           yield* settleDoneItemThreads(saved);
+          // Its hold may have ended during the review.
+          if (saved.mergeAfter) yield* boards.reconcileMergeWaits(item.projectId);
         }
         return;
       }
@@ -7910,7 +7928,20 @@ export const make = Effect.gen(function* () {
                   latest.status === "queued" &&
                   latest.branch === item.branch &&
                   latest.worktreePath === item.worktreePath;
-                if (latest.status !== "merging" && !landedAfterStop && !landedAfterPause)
+                // The merge was held as it landed: the target already has the work.
+                const landedAfterHold =
+                  !noChanges &&
+                  latest.status === "ready-to-release" &&
+                  latest.mergeAfter != null &&
+                  latest.branch === item.branch &&
+                  latest.worktreePath === item.worktreePath &&
+                  latest.releaseApprovedAt === item.releaseApprovedAt;
+                if (
+                  latest.status !== "merging" &&
+                  !landedAfterStop &&
+                  !landedAfterPause &&
+                  !landedAfterHold
+                )
                   return null;
                 const recorded = yield* boards.recordLandedItem(
                   landedAfterPause
@@ -7947,7 +7978,9 @@ export const make = Effect.gen(function* () {
                       : ("stop" as const)
                     : landedAfterPause
                       ? ("pause" as const)
-                      : null,
+                      : landedAfterHold
+                        ? ("hold" as const)
+                        : null,
                 };
               }),
             );
@@ -9232,6 +9265,10 @@ export const make = Effect.gen(function* () {
       }
       mergeWaitedThisStep.delete(record.itemId);
       reviewHeldThisStep.delete(record.itemId);
+      // Retry merge and other ways back into merging do not end a hold on that merge.
+      if (record.status === "merging" && record.mergeAfter) {
+        return yield* boards.parkHeldMerge(record.itemId);
+      }
       const runnerWait = runnerWaits.get(record.itemId);
       if (runnerWait) {
         if (runnerWait.key !== runnerWaitKey(record)) runnerWaits.delete(record.itemId);

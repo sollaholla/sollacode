@@ -30,6 +30,7 @@ import {
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
+  VibeActor,
   VibeAttentionKind,
   VibeAttentionResumeStatus,
   VibeAutoIntakeFailureKind,
@@ -58,6 +59,7 @@ import {
   VibeItemId,
   type VibeItemMergeWaitResolution,
   type VibeItemMergeWaitState,
+  VibeMergeAfter,
   VibeItemPriority,
   VibeItemSchedule,
   VibeItemStatus,
@@ -464,6 +466,8 @@ const ItemDbRow = Schema.Struct({
   attentionAt: Schema.NullOr(IsoDateTime),
   attentionResumeStatus: Schema.NullOr(VibeAttentionResumeStatus),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
+  mergeAfter: NullableString,
+  mergeStoppedBy: NullableString,
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   inspection: Schema.NullOr(Schema.fromJsonString(Inspection)),
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
@@ -621,8 +625,29 @@ const attentionText = (row: Pick<ItemDbRow, "attentionMessage" | "attentionKind"
     ? "The agent was interrupted. The original notice didn’t record why."
     : nonEmptyOrNull(row.attentionMessage);
 
+const decodeMergeAfter = Schema.decodeUnknownOption(Schema.fromJsonString(VibeMergeAfter));
+const decodeActor = Schema.decodeUnknownOption(Schema.fromJsonString(VibeActor));
+
+/** A hold this build cannot read stays a hold until someone releases it, never an early merge. */
+const mergeAfterOf = (row: Pick<ItemDbRow, "mergeAfter" | "updatedAt">): VibeMergeAfter | null =>
+  row.mergeAfter === null
+    ? null
+    : Option.getOrElse(decodeMergeAfter(row.mergeAfter), () => ({
+        condition: { kind: "release" },
+        mergeWhenMet: false,
+        setAt: row.updatedAt,
+      }));
+
+/** SQL for `isVibeMergeHeld`: a merge hold whose condition is not met yet. */
+const MERGE_HELD =
+  "(merge_after_json IS NOT NULL AND (CASE WHEN json_valid(merge_after_json)" +
+  " THEN json_extract(merge_after_json, '$.metAt') END) IS NULL)";
+
 const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
   const attentionMessage = attentionText(row);
+  const mergeAfter = mergeAfterOf(row);
+  const stoppedBy =
+    row.mergeStoppedBy === null ? null : Option.getOrNull(decodeActor(row.mergeStoppedBy));
   return {
     itemId: row.itemId,
     projectId: row.projectId,
@@ -656,8 +681,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
               ? { resumeStatus: row.attentionResumeStatus }
               : {}),
             ...(row.reviewerEditPause !== null ? { reviewerEditPause: row.reviewerEditPause } : {}),
+            ...(stoppedBy !== null ? { stoppedBy } : {}),
           }
         : null,
+    ...(mergeAfter === null ? {} : { mergeAfter }),
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
     ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
     ...(row.ownerAcceptedFingerprint
@@ -783,6 +810,8 @@ const ITEM_COLUMNS = `
   attention_at AS "attentionAt",
   attention_resume_status AS "attentionResumeStatus",
   reviewer_edit_pause_json AS "reviewerEditPause",
+  merge_after_json AS "mergeAfter",
+  merge_stopped_by_json AS "mergeStoppedBy",
   release_audit_json AS "releaseAudit",
   inspection_json AS "inspection",
   review_acknowledgment_json AS "reviewAcknowledgment",
@@ -1238,6 +1267,17 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE project_id = ${projectId}
       ORDER BY position ASC, created_at ASC, item_id ASC
+    `,
+    });
+
+    const listMergeAfterRows = SqlSchema.findAll({
+      Request: Schema.UndefinedOr(ProjectId),
+      Result: ItemDbRow,
+      execute: (projectId) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE merge_after_json IS NOT NULL
+        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      ORDER BY created_at, item_id
     `,
     });
 
@@ -1776,6 +1816,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         reviewerEditPause: item.attention?.reviewerEditPause
           ? JSON.stringify(item.attention.reviewerEditPause)
           : null,
+        mergeStoppedBy: item.attention?.stoppedBy ? JSON.stringify(item.attention.stoppedBy) : null,
         releaseAudit: item.releaseAudit ? JSON.stringify(item.releaseAudit) : null,
         inspection: item.inspection ? JSON.stringify(item.inspection) : null,
         reviewAcknowledgment: item.reviewAcknowledgment
@@ -1829,7 +1870,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at, resume_review_id, brief_changed_at, restart_cut_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
-            advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json,
+            advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json, merge_stopped_by_json,
             release_audit_json, inspection_json, review_acknowledgment_json, merged_commit,
             accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
@@ -1851,7 +1892,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.submittedAt}, ${values.resumeReviewId}, ${values.briefChangedAt}, ${values.restartCutAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.inspection}, ${values.reviewAcknowledgment},
+            ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.mergeStoppedBy}, ${values.releaseAudit}, ${values.inspection}, ${values.reviewAcknowledgment},
             ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.ownerAcceptedFingerprint}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
@@ -1905,6 +1946,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             attention_at = ${values.attentionAt},
             attention_resume_status = ${values.attentionResumeStatus},
             reviewer_edit_pause_json = ${values.reviewerEditPause},
+            merge_stopped_by_json = ${values.mergeStoppedBy},
+            merge_after_json = CASE
+              WHEN ${values.status} = 'done' OR NULLIF(${values.mergedCommit}, '') IS NOT NULL THEN NULL
+              ELSE merge_after_json
+            END,
             release_audit_json = ${values.releaseAudit},
             inspection_json = ${values.inspection},
             review_acknowledgment_json = ${values.reviewAcknowledgment},
@@ -2255,17 +2301,19 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         status: VibeItemStatus,
         workspaceKind: Schema.NullOr(VibeWorkspaceKind),
         mergedCommit: Schema.NullOr(Schema.String),
+        mergeAfter: Schema.Number,
         count: NonNegativeInt,
       }),
       execute: () => sql`
       SELECT project_id AS "projectId", status,
+        merge_after_json IS NOT NULL AS "mergeAfter",
         workspace_kind AS "workspaceKind",
         CASE WHEN (status = 'done' OR (status = 'needs-you' AND deploy_recovery_json IS NOT NULL))
           AND NULLIF(merged_commit, '') IS NOT NULL THEN 'landed' END AS "mergedCommit",
         COUNT(*) AS count
       FROM vibe_items
       WHERE NOT (status = 'needs-you' AND COALESCE(attention_kind, '') = 'reviewer-edit-cancelled')
-      GROUP BY project_id, status, "workspaceKind", "mergedCommit"
+      GROUP BY project_id, status, "workspaceKind", "mergedCommit", "mergeAfter"
     `,
     });
 
@@ -2880,7 +2928,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.countActiveItems")),
         ),
       // Mirrors `vibeActivationBlocker` in @t3tools/shared/vibe: every merge
-      // priority in a holding status holds the board, whatever stopped it.
+      // priority in a holding status holds the board, whatever stopped it,
+      // unless its own merge is held on purpose.
       activationBlocker: (projectId) =>
         sql<{
           itemId: VibeItemId;
@@ -2895,6 +2944,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_recovery_json AS "deployRecoveryJson"
         FROM vibe_items
         WHERE project_id = ${projectId} AND merge_priority = 1
+          AND NOT ${sql.literal(MERGE_HELD)}
           AND ${sql.in("status", VIBE_BOARD_HOLDING_STATUSES)}
         ORDER BY CASE
           WHEN status IN ('working', 'reviewing', 'merging', 'waiting-resource')
@@ -2960,6 +3010,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE project_id = ${projectId}
               AND status = 'queued'
               AND merge_priority = 1
+              AND NOT ${sql.literal(MERGE_HELD)}
               AND (
                 started_at IS NOT NULL
                 OR worker_thread_id IS NOT NULL
@@ -3601,6 +3652,17 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         writeItem(item, "update").pipe(
           Effect.asVoid,
           Effect.mapError(mapStoreError("VibeStore.saveItem")),
+        ),
+      setMergeAfter: (itemId, mergeAfter) =>
+        sql`
+        UPDATE vibe_items
+        SET merge_after_json = ${mergeAfter === null ? null : JSON.stringify(mergeAfter)}
+        WHERE item_id = ${itemId}
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.setMergeAfter"))),
+      listMergeAfterItems: (projectId) =>
+        listMergeAfterRows(projectId).pipe(
+          Effect.map((rows) => rows.map(toItemRecord)),
+          Effect.mapError(mapStoreError("VibeStore.listMergeAfterItems")),
         ),
       recordLiveWorkerProgress: (input) =>
         sql`

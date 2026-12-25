@@ -119,6 +119,16 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemCancelMerge,
       scheduler: mutationScheduler,
     }),
+    setMergeAfter: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-set-merge-after",
+      tag: WS_METHODS.vibeItemSetMergeAfter,
+      scheduler: mutationScheduler,
+    }),
+    liftMergeAfter: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-lift-merge-after",
+      tag: WS_METHODS.vibeItemLiftMergeAfter,
+      scheduler: mutationScheduler,
+    }),
     clearDone: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:board-clear-done",
       tag: WS_METHODS.vibeClearDone,

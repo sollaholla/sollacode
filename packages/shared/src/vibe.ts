@@ -30,6 +30,7 @@ import {
   isVibeTagThreadId,
   isVibeWorkerThreadId,
   type ThreadId,
+  type VibeActor,
   type VibeBoard,
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
@@ -46,6 +47,8 @@ import {
   type VibeItemStatus,
   type VibeItemType,
   type VibeKnownItemStatus,
+  type VibeMergeAfter,
+  type VibeMergeAfterTarget,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
   type VibeRequiredResourceInput,
@@ -309,14 +312,42 @@ export function isVibeComputerBusyPause(
 /** Opens the `merge-blocked` pause the owner gets by cancelling a merge. */
 export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
 
-/** True for an item whose merge the owner cancelled; Retry merge resumes the same merge. */
+/** Names who acted, for the middle of a sentence. `owner` is how to address the owner. */
+export function formatVibeActor(actor: VibeActor | null | undefined, owner: string): string {
+  switch (actor?.kind) {
+    case "owner":
+      return owner;
+    case "chat": {
+      const title = actor.title?.trim();
+      return title ? `the chat "${title}"` : "another chat";
+    }
+    default:
+      return "someone";
+  }
+}
+
+/** The `merge-blocked` message for a merge someone stopped on purpose. */
+export function formatVibeMergeStopped(by: VibeActor, targetBranch: string): string {
+  const who = formatVibeActor(by, "You");
+  const opening =
+    by.kind === "owner"
+      ? VIBE_MERGE_CANCELLED_PREFIX
+      : `${who.charAt(0).toUpperCase()}${who.slice(1)} stopped the merge`;
+  return `${opening} into ${targetBranch}. Nothing landed. Retry merge to try again, or delete the item.`;
+}
+
+/**
+ * True for an item whose merge someone stopped; Retry merge resumes the same merge.
+ * Pauses saved before `stoppedBy` existed are known by their message.
+ */
 export function isVibeMergeCancelled(
   item: Pick<VibeItem, "status" | "attention"> | null | undefined,
 ): boolean {
   return (
     item?.status === "needs-you" &&
     item.attention?.kind === "merge-blocked" &&
-    item.attention.message.startsWith(VIBE_MERGE_CANCELLED_PREFIX)
+    (item.attention.stoppedBy !== undefined ||
+      item.attention.message.startsWith(VIBE_MERGE_CANCELLED_PREFIX))
   );
 }
 
@@ -1040,6 +1071,77 @@ export function formatVibeMergeWaitLabel(
   return `Waiting on ${wait.targetItemTitle} to merge`;
 }
 
+/** True while an item's merge is held on purpose and the condition is not met yet. */
+export function isVibeMergeHeld(item: Partial<Pick<VibeItem, "mergeAfter">>): boolean {
+  return item.mergeAfter != null && item.mergeAfter.metAt === undefined;
+}
+
+/**
+ * True when a ticket's merge hold can no longer be met, because a ticket it waited for was
+ * deleted or given up, and that is what it needs the owner for. Retry ends the hold.
+ */
+export function isVibeMergeAfterBroken(
+  item: Pick<VibeItem, "status" | "attention"> & Partial<Pick<VibeItem, "mergeAfter">>,
+): boolean {
+  return (
+    item.status === "needs-you" &&
+    item.attention?.kind === "merge-blocked" &&
+    item.mergeAfter?.brokenAt !== undefined &&
+    item.mergeAfter.brokenAt === item.attention.at
+  );
+}
+
+/** The tickets a merge hold still waits for. */
+export function vibeMergeAfterWaitingTargets(
+  mergeAfter: VibeMergeAfter | null | undefined,
+): ReadonlyArray<VibeMergeAfterTarget> {
+  return mergeAfter?.condition.kind === "items"
+    ? mergeAfter.condition.targets.filter((target) => target.state === "waiting")
+    : [];
+}
+
+/** Joins ticket titles for a sentence: "A", "A and B", or "A and 2 others". */
+export function formatVibeTitles(titles: ReadonlyArray<string>): string {
+  const [first = "", second] = titles;
+  if (second === undefined) return first;
+  return titles.length === 2
+    ? `${first} and ${second}`
+    : `${first} and ${titles.length - 1} others`;
+}
+
+/**
+ * The one line a held ticket shows, such as "Merges after Add shared schema" or "Merge held
+ * until released". `formatTime` writes a UTC timestamp for whoever reads the line, so a client
+ * passes the viewer's time zone.
+ */
+export function formatVibeMergeAfterLabel(
+  item: Pick<VibeItem, "status"> & { readonly mergeAfter: VibeMergeAfter },
+  formatTime: (iso: string) => string,
+): string {
+  const { condition, metAt } = item.mergeAfter;
+  if (metAt !== undefined) {
+    return item.status === "ready-to-release"
+      ? "Merges when the board runs"
+      : "Merges once its review passes";
+  }
+  switch (condition.kind) {
+    case "items": {
+      const gone = condition.targets.filter((target) => target.state === "gone");
+      if (gone.length > 0) {
+        return `Merge held: ${formatVibeTitles(gone.map(({ title }) => title))} will not land`;
+      }
+      const waiting = vibeMergeAfterWaitingTargets(item.mergeAfter);
+      return `Merges after ${formatVibeTitles(waiting.map(({ title }) => title))}`;
+    }
+    case "time":
+      return `Merges ${formatTime(condition.at)}`;
+    case "release":
+      return "Merge held until released";
+    default:
+      return "Merge held";
+  }
+}
+
 /** Validates and deduplicates owner-configured device resource definitions for an execution device. */
 export function normalizeVibeHostResources(
   resources: ReadonlyArray<{
@@ -1558,10 +1660,13 @@ export const VIBE_BOARD_HOLDING_STATUSES = [
   "needs-you",
 ] as const satisfies ReadonlyArray<VibeItemStatus>;
 
-/** True when this item holds the board's activation gate. */
-export function vibeItemHoldsBoard(item: Pick<VibeItem, "status" | "mergePriority">): boolean {
+/** True when this item holds the board's activation gate. A merge held on purpose never does. */
+export function vibeItemHoldsBoard(
+  item: Pick<VibeItem, "status" | "mergePriority"> & Partial<Pick<VibeItem, "mergeAfter">>,
+): boolean {
   return (
     item.mergePriority === true &&
+    !isVibeMergeHeld(item) &&
     (VIBE_BOARD_HOLDING_STATUSES as ReadonlyArray<VibeItemStatus>).includes(item.status)
   );
 }
@@ -1698,7 +1803,8 @@ export type VibeStuckReason =
   | "hold-vetoed"
   | "hold-decision"
   | "board-paused"
-  | "usage-limit";
+  | "usage-limit"
+  | "merge-held";
 
 /** The ticket that keeps another one waiting, and what gets it moving. */
 export interface VibeStuckWait {
@@ -1708,6 +1814,18 @@ export interface VibeStuckWait {
   readonly reason: VibeStuckReason;
   /** `start` when Start works on it now, given a free slot; `open` when it needs a decision. */
   readonly action: "start" | "open";
+}
+
+/**
+ * True for a passed ticket whose merge waits for other tickets, or only for its paused board.
+ * One held until a time or until released is where its owner put it, not stuck.
+ */
+function isVibeStagedBehindHold(item: VibeItem): boolean {
+  return (
+    item.status === "ready-to-release" &&
+    item.mergeAfter != null &&
+    (item.mergeAfter.metAt !== undefined || item.mergeAfter.condition.kind === "items")
+  );
 }
 
 /** True when a merge wait on this ticket is about to end, so its waiter is not stuck. */
@@ -1735,8 +1853,11 @@ export function findVibeStuckWaits(input: {
   const { items, autoDequeue, nowMs } = input;
   const found = new Map<VibeItemId, VibeStuckWait>();
   const waiting = items.filter(
-    ({ status }) =>
-      status === "waiting-merge" || status === "waiting-resource" || status === "merging",
+    (item) =>
+      item.status === "waiting-merge" ||
+      item.status === "waiting-resource" ||
+      item.status === "merging" ||
+      isVibeStagedBehindHold(item),
   );
   if (waiting.length === 0) return found;
 
@@ -1774,8 +1895,27 @@ export function findVibeStuckWaits(input: {
         return holder && vibeMergeParkedBehindHold(item, holder.itemId) ? next(holder) : null;
       case "needs-you":
         return stoppedAt(item, "needs-you");
-      case "ready-to-release":
-        return item.releaseApprovedAt ? null : stoppedAt(item, "release-approval");
+      case "ready-to-release": {
+        if (item.mergeAfter == null) {
+          return item.releaseApprovedAt ? null : stoppedAt(item, "release-approval");
+        }
+        if (!isVibeMergeHeld(item)) {
+          return input.boardStatus === "paused" ? stoppedAt(item, "board-paused") : null;
+        }
+        switch (item.mergeAfter.condition.kind) {
+          case "items":
+            for (const { itemId } of vibeMergeAfterWaitingTargets(item.mergeAfter)) {
+              const target = byId.get(itemId);
+              const stuck = target && !vibeItemEndsMergeWaits(target) ? next(target) : null;
+              if (stuck) return stuck;
+            }
+            return null;
+          case "time":
+            return null;
+          default:
+            return stoppedAt(item, "merge-held");
+        }
+      }
       case "queued": {
         if (holder) return next(holder);
         if (item.deployRecovery?.capacityHold || item.deployRecovery?.targetBranch === null) {
@@ -1817,9 +1957,18 @@ const VIBE_STUCK_COPY: Record<
   "hold-decision": { clause: "cannot run and needs a decision", badge: "Needs a decision" },
   "board-paused": { clause: "cannot start until the board is resumed", badge: "Board paused" },
   "usage-limit": { clause: "is paused on a usage limit", badge: "Usage paused" },
+  "merge-held": { clause: "is held until someone releases it", badge: "Held" },
 };
 
-type VibeStuckWaiter = Pick<VibeItem, "itemId" | "status" | "mergeWait">;
+type VibeStuckWaiter = Pick<VibeItem, "itemId" | "status" | "mergeWait" | "mergeAfter">;
+
+/** Whether the ticket is passed work whose own merge hold names the stuck ticket. */
+function vibeMergesAfterStuck(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
+  return (
+    item.status === "ready-to-release" &&
+    vibeMergeAfterWaitingTargets(item.mergeAfter).some(({ itemId }) => itemId === stuck.itemId)
+  );
+}
 
 /** Whether the stuck ticket is the one this ticket's merge wait names. */
 function vibeStuckOnTarget(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
@@ -1832,8 +1981,11 @@ function vibeStuckOnTarget(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean
 
 /** The whole story in words, such as "Waiting on Add login, which is queued and needs Start." */
 export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWait): string {
-  if (stuck.itemId === item.itemId) return "Ready to resume, but the board is paused.";
+  if (stuck.itemId === item.itemId) {
+    return `Ready to ${item.status === "ready-to-release" ? "merge" : "resume"}, but the board is paused.`;
+  }
   const cause = `${stuck.title}, which ${VIBE_STUCK_COPY[stuck.reason].clause}.`;
+  if (vibeMergesAfterStuck(item, stuck)) return `Merges after ${cause}`;
   if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
   if (item.status === "merging") return `Waiting to merge, held up by ${cause}`;
   if (item.status === "waiting-merge" && item.mergeWait?.state === "waiting") {
@@ -1850,7 +2002,10 @@ export function formatVibeStuckBadge(
   stuck: VibeStuckWait,
 ): { readonly lead: string; readonly need: string } {
   const need = VIBE_STUCK_COPY[stuck.reason].badge;
-  if (stuck.itemId === item.itemId) return { lead: "Ready to resume", need };
+  if (stuck.itemId === item.itemId) {
+    return { lead: `Ready to ${item.status === "ready-to-release" ? "merge" : "resume"}`, need };
+  }
+  if (vibeMergesAfterStuck(item, stuck)) return { lead: `Merges after ${stuck.title}`, need };
   if (vibeStuckOnTarget(item, stuck)) return { lead: `Waiting on ${stuck.title}`, need };
   return {
     lead: `${item.status === "merging" ? "Waiting to merge behind" : "Held up by"} ${stuck.title}`,

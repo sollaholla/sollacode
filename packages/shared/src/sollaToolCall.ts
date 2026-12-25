@@ -954,6 +954,10 @@ export function describeSollaToolCall(
           return described("task", "Acknowledged a release deploy failure");
         case "revoke_resource_lease":
           return described("task", "Revoked a host resource lease");
+        case "set_merge_after":
+          return described("task", "Held a Vibe merge");
+        case "lift_merge_after":
+          return described("task", "Lifted a Vibe merge hold");
         case "clear_merge_wait":
           return described("task", "Cleared a merge wait");
         case "check_verification_config":

@@ -43,6 +43,7 @@ import {
 
 const decodeVibeBoard = Schema.decodeUnknownSync(VibeBoard);
 const decodeVibeReleasePreviewResult = Schema.decodeUnknownSync(VibeReleasePreviewResult);
+const decodeVibeItem = Schema.decodeUnknownSync(VibeItem);
 const decodeVibeItemMoveInput = Schema.decodeUnknownSync(VibeItemMoveInput);
 const decodeVibeItemStartInput = Schema.decodeUnknownSync(VibeItemStartInput);
 
@@ -1325,5 +1326,72 @@ describe("Vibe fast (expedited) modes", () => {
         }),
       ).toThrow();
     }
+  });
+});
+
+describe("Vibe merges held on purpose", () => {
+  const at = "2026-12-24T00:00:00.000Z";
+  const held = (mergeAfter: unknown, attention: unknown = null) => ({
+    itemId: "item-1",
+    projectId: "project-acme",
+    title: "Show the new field",
+    description: "",
+    status: "ready-to-release",
+    position: 1,
+    workerThreadId: null,
+    workspaceKind: "worktree",
+    branch: "vibe/show-the-new-field",
+    baseBranch: "main",
+    worktreePath: null,
+    reviewRound: 1,
+    reviewRoundLimit: 6,
+    submittedSummary: null,
+    attention,
+    mergedCommit: null,
+    createdAt: at,
+    updatedAt: at,
+    startedAt: at,
+    completedAt: null,
+    mergeAfter,
+  });
+
+  it("reads each kind of hold in full", () => {
+    for (const condition of [
+      {
+        kind: "items",
+        targets: [{ itemId: "item-2", title: "Add shared schema", state: "waiting" }],
+      },
+      { kind: "time", at },
+      { kind: "release" },
+    ]) {
+      const mergeAfter = {
+        condition,
+        reason: "needs the new field",
+        mergeWhenMet: true,
+        setBy: { kind: "chat", threadId: "chat-1", title: null },
+        setAt: at,
+      };
+      expect(decodeVibeItem(held(mergeAfter)).mergeAfter).toEqual(mergeAfter);
+    }
+  });
+
+  it("still loads a ticket whose hold or stop a newer computer describes in a new way", () => {
+    const item = decodeVibeItem(
+      held(
+        { condition: { kind: "season", season: "spring" }, mergeWhenMet: false, setAt: at },
+        {
+          kind: "merge-blocked",
+          message: "Stopped.",
+          at,
+          stoppedBy: { kind: "schedule", name: "Nightly" },
+        },
+      ),
+    );
+    expect(item.mergeAfter?.condition).toEqual({ kind: "season" });
+    expect(item.attention?.stoppedBy).toEqual({ kind: "schedule" });
+    // A known kind that is damaged is refused, not taken for a new one.
+    expect(() =>
+      decodeVibeItem(held({ condition: { kind: "time" }, mergeWhenMet: false, setAt: at })),
+    ).toThrow();
   });
 });

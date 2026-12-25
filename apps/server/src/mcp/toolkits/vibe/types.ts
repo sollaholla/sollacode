@@ -22,6 +22,7 @@ import {
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_MERGE_AFTER_MAX_TARGETS,
   VIBE_MERGE_WAIT_REASON_MAX_LENGTH,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
@@ -448,6 +449,8 @@ export const VibeBoardToolAction = Schema.Literals([
   "rename_tag",
   "revoke_resource_lease",
   "clear_merge_wait",
+  "set_merge_after",
+  "lift_merge_after",
   "check_verification_config",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
@@ -456,7 +459,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board (settings plus one short row per item: open items, then the latest finished ones; pass query to search titles or offset for more), get_item_detail (one item in full: brief, notes, reviews, chats), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, autoDequeueResumesAt, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+      "Operation on the Vibe board. Read: get_board (settings plus one short row per item: open items, then the latest finished ones; pass query to search titles or offset for more), get_item_detail (one item in full: brief, notes, reviews, chats), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), set_merge_after (hold an item's merge on purpose, in any state before it lands: pass one of mergeAfterItemIds, mergeNotBefore or mergeUntilReleased, with an optional mergeHoldReason; its build and review carry on, it then waits in Staged without an agent slot and merges by itself when the hold ends, and a new hold replaces the old one), lift_merge_after (end that hold now), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, autoDequeueResumesAt, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -467,11 +470,34 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   itemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "Target item id for update_item, move_item, delete_item, cancel_merge, retry_item, requeue_item, accept_item, decide_hold, reject_release, or clear_merge_wait.",
+      "Target item id for update_item, move_item, delete_item, cancel_merge, retry_item, requeue_item, accept_item, decide_hold, reject_release, clear_merge_wait, set_merge_after, or lift_merge_after.",
   }),
   itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
     description:
       "For ship_release: optional subset of staged ready-to-release item ids to ship. Omit to ship all staged items.",
+  }),
+  mergeAfterItemIds: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeItemId).check(Schema.isMaxLength(VIBE_MERGE_AFTER_MAX_TARGETS))),
+  ).annotate({
+    description:
+      "For set_merge_after: ids of items on the same board that must all land before this one merges.",
+  }),
+  mergeNotBefore: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
+    description:
+      "For set_merge_after: a future time, with its UTC offset (such as 2026-12-28T09:00:00-05:00), before which the item does not merge. A time that passes while Solla is closed still counts.",
+  }),
+  mergeUntilReleased: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description: "For set_merge_after: true to hold the merge until someone lifts the hold.",
+  }),
+  mergeHoldReason: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH))),
+  ).annotate({
+    description:
+      "For set_merge_after: short reason shown on the card, such as 'needs the new field'.",
+  }),
+  mergeWhenHoldEnds: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For set_merge_after on a board with releaseApproval 'manual': true also approves the release, like ship_release, so the item merges when the hold ends. Only pass true when the owner asked for that. Omitted or false: an item that is not approved yet waits in Staged for approval after the hold. Boards on 'auto' and items already approved merge either way.",
   }),
   releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
     description: "Target release id for deploy_release or acknowledge_deploy_failure.",

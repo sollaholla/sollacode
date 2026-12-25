@@ -42,6 +42,7 @@ import {
   VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemSetMergeAfterInput,
   VibeItemStartInput,
   VibeItemHoldDecisionInput,
   VibeItemHoldDecisionResult,
@@ -143,6 +144,23 @@ export const WsVibeItemResetRpc = Rpc.make(WS_METHODS.vibeItemReset, {
  * target branch changes; a merge that already landed still finishes.
  */
 export const WsVibeItemCancelMergeRpc = Rpc.make(WS_METHODS.vibeItemCancelMerge, {
+  payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/**
+ * Holds a ticket's merge until other tickets land, until a time, or until it is
+ * released. Its build and review carry on; a running release check stops.
+ */
+export const WsVibeItemSetMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemSetMergeAfter, {
+  payload: VibeItemSetMergeAfterInput,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Ends a merge hold now, as if its condition had been met. */
+export const WsVibeItemLiftMergeAfterRpc = Rpc.make(WS_METHODS.vibeItemLiftMergeAfter, {
   payload: VibeItemRef,
   success: VibeItem,
   error: VibeRpcError,

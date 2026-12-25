@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/vibe";
 import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
 
+import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import type { VibeBoardSettings, VibeBoardToolBoard, VibeBoardToolRow } from "./types.ts";
 
 /**
@@ -92,7 +93,7 @@ function describeQuestion(question: VibeItemQuestion): string {
 
 /** Names the item to act on, by title and ID. Titles are cut so the rest is always whole. */
 function describeStuckWait(item: VibeItem, stuck: VibeStuckWait): string {
-  const { mergeWait } = item;
+  const { mergeWait, mergeAfter } = item;
   const text = describeVibeStuckWait(
     {
       ...item,
@@ -101,6 +102,20 @@ function describeStuckWait(item: VibeItem, stuck: VibeStuckWait): string {
             mergeWait: {
               ...mergeWait,
               targetItemTitle: shorten(mergeWait.targetItemTitle, STUCK_TITLE_MAX_BYTES),
+            },
+          }
+        : {}),
+      ...(mergeAfter?.condition.kind === "items"
+        ? {
+            mergeAfter: {
+              ...mergeAfter,
+              condition: {
+                ...mergeAfter.condition,
+                targets: mergeAfter.condition.targets.map((target) => ({
+                  ...target,
+                  title: shorten(target.title, STUCK_TITLE_MAX_BYTES),
+                })),
+              },
             },
           }
         : {}),
@@ -139,6 +154,7 @@ export function describeVibeItemWait(
       return item.mergeWait ? `${label} (${item.mergeWait.targetItemId})` : label;
     }
     case "ready-to-release":
+      if (item.mergeAfter) return shorten(describeMergeAfter(item, item.mergeAfter));
       return item.releaseApprovedAt ? "Its release to start" : "Release approval";
   }
   if (item.spaceWait) return shorten(item.spaceWait.message);

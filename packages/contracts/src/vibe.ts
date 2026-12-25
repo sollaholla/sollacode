@@ -57,6 +57,8 @@ export const VIBE_RESOURCE_UNITS = ["percent", "count"] as const;
 export const VibeResourceUnit = Schema.Literals(VIBE_RESOURCE_UNITS);
 export type VibeResourceUnit = typeof VibeResourceUnit.Type;
 export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
+/** Most tickets one merge hold can wait for. */
+export const VIBE_MERGE_AFTER_MAX_TARGETS = 20;
 export const VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH = 100;
 export const VIBE_SCHEDULE_CRON_MAX_LENGTH = 128;
 /** Maximum recurring schedule interval in minutes (1 year = 365 days). */
@@ -364,6 +366,91 @@ export const VibeItemMergeWait = Schema.Struct({
   readyAt: Schema.NullOr(IsoDateTime),
 });
 export type VibeItemMergeWait = typeof VibeItemMergeWait.Type;
+
+/**
+ * Lets an older client read a `kind` that a newer host added, so one unknown
+ * value never costs it the whole board. Readers handle it in their default case.
+ */
+const orFutureKind = <Known extends Schema.Top>(known: Known, kinds: ReadonlyArray<string>) =>
+  Schema.Union([
+    known,
+    Schema.Struct({
+      kind: TrimmedNonEmptyString.check(Schema.makeFilter((kind) => !kinds.includes(kind))),
+    }),
+  ]) as unknown as Known;
+
+const VibeKnownActor = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("owner") }),
+  Schema.Struct({
+    kind: Schema.Literal("chat"),
+    threadId: ThreadId,
+    /** The chat's title when it acted; `null` when it had none. */
+    title: Schema.NullOr(Schema.String),
+  }),
+]);
+
+/** Who did something to a ticket: the owner in the app, or a chat through `vibe_board`. */
+export const VibeActor = orFutureKind(VibeKnownActor, ["owner", "chat"]);
+export type VibeActor = typeof VibeActor.Type;
+
+/** A ticket a merge hold waits for. `landed` and `gone` are final, even if its row is removed. */
+export const VibeMergeAfterTarget = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.String,
+  state: Schema.Literals(["waiting", "landed", "gone"]),
+});
+export type VibeMergeAfterTarget = typeof VibeMergeAfterTarget.Type;
+
+const VibeKnownMergeAfterCondition = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("items"),
+    targets: Schema.Array(VibeMergeAfterTarget),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("time"),
+    /** UTC ISO timestamp the merge must not happen before. */
+    at: IsoDateTime,
+  }),
+  Schema.Struct({ kind: Schema.Literal("release") }),
+]);
+/** What ends a merge hold: other tickets landing, a time, or someone releasing it. */
+export const VibeMergeAfterCondition = orFutureKind(VibeKnownMergeAfterCondition, [
+  "items",
+  "time",
+  "release",
+]);
+export type VibeMergeAfterCondition = typeof VibeMergeAfterCondition.Type;
+
+/**
+ * A merge the owner, or a chat that manages the board, holds on purpose. The
+ * build and its review carry on; only the merge waits, in Staged, without an
+ * agent slot. The merge follows by itself once the condition is met, given the
+ * release approval any staged ticket needs.
+ */
+export const VibeMergeAfter = Schema.Struct({
+  condition: VibeMergeAfterCondition,
+  reason: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH)),
+  ),
+  /** Counts as the release approval once the hold ends. */
+  mergeWhenMet: Schema.Boolean,
+  /** Absent only when the saved hold could not be read back in full. */
+  setBy: Schema.optionalKey(VibeActor),
+  setAt: IsoDateTime,
+  /** When the condition was met, while the merge still waits for its review or for the board. */
+  metAt: Schema.optionalKey(IsoDateTime),
+  /** When the ticket moved to Needs you because a ticket it waited for is gone. */
+  brokenAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeMergeAfter = typeof VibeMergeAfter.Type;
+
+/** A held ticket left out of a release. */
+export const VibeMergeHeldItem = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.String,
+  mergeAfter: VibeMergeAfter,
+});
+export type VibeMergeHeldItem = typeof VibeMergeHeldItem.Type;
 
 export const VibeScheduleTimezone = TrimmedNonEmptyString.check(
   Schema.isMaxLength(VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH),
@@ -708,6 +795,8 @@ export const VibeAttention = Schema.Struct({
   reviewerEditPause: Schema.optionalKey(VibeReviewerEditPause),
   /** Stage to restore automatically once a transient pause (such as low-disk) clears. */
   resumeStatus: Schema.optionalKey(VibeAttentionResumeStatus),
+  /** Who stopped the merge, on a `merge-blocked` pause someone caused on purpose. */
+  stoppedBy: Schema.optionalKey(VibeActor),
 });
 export type VibeAttention = typeof VibeAttention.Type;
 
@@ -1101,6 +1190,8 @@ export const VibeItem = Schema.Struct({
   requiredResources: Schema.optionalKey(Schema.Array(VibePersistedResourceEstimate)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /** A merge held on purpose: after other tickets, until a time, or until released. */
+  mergeAfter: Schema.optionalKey(Schema.NullOr(VibeMergeAfter)),
   /** Set while a queued item, or its reviewer, waits for room for a checkout. */
   spaceWait: Schema.optionalKey(VibeItemSpaceWait),
   /** Last measured disk size of the item's parked worktree; omitted until measured. */
@@ -1626,6 +1717,7 @@ export const VibeItemCounts = Schema.Struct({
   reviewing: NonNegativeInt,
   /** Items in Done that still hold an agent slot; merges parked behind the board hold do not. */
   merging: Schema.optionalKey(NonNegativeInt),
+  /** Staged items that wait for release approval; merges held on purpose are left out. */
   readyToRelease: Schema.optionalKey(NonNegativeInt),
   /** Items in the Done column, including merging and ready-to-release items. */
   done: NonNegativeInt,
@@ -1858,6 +1950,35 @@ export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+/** Holds a ticket's merge on purpose, replacing any hold it already has. */
+export const VibeItemSetMergeAfterInput = Schema.Struct({
+  itemId: VibeItemId,
+  condition: Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("items"),
+      itemIds: Schema.Array(VibeItemId).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(VIBE_MERGE_AFTER_MAX_TARGETS),
+      ),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("time"),
+      /** Future ISO timestamp with a time zone (`Z` or an offset such as `-05:00`). */
+      at: IsoDateTime,
+    }),
+    Schema.Struct({ kind: Schema.Literal("release") }),
+  ]),
+  reason: Schema.optionalKey(
+    TrimmedString.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH)),
+  ),
+  /**
+   * Approves the release too, so the ticket merges when the hold ends on a board
+   * where the owner approves releases. Defaults to false.
+   */
+  mergeWhenMet: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemSetMergeAfterInput = typeof VibeItemSetMergeAfterInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,
@@ -2539,6 +2660,8 @@ export const VibeReleasePreviewResult = Schema.Struct({
   fastDeploy: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   stagedItems: Schema.Array(VibeReleasePreviewItem),
   shippingItems: Schema.Array(VibeReleasePreviewItem),
+  /** Staged tickets whose merge is held on purpose, so they do not ship. Absent on older servers. */
+  heldItems: Schema.optionalKey(Schema.Array(VibeMergeHeldItem)),
   /** Files modified by more than one staged/shipping item (auto-conflict resolution handles overlaps). */
   overlappingFiles: Schema.Array(Schema.String),
   totalFiles: NonNegativeInt,
@@ -2552,7 +2675,10 @@ export type VibeReleasePreviewResult = typeof VibeReleasePreviewResult.Type;
 export const VibeReleaseShipInput = Schema.Struct({
   projectId: ProjectId,
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  /** When omitted, approves and ships every item currently staged in `ready-to-release`. */
+  /**
+   * When omitted, approves and ships every item currently staged in `ready-to-release`.
+   * Tickets whose merge is held are left out either way and reported in the result.
+   */
   itemIds: Schema.optional(Schema.Array(VibeItemId)),
   /** Optional explicit target branch override for this release. */
   targetBranch: Schema.optional(TrimmedNonEmptyString),
@@ -2564,6 +2690,8 @@ export type VibeReleaseShipInput = typeof VibeReleaseShipInput.Type;
 export const VibeReleaseShipResult = Schema.Struct({
   releaseId: VibeReleaseId,
   shippedCount: NonNegativeInt,
+  /** Staged tickets left out because their merge is held. Absent when there were none. */
+  heldItems: Schema.optionalKey(Schema.Array(VibeMergeHeldItem)),
 });
 export type VibeReleaseShipResult = typeof VibeReleaseShipResult.Type;
 

@@ -24,6 +24,7 @@ import type {
   WorkspaceConsultInput,
   WorkspaceConsultResult,
 } from "../mcp/toolkits/consult/types.ts";
+import { describeMergeAfter } from "../vibe/mergeWaits.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
 
 const MAX_LISTED_TICKETS = 40;
@@ -64,6 +65,8 @@ export function ticketWaitsFor(item: VibeItem): string | null {
     return "an answer from the person";
   if (item.attention !== null) return clip(item.attention.message, 200);
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
+  if (item.mergeAfter && item.status === "ready-to-release")
+    return clip(describeMergeAfter(item, item.mergeAfter), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
   return item.spaceWait === undefined ? null : "free disk space";

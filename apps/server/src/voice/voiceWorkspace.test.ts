@@ -29,6 +29,9 @@ const tickets = [
   ticket("New engine sound", "ready-to-release", {
     openQuestions: [{ question: "Louder?", askedAfterReviewRound: 1 }],
   }),
+  ticket("Winter tyres", "ready-to-release", {
+    mergeAfter: { condition: { kind: "release" }, mergeWhenMet: false, setAt: at(1) },
+  }),
   ticket("Sky colours", "queued", { attention: { message: "Claude is out of usage." } }),
   ticket("Old menu", "done", { updatedAt: at(1) }),
   ticket("New menu", "done", { updatedAt: at(2) }),
@@ -55,11 +58,16 @@ describe("read_board", () => {
       expect(yield* look("read_board", { project: "the racer project" }, tickets)).toEqual({
         project: "Acme Racer",
         status: "running",
-        openTickets: 3,
+        openTickets: 4,
         doneTickets: 2,
         tickets: [
           { title: "Lap timer", stage: "working", waitsFor: "an answer from the person" },
           { title: "New engine sound", stage: "ready-to-release" },
+          {
+            title: "Winter tyres",
+            stage: "ready-to-release",
+            waitsFor: "Merge held until released",
+          },
           { title: "Sky colours", stage: "queued", waitsFor: "Claude is out of usage." },
         ],
         latestDone: ["New menu", "Old menu"],

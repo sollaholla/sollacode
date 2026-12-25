@@ -7,7 +7,9 @@ import {
   VibeItemId,
   VibeReleaseId,
   type ProjectId,
+  type VibeActor,
   type VibeItem,
+  type VibeMergeAfter,
   type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -28,6 +30,8 @@ import {
   findSupersedingDeployedReleaseFromMap,
   findVibeStuckWaits,
   formatVibeItemStatusLabel,
+  formatVibeMergeAfterLabel,
+  formatVibeMergeStopped,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
@@ -40,6 +44,7 @@ import {
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
+  isVibeMergeCancelled,
   isVibeReleaseRetestPause,
   isVibeReleaseContentCompacted,
   isVibeReleaseDeployable,
@@ -500,6 +505,61 @@ describe("vibe columns", () => {
       expect(stuckOn([waiter, item("B", "queued"), usagePaused], auto)).toBe("U usage-limit open");
       // Start does not look at the usage pause, so it still works on Manual.
       expect(stuckOn([waiter, item("B", "queued"), usagePaused])).toBe("B needs-start start");
+    });
+
+    it("says what keeps a held merge from ending by itself, and nothing about a chosen wait", () => {
+      const after = (
+        condition: VibeMergeAfter["condition"],
+        fields: Partial<VibeMergeAfter> = {},
+      ) =>
+        item("A", "ready-to-release", {
+          mergeAfter: { condition, mergeWhenMet: false, setAt: at, ...fields },
+        });
+      const behind = (...targets: ReadonlyArray<string>) =>
+        after({
+          kind: "items",
+          targets: targets.map((target) => ({
+            itemId: VibeItemId.make(target),
+            title: `Ticket ${target}`,
+            state: "waiting",
+          })),
+        });
+      expect(stuckOn([behind("B"), item("B", "working")])).toBeNull();
+      expect(stuckOn([behind("B"), item("B", "queued")])).toBe("B needs-start start");
+      expect(stuckOn([behind("B", "C"), item("B", "working"), item("C", "needs-you")], auto)).toBe(
+        "C needs-you open",
+      );
+      expect(stuckOn([after({ kind: "time", at })], auto)).toBeNull();
+      expect(stuckOn([after({ kind: "release" })], auto)).toBeNull();
+      // What waits for a held ticket is told about the hold.
+      const held = item("B", "ready-to-release", {
+        mergeAfter: { condition: { kind: "release" }, mergeWhenMet: false, setAt: at },
+      });
+      expect(stuckOn([waiter, held], auto)).toBe("B merge-held open");
+      const words = (waiting: VibeItem, items: ReadonlyArray<VibeItem>, board: Board = {}) => {
+        const stuck = findVibeStuckWaits({
+          items: [waiting, ...items],
+          boardStatus: "running",
+          autoDequeue: false,
+          nowMs,
+          ...board,
+        }).get(waiting.itemId);
+        const badge = stuck && formatVibeStuckBadge(waiting, stuck);
+        return stuck && badge
+          ? [describeVibeStuckWait(waiting, stuck), `${badge.lead} · ${badge.need}`]
+          : null;
+      };
+      expect(words(behind("B"), [item("B", "queued")])).toEqual([
+        "Merges after Ticket B, which is queued and needs Start.",
+        "Merges after Ticket B · Needs Start",
+      ]);
+      expect(words(behind("B"), [held])).toEqual([
+        "Merges after Ticket B, which is held until someone releases it.",
+        "Merges after Ticket B · Held",
+      ]);
+      expect(
+        words(after({ kind: "release" }, { metAt: at }), [], { boardStatus: "paused" }),
+      ).toEqual(["Ready to merge, but the board is paused.", "Ready to merge · Board paused"]);
     });
 
     it("puts it into words, and leaves an ordinary wait's wording alone", () => {
@@ -2475,5 +2535,71 @@ describe("resolveVibeManualDeployBannerState", () => {
         repositoryRoot: "/repo",
       }),
     ).toBeNull();
+  });
+});
+
+describe("merges held on purpose", () => {
+  const at = "2026-06-01T12:00:00.000Z";
+  const label = (
+    condition: VibeMergeAfter["condition"],
+    status: VibeItem["status"] = "ready-to-release",
+    fields: Partial<VibeMergeAfter> = {},
+  ) =>
+    formatVibeMergeAfterLabel(
+      { status, mergeAfter: { condition, mergeWhenMet: false, setAt: at, ...fields } },
+      () => "Mon 28 Dec, 09:00",
+    );
+  const targets = (...states: ReadonlyArray<"waiting" | "landed" | "gone">) =>
+    ({
+      kind: "items",
+      targets: states.map((state, index) => ({
+        itemId: VibeItemId.make(`item-${index}`),
+        title: ["Add shared schema", "Add the parser", "Add the form"][index] ?? "More",
+        state,
+      })),
+    }) as const;
+
+  it("says in one line what holds the merge", () => {
+    expect(label(targets("waiting"))).toBe("Merges after Add shared schema");
+    expect(label(targets("landed", "waiting"))).toBe("Merges after Add the parser");
+    expect(label(targets("waiting", "waiting"))).toBe(
+      "Merges after Add shared schema and Add the parser",
+    );
+    expect(label(targets("waiting", "waiting", "waiting"))).toBe(
+      "Merges after Add shared schema and 2 others",
+    );
+    expect(label(targets("gone", "waiting"))).toBe("Merge held: Add shared schema will not land");
+    expect(label({ kind: "time", at })).toBe("Merges Mon 28 Dec, 09:00");
+    expect(label({ kind: "release" })).toBe("Merge held until released");
+    expect(label({ kind: "release" }, "reviewing", { metAt: at })).toBe(
+      "Merges once its review passes",
+    );
+    // A kind this version does not know.
+    expect(label({ kind: "season" } as never)).toBe("Merge held");
+  });
+
+  it("names who stopped a merge, and still knows merges cancelled before that was kept", () => {
+    const stopped = (message: string, stoppedBy?: VibeActor) =>
+      isVibeMergeCancelled({
+        status: "needs-you",
+        attention: { kind: "merge-blocked", message, at, ...(stoppedBy ? { stoppedBy } : {}) },
+      });
+    const chat: VibeActor = {
+      kind: "chat",
+      threadId: ThreadId.make("chat-1"),
+      title: "Plan the spring release",
+    };
+    expect(formatVibeMergeStopped({ kind: "owner" }, "main")).toMatch(
+      /^You cancelled the merge into main\. Nothing landed\./u,
+    );
+    expect(formatVibeMergeStopped(chat, "main")).toMatch(
+      /^The chat "Plan the spring release" stopped the merge into main\. Nothing landed\./u,
+    );
+    expect(formatVibeMergeStopped({ ...chat, title: null }, "main")).toMatch(
+      /^Another chat stopped the merge into main\./u,
+    );
+    expect(stopped(formatVibeMergeStopped(chat, "main"), chat)).toBe(true);
+    expect(stopped("You cancelled the merge into main. Nothing landed.")).toBe(true);
+    expect(stopped("The merge conflicted.")).toBe(false);
   });
 });

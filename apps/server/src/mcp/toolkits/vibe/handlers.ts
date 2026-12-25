@@ -9,7 +9,9 @@ import {
   type ModelSelection,
   type ProjectId,
   type ServerProvider,
+  type ThreadId,
   type VibeItemId,
+  type VibeMergeHeldItem,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
@@ -30,6 +32,7 @@ import * as Option from "effect/Option";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { capToolCallWait, submitWorkWaitSeconds } from "../../toolWaits.ts";
@@ -564,6 +567,30 @@ const describeNotChecked = (notChecked: ReadonlyArray<string> = []) => {
   return ` Time ran out, so this is a partial result. Not checked: ${shown}${more}. Run the check again when the computer is quieter.`;
 };
 
+/** The calling chat, as the one who stopped or held a merge. */
+const callingChat = Effect.fn("VibeBoardToolkit.callingChat")(function* (threadId: ThreadId) {
+  const projection = yield* ProjectionSnapshotQuery;
+  const shell = yield* projection
+    .getThreadShellById(threadId)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  return {
+    kind: "chat" as const,
+    threadId,
+    title: Option.isSome(shell) ? shell.value.title : null,
+  };
+});
+
+/** Names staged items left out of a release because their merge is held, and why. */
+const describeHeldItems = (heldItems: ReadonlyArray<VibeMergeHeldItem> | undefined) =>
+  heldItems === undefined || heldItems.length === 0
+    ? ""
+    : ` Left out, held on purpose: ${heldItems
+        .map(
+          ({ title, mergeAfter }) =>
+            `"${title}" (${describeMergeAfter({ status: "ready-to-release" }, mergeAfter)})`,
+        )
+        .join("; ")}.`;
+
 export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   input: VibeBoardToolInput,
 ) {
@@ -974,7 +1001,8 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "cancel_merge": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const item = yield* boards.cancelMerge(itemId).pipe(Effect.mapError(mapErr));
+      const by = yield* callingChat(threadId);
+      const item = yield* boards.cancelMerge(itemId, by).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
         detail: `Cancelled the merge of "${item.title}". It is in Needs you: Retry merge to try again, or delete it.`,
@@ -1307,7 +1335,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const releasePreview = yield* boards.releasePreview(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).`,
+        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).${describeHeldItems(releasePreview.heldItems)}`,
         releasePreview,
       };
     }
@@ -1332,7 +1360,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).`,
+        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).${describeHeldItems(releaseShip.heldItems)}`,
         releaseShip,
       };
     }
@@ -1465,6 +1493,63 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: `Cleared merge wait on "${item.title}". It will resume on the next free slot.`,
+        item,
+      };
+    }
+    case "set_merge_after": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const conditions = [
+        ...(input.mergeAfterItemIds?.length
+          ? [{ kind: "items" as const, itemIds: input.mergeAfterItemIds }]
+          : []),
+        ...(input.mergeNotBefore != null
+          ? [{ kind: "time" as const, at: input.mergeNotBefore }]
+          : []),
+        ...(input.mergeUntilReleased === true ? [{ kind: "release" as const }] : []),
+      ];
+      const [condition] = conditions;
+      if (condition === undefined || conditions.length > 1) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "set_merge_after takes exactly one of mergeAfterItemIds, mergeNotBefore or mergeUntilReleased true.",
+        });
+      }
+      const item = yield* boards
+        .setMergeAfter(
+          {
+            itemId,
+            condition,
+            ...(input.mergeHoldReason != null ? { reason: input.mergeHoldReason } : {}),
+            mergeWhenMet: input.mergeWhenHoldEnds === true,
+          },
+          yield* callingChat(threadId),
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: item.mergeAfter
+          ? `"${item.title}" is held. ${describeMergeAfter(item, item.mergeAfter)}. Its work and review carry on, and nobody is alerted.`
+          : `Nothing to wait for: the condition is already met, so "${item.title}" is not held.`,
+        item,
+      };
+    }
+    case "lift_merge_after": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .liftMergeAfter(itemId, yield* callingChat(threadId))
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Lifted the merge hold on "${item.title}". ${
+          item.status === "merging"
+            ? "It is merging now."
+            : item.status === "ready-to-release"
+              ? item.mergeAfter
+                ? "It merges when the board runs."
+                : "It waits in Staged for release approval."
+              : "It carries on as usual."
+        }`,
         item,
       };
     }

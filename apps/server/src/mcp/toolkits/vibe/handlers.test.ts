@@ -401,6 +401,8 @@ it.effect(
             attestNote: "Self-attested",
           },
           { action: "ship_release" as const },
+          { action: "set_merge_after" as const, itemId, mergeUntilReleased: true },
+          { action: "lift_merge_after" as const, itemId },
           { action: "deploy_release" as const },
           { action: "clear_done" as const },
           { action: "cleanup_storage" as const },
@@ -513,6 +515,12 @@ it.effect(
           attestNote: "Ran it on my machine; it works.",
         },
         { action: "ship_release" as const },
+        {
+          action: "set_merge_after" as const,
+          itemId: VibeItemId.make("item-2"),
+          mergeUntilReleased: true,
+        },
+        { action: "lift_merge_after" as const, itemId: VibeItemId.make("item-2") },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
         { action: "check_verification_config" as const },
@@ -2548,5 +2556,120 @@ it.effect("vibe_report_deploy_eta forwards active deploy ETA updates and surface
       estimatedCompletionAt: "invalid",
     }).pipe(Effect.provide(layer), Effect.flip);
     assert.include(rejected.detail, "Invalid estimatedCompletionAt");
+  }),
+);
+
+it.effect("a chat that manages the board holds, releases and stops merges under its own name", () =>
+  Effect.gen(function* () {
+    const chatId = ThreadId.make("chat-spring-release");
+    const itemId = VibeItemId.make("item-1");
+    const by = { kind: "chat", threadId: chatId, title: "Plan the spring release" } as const;
+    const calls: Array<unknown> = [];
+    const itemWith = (fields: Partial<VibeItem>) =>
+      ({ itemId, title: "Show the new field", status: "ready-to-release", ...fields }) as VibeItem;
+    const at = "2026-12-28T14:00:00.000Z";
+    const layer = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        threadId: chatId,
+        providerSessionId: "session-test",
+        providerInstanceId: ProviderInstanceId.make("mock-provider"),
+        capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+        issuedAt: 1_700_000_000_000,
+      }),
+      Layer.mock(ProjectionSnapshotQuery)({
+        getThreadShellById: () =>
+          Effect.succeed(
+            Option.some({ projectId: ProjectId.make("project-acme"), title: by.title } as never),
+          ),
+      }),
+      Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(VibeBoards)({
+        store: {} as VibeBoardsShape["store"],
+        git: {} as VibeBoardsShape["git"],
+        setMergeAfter: (input, actor) =>
+          Effect.sync(() => {
+            calls.push([input, actor]);
+            return itemWith({
+              mergeAfter: {
+                condition: { kind: "time", at },
+                reason: "launch day",
+                mergeWhenMet: false,
+                setBy: actor,
+                setAt: at,
+              },
+            });
+          }),
+        liftMergeAfter: (id, actor) =>
+          Effect.sync(() => {
+            calls.push([id, actor]);
+            return itemWith({ status: "merging" });
+          }),
+        cancelMerge: (id, actor) =>
+          Effect.sync(() => {
+            calls.push([id, actor]);
+            return itemWith({ status: "needs-you" });
+          }),
+        projectContext: () => Effect.succeed(Option.none()),
+        shipRelease: () =>
+          Effect.succeed({
+            releaseId: "release-1",
+            shippedCount: 1,
+            heldItems: [
+              {
+                itemId,
+                title: "Show the new field",
+                mergeAfter: {
+                  condition: { kind: "time", at },
+                  reason: "launch day",
+                  mergeWhenMet: false,
+                  setAt: at,
+                },
+              },
+            ],
+          } as never),
+      }),
+    );
+    const act = (input: Parameters<typeof handleVibeBoard>[0]) =>
+      handleVibeBoard(input).pipe(Effect.provide(layer));
+
+    const held = yield* act({
+      action: "set_merge_after",
+      itemId,
+      mergeNotBefore: "2026-12-28T09:00:00-05:00",
+      mergeHoldReason: "launch day",
+    });
+    assert.include(held.detail, "Merges 2026-12-28 14:00 UTC: launch day");
+    yield* act({ action: "lift_merge_after", itemId });
+    yield* act({ action: "cancel_merge", itemId });
+    assert.deepStrictEqual(calls, [
+      [
+        {
+          itemId,
+          condition: { kind: "time", at: "2026-12-28T09:00:00-05:00" },
+          reason: "launch day",
+          mergeWhenMet: false,
+        },
+        by,
+      ],
+      [itemId, by],
+      [itemId, by],
+    ]);
+
+    const shipped = yield* act({ action: "ship_release" });
+    assert.include(
+      shipped.detail,
+      '"Show the new field" (Merges 2026-12-28 14:00 UTC: launch day)',
+    );
+
+    for (const conditions of [
+      {},
+      { mergeUntilReleased: true, mergeNotBefore: at },
+      { mergeAfterItemIds: [] },
+    ]) {
+      const refused = yield* Effect.flip(act({ action: "set_merge_after", itemId, ...conditions }));
+      assert.include(refused.message, "exactly one of");
+    }
+    assert.lengthOf(calls, 3);
   }),
 );

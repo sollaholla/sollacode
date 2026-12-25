@@ -41,6 +41,7 @@ import {
   VibeReview,
   VibeItemId,
   type VibeItemMergeWaitResolution,
+  type VibeMergeAfter,
   type VibeQuestionRole,
   type VibeItemMergeWaitState,
   type VibeWorktreeRetentionInput,
@@ -337,6 +338,8 @@ export interface VibeStatusCount {
   readonly status: VibeItemStatus;
   readonly workspaceKind: VibeWorkspaceKind | null;
   readonly mergedCommit: string | null;
+  /** 1 for items with a merge hold, else 0. */
+  readonly mergeAfter: number;
   readonly count: number;
 }
 
@@ -867,7 +870,20 @@ export interface VibeStoreShape {
     ProjectionRepositoryError
   >;
   readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Never changes the item's merge hold, so a record read earlier cannot bring an ended hold
+   * back; only landing the item clears it here. See `setMergeAfter`.
+   */
   readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** The only way to set, change or (with `null`) end an item's merge hold. */
+  readonly setMergeAfter: (
+    itemId: VibeItemId,
+    mergeAfter: VibeMergeAfter | null,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Every item with a merge hold, oldest first, across boards unless one is named. */
+  readonly listMergeAfterItems: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   /**
    * Atomically persists confirmed live worker progress on an active item
    * without touching `updated_at` or clobbering concurrent lane/review edits.
