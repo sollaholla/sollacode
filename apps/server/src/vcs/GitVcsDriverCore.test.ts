@@ -1713,6 +1713,11 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
           assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [1, 1]);
           assert.equal((yield* driver.statusDetails(cwd)).aheadCount, 2);
           assert.equal(yield* driver.findPrimaryRemoteName(cwd), "backup");
+          const review = yield* driver.getReviewDiffPreview({ cwd, ignoreWhitespace: false });
+          assert.equal(
+            review.sources.find((source) => source.kind === "branch-range")?.baseRef,
+            "backup/main",
+          );
 
           yield* TestClock.adjust("6 minutes");
           assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [2, 2]);
