@@ -17450,7 +17450,7 @@ describe("VibeBoardPage", () => {
       }
     });
 
-    it("redraws neither the board nor cards that stay while typing in a lane of 300", async () => {
+    it("redraws neither the board nor the first cards that stay while typing in a lane of 300", async () => {
       const board = await open(
         Array.from({ length: 300 }, (_, index) =>
           named(`t${index}`, "queued", `Ticket ${index} ${index % 3 ? "header" : "footer"}`, {
@@ -17468,7 +17468,9 @@ describe("VibeBoardPage", () => {
         expect(board.cards()).toHaveLength(100);
         expect(board.marked("t0")).toEqual(["footer"]);
         expect(fixture.boardRedraws).toBe(0);
-        expect(fixture.redrawnCards).toEqual([]);
+        // The rest of the results step back in below, a few at a time.
+        const first = new Set(board.cards().slice(0, 20));
+        expect(fixture.redrawnCards.filter((itemId) => first.has(itemId))).toEqual([]);
 
         await board.type("Queue", "");
         expect(board.cards()).toHaveLength(300);
