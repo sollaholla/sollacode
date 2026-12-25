@@ -249,24 +249,45 @@ describe("all environment shells bootstrapped", () => {
     expect(harness.changes).toEqual([false, true, false, true, false, true]);
   });
 
-  it("keeps waiting for a lost computer whose connection drops before its list loads", () => {
+  // The backoff after a drop carries the number of the attempt that connected.
+  // The next attempt counts on from it, or is the second one again when the
+  // connection held for 10 seconds.
+  it("waits for a lost computer only while connected when its connections drop early", () => {
     const harness = makeBootstrapHarness([ENVIRONMENT_ID]);
     harness.start();
     harness.setConnection(ENVIRONMENT_ID, "backoff", 3);
     harness.setConnection(ENVIRONMENT_ID, "connecting", 4);
     harness.setConnection(ENVIRONMENT_ID, "connected", 4);
     expect(harness.changes).toEqual([false, true, false]);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 4);
+    expect(harness.changes).toEqual([false, true, false, true]);
 
-    // A connection that held for a while starts the attempt count over.
-    harness.setConnection(ENVIRONMENT_ID, "backoff", 1);
-    harness.setConnection(ENVIRONMENT_ID, "connecting", 1);
-    harness.setConnection(ENVIRONMENT_ID, "connected", 1);
-    harness.setConnection(ENVIRONMENT_ID, "backoff", 1);
-    expect(harness.changes).toEqual([false, true, false]);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 5);
+    expect(harness.changes).toEqual([false, true, false, true]);
+    harness.setConnection(ENVIRONMENT_ID, "connected", 5);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 5);
+    expect(harness.changes).toEqual([false, true, false, true, false, true]);
+  });
 
+  it("keeps waiting through drops once a connection that held restarted the count", () => {
+    const harness = makeBootstrapHarness([ENVIRONMENT_ID]);
+    harness.start();
     harness.setConnection(ENVIRONMENT_ID, "backoff", 3);
     harness.setConnection(ENVIRONMENT_ID, "connecting", 4);
+    harness.setConnection(ENVIRONMENT_ID, "connected", 4);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 4);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 2);
     expect(harness.changes).toEqual([false, true, false, true]);
+
+    harness.setConnection(ENVIRONMENT_ID, "connected", 2);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 2);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 2);
+    harness.setConnection(ENVIRONMENT_ID, "connected", 2);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 2);
+    harness.setConnection(ENVIRONMENT_ID, "connecting", 3);
+    expect(harness.changes).toEqual([false, true, false, true, false]);
+    harness.setConnection(ENVIRONMENT_ID, "backoff", 3);
+    expect(harness.changes).toEqual([false, true, false, true, false, true]);
   });
 
   it("notices a computer giving up while an earlier one is still loading", () => {

@@ -89,7 +89,10 @@ Startup waits for each registered environment's chat list
 list stops being waited for on its third failed attempt, or when it is blocked,
 and its later retries do not bring the wait back. It is waited for again once it
 connects and starts loading its list, or if it is removed and added again. If that
-connection drops before the list arrives, its first retries start over.
+connection drops before the list arrives, the attempt that connected decides: on
+the third or a later attempt the wait ends at once, on an earlier one it goes on.
+A connection that held for 10 seconds restarts the count, so the attempts after it
+are early ones again.
 
 ## Data Boundary
 
