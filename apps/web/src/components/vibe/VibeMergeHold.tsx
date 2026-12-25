@@ -17,15 +17,17 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   formatVibeActor,
-  formatVibeItemStatusLabel,
   formatVibeMergeAfterLabel,
   isKnownVibeItemStatus,
+  isVibeContained,
+  isVibeContainedUnreviewedBroken,
   isVibeMergeAfterBroken,
   isVibeMergeHeld,
+  vibeContainedIn,
   vibeMergeAfterWaitingTargets,
   vibeItemEndsMergeWaits,
 } from "@t3tools/shared/vibe";
-import { EllipsisIcon, GitMergeIcon } from "lucide-react";
+import { EllipsisIcon, GitMergeIcon, PackageIcon, type LucideIcon } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -57,6 +59,7 @@ import {
   VIBE_FIELD_LABEL_CLASS,
   VIBE_NATIVE_COMPACT_INPUT_CLASS,
 } from "./vibeFieldStyles";
+import { vibeUnlandedTickets, VibeTicketPicker } from "./VibeTicketPicker";
 
 /** When a hold ends, on the viewer's clock, such as "Mon, Dec 28, 9:00 AM". */
 export function formatVibeMergeTime(
@@ -105,6 +108,8 @@ export function vibeItemCanHoldMerge(item: VibeItem): boolean {
     isKnownVibeItemStatus(item.status) &&
     item.workspaceKind !== "folder" &&
     !vibeItemEndsMergeWaits(item) &&
+    !isVibeContained(item) &&
+    !isVibeContainedUnreviewedBroken(item) &&
     !(item.deployRecovery && item.mergePriority)
   );
 }
@@ -121,18 +126,19 @@ function canLiftVibeMergeHold(item: VibeItem): boolean {
   );
 }
 
-/** The quiet line a card shows while its merge is held. */
+/** The quiet line a card shows while its merge is held, or while another ticket contains it. */
 export function VibeMergeHoldLine({ item }: { readonly item: VibeItem }) {
   const { timestampFormat } = useClientSettings();
   if (item.mergeAfter == null || isVibeMergeAfterBroken(item)) return null;
   const text = describeVibeMergeHold({ ...item, mergeAfter: item.mergeAfter }, timestampFormat);
+  const Icon = vibeContainedIn(item) === null ? GitMergeIcon : PackageIcon;
   return (
     <span
       data-testid={`vibe-item-merge-hold-${item.itemId}`}
       title={text}
       className="flex min-w-0 items-start gap-1.5 text-xs leading-relaxed text-muted-foreground"
     >
-      <GitMergeIcon className="mt-1 size-3 shrink-0" aria-hidden="true" />
+      <Icon className="mt-1 size-3 shrink-0" aria-hidden="true" />
       <span className="line-clamp-2 min-w-0 wrap-anywhere tabular-nums">{text}</span>
     </span>
   );
@@ -161,14 +167,18 @@ export function VibeHeldItemList({
   );
 }
 
-/** What a card can do about its merge hold. */
+/** What a card can do about what its merge waits for. */
 export interface VibeMergeHoldHandlers {
   readonly edit: (itemId: VibeItemId) => void;
   readonly lift: (item: VibeItem) => void;
+  /** Absent when this board's computer cannot mark tickets as contained in one another. */
+  readonly editContainedIn?: ((itemId: VibeItemId) => void) | undefined;
+  readonly undoContainedIn: (item: VibeItem) => void;
 }
 
 export interface VibeMergeHoldAction {
   readonly id: string;
+  readonly icon: LucideIcon;
   readonly label: string;
   readonly onSelect: () => void;
 }
@@ -178,13 +188,22 @@ export function vibeMergeHoldActions(
   item: VibeItem,
   handlers: { readonly edit: () => void; readonly lift: () => void },
 ): ReadonlyArray<VibeMergeHoldAction> {
-  if (item.mergeAfter == null) {
-    return [{ id: "merge-after", label: "Merge after…", onSelect: handlers.edit }];
+  if (item.mergeAfter == null || vibeContainedIn(item) !== null) {
+    return [
+      { id: "merge-after", icon: GitMergeIcon, label: "Merge after…", onSelect: handlers.edit },
+    ];
   }
   return [
-    { id: "merge-after", label: "Change merge hold…", onSelect: handlers.edit },
+    { id: "merge-after", icon: GitMergeIcon, label: "Change merge hold…", onSelect: handlers.edit },
     ...(canLiftVibeMergeHold(item)
-      ? [{ id: "lift-merge-hold", label: "Lift merge hold", onSelect: handlers.lift }]
+      ? [
+          {
+            id: "lift-merge-hold",
+            icon: GitMergeIcon,
+            label: "Lift merge hold",
+            onSelect: handlers.lift,
+          },
+        ]
       : []),
   ];
 }
@@ -223,7 +242,7 @@ export function VibeCardMoreMenu({
       <MenuPopup align="end" side="bottom" className="min-w-44">
         {actions.map((action) => (
           <MenuItem key={action.id} onClick={action.onSelect}>
-            <GitMergeIcon className="size-4" aria-hidden="true" />
+            <action.icon className="size-4" aria-hidden="true" />
             <span>{action.label}</span>
           </MenuItem>
         ))}
@@ -249,7 +268,7 @@ export function VibeMergeHoldSection({
 }) {
   const { timestampFormat } = useClientSettings();
   const { mergeAfter } = item;
-  if (mergeAfter == null) return null;
+  if (mergeAfter == null || vibeContainedIn(item) !== null) return null;
   const { reason: _reason, ...withoutReason } = mergeAfter;
   const mergesByItself =
     releaseApproval === "auto" ||
@@ -325,19 +344,6 @@ const HOLD_KINDS: ReadonlyArray<{ readonly kind: HoldKind; readonly label: strin
   { kind: "release", label: "When someone releases it" },
 ];
 
-/** Tickets on the board that `item` could merge after, in board order. */
-export function vibeMergeAfterCandidates(
-  item: Pick<VibeItem, "itemId" | "projectId">,
-  items: ReadonlyArray<VibeItem>,
-): ReadonlyArray<VibeItem> {
-  return items.filter(
-    (other) =>
-      other.itemId !== item.itemId &&
-      other.projectId === item.projectId &&
-      !vibeItemEndsMergeWaits(other),
-  );
-}
-
 /** Sets, changes or lifts a merge hold. Mount it with a `key` per ticket while it is open. */
 export function VibeMergeAfterDialog({
   environmentId,
@@ -360,7 +366,7 @@ export function VibeMergeAfterDialog({
   const guard = usePendingActionGuard();
   const id = useId();
   const timezone = getDefaultVibeScheduleTimezone();
-  const current = item.mergeAfter ?? null;
+  const current = vibeContainedIn(item) === null ? (item.mergeAfter ?? null) : null;
   const [kind, setKind] = useState<HoldKind>(
     () => HOLD_KINDS.find((entry) => entry.kind === current?.condition.kind)?.kind ?? "items",
   );
@@ -374,15 +380,10 @@ export function VibeMergeAfterDialog({
   );
   const [reason, setReason] = useState(current?.reason ?? "");
   const [mergeWhenMet, setMergeWhenMet] = useState(current?.mergeWhenMet ?? false);
-  const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
 
-  const candidates = useMemo(() => vibeMergeAfterCandidates(item, items), [item, items]);
-  const needle = filter.trim().toLowerCase();
-  const shown = needle
-    ? candidates.filter((candidate) => candidate.title.toLowerCase().includes(needle))
-    : candidates;
+  const candidates = useMemo(() => vibeUnlandedTickets(item, items), [item, items]);
   const chosen = candidates.filter((candidate) => targets.has(candidate.itemId));
   const needsApproval =
     releaseApproval === "manual" && item.releaseApprovedAt == null && !item.mergePriority;
@@ -444,13 +445,6 @@ export function VibeMergeAfterDialog({
       );
     });
 
-  const toggleTarget = (itemId: VibeItemId, checked: boolean) => {
-    const next = new Set(targets);
-    if (checked) next.add(itemId);
-    else next.delete(itemId);
-    setTargets(next);
-  };
-
   return (
     <Dialog
       open
@@ -507,61 +501,14 @@ export function VibeMergeAfterDialog({
             </RadioGroup>
 
             {kind === "items" ? (
-              candidates.length === 0 ? (
-                <p className={VIBE_FIELD_HELPER_CLASS}>
-                  There is no other open ticket on this board to wait for.
-                </p>
-              ) : (
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <span id={`${id}-targets`} className={VIBE_FIELD_LABEL_CLASS}>
-                    Tickets{chosen.length > 0 ? ` (${chosen.length} chosen)` : ""}
-                  </span>
-                  {candidates.length > 6 ? (
-                    <Input
-                      size="sm"
-                      type="search"
-                      aria-label="Filter tickets"
-                      placeholder="Filter tickets"
-                      value={filter}
-                      onChange={(event) => setFilter(event.target.value)}
-                      className={VIBE_COMPACT_INPUT_CLASS}
-                      inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
-                    />
-                  ) : null}
-                  <div
-                    role="group"
-                    aria-labelledby={`${id}-targets`}
-                    className="flex max-h-52 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-lg border border-border/75 p-1"
-                  >
-                    {shown.map((candidate) => (
-                      <label
-                        key={candidate.itemId}
-                        className="flex min-w-0 shrink-0 items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/60"
-                      >
-                        <Checkbox
-                          className="max-md:after:-inset-1 pointer-coarse:after:-inset-1"
-                          checked={targets.has(candidate.itemId)}
-                          disabled={guard.hasAnyPending}
-                          onCheckedChange={(checked) =>
-                            toggleTarget(candidate.itemId, checked === true)
-                          }
-                        />
-                        <span className="min-w-0 flex-1 wrap-anywhere leading-snug text-foreground">
-                          {candidate.title}
-                        </span>
-                        <span className="shrink-0 text-caption leading-snug text-muted-foreground">
-                          {formatVibeItemStatusLabel(candidate.status)}
-                        </span>
-                      </label>
-                    ))}
-                    {shown.length === 0 ? (
-                      <p className={cn(VIBE_FIELD_HELPER_CLASS, "px-2 py-1.5")}>
-                        No ticket matches “{filter.trim()}”.
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-              )
+              <VibeTicketPicker
+                label={`Tickets${chosen.length > 0 ? ` (${chosen.length} chosen)` : ""}`}
+                candidates={candidates}
+                chosen={targets}
+                multiple
+                disabled={guard.hasAnyPending}
+                onChange={setTargets}
+              />
             ) : null}
 
             {kind === "time" ? (

@@ -45,6 +45,8 @@ import {
   getVibeItemAcceptIneligibilityReason,
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
+  isVibeContained,
+  isVibeContainedUnreviewedBroken,
   isVibeMergeBlockedByLocalChanges,
   isVibeComputerBusyPause,
   isVibeMergeCancelled,
@@ -57,6 +59,7 @@ import {
   vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
+  vibeContainedIn,
   vibeItemCanReset,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
@@ -95,6 +98,7 @@ import {
   Trash2Icon,
   XCircleIcon,
   XIcon,
+  PackageIcon,
 } from "lucide-react";
 import {
   memo,
@@ -184,6 +188,7 @@ import {
   type VibeStuckCardWait,
   type VibeUnblockHandler,
 } from "./VibeStuckWait";
+import { VibeContainedInSection } from "./VibeContainedIn";
 import { VibeMergeHoldSection } from "./VibeMergeHold";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
@@ -291,7 +296,10 @@ function statusMeta(
       };
     case "ready-to-release":
       if (item.mergeAfter) {
-        return { label: "Merge held", className: "bg-muted text-muted-foreground" };
+        return {
+          label: isVibeContained(item) ? "Contained" : "Merge held",
+          className: "bg-muted text-muted-foreground",
+        };
       }
       return {
         label: "Ready to release",
@@ -884,6 +892,7 @@ export function VibeItemDetailPanel({
   stuckWait,
   onUnblock,
   onEditMergeAfter,
+  onEditContainedIn,
   acceptHold,
   releaseApproval = "auto",
   targetBranch,
@@ -924,6 +933,8 @@ export function VibeItemDetailPanel({
   readonly onUnblock?: VibeUnblockHandler | undefined;
   /** Opens "Merge after…". Absent when this ticket has no merge that can be held. */
   readonly onEditMergeAfter?: ((trigger: HTMLElement) => void) | undefined;
+  /** Opens the "Contained in" dialog. Absent when this ticket cannot be marked right now. */
+  readonly onEditContainedIn?: ((trigger: HTMLElement) => void) | undefined;
   readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
@@ -1153,6 +1164,7 @@ export function VibeItemDetailPanel({
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const cancelMerge = useAtomCommand(vibeEnvironment.cancelMerge, { reportFailure: false });
   const liftMergeAfter = useAtomCommand(vibeEnvironment.liftMergeAfter, { reportFailure: false });
+  const setContainedIn = useAtomCommand(vibeEnvironment.setContainedIn, { reportFailure: false });
   const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
     reportFailure: false,
   });
@@ -1234,7 +1246,8 @@ export function VibeItemDetailPanel({
   // A vetoed hold is parked: Escalate or Reinstate in Deploy recovery resumes it.
   const holdVetoed = vibeItemHoldVetoed(item);
   const awaitsRedeploy = vibeRecoveryAwaitsRedeploy(item);
-  const canStartNow = item.status === "queued" && !holdVetoed;
+  const containedIn = vibeContainedIn(item);
+  const canStartNow = item.status === "queued" && !holdVetoed && !isVibeContained(item);
   const canReturnToQueue =
     item.status === "working" ||
     item.status === "reviewing" ||
@@ -1275,7 +1288,11 @@ export function VibeItemDetailPanel({
   }, [currentDiff?.stale, decisionBusy, saving]);
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const commitBlocked = vibeItemHasBlockedCheckoutCommit(item);
-  const mergeBlocked = item.status === "needs-you" && item.attention?.kind === "merge-blocked";
+  // Retry puts contained work that never passed a review back in the queue, so no merge is blocked.
+  const mergeBlocked =
+    item.status === "needs-you" &&
+    item.attention?.kind === "merge-blocked" &&
+    !isVibeContainedUnreviewedBroken(item);
   useEffect(() => {
     const prev = prevCancellingRef.current;
     const cancelling = editPause?.cancelling === true;
@@ -2106,6 +2123,32 @@ export function VibeItemDetailPanel({
     });
   }
 
+  async function handleUndoContainedIn() {
+    await detailActionGuard.run("undo-contained-in", async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const result = await setContainedIn({
+          environmentId,
+          input: { itemId: item.itemId, containedInItemId: null },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not undo the mark. Check your connection and try again.",
+          );
+          return;
+        }
+        setDecisionStatus("No longer contained in another ticket.");
+        titleFocus.current?.focus();
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
   async function handleCancelMerge() {
     await detailActionGuard.run("cancel-merge", async () => {
       setSaving(true);
@@ -2253,13 +2296,19 @@ export function VibeItemDetailPanel({
   );
   const steer = useVibeItemSteer({ item, environmentId, onSteer: handleSteerItem });
 
+  // Once set, the section about it offers the changes.
+  const canStartMergeAfter =
+    onEditMergeAfter !== undefined &&
+    (item.mergeAfter == null || (containedIn !== null && !isVibeContained(item)));
+  const canMarkContainedIn = onEditContainedIn !== undefined && containedIn === null;
   const hasItemActions =
     canStartNow ||
     canAcceptAsIs ||
     canReturnToQueue ||
     steer.eligible ||
     vibeItemCanReset(item) ||
-    (onEditMergeAfter !== undefined && item.mergeAfter == null);
+    canStartMergeAfter ||
+    canMarkContainedIn;
   const hasChatLinks = workflowChats.chats.length > 0;
   const hasGitMetadata = Boolean(
     item.branch || item.mergedCommit || item.worktreeBytes !== undefined,
@@ -2762,13 +2811,11 @@ export function VibeItemDetailPanel({
                     type="button"
                     size="xs"
                     ref={retryButton}
-                    disabled={
-                      saving || (item.attention.kind === "merge-blocked" && Boolean(activationHold))
-                    }
+                    disabled={saving || (mergeBlocked && Boolean(activationHold))}
                     onClick={() => void handleRetry()}
                   >
                     <RotateCcwIcon className="size-3" />
-                    {item.attention.kind === "merge-blocked" ||
+                    {mergeBlocked ||
                     (item.attention.kind === "release-commit-blocked" &&
                       item.releaseDecision === "approved")
                       ? "Retry merge"
@@ -2824,6 +2871,12 @@ export function VibeItemDetailPanel({
             onEdit={onEditMergeAfter}
             onLift={onEditMergeAfter ? () => void handleLiftMergeAfter() : undefined}
           />
+          <VibeContainedInSection
+            item={item}
+            disabled={saving}
+            onEdit={onEditContainedIn}
+            onUndo={onEditContainedIn ? () => void handleUndoContainedIn() : undefined}
+          />
 
           {stuckWait && item.status !== "waiting-merge" ? (
             <section
@@ -2848,10 +2901,7 @@ export function VibeItemDetailPanel({
 
           {activationHold &&
           !(stuckWait && item.status === "merging") &&
-          (canStartNow ||
-            canAcceptAsIs ||
-            item.status === "merging" ||
-            item.attention?.kind === "merge-blocked") ? (
+          (canStartNow || canAcceptAsIs || item.status === "merging" || mergeBlocked) ? (
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
@@ -2999,7 +3049,7 @@ export function VibeItemDetailPanel({
                           Return to queue
                         </Button>
                       ) : null}
-                      {onEditMergeAfter && item.mergeAfter == null ? (
+                      {canStartMergeAfter ? (
                         <Button
                           type="button"
                           size="xs"
@@ -3007,13 +3057,30 @@ export function VibeItemDetailPanel({
                           disabled={saving}
                           title="Hold this merge until other tickets land, until a time, or until you release it."
                           className={detailActionNeutralClass}
-                          onClick={(event) => onEditMergeAfter(event.currentTarget)}
+                          onClick={(event) => onEditMergeAfter?.(event.currentTarget)}
                         >
                           <GitMergeIcon
                             className="size-3 text-muted-foreground"
                             aria-hidden="true"
                           />
                           Merge after…
+                        </Button>
+                      ) : null}
+                      {canMarkContainedIn ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving}
+                          title="Say that another ticket's branch has all this work. This one closes by itself when that one lands."
+                          className={detailActionNeutralClass}
+                          onClick={(event) => onEditContainedIn?.(event.currentTarget)}
+                        >
+                          <PackageIcon
+                            className="size-3 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          Contained in…
                         </Button>
                       ) : null}
                       <VibeItemReset

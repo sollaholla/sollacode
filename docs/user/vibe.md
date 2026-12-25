@@ -783,6 +783,36 @@ A hold is not an approval. On a board with **Manual release**, an item you have 
 
 **From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_after` and `lift_merge_after`. Give one condition: `mergeAfterItemIds`, `mergeNotBefore` (a time with its UTC offset, such as `2026-12-28T09:00:00-05:00`) or `mergeUntilReleased`. `mergeHoldReason` and `mergeWhenHoldEnds` are optional. The item's details say which chat set the hold. Builder, Reviewer, Advisor, Release and Deploy chats cannot hold another item's merge; a Builder keeps `vibe_merge_wait` for its own work.
 
+## Closing an item with the item that contains it
+
+Sometimes one item's branch already has all the work of another, for example because its Builder merged that branch in to build on it. The other item then has nothing left to land by itself. Mark it as contained, and it closes when the item that contains it lands.
+
+**Set the mark.** Choose **Contained in…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details, and pick the item that contains it. You can mark an item that is in **Queue**, in **Staged**, or stopped under **Needs you**. If an agent is working on it, move it back to **Queue** first.
+
+**While it waits**, the item stays in **Queue** or **Staged** with a line such as **Contained in Add shared schema**. It uses no agent slot, is not listed under **Needs you**, and nothing starts, resets or ships it. If the other item will not move by itself, the card says so in the same words as [a Builder's wait](#waiting-on-another-item-to-merge).
+
+**When the other item lands**, Vibe asks Git whether every commit of this item is on the target branch. If so, the item becomes **Done**, with a note that names the other item and the commit it landed at. No Builder, review, release or deploy starts for it. Its worktree is cleaned up like that of any Done item, which may keep a branch whose commits arrived under other ids.
+
+Git decides, not the mark. A commit that arrived under another id, after a squash or a cherry-pick, counts only if Git finds the same change on the target branch. When in doubt, it counts as missing. Work that landed and was reverted later still counts as landed.
+
+**When it is not closed.** Nothing is closed or deleted, and the item moves to **Needs you** with the reason, if:
+
+- part of its work did not come along;
+- its worktree has work that is not committed;
+- it has no commits of its own to look for;
+- the other item landed on another branch, or finished without merging anything;
+- the other item was deleted or given up.
+
+From there, **Retry merge** merges an item that was in **Staged** as usual, so the rest of its work lands too. An item from the queue shows **Retry now** instead, which puts it back in the queue. You can also mark it as contained in another item, or delete it if you no longer need it.
+
+If Git cannot answer, for example because the repository is out of reach, the item keeps waiting and Vibe checks again by itself, after a minute at first and then with pauses of up to 30 minutes. The card says **Git could not check it yet**.
+
+**Change or undo it.** The same menu then offers **Change “Contained in”…** and **Undo “Contained in”**, and the item's details have **Change** and **Undo**. After undoing, an item in **Queue** waits its turn there, even if it was under **Needs you** before you marked it, and an item in **Staged** goes on as usual.
+
+**What cannot be marked.** Vibe refuses a circle, where items would end up waiting for each other, and counts merge holds and Builders' own waits. It also refuses an item whose merge is held (lift the hold first), is under way, or belongs to a deploy recovery, an item with a schedule, items that work directly in the project folder, and two items that merge into different branches.
+
+**From a chat.** A chat that may manage the board can call `vibe_board` with `set_contained_in` and `containedInItemId`, and undo it with `clear_contained_in`. There, the other item may also be one that has already landed, and Vibe then checks right away. Builder, Reviewer, Advisor, Release and Deploy chats cannot set, change or undo the mark.
+
 ## Scheduled and recurring tickets
 
 You can defer a Vibe ticket to start at a future date and time or configure a recurring maintenance/audit schedule—without risking duplicate tickets flooding the queue.

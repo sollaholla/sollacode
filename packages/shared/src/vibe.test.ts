@@ -45,6 +45,7 @@ import {
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
   isVibeContained,
+  vibeContainedInRefusal,
   isVibeContainedUnreviewedBroken,
   isVibeMergeCancelled,
   isVibeReleaseRetestPause,
@@ -2679,6 +2680,53 @@ describe("merges held on purpose", () => {
     } as const;
     expect(vibeItemCanReset(queued)).toBe(true);
     expect(vibeItemCanReset({ ...queued, mergeAfter: mark })).toBe(false);
+  });
+
+  it("says why a ticket cannot be marked as contained in another one", () => {
+    type Ticket = Parameters<typeof vibeContainedInRefusal>[0];
+    const queued: Ticket = {
+      status: "queued",
+      attention: null,
+      mergePriority: false,
+      workspaceKind: null,
+      mergedCommit: null,
+    };
+    const refusal = (fields: Partial<Ticket>) => vibeContainedInRefusal({ ...queued, ...fields });
+    const attention = (kind: string, fields = {}) =>
+      ({
+        status: "needs-you",
+        attention: { kind, message: "Stopped.", at, ...fields },
+      }) as Partial<Ticket>;
+    const mergeAfter = (condition: VibeMergeAfter["condition"]) => ({
+      mergeAfter: { condition, mergeWhenMet: false, setAt: at },
+    });
+    const target = { itemId: VibeItemId.make("item-0"), title: "Add shared schema" } as const;
+
+    for (const fields of [
+      {},
+      { status: "ready-to-release", workspaceKind: "worktree" },
+      attention("merge-blocked"),
+      attention("no-progress"),
+      // Another ticket can be named instead.
+      mergeAfter({ kind: "contained", target: { ...target, state: "waiting" } }),
+    ] as ReadonlyArray<Partial<Ticket>>) {
+      expect(refusal(fields)).toBeNull();
+    }
+    for (const [fields, reason] of [
+      [{ status: "done" }, "already merged or done"],
+      [{ workspaceKind: "folder" }, "without a Git branch"],
+      [{ schedule: { type: "once" } }, "runs on a schedule"],
+      [mergeAfter({ kind: "release" }), "Lift the hold first"],
+      [{ status: "merging" }, "Cancel its merge first"],
+      [{ status: "working" }, "Move it back to Queue first"],
+      [{ status: "reviewing" }, "Move it back to Queue first"],
+      [{ status: "waiting-merge" }, "Move it back to Queue first"],
+      [attention("reviewer-edit-cancelled"), "was given up"],
+      [attention("owner-question"), "Answer the question"],
+      [attention("reviewer-edited"), "Resolve the paused checkout first"],
+    ] as unknown as ReadonlyArray<readonly [Partial<Ticket>, string]>) {
+      expect(refusal(fields)).toContain(reason);
+    }
   });
 
   it("names who stopped a merge, and still knows merges cancelled before that was kept", () => {

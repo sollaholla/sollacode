@@ -15,6 +15,7 @@ import type {
   VibeItem,
   VibeItemId,
   VibeItemImage,
+  VibeMergeAfter,
   VibeNote,
   VibeNoteId,
   VibeReview,
@@ -47,6 +48,7 @@ const fixture = vi.hoisted(() => ({
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   decideHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
@@ -127,6 +129,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
+    setContainedIn: { _tag: "setContainedIn" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
@@ -157,6 +160,7 @@ vi.mock("../../state/use-atom-command", () => ({
         deleteItem: fixture.deleteItem,
         setMergeAfter: fixture.setMergeAfter,
         liftMergeAfter: fixture.liftMergeAfter,
+        setContainedIn: fixture.setContainedIn,
         cancelMerge: fixture.cancelMerge,
         decideHold: fixture.decideHold,
         startItem: fixture.startItem,
@@ -179,6 +183,7 @@ import { TooltipProvider } from "../ui/tooltip";
 import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
 import { vibeAddSlotOffer } from "./VibeAddSlot";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { vibeItemCanHoldMerge } from "./VibeMergeHold";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const PROJECT_ID = "proj-1" as ProjectId;
@@ -278,6 +283,7 @@ async function renderPanel({
   stuckWait,
   onUnblock,
   onEditMergeAfter,
+  onEditContainedIn,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -307,6 +313,7 @@ async function renderPanel({
   readonly addSlotOffer?: ComponentProps<typeof VibeItemDetailPanel>["addSlotOffer"];
   readonly stuckWait?: ComponentProps<typeof VibeItemDetailPanel>["stuckWait"];
   readonly onUnblock?: ComponentProps<typeof VibeItemDetailPanel>["onUnblock"];
+  readonly onEditContainedIn?: ComponentProps<typeof VibeItemDetailPanel>["onEditContainedIn"];
   readonly onEditMergeAfter?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeAfter"];
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
@@ -352,6 +359,7 @@ async function renderPanel({
             stuckWait={stuckWait}
             onUnblock={onUnblock}
             onEditMergeAfter={onEditMergeAfter}
+            onEditContainedIn={onEditContainedIn}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4515,6 +4523,118 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       } finally {
         await panel.unmount();
       }
+    }
+  });
+
+  it("shows which ticket contains this one, what follows, and how to undo it", async () => {
+    const contained = (
+      item: Partial<VibeItem>,
+      condition: Partial<Extract<VibeMergeAfter["condition"], { kind: "contained" }>> = {},
+      brokenAt?: string,
+    ) =>
+      makeItem({
+        workspaceKind: "worktree",
+        worktreePath: "/tmp/rename-the-field",
+        mergeAfter: {
+          condition: {
+            kind: "contained",
+            target: {
+              itemId: "item-dep-1" as VibeItemId,
+              title: "Add shared schema",
+              state: condition.landed ? "landed" : "waiting",
+            },
+            ...condition,
+          },
+          mergeWhenMet: false,
+          setBy: { kind: "owner" },
+          setAt: "2026-12-10T10:00:00.000Z",
+          ...(brokenAt ? { brokenAt } : {}),
+        },
+        ...item,
+      });
+    const landed = { commit: "a".repeat(40), branch: "main" };
+    const at = "2026-12-10T11:00:00.000Z";
+    const stopped = (resumeStatus: "queued" | "merging") => ({
+      status: "needs-you" as const,
+      attention: { kind: "merge-blocked" as const, message: "Part is missing.", at, resumeStatus },
+    });
+    const everyButton = new Set([
+      "Start now",
+      "Merge after…",
+      "Contained in…",
+      "Reset",
+      "Retry now",
+      "Retry merge",
+      "Change",
+      "Undo",
+    ]);
+    for (const [item, text, buttons] of [
+      [
+        contained({ status: "queued" }),
+        "Contained in Add shared schemaSet by you. When that ticket lands with all of this one's commits, this one closes by itself.",
+        ["Change", "Undo"],
+      ],
+      [
+        contained({ status: "ready-to-release" }, { landed, checkFailed: { at, attempts: 1 } }),
+        "Nothing is closed until Git can confirm that all its commits came along.",
+        ["Change", "Undo"],
+      ],
+      [
+        contained(stopped("queued"), { landed }, at),
+        "Retry now puts it back in the queue.",
+        ["Retry now", "Change"],
+      ],
+      [
+        contained(stopped("merging"), { landed }, at),
+        "Retry merge merges it as usual.",
+        ["Merge after…", "Retry merge", "Change"],
+      ],
+    ] as const) {
+      const panel = await renderPanel({
+        item,
+        ...(vibeItemCanHoldMerge(item) ? { onEditMergeAfter: () => {} } : {}),
+        onEditContainedIn: () => {},
+      });
+      try {
+        const section = panel.container.querySelector('[data-testid="vibe-detail-contained-in"]')!;
+        expect(section.textContent).toContain(text);
+        expect(panel.container.querySelector('[data-testid="vibe-detail-merge-hold"]')).toBeNull();
+        expect(
+          [...panel.container.querySelectorAll("button")]
+            .map((button) => button.textContent ?? "")
+            .filter((label) => everyButton.has(label))
+            .toSorted(),
+        ).toEqual(buttons.toSorted());
+      } finally {
+        await panel.unmount();
+      }
+    }
+
+    fixture.setContainedIn.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("This ticket no longer waits.")),
+    });
+    const panel = await renderPanel({
+      item: contained({ status: "queued" }),
+      onEditContainedIn: () => {},
+    });
+    try {
+      const undo = () =>
+        act(async () =>
+          [...panel.container.querySelectorAll("button")]
+            .find((button) => button.textContent === "Undo")!
+            .click(),
+        );
+      await undo();
+      expect(fixture.setContainedIn).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, containedInItemId: null },
+      });
+      expect(panel.container.textContent).toContain("This ticket no longer waits.");
+      await undo();
+      expect(panel.container.textContent).not.toContain("This ticket no longer waits.");
+    } finally {
+      await panel.unmount();
     }
   });
 

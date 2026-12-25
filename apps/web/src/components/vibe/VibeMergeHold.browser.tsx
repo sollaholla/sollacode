@@ -19,6 +19,7 @@ const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
   itemDetailAtom: { _tag: "vibe-item-detail" },
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
 }));
 
@@ -53,6 +54,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
+    setContainedIn: { _tag: "setContainedIn" },
     cancelMerge: { _tag: "cancelMerge" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
@@ -72,11 +74,16 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "liftMergeAfter" ? fixture.liftMergeAfter : fixture.noopCommand,
+    command._tag === "liftMergeAfter"
+      ? fixture.liftMergeAfter
+      : command._tag === "setContainedIn"
+        ? fixture.setContainedIn
+        : fixture.noopCommand,
 }));
 
 import { centerOf, createPointer, settle } from "../../../test/browserGeometry";
 import { TooltipProvider } from "../ui/tooltip";
+import { VibeContainedInDialog } from "./VibeContainedIn";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeMergeAfterDialog } from "./VibeMergeHold";
 
@@ -134,9 +141,22 @@ const HELD: VibeItem = {
   },
 };
 
+const CONTAINED: VibeItem = {
+  ...HELD,
+  mergeAfter: {
+    condition: {
+      kind: "contained",
+      target: { itemId: SCHEMA.itemId, title: SCHEMA.title, state: "waiting" },
+    },
+    mergeWhenMet: false,
+    setBy: { kind: "chat", threadId: "release-planning" as ThreadId, title: "Release planning" },
+    setAt: "2026-12-20T10:00:00.000Z",
+  },
+};
+
 /** The details and the dialog, wired together the way the board does it. */
 function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose: () => void }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<"hold" | "contained-in" | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   return (
     <TooltipProvider>
@@ -148,18 +168,31 @@ function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose:
         releaseApproval="manual"
         onEditMergeAfter={(element) => {
           trigger.current = element;
-          setEditing(true);
+          setEditing("hold");
+        }}
+        onEditContainedIn={(element) => {
+          trigger.current = element;
+          setEditing("contained-in");
         }}
         onClose={onClose}
       />
-      {editing ? (
+      {editing === "contained-in" ? (
+        <VibeContainedInDialog
+          environmentId={ENV_ID}
+          item={item}
+          items={[item, SCHEMA]}
+          finalFocus={() => trigger.current}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+      {editing === "hold" ? (
         <VibeMergeAfterDialog
           environmentId={ENV_ID}
           item={item}
           items={[item, SCHEMA]}
           releaseApproval="manual"
           finalFocus={() => trigger.current}
-          onClose={() => setEditing(false)}
+          onClose={() => setEditing(null)}
         />
       ) : null}
     </TooltipProvider>
@@ -248,4 +281,76 @@ describe("a merge hold in a ticket's details", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it.each([1280, 430, 375, 320])(
+    "says at %ipx which ticket contains this one, and changes and undoes it",
+    async (width) => {
+      await page.viewport(width, 760);
+      document.documentElement.classList.toggle("dark", width === 1280 || width === 320);
+      fixture.setContainedIn.mockClear();
+      const container = document.createElement("div");
+      container.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+      document.body.append(container);
+      const root = createRoot(container);
+      const onClose = vi.fn();
+      const show = (item: VibeItem) =>
+        act(async () => root.render(<Details item={item} onClose={onClose} />));
+      const find = (testId: string) =>
+        document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+      const section = () => find("vibe-detail-contained-in");
+      const dialog = () => find("vibe-contained-in-dialog");
+      const button = (scope: ParentNode, label: string) =>
+        [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+          (entry) => entry.textContent === label,
+        )!;
+      const pointer = await createPointer();
+      try {
+        await show(CONTAINED);
+        await settle(300);
+        section()!.scrollIntoView({ block: "center" });
+        expect(section()!.textContent).toContain(`Contained in ${SCHEMA.title}`);
+        expect(section()!.textContent).toContain('Set by the chat "Release planning".');
+        expect(find("vibe-detail-merge-hold")).toBeNull();
+        expect(document.body.textContent).not.toContain("Ready to release");
+        const bounds = section()!.getBoundingClientRect();
+        expect(bounds.left).toBeGreaterThanOrEqual(0);
+        expect(bounds.right).toBeLessThanOrEqual(width);
+        for (const element of section()!.querySelectorAll("p, button")) {
+          const rect = element.getBoundingClientRect();
+          expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+          expect(rect.right).toBeLessThanOrEqual(bounds.right);
+          expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+        }
+
+        const change = button(section()!, "Change");
+        await pointer.click(centerOf(change));
+        await vi.waitFor(() => expect(dialog()).not.toBeNull());
+        await settle(300);
+        const box = dialog()!.getBoundingClientRect();
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(width);
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(dialog()).toBeNull());
+        expect(onClose).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(document.activeElement).toBe(change));
+
+        await pointer.click(centerOf(button(section()!, "Undo")));
+        await vi.waitFor(() =>
+          expect(fixture.setContainedIn).toHaveBeenCalledExactlyOnceWith({
+            environmentId: ENV_ID,
+            input: { itemId: "held", containedInItemId: null },
+          }),
+        );
+
+        await show(ITEM);
+        expect(section()).toBeNull();
+        const start = button(document, "Contained in…");
+        start.scrollIntoView({ block: "center" });
+        await pointer.click(centerOf(start));
+        await vi.waitFor(() => expect(dialog()?.textContent).toContain("Mark as contained"));
+      } finally {
+        await act(async () => root.unmount());
+      }
+    },
+  );
 });

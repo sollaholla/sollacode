@@ -165,6 +165,7 @@ const fixture = vi.hoisted(() => ({
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   setMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   liftMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  setContainedIn: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   shipRelease: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   retryItem: vi.fn(
@@ -606,6 +607,7 @@ vi.mock("../../state/vibe", () => ({
     startItem: { _tag: "startItem" },
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
+    setContainedIn: { _tag: "setContainedIn" },
     clearMergeWait: { _tag: "clearMergeWait" },
     retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
@@ -635,6 +637,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "shipRelease") return fixture.shipRelease;
     if (cmd?._tag === "setMergeAfter") return fixture.setMergeAfter;
     if (cmd?._tag === "liftMergeAfter") return fixture.liftMergeAfter;
+    if (cmd?._tag === "setContainedIn") return fixture.setContainedIn;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
     if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
@@ -12971,7 +12974,12 @@ describe("VibeBoardPage", () => {
       fixture.configs = new Map([
         [
           ENV_ID,
-          { providers: [], environment: { label: "Studio Mac" }, vibeMergeAfter: supported },
+          {
+            providers: [],
+            environment: { label: "Studio Mac" },
+            vibeMergeAfter: supported,
+            vibeContainedIn: supported,
+          },
         ],
       ]);
       fixture.boardResult = AsyncResult.success(
@@ -12979,6 +12987,7 @@ describe("VibeBoardPage", () => {
       );
       fixture.setMergeAfter.mockClear();
       fixture.liftMergeAfter.mockClear();
+      fixture.setContainedIn.mockClear();
       fixture.shipRelease.mockClear();
       const container = document.createElement("div");
       container.style.height = "100dvh";
@@ -13014,7 +13023,9 @@ describe("VibeBoardPage", () => {
       };
     };
     const dialog = () =>
-      document.querySelector<HTMLElement>('[data-testid="vibe-merge-after-dialog"]')!;
+      document.querySelector<HTMLElement>(
+        '[data-testid="vibe-merge-after-dialog"], [data-testid="vibe-contained-in-dialog"]',
+      )!;
     const labelled = <T extends HTMLElement>(text: string, selector: string) => {
       const label = [...dialog().querySelectorAll("label")].find((entry) =>
         entry.textContent?.includes(text),
@@ -13231,6 +13242,271 @@ describe("VibeBoardPage", () => {
           await board.close();
         }
       }
+    });
+
+    describe("because another ticket contains its work", () => {
+      const containedIn = (
+        target: Partial<Pick<VibeItem, "title">> & {
+          readonly state: "waiting" | "gone" | "landed";
+        },
+      ): NonNullable<VibeItem["mergeAfter"]> => ({
+        condition: {
+          kind: "contained",
+          target: { itemId: schema.itemId, title: schema.title, ...target },
+        },
+        mergeWhenMet: false,
+        setBy,
+        setAt,
+      });
+      const stagedInside: VibeItem = { ...held, mergeAfter: containedIn({ state: "waiting" }) };
+      const queuedInside: VibeItem = {
+        ...makeItem("inside", "queued"),
+        title: "Rename the field",
+        workspaceKind: "worktree",
+        worktreePath: "/tmp/rename-the-field",
+        mergeAfter: containedIn({ state: "waiting" }),
+      };
+      const menu = async (
+        board: Awaited<ReturnType<typeof open>>,
+        id: string,
+      ): Promise<ReadonlyArray<string | null>> => {
+        const trigger = board.find(`vibe-item-more-${id}`);
+        if (!trigger) return [];
+        await act(async () => trigger.click());
+        const labels = [...document.querySelectorAll('[role="menuitem"]')].map(
+          (entry) => entry.textContent,
+        );
+        await act(async () => trigger.click());
+        return labels;
+      };
+
+      it("waits in its own column with one quiet line, and nothing starts or ships it", async () => {
+        const next: VibeItem = { ...makeItem("next", "queued"), workspaceKind: "worktree" };
+        const board = await open({
+          releaseApproval: "manual",
+          maxConcurrentAgents: 3,
+          items: [stagedInside, queuedInside, schema, next],
+        });
+        try {
+          for (const id of ["held", "inside"]) {
+            expect(board.find(`vibe-item-merge-hold-${id}`)?.textContent).toBe(
+              "Contained in Add shared schema",
+            );
+            expect(board.find(`vibe-item-stuck-wait-${id}`)).toBeNull();
+          }
+          const canStart = (id: string) => {
+            let card = board.find(`vibe-item-more-${id}`)!.parentElement!;
+            while (!card.querySelector(`#vibe-item-card-${id}`)) card = card.parentElement!;
+            return [...card.querySelectorAll("button")].some(
+              (button) => button.textContent === "Start",
+            );
+          };
+          expect(canStart("next")).toBe(true);
+          expect(canStart("inside")).toBe(false);
+          expect(board.find("vibe-board-release-banner")).toBeNull();
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("is marked with one ticket from the menu, and keeps the dialog open when refused", async () => {
+        const board = await open({
+          items: [
+            { ...stagedInside, mergeAfter: null },
+            schema,
+            { ...schema, itemId: "api" as VibeItemId, title: "Ship the API" },
+            landed,
+          ],
+        });
+        try {
+          await board.pick("held", "Contained in…");
+          expect(
+            [...dialog().querySelectorAll('[role="radiogroup"] label')].map(
+              (label) => label.textContent,
+            ),
+          ).toEqual(["Add shared schemaIn progress", "Ship the APIIn progress"]);
+          await press("Mark as contained");
+          expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("Choose a ticket.");
+          expect(fixture.setContainedIn).not.toHaveBeenCalled();
+          await act(async () => labelled("Ship the API", '[role="radio"]').click());
+          await act(async () => labelled("Add shared schema", '[role="radio"]').click());
+          expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("");
+          fixture.setContainedIn.mockResolvedValueOnce({
+            _tag: "Failure",
+            cause: Cause.fail(new Error("These tickets would wait for each other.")),
+          });
+          await press("Mark as contained");
+          expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+            "These tickets would wait for each other.",
+          );
+          await press("Mark as contained");
+          expect(fixture.setContainedIn).toHaveBeenLastCalledWith({
+            environmentId: ENV_ID,
+            input: { itemId: "held", containedInItemId: "schema" },
+          });
+          expect(dialog()).toBeNull();
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("is changed and undone from the menu", async () => {
+        const board = await open({ items: [stagedInside, queuedInside, schema] });
+        try {
+          expect(await menu(board, "held")).toEqual([
+            "Change “Contained in”…",
+            "Undo “Contained in”",
+          ]);
+          await board.pick("inside", "Change “Contained in”…");
+          expect(labelled("Add shared schema", '[role="radio"]').getAttribute("aria-checked")).toBe(
+            "true",
+          );
+          await press("Cancel");
+          expect(fixture.setContainedIn).not.toHaveBeenCalled();
+          await board.pick("inside", "Undo “Contained in”");
+          expect(fixture.setContainedIn).toHaveBeenCalledExactlyOnceWith({
+            environmentId: ENV_ID,
+            input: { itemId: "inside", containedInItemId: null },
+          });
+        } finally {
+          await board.close();
+        }
+      });
+
+      it("offers the mark only where it can be set", async () => {
+        const board = await open({
+          maxConcurrentAgents: 3,
+          items: [held, schema, { ...queuedInside, mergeAfter: null }],
+        });
+        try {
+          expect(await menu(board, "held")).not.toContain("Contained in…");
+          expect(await menu(board, "schema")).toEqual(["Merge after…"]);
+          expect(await menu(board, "inside")).toEqual(["Merge after…", "Contained in…"]);
+        } finally {
+          await board.close();
+        }
+      });
+
+      defineTest.runIf(inBrowser)(
+        "keeps the line, the menu and the dialog inside the screen from desktop to 320px",
+        async () => {
+          const { page, userEvent } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          const title = "Add the shared schema every dashboard card reads its numbers from";
+          const board = await open({
+            releaseApproval: "manual",
+            items: [
+              { ...stagedInside, mergeAfter: containedIn({ state: "waiting", title }) },
+              { ...queuedInside, mergeAfter: containedIn({ state: "waiting", title }) },
+              { ...schema, title },
+              ...["one", "two", "three", "four", "five", "six", "seven", "eight"].map((id) => ({
+                ...makeItem(id, "queued"),
+                title: `Follow-up ${id} with-one-very-long-word-that-has-no-space-to-break-at`,
+                workspaceKind: "worktree" as const,
+              })),
+            ],
+          });
+          const within = (inner: Element, outer: { left: number; right: number }) => {
+            const box = inner.getBoundingClientRect();
+            expect(box.width).toBeGreaterThan(0);
+            expect(box.left).toBeGreaterThanOrEqual(outer.left - 1);
+            expect(box.right).toBeLessThanOrEqual(outer.right + 1);
+          };
+          const lane = (label: string) =>
+            [...board.container.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) =>
+              tab.textContent?.startsWith(label),
+            )!;
+          const pointer = await createPointer();
+          try {
+            for (const width of [1280, 430, 375, 320]) {
+              await act(async () => page.viewport(width, 760));
+              await board.render();
+              for (const [id, column] of [
+                ["inside", "Queue"],
+                ["held", "Staged"],
+              ] as const) {
+                if (width < 768) await act(async () => lane(column).click());
+                const line = board.find(`vibe-item-merge-hold-${id}`)!;
+                expect(line.textContent).toBe(`Contained in ${title}`);
+                const card = board.card(id);
+                within(line, card.getBoundingClientRect());
+                expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+                // Two lines at most.
+                expect(line.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+                expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+                // The "…" button on a wide screen, and the card's own menu on a phone. Never both.
+                const triggers = [
+                  board.find(`vibe-item-more-${id}`),
+                  ...(id === "inside"
+                    ? board.container.querySelectorAll<HTMLElement>(
+                        '[aria-label="Reorder or move Rename the field"]',
+                      )
+                    : []),
+                ].filter((trigger) => trigger?.checkVisibility());
+                expect(triggers).toHaveLength(1);
+                await pointer.click(centerOf(triggers[0]!));
+                const entries = await vi.waitFor(() => {
+                  const found = [
+                    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+                  ].filter((entry) => entry.checkVisibility());
+                  expect(found.map((entry) => entry.textContent)).toContain("Undo “Contained in”");
+                  return found;
+                });
+                expect(entries.map((entry) => entry.textContent)).not.toContain("Start now");
+                await settle(200);
+                for (const entry of entries) within(entry, { left: 0, right: width });
+                const change = entries.find(
+                  (entry) => entry.textContent === "Change “Contained in”…",
+                )!;
+                change.scrollIntoView({ block: "nearest" });
+                await pointer.click(centerOf(change));
+                await vi.waitFor(() => expect(dialog()).not.toBeNull());
+                await settle(300);
+
+                const box = dialog().getBoundingClientRect();
+                within(dialog(), { left: 0, right: width });
+                expect(box.bottom).toBeLessThanOrEqual(761);
+                for (const element of dialog().querySelectorAll("*")) {
+                  if (!(element instanceof HTMLElement) || !element.checkVisibility()) continue;
+                  if (getComputedStyle(element).position === "fixed" || element.matches("input")) {
+                    continue;
+                  }
+                  if (element.getBoundingClientRect().width > 1) within(element, box);
+                }
+                // The dot and the title both choose, and choosing one lets go of the other.
+                const current = labelled(title, '[role="radio"]');
+                const next = labelled("Follow-up one", '[role="radio"]');
+                expect(current.getAttribute("aria-checked")).toBe("true");
+                // A long list opens with the current choice in sight.
+                const list = dialog().querySelector('[role="radiogroup"]')!.getBoundingClientRect();
+                expect(current.getBoundingClientRect().top).toBeGreaterThanOrEqual(list.top);
+                expect(current.getBoundingClientRect().bottom).toBeLessThanOrEqual(list.bottom);
+                next.scrollIntoView({ block: "nearest" });
+                await pointer.click(centerOf(next));
+                expect(next.getAttribute("aria-checked")).toBe("true");
+                expect(current.getAttribute("aria-checked")).toBe("false");
+                const titleText = [...current.closest("label")!.children].find(
+                  (child) => child.textContent === title,
+                )!;
+                titleText.scrollIntoView({ block: "nearest" });
+                await pointer.click(centerOf(titleText));
+                expect(current.getAttribute("aria-checked")).toBe("true");
+                await act(async () => userEvent.keyboard("{ArrowDown}"));
+                expect(current.getAttribute("aria-checked")).toBe("false");
+                await act(async () => userEvent.keyboard("{Escape}"));
+                await vi.waitFor(() => expect(dialog()).toBeNull());
+                await vi.waitFor(() =>
+                  expect(document.activeElement?.id).toBe(`vibe-item-card-${id}`),
+                );
+              }
+            }
+          } finally {
+            await board.close();
+          }
+        },
+        60_000,
+      );
     });
 
     defineTest.runIf(inBrowser)(

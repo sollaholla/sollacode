@@ -87,6 +87,7 @@ import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/sha
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
+  isVibeContained,
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   describeVibeBoardHold,
@@ -293,6 +294,11 @@ import {
   type VibeStuckCardWait,
   type VibeUnblockHandler,
 } from "./VibeStuckWait";
+import {
+  vibeContainedInActions,
+  VibeContainedInDialog,
+  vibeItemCanBeContained,
+} from "./VibeContainedIn";
 import {
   describeVibeHeldItems,
   describeVibeMergeHold,
@@ -1358,13 +1364,24 @@ function VibeItemCard({
     attachmentsCount > 0,
   );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
+  const editContainedIn = mergeHold?.editContainedIn;
   const holdActions =
-    !isOverlay && mergeHold && vibeItemCanHoldMerge(item)
-      ? vibeMergeHoldActions(item, {
-          edit: () => mergeHold.edit(item.itemId),
-          lift: () => mergeHold.lift(item),
-        })
-      : [];
+    isOverlay || !mergeHold
+      ? []
+      : [
+          ...(vibeItemCanHoldMerge(item)
+            ? vibeMergeHoldActions(item, {
+                edit: () => mergeHold.edit(item.itemId),
+                lift: () => mergeHold.lift(item),
+              })
+            : []),
+          ...(editContainedIn && vibeItemCanBeContained(item)
+            ? vibeContainedInActions(item, {
+                edit: () => editContainedIn(item.itemId),
+                undo: () => mergeHold.undoContainedIn(item),
+              })
+            : []),
+        ];
   // Passed work that only waits for its hold: that is the one thing its card has to say.
   const mergeHeld = item.status === "ready-to-release" && item.mergeAfter != null;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
@@ -1801,7 +1818,7 @@ function VibeItemCard({
         </p>
       ) : null}
 
-      {stuckWait && mergeHeld ? null : <VibeMergeHoldLine item={item} />}
+      {stuckWait && (mergeHeld || isVibeContained(item)) ? null : <VibeMergeHoldLine item={item} />}
 
       {hasMetadataRow && !hasFooterRow ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -2233,9 +2250,11 @@ const QueuedCard = memo(function QueuedCard({
   const held = holdMessage !== null;
   // A vetoed hold is parked; Escalate or Reinstate resumes it.
   const parked = vibeItemHoldVetoed(item);
+  // Its work is already in another ticket, so there is nothing to start.
+  const contained = isVibeContained(item);
   const slotsFull = capacityLabel !== null;
   const nothingToSwap = slotsFull && swapOptions.length === 0;
-  const canSwapStart = !held && !parked && slotsFull && swapOptions.length > 0;
+  const canSwapStart = !contained && !held && !parked && slotsFull && swapOptions.length > 0;
   const mobileActions: ReadonlyArray<MobileCardAction> = [
     {
       id: "move-top",
@@ -2265,22 +2284,26 @@ const QueuedCard = memo(function QueuedCard({
       disabled: isLast,
       onSelect: () => actions.move(item.itemId, "bottom"),
     },
-    {
-      id: "start-now",
-      label:
-        slotsFull && swapOptions.length === 1
-          ? `Swap with "${swapOptions[0]!.title}"`
-          : slotsFull && swapOptions.length > 1
-            ? "Swap into active slot…"
-            : "Start now",
-      icon: <PlayIcon className="size-4" />,
-      separatorBefore: true,
-      disabled: held || busy || nothingToSwap,
-      onSelect: () => {
-        if (slotsFull && swapOptions.length > 1) actions.chooseSwap(item);
-        else if (!nothingToSwap) actions.start(item, swapOptions[0]);
-      },
-    },
+    ...(contained
+      ? []
+      : [
+          {
+            id: "start-now",
+            label:
+              slotsFull && swapOptions.length === 1
+                ? `Swap with "${swapOptions[0]!.title}"`
+                : slotsFull && swapOptions.length > 1
+                  ? "Swap into active slot…"
+                  : "Start now",
+            icon: <PlayIcon className="size-4" />,
+            separatorBefore: true,
+            disabled: held || busy || nothingToSwap,
+            onSelect: () => {
+              if (slotsFull && swapOptions.length > 1) actions.chooseSwap(item);
+              else if (!nothingToSwap) actions.start(item, swapOptions[0]);
+            },
+          },
+        ]),
     ...(canSwapStart && addSlotOffer?.blockedReason === null
       ? [
           {
@@ -2310,7 +2333,7 @@ const QueuedCard = memo(function QueuedCard({
       latestReview={reviews?.at(-1)}
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
-      onStart={canSwapStart ? undefined : () => actions.start(item)}
+      onStart={canSwapStart || contained ? undefined : () => actions.start(item)}
       startDisabled={held || parked || busy || nothingToSwap}
       startTooltip={startTooltip}
       swapOptions={canSwapStart ? swapOptions : undefined}
@@ -2710,6 +2733,7 @@ export function VibeBoardPage({
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
   const liftMergeAfter = useAtomCommand(vibeEnvironment.liftMergeAfter, { reportFailure: false });
+  const setContainedIn = useAtomCommand(vibeEnvironment.setContainedIn, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
@@ -3263,8 +3287,11 @@ export function VibeBoardPage({
   );
   const optimisticQueueGenRef = useRef(0);
   const [pendingSwapItem, setPendingSwapItem] = useState<VibeItem | null>(null);
-  const [mergeAfterItemId, setMergeAfterItemId] = useState<VibeItemId | null>(null);
-  const mergeAfterTriggerRef = useRef<HTMLElement | null>(null);
+  const [mergeDialog, setMergeDialog] = useState<{
+    readonly kind: "merge-after" | "contained-in";
+    readonly itemId: VibeItemId;
+  } | null>(null);
+  const mergeDialogTriggerRef = useRef<HTMLElement | null>(null);
   const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
     () => new Set<VibeItemId>(),
   );
@@ -3517,8 +3544,9 @@ export function VibeBoardPage({
   );
 
   const canHoldMerges = config?.vibeMergeAfter === true && snapshot?.usesWorktrees === true;
-  const mergeAfterItem = mergeAfterItemId
-    ? (snapshot?.items.find((item) => item.itemId === mergeAfterItemId) ?? null)
+  const canMarkContained = canHoldMerges && config?.vibeContainedIn === true;
+  const mergeDialogItem = mergeDialog
+    ? (snapshot?.items.find((item) => item.itemId === mergeDialog.itemId) ?? null)
     : null;
   const selectedItem = useMemo(
     () =>
@@ -5144,9 +5172,40 @@ export function VibeBoardPage({
     }
   }
 
-  function openMergeAfter(itemId: VibeItemId, trigger: HTMLElement | null = null) {
-    mergeAfterTriggerRef.current = trigger;
-    setMergeAfterItemId(itemId);
+  async function handleUndoContainedIn(item: VibeItem) {
+    if (pendingItemIdsRef.current.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await setContainedIn({
+        environmentId,
+        input: { itemId: item.itemId, containedInItemId: null },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not undo the mark on "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
+  /** Where focus goes when the dialog closes: what opened it, or the ticket's card. */
+  const mergeDialogFocus = () =>
+    mergeDialogTriggerRef.current?.isConnected
+      ? mergeDialogTriggerRef.current
+      : mergeDialogItem && document.getElementById(vibeItemCardFocusId(mergeDialogItem.itemId));
+
+  function openMergeDialog(
+    kind: "merge-after" | "contained-in",
+    itemId: VibeItemId,
+    trigger: HTMLElement | null = null,
+  ) {
+    mergeDialogTriggerRef.current = trigger;
+    setMergeDialog({ kind, itemId });
   }
 
   async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
@@ -5237,7 +5296,7 @@ export function VibeBoardPage({
 
     // Dragging a queued item directly into In progress starts or swaps it immediately
     if (activeItem.status === "queued" && overId === IN_PROGRESS_DROPPABLE_ID) {
-      if (heldByBlocker(activeItem)) return;
+      if (heldByBlocker(activeItem) || isVibeContained(activeItem)) return;
       if (slotsFull) {
         if (swappableActiveItems.length === 1) {
           void handleStartQueuedItem(activeItem, swappableActiveItems[0]);
@@ -5518,11 +5577,13 @@ export function VibeBoardPage({
     retry: (item) => void handleRetryItem(item),
     unblock: handleUnblock,
     mergeHold: {
-      edit: (itemId) => openMergeAfter(itemId),
+      edit: (itemId) => openMergeDialog("merge-after", itemId),
       lift: (item) => void handleLiftMergeAfter(item),
+      editContainedIn: (itemId) => openMergeDialog("contained-in", itemId),
+      undoContainedIn: (item) => void handleUndoContainedIn(item),
     },
   });
-  // One object for the life of the board, so passing it to a card never makes the card redraw.
+  // One object until the computer's features change, so passing it to a card never makes the card redraw.
   const cardActions = useMemo<VibeCardActions>(
     () => ({
       open: (...args) => latestCardActions.current.open(...args),
@@ -5536,9 +5597,13 @@ export function VibeBoardPage({
       mergeHold: {
         edit: (...args) => latestCardActions.current.mergeHold.edit(...args),
         lift: (...args) => latestCardActions.current.mergeHold.lift(...args),
+        editContainedIn: canMarkContained
+          ? (...args) => latestCardActions.current.mergeHold.editContainedIn?.(...args)
+          : undefined,
+        undoContainedIn: (...args) => latestCardActions.current.mergeHold.undoContainedIn(...args),
       },
     }),
-    [latestCardActions],
+    [canMarkContained, latestCardActions],
   );
   // A provider or settings change reaches every card at once, so the long lists follow in the background.
   const listRoleModelConfig = useDeferredValue(itemRoleModelConfig);
@@ -9082,7 +9147,12 @@ export function VibeBoardPage({
           onUnblock={handleUnblock}
           onEditMergeAfter={
             canHoldMerges && vibeItemCanHoldMerge(selectedItem)
-              ? (trigger) => openMergeAfter(selectedItem.itemId, trigger)
+              ? (trigger) => openMergeDialog("merge-after", selectedItem.itemId, trigger)
+              : undefined
+          }
+          onEditContainedIn={
+            canMarkContained && vibeItemCanBeContained(selectedItem)
+              ? (trigger) => openMergeDialog("contained-in", selectedItem.itemId, trigger)
               : undefined
           }
           acceptHold={acceptHoldMessage}
@@ -9730,20 +9800,27 @@ export function VibeBoardPage({
         </DialogContent>
       </Dialog>
 
-      {mergeAfterItem ? (
-        <VibeMergeAfterDialog
-          key={mergeAfterItem.itemId}
-          environmentId={environmentId}
-          item={mergeAfterItem}
-          items={snapshot?.items ?? []}
-          releaseApproval={releaseApproval}
-          finalFocus={() =>
-            mergeAfterTriggerRef.current?.isConnected
-              ? mergeAfterTriggerRef.current
-              : document.getElementById(vibeItemCardFocusId(mergeAfterItem.itemId))
-          }
-          onClose={() => setMergeAfterItemId(null)}
-        />
+      {mergeDialog && mergeDialogItem ? (
+        mergeDialog.kind === "contained-in" ? (
+          <VibeContainedInDialog
+            key={mergeDialogItem.itemId}
+            environmentId={environmentId}
+            item={mergeDialogItem}
+            items={snapshot?.items ?? []}
+            finalFocus={mergeDialogFocus}
+            onClose={() => setMergeDialog(null)}
+          />
+        ) : (
+          <VibeMergeAfterDialog
+            key={mergeDialogItem.itemId}
+            environmentId={environmentId}
+            item={mergeDialogItem}
+            items={snapshot?.items ?? []}
+            releaseApproval={releaseApproval}
+            finalFocus={mergeDialogFocus}
+            onClose={() => setMergeDialog(null)}
+          />
+        )
       ) : null}
 
       {snapshot ? (

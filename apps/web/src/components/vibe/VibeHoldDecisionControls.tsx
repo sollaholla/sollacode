@@ -7,6 +7,7 @@ import type {
   VibeItemId,
 } from "@t3tools/contracts";
 import {
+  isVibeContainedUnreviewedBroken,
   vibeHoldDecisionRefusal,
   vibeHoldStaleToken,
   vibeItemHoldVetoed,
@@ -94,7 +95,9 @@ function decisionConsequence(
       case "escalate":
         return [
           `Resumes ${title}'s merge now, ahead of everything else on the board.`,
-          ...(item.status === "needs-you" && item.attention?.kind === "merge-blocked"
+          ...(item.status === "needs-you" &&
+          item.attention?.kind === "merge-blocked" &&
+          !isVibeContainedUnreviewedBroken(item)
             ? ["It retries the merge directly."]
             : item.status === "needs-you"
               ? ["Its Builder only finishes the merge; it does not start the item again."]
