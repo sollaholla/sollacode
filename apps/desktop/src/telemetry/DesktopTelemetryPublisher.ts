@@ -1,4 +1,5 @@
 import {
+  type DesktopHostMemory,
   DesktopHostTelemetryMessage,
   type DesktopHostTelemetrySnapshot,
   type DesktopTelemetryControlMessage,
@@ -19,12 +20,15 @@ import * as Stream from "effect/Stream";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+import { HostMemoryReader, hostMemoryMessage } from "./hostMemory.ts";
 
 const LIVE_SAMPLE_INTERVAL = Duration.seconds(1);
 const BATTERY_SAMPLE_INTERVAL = Duration.seconds(5);
 const CONSTRAINED_SAMPLE_INTERVAL = Duration.seconds(15);
 const DEFAULT_HOST_POWER_ACTIVE_INTERVAL = Duration.seconds(30);
 const DEFAULT_HOST_POWER_IDLE_INTERVAL = Duration.minutes(2);
+/** Fixed, unlike the power samples: agents fill memory whether or not anyone is at the computer. */
+const HOST_MEMORY_SAMPLE_INTERVAL = Duration.seconds(10);
 const IDLE_THRESHOLD_SECONDS = 60;
 const encodeMessage = Schema.encodeSync(Schema.fromJsonString(DesktopHostTelemetryMessage));
 const textEncoder = new TextEncoder();
@@ -58,6 +62,8 @@ export class DesktopTelemetryPublisher extends Context.Service<
   {
     readonly latest: Effect.Effect<Option.Option<DesktopHostTelemetrySnapshot>>;
     readonly changes: Stream.Stream<DesktopHostTelemetrySnapshot>;
+    /** The last memory reading. Always none where memory is not sampled. */
+    readonly latestMemory: Effect.Effect<Option.Option<DesktopHostMemory>>;
     readonly encoded: Stream.Stream<Uint8Array>;
     readonly handleControl: (message: DesktopTelemetryControlMessage) => Effect.Effect<void>;
     readonly handleControlForSource: (
@@ -344,31 +350,60 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const handleControl: DesktopTelemetryPublisher["Service"]["handleControl"] = (message) =>
     handleControlForSource("legacy", message);
 
-  const snapshots = Stream.unwrap(
-    Effect.gen(function* () {
-      const subscription = yield* PubSub.subscribe(changes);
-      const initial = yield* Ref.get(latest);
-      return Stream.concat(
-        Option.match(initial, {
-          onNone: () => Stream.empty,
-          onSome: Stream.make,
-        }),
-        Stream.fromSubscription(subscription),
-      );
-    }),
-  );
+  const latestMemory = yield* Ref.make(Option.none<DesktopHostMemory>());
+  const memoryChanges = yield* PubSub.sliding<DesktopHostMemory>(1);
+  const readHostMemory = yield* HostMemoryReader;
+  if (readHostMemory !== null) {
+    yield* readHostMemory.pipe(
+      Effect.zipWith(DateTime.now, (info, now) =>
+        hostMemoryMessage(info, DateTime.toEpochMillis(now)),
+      ),
+      Effect.flatMap((message) =>
+        message === null
+          ? Effect.void
+          : Ref.set(latestMemory, Option.some(message)).pipe(
+              Effect.andThen(PubSub.publish(memoryChanges, message)),
+            ),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.failCause(cause)
+          : Effect.logDebug("Failed to read host memory", { cause: String(cause) }),
+      ),
+      Effect.andThen(Effect.sleep(HOST_MEMORY_SAMPLE_INTERVAL)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
+
+  /** The latest value first, so a restarted server need not wait for the next one. */
+  const replayLatest = <A>(current: Ref.Ref<Option.Option<A>>, updates: PubSub.PubSub<A>) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(updates);
+        const initial = yield* Ref.get(current);
+        return Stream.concat(
+          Option.match(initial, {
+            onNone: () => Stream.empty,
+            onSome: Stream.make,
+          }),
+          Stream.fromSubscription(subscription),
+        );
+      }),
+    );
   const encoded = Stream.concat(
     Stream.make({
       version: 1,
       type: "desktopTelemetryHello",
       electronPid: process.pid,
     } as const),
-    snapshots,
+    Stream.merge(replayLatest(latest, changes), replayLatest(latestMemory, memoryChanges)),
   ).pipe(Stream.map((message) => textEncoder.encode(`${encodeMessage(message)}\n`)));
 
   return DesktopTelemetryPublisher.of({
     latest: Ref.get(latest),
     changes: Stream.fromPubSub(changes),
+    latestMemory: Ref.get(latestMemory),
     encoded,
     handleControl,
     handleControlForSource,

@@ -164,7 +164,8 @@ export interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   ) => Effect.Effect<void>;
   readonly outputDrainTimeout?: Duration.Duration;
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
-  readonly onExitObserved?: () => Effect.Effect<void>;
+  /** The exit code, or `null` when it could not be read. Runs before the output is drained. */
+  readonly onExitObserved?: (code: number | null) => Effect.Effect<void>;
   readonly onReady?: () => Effect.Effect<void>;
   readonly onReadinessFailure?: (error: BackendReadinessTimeoutError) => Effect.Effect<void>;
   readonly onOutput?: (

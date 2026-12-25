@@ -47,6 +47,7 @@ import {
 import { isPersonStop } from "../turnInterrupts.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
+import { describeOutOfMemoryExit } from "@t3tools/shared/serverExit";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
 import {
   heldMessageReleaseKind,
@@ -74,6 +75,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const ctx = yield* makeProviderCommandReactorContext(options);
     const {
       processStartedAtEpochMs,
+      serverConfig,
       orchestrationEngine,
       projectionSnapshotQuery,
       providerService,
@@ -733,12 +735,16 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       });
       if (tasks.length === 0) return;
       const createdAt = DateTime.formatIso(yield* DateTime.now);
+      const { outOfMemoryExit } = serverConfig;
+      const detail = outOfMemoryExit
+        ? `Solla Code restarted before this task finished. ${describeOutOfMemoryExit(outOfMemoryExit)}`
+        : "Solla Code restarted before this task finished.";
       for (const task of tasks) {
         yield* appendTaskStoppedActivity({
           threadId: task.threadId,
           taskId: RuntimeTaskId.make(task.taskId),
           createdAt,
-          detail: "Solla Code restarted before this task finished.",
+          detail,
         });
       }
       yield* Effect.logInfo("provider.background-tasks.restart-settled", { count: tasks.length });

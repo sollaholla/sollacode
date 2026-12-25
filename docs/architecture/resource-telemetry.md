@@ -206,6 +206,15 @@ missed resume event cannot leave telemetry permanently constrained.
 Electron does not expose a cross-platform low-power-mode getter, so that field
 remains `unknown`.
 
+On Windows, a separate `desktopHostMemory` message carries how much memory the
+system can still promise (the commit limit and what is left of it). It comes from
+Electron's `process.getSystemMemoryInfo()`, which reads `GlobalMemoryStatusEx`. The
+server runs Electron in Node mode, where that call does not exist, and starting a
+helper process is what fails when memory runs out. It is sampled every 10 seconds
+whatever the idle state, because agents fill memory while nobody is at the
+computer. Vibe holds new work on it, and the last sample before a server exit
+goes into the explanation of an out-of-memory exit.
+
 The desktop backend is spawned with:
 
 - fd 3 for the existing bootstrap payload;
@@ -255,7 +264,8 @@ restart cannot freeze telemetry.
 ### `DesktopTelemetryReceiver`
 
 Reads fd 4, decodes schema-validated messages, stores the latest Electron
-snapshot, and publishes desktop health. It writes diagnostics demand to fd 5
+snapshot, and publishes desktop health. Memory messages are kept apart and do not
+count as contact, so they cannot hide missing power samples. It writes diagnostics demand to fd 5
 and gives the first sample a 90-second startup deadline. Once samples arrive,
 the stale deadline stays beyond the slower configured host-power interval with
 30 seconds of scheduling grace, so intentional 2–10 minute idle polling does

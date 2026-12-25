@@ -64,7 +64,7 @@ import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { deriveServerPaths, ServerConfig } from "../../config.ts";
-import { TextGenerationError } from "@t3tools/contracts";
+import { type ServerOutOfMemoryExit, TextGenerationError } from "@t3tools/contracts";
 import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
@@ -695,6 +695,8 @@ describe("ProviderCommandReactor", () => {
   async function createHarness(input?: {
     readonly serverSettings?: Partial<import("@t3tools/contracts").ServerSettings>;
     readonly baseDir?: string;
+    /** How the server before this one ended, when it ran out of memory. */
+    readonly outOfMemoryExit?: ServerOutOfMemoryExit;
     readonly threadModelSelection?: ModelSelection;
     /** Extra registry entries beside the thread's own provider. */
     readonly extraProviders?: ReadonlyArray<ServerProvider>;
@@ -1171,7 +1173,15 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
       Layer.provideMerge(ServerSettingsService.layerTest(input?.serverSettings)),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+      Layer.provideMerge(
+        Layer.effect(
+          ServerConfig,
+          Effect.map(ServerConfig, (config) => ({
+            ...config,
+            ...(input?.outOfMemoryExit ? { outOfMemoryExit: input.outOfMemoryExit } : {}),
+          })),
+        ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir))),
+      ),
       Layer.provideMerge(NodeServices.layer),
     );
     const layer = Layer.mergeAll(
@@ -3031,8 +3041,17 @@ describe("ProviderCommandReactor", () => {
     ).toHaveLength(2);
   });
 
-  it("settles the background tasks a previous process left running", async () => {
-    const harness = await createHarness({ startReactor: false });
+  it.each([
+    [undefined, "Solla Code restarted before this task finished."],
+    [
+      { at: "2026-01-01T00:00:00.000Z", availableMemoryBytes: 2 * 1024 ** 3 },
+      "Solla Code restarted before this task finished. Solla Code's server ran out of memory. At the last reading, Windows could give programs 2.00 GB more.",
+    ],
+  ])("settles the background tasks a previous process left running", async (exit, summary) => {
+    const harness = await createHarness({
+      startReactor: false,
+      ...(exit ? { outOfMemoryExit: exit } : {}),
+    });
     const threadId = ThreadId.make("thread-1");
     // The reactor was built above; anything reported before that belongs to
     // the process a restart replaced.
@@ -3067,7 +3086,7 @@ describe("ProviderCommandReactor", () => {
       {
         taskId: "task-orphaned",
         status: "stopped",
-        summary: "Solla Code restarted before this task finished.",
+        summary,
       },
     ]);
   });

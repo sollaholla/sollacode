@@ -382,6 +382,7 @@ export const resolveServerConfig = (
       desktopTelemetryFd,
       desktopTelemetryControlFd,
       resourceMonitorPath,
+      ...(bootstrap?.outOfMemoryExit ? { outOfMemoryExit: bootstrap.outOfMemoryExit } : {}),
       autoBootstrapProjectFromCwd,
       logWebSocketEvents,
       tailscaleServeEnabled,

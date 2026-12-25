@@ -1,4 +1,5 @@
 import { DesktopHostTelemetryMessage } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -18,6 +19,27 @@ import type * as Electron from "electron";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as DesktopTelemetryPublisher from "./DesktopTelemetryPublisher.ts";
+import * as HostMemory from "./hostMemory.ts";
+import { HostMemoryReader, hostMemoryMessage, type SystemMemoryInfo } from "./hostMemory.ts";
+
+const KIB_PER_GIB = 1024 ** 2;
+const decodeMessage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(DesktopHostTelemetryMessage),
+);
+const decodeLine = (bytes: Uint8Array) => decodeMessage(new TextDecoder().decode(bytes).trim());
+/** Locked and idle, when the power samples slow down most. */
+const idlePowerLayer = Layer.succeed(
+  ElectronPowerMonitor.ElectronPowerMonitor,
+  ElectronPowerMonitor.ElectronPowerMonitor.of({
+    isOnBatteryPower: Effect.succeed(false),
+    getSystemIdleTime: Effect.succeed(600),
+    getSystemIdleState: () => Effect.succeed("locked"),
+    getCurrentThermalState: Effect.succeed("nominal"),
+    onSimpleEvent: () => Effect.void,
+    onThermalStateChange: () => Effect.void,
+    onSpeedLimitChange: () => Effect.void,
+  }),
+);
 
 function makeElectronAppLayer(
   metrics: ReadonlyArray<Electron.ProcessMetric>,
@@ -62,6 +84,126 @@ function makeElectronAppLayer(
 }
 
 describe("DesktopTelemetryPublisher", () => {
+  it("turns a reading into bytes and drops one that makes no sense", () => {
+    assert.deepEqual(
+      hostMemoryMessage({ swapFree: 4 * KIB_PER_GIB, swapTotal: 80 * KIB_PER_GIB }, 1_000),
+      {
+        version: 1,
+        type: "desktopHostMemory",
+        sampledAtUnixMs: 1_000,
+        availableCommitBytes: 4 * 1024 ** 3,
+        commitLimitBytes: 80 * 1024 ** 3,
+      },
+    );
+    for (const [swapFree, swapTotal] of [
+      [1, 0],
+      [-1, 10],
+      [11, 10],
+      [Number.NaN, 10],
+      [1, Number.POSITIVE_INFINITY],
+      // What the fields hold on a system that does not report them.
+      [undefined, undefined],
+    ])
+      assert.isNull(hostMemoryMessage({ swapFree, swapTotal } as SystemMemoryInfo, 1_000));
+  });
+
+  it.effect("sends memory every 10 seconds while idle, past failed and senseless readings", () =>
+    Effect.gen(function* () {
+      const readings: Array<SystemMemoryInfo | Error> = [
+        { swapFree: 40 * KIB_PER_GIB, swapTotal: 80 * KIB_PER_GIB },
+        new Error("Unable to retrieve system memory information"),
+        { swapFree: 90 * KIB_PER_GIB, swapTotal: 80 * KIB_PER_GIB },
+        { swapFree: 4 * KIB_PER_GIB, swapTotal: 80 * KIB_PER_GIB },
+      ];
+      let reads = 0;
+      const reader = Effect.sync(() => {
+        const next = readings[Math.min(reads++, readings.length - 1)]!;
+        // As Electron does: it throws.
+        if (next instanceof Error) throw next;
+        return next;
+      });
+      yield* Effect.gen(function* () {
+        const publisher = yield* DesktopTelemetryPublisher.DesktopTelemetryPublisher;
+        const available = publisher.latestMemory.pipe(
+          Effect.map(Option.map((message) => message.availableCommitBytes / 1024 ** 3)),
+        );
+        const sent = yield* publisher.encoded.pipe(
+          Stream.mapEffect(decodeLine),
+          Stream.filter((message) => message.type === "desktopHostMemory"),
+          Stream.map((message) => message.availableCommitBytes / 1024 ** 3),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust(Duration.millis(1));
+        assert.deepEqual(yield* available, Option.some(40));
+        yield* TestClock.adjust(Duration.millis(9_998));
+        assert.equal(reads, 1);
+        yield* TestClock.adjust(Duration.seconds(20));
+        assert.equal(reads, 3);
+        assert.deepEqual(yield* available, Option.some(40));
+        yield* TestClock.adjust(Duration.seconds(10));
+        assert.deepEqual(yield* Fiber.join(sent), [40, 4]);
+
+        // A server that starts now hears the last reading at once.
+        const replayed = yield* publisher.encoded.pipe(
+          Stream.mapEffect(decodeLine),
+          Stream.filter((message) => message.type === "desktopHostMemory"),
+          Stream.runHead,
+        );
+        assert.equal(Option.getOrThrow(replayed).availableCommitBytes, 4 * 1024 ** 3);
+      }).pipe(
+        Effect.provide(
+          DesktopTelemetryPublisher.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                makeElectronAppLayer([]),
+                idlePowerLayer,
+                Layer.succeed(HostMemoryReader, reader),
+              ),
+            ),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect("measures memory on Windows only", () =>
+    Effect.gen(function* () {
+      const readerOn = (platform: NodeJS.Platform) =>
+        HostMemoryReader.pipe(
+          Effect.provide(
+            HostMemory.layer.pipe(Layer.provide(Layer.succeed(HostProcessPlatform, platform))),
+          ),
+        );
+      assert.isNotNull(yield* readerOn("win32"));
+      assert.isNull(yield* readerOn("darwin"));
+      assert.isNull(yield* readerOn("linux"));
+    }),
+  );
+
+  it.effect("sends no memory unless a reader is set", () =>
+    Effect.gen(function* () {
+      const publisher = yield* DesktopTelemetryPublisher.DesktopTelemetryPublisher;
+      const types = yield* publisher.encoded.pipe(
+        Stream.mapEffect(decodeLine),
+        Stream.map((message) => message.type),
+        Stream.interruptWhen(Effect.sleep(Duration.minutes(10))),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust(Duration.minutes(10));
+      assert.notInclude(yield* Fiber.join(types), "desktopHostMemory");
+      assert.isTrue(Option.isNone(yield* publisher.latestMemory));
+    }).pipe(
+      Effect.provide(
+        DesktopTelemetryPublisher.layer.pipe(
+          Layer.provide(Layer.mergeAll(makeElectronAppLayer([]), idlePowerLayer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("stops when its scope closes during an Electron telemetry sample", () =>
     Effect.gen(function* () {
       const pollStarted = yield* Deferred.make<void>();
@@ -168,8 +310,11 @@ describe("DesktopTelemetryPublisher", () => {
           decodeMessage(decoder.decode(bytes).trim()),
         );
 
-        assert.equal(messages[0]?.type, "desktopTelemetryHello");
-        assert.equal(messages[0]?.electronPid, process.pid);
+        assert.deepEqual(messages[0], {
+          version: 1,
+          type: "desktopTelemetryHello",
+          electronPid: process.pid,
+        });
         const initialSnapshot = messages[1];
         if (initialSnapshot?.type !== "desktopTelemetry") {
           return assert.fail("Expected the second telemetry message to be a snapshot.");

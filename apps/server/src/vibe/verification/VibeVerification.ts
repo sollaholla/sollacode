@@ -1860,7 +1860,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const admitHandIn = (item: HandInItem, wanted: () => boolean): Effect.Effect<RunAdmission> =>
       Effect.gen(function* () {
         if (!wanted()) return { ok: false, reason: "nothing waits for this check any more" };
-        if (yield* memoryShort)
+        if (yield* memoryShort.any)
           return { ok: false, reason: "this computer is low on memory right now" };
         return options.reserveMemory && item.workerThreadId !== null
           ? yield* options.reserveMemory(item.workerThreadId)

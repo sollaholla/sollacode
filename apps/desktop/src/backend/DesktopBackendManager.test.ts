@@ -162,6 +162,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     Layer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {
       latest: Effect.succeed(Option.none()),
       changes: Stream.empty,
+      latestMemory: Effect.succeed(Option.none()),
       encoded: input.desktopTelemetryStream ?? Stream.empty,
       handleControl: () => Effect.void,
       handleControlForSource: (_sourceId, message) =>
@@ -1146,6 +1147,116 @@ describe("DesktopBackendManager", () => {
         assert.equal(yield* Queue.size(starts), 0);
         yield* TestClock.adjust(Duration.millis(1));
         assert.equal(yield* Queue.take(starts), 3);
+      }).pipe(Effect.provide(TestClock.layer())),
+    ),
+  );
+
+  it.effect("explains an out-of-memory exit in the log and to the servers that follow", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const GIB = 1024 ** 3;
+        const outOfMemory = 3_758_096_392;
+        const memory = yield* Ref.make(Option.some(4.4 * GIB));
+        const failures = yield* Queue.unbounded<string>();
+        const bootstraps = yield* Queue.unbounded<DesktopBackendBootstrapValue>();
+        const exits: Array<Deferred.Deferred<number>> = [];
+        const isHealthy = yield* Ref.make(false);
+        const ready = yield* Queue.unbounded<void>();
+        const instance = yield* makeTestInstance({
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.gen(function* () {
+                if (command._tag !== "StandardCommand")
+                  return assert.fail("Expected a standard command.");
+                const { fd3 } = command.options.additionalFds ?? {};
+                if (fd3?.type !== "input" || !fd3.stream)
+                  return assert.fail("Expected the bootstrap on fd3.");
+                const raw = yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString);
+                yield* Queue.offer(bootstraps, yield* decodeBootstrap(raw).pipe(Effect.orDie));
+                const exit = yield* Deferred.make<number>();
+                exits.push(exit);
+                return makeProcess({
+                  // The memory the server held is free again by the time its output has drained.
+                  stdout: Stream.fromEffect(
+                    Deferred.await(exit).pipe(
+                      Effect.andThen(Effect.yieldNow),
+                      Effect.andThen(Ref.set(memory, Option.some(60 * GIB))),
+                      Effect.as(new TextEncoder().encode("bye")),
+                    ),
+                  ),
+                  exitCode: Deferred.await(exit).pipe(Effect.map(ChildProcessSpawner.ExitCode)),
+                });
+              }),
+            ),
+          ),
+          httpClientLayer: httpClientLayer((request) =>
+            Ref.get(isHealthy).pipe(
+              Effect.flatMap((healthy) =>
+                healthy ? Effect.succeed(responseForRequest(request, 200)) : Effect.never,
+              ),
+            ),
+          ),
+          onReady: Queue.offer(ready, undefined).pipe(Effect.asVoid),
+          backendOutputLog: {
+            persistFailure: ({ details }) => Queue.offer(failures, details).pipe(Effect.asVoid),
+          },
+          desktopTelemetryPublisher: {
+            latestMemory: Ref.get(memory).pipe(
+              Effect.map(
+                Option.map((availableCommitBytes) => ({
+                  version: 1 as const,
+                  type: "desktopHostMemory" as const,
+                  sampledAtUnixMs: 0,
+                  availableCommitBytes: Math.round(availableCommitBytes),
+                  commitLimitBytes: 80 * GIB,
+                })),
+              ),
+            ),
+          },
+        });
+        const exitWith = (code: number) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(exits.at(-1)!, code);
+            const failure = yield* Queue.take(failures);
+            yield* TestClock.adjust(Duration.seconds(10));
+            return failure;
+          });
+
+        yield* instance.start;
+        assert.notProperty(yield* Queue.take(bootstraps), "outOfMemoryExit");
+        assert.equal(
+          yield* exitWith(outOfMemory),
+          "pid=123 code=3758096392 Solla Code's server ran out of memory. At the last reading, Windows could give programs 4.40 GB more.",
+        );
+        const told = (yield* Queue.take(bootstraps)).outOfMemoryExit;
+        assert.deepEqual(told, {
+          at: "1970-01-01T00:00:00.000Z",
+          availableMemoryBytes: Math.round(4.4 * GIB),
+        });
+
+        // This one stops before it is ready, for another reason: it gets no explanation, and
+        // the next one still hears of the first.
+        yield* Ref.set(isHealthy, true);
+        assert.equal(yield* exitWith(1), "pid=123 code=1");
+        assert.deepEqual((yield* Queue.take(bootstraps)).outOfMemoryExit, told);
+
+        // Once a server is ready, a later restart has nothing to do with it.
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* Queue.take(ready);
+        assert.equal(yield* exitWith(1), "pid=123 code=1");
+        assert.notProperty(yield* Queue.take(bootstraps), "outOfMemoryExit");
+
+        // Without a reading, the reason stands alone.
+        yield* Queue.take(ready);
+        yield* Ref.set(memory, Option.none());
+        assert.equal(
+          yield* exitWith(outOfMemory),
+          "pid=123 code=3758096392 Solla Code's server ran out of memory.",
+        );
+        assert.deepEqual(Object.keys((yield* Queue.take(bootstraps)).outOfMemoryExit ?? {}), [
+          "at",
+        ]);
       }).pipe(Effect.provide(TestClock.layer())),
     ),
   );

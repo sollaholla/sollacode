@@ -23,7 +23,10 @@
 //     pulls from `DesktopBackendOutputLogFactory.forInstance(spec.id)`,
 //     so each instance lands in its own rotating file.
 
+import type { ServerOutOfMemoryExit } from "@t3tools/contracts";
+import { describeOutOfMemoryExit, isOutOfMemoryExitCode } from "@t3tools/shared/serverExit";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -98,6 +101,8 @@ interface ActiveBackendRun {
   readonly fiber: Option.Option<Fiber.Fiber<void, never>>;
   readonly pid: Option.Option<number>;
   readonly exitObserved: boolean;
+  /** Set when this run ended by itself for lack of memory. */
+  readonly outOfMemoryExit: Option.Option<ServerOutOfMemoryExit>;
   readonly stopRequested: boolean;
 }
 
@@ -112,6 +117,8 @@ interface BackendManagerState {
   readonly preflightFailureAttempt: number;
   readonly restartFiber: Option.Option<Fiber.Fiber<void, never>>;
   readonly nextRunId: number;
+  /** Handed to every start until one is ready, so the new server can say why it restarted. */
+  readonly outOfMemoryExit: Option.Option<ServerOutOfMemoryExit>;
 }
 
 const initialState: BackendManagerState = {
@@ -123,6 +130,7 @@ const initialState: BackendManagerState = {
   preflightFailureAttempt: 0,
   restartFiber: Option.none(),
   nextRunId: 1,
+  outOfMemoryExit: Option.none(),
 };
 
 const activePid = (active: Option.Option<ActiveBackendRun>): Option.Option<number> =>
@@ -354,6 +362,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               fiber: Option.none(),
               pid: Option.none(),
               exitObserved: false,
+              outOfMemoryExit: Option.none(),
               stopRequested: false,
             } satisfies ActiveBackendRun),
             nextRunId: latest.nextRunId + 1,
@@ -361,60 +370,78 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         ]);
 
         const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
-          reason: string,
+          exitReason: string,
         ) {
           yield* mutex.withPermits(1)(
             Effect.gen(function* () {
-              const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
-                yield* Ref.modify(
-                  state,
-                  (
-                    latest,
-                  ): readonly [
-                    {
-                      readonly isCurrentRun: boolean;
-                      readonly nextState: BackendManagerState;
-                      readonly pid: Option.Option<number>;
-                      readonly exitObserved: boolean;
-                      readonly stopRequested: boolean;
-                      readonly wasReady: boolean;
-                    },
-                    BackendManagerState,
-                  ] => {
-                    const currentRun = Option.getOrUndefined(latest.active);
-                    if (currentRun?.id !== runId) {
-                      return [
-                        {
-                          isCurrentRun: false,
-                          nextState: latest,
-                          pid: Option.none<number>(),
-                          exitObserved: false,
-                          stopRequested: false,
-                          wasReady: false,
-                        },
-                        latest,
-                      ] as const;
-                    }
-
-                    const next = {
-                      ...latest,
-                      active: Option.none<ActiveBackendRun>(),
-                      ready: false,
-                    };
+              const {
+                isCurrentRun,
+                nextState,
+                pid,
+                exitObserved,
+                outOfMemoryExit,
+                stopRequested,
+                wasReady,
+              } = yield* Ref.modify(
+                state,
+                (
+                  latest,
+                ): readonly [
+                  {
+                    readonly isCurrentRun: boolean;
+                    readonly nextState: BackendManagerState;
+                    readonly pid: Option.Option<number>;
+                    readonly exitObserved: boolean;
+                    readonly outOfMemoryExit: Option.Option<ServerOutOfMemoryExit>;
+                    readonly stopRequested: boolean;
+                    readonly wasReady: boolean;
+                  },
+                  BackendManagerState,
+                ] => {
+                  const currentRun = Option.getOrUndefined(latest.active);
+                  if (currentRun?.id !== runId) {
                     return [
                       {
-                        isCurrentRun: true,
-                        nextState: next,
-                        pid: currentRun.pid,
-                        exitObserved: currentRun.exitObserved,
-                        stopRequested: currentRun.stopRequested,
-                        wasReady: latest.ready,
+                        isCurrentRun: false,
+                        nextState: latest,
+                        pid: Option.none<number>(),
+                        exitObserved: false,
+                        outOfMemoryExit: Option.none(),
+                        stopRequested: false,
+                        wasReady: false,
                       },
-                      next,
+                      latest,
                     ] as const;
-                  },
-                );
+                  }
 
+                  const next = {
+                    ...latest,
+                    active: Option.none<ActiveBackendRun>(),
+                    ready: false,
+                    outOfMemoryExit: Option.orElse(
+                      currentRun.outOfMemoryExit,
+                      () => latest.outOfMemoryExit,
+                    ),
+                  };
+                  return [
+                    {
+                      isCurrentRun: true,
+                      nextState: next,
+                      pid: currentRun.pid,
+                      exitObserved: currentRun.exitObserved,
+                      outOfMemoryExit: currentRun.outOfMemoryExit,
+                      stopRequested: currentRun.stopRequested,
+                      wasReady: latest.ready,
+                    },
+                    next,
+                  ] as const;
+                },
+              );
+
+              const reason = Option.match(outOfMemoryExit, {
+                onNone: () => exitReason,
+                onSome: (exit) => `${exitReason} ${describeOutOfMemoryExit(exit)}`,
+              });
               if (isCurrentRun) {
                 yield* desktopTelemetryPublisher.removeControlSource(spec.id);
                 if (Option.isSome(pid)) {
@@ -440,6 +467,13 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
         const program = runBackendProcess({
           ...config.value,
+          bootstrap: {
+            ...config.value.bootstrap,
+            ...Option.match(current.outOfMemoryExit, {
+              onNone: () => ({}),
+              onSome: (outOfMemoryExit) => ({ outOfMemoryExit }),
+            }),
+          },
           desktopTelemetryStream: desktopTelemetryPublisher.encoded,
           onDesktopTelemetryControl: (message) =>
             desktopTelemetryPublisher.handleControlForSource(spec.id, message),
@@ -452,11 +486,28 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
             });
           }),
-          onExitObserved: () =>
-            updateActiveRun(runId, (run) => ({
+          onExitObserved: Effect.fn("desktop.backendInstance.onExitObserved")(function* (code) {
+            // The last sample from before the exit: a fresh one would count the memory the
+            // server has just given back.
+            const memory = yield* desktopTelemetryPublisher.latestMemory;
+            const at = DateTime.formatIso(yield* DateTime.now);
+            yield* updateActiveRun(runId, (run) => ({
               ...run,
               exitObserved: true,
-            })),
+              outOfMemoryExit:
+                isOutOfMemoryExitCode(code) && !run.stopRequested
+                  ? Option.some({
+                      at,
+                      ...Option.match(memory, {
+                        onNone: () => ({}),
+                        onSome: ({ availableCommitBytes }) => ({
+                          availableMemoryBytes: availableCommitBytes,
+                        }),
+                      }),
+                    })
+                  : Option.none(),
+            }));
+          }),
           onReady: Effect.fn("desktop.backendInstance.onReady")(function* () {
             const isCurrentRun = yield* Ref.modify(state, (latest) => {
               const activeRun = Option.getOrUndefined(latest.active);
@@ -470,6 +521,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                   ...latest,
                   restartAttempt: 0,
                   ready: true,
+                  outOfMemoryExit: Option.none(),
                 },
               ] as const;
             });

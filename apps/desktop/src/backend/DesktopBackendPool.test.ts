@@ -68,6 +68,7 @@ function makePoolLayer(
         Layer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {
           latest: Effect.succeed(Option.none()),
           changes: Stream.empty,
+          latestMemory: Effect.succeed(Option.none()),
           encoded: Stream.empty,
           handleControl: () => Effect.void,
           handleControlForSource: () => Effect.void,
