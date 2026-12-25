@@ -17,7 +17,6 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   formatVibeActor,
-  formatVibeItemStatusLabel,
   formatVibeMergeAfterLabel,
   isKnownVibeItemStatus,
   isVibeMergeAfterBroken,
@@ -25,7 +24,7 @@ import {
   vibeMergeAfterWaitingTargets,
   vibeItemEndsMergeWaits,
 } from "@t3tools/shared/vibe";
-import { EllipsisIcon, GitMergeIcon } from "lucide-react";
+import { EllipsisIcon, GitMergeIcon, type LucideIcon } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
@@ -48,6 +47,7 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { usePendingActionGuard } from "./usePendingActionGuard";
+import { VibeTicketPicker } from "./VibeTicketPicker";
 import { VIBE_CARD_INTERACTIVE_CONTROL_CLASS } from "./vibeCardControls";
 import {
   VIBE_COMPACT_INPUT_CLASS,
@@ -170,6 +170,7 @@ export interface VibeMergeHoldHandlers {
 export interface VibeMergeHoldAction {
   readonly id: string;
   readonly label: string;
+  readonly icon: LucideIcon;
   readonly onSelect: () => void;
 }
 
@@ -179,12 +180,26 @@ export function vibeMergeHoldActions(
   handlers: { readonly edit: () => void; readonly lift: () => void },
 ): ReadonlyArray<VibeMergeHoldAction> {
   if (item.mergeAfter == null) {
-    return [{ id: "merge-after", label: "Merge after…", onSelect: handlers.edit }];
+    return [
+      { id: "merge-after", label: "Merge after…", icon: GitMergeIcon, onSelect: handlers.edit },
+    ];
   }
   return [
-    { id: "merge-after", label: "Change merge hold…", onSelect: handlers.edit },
+    {
+      id: "merge-after",
+      label: "Change merge hold…",
+      icon: GitMergeIcon,
+      onSelect: handlers.edit,
+    },
     ...(canLiftVibeMergeHold(item)
-      ? [{ id: "lift-merge-hold", label: "Lift merge hold", onSelect: handlers.lift }]
+      ? [
+          {
+            id: "lift-merge-hold",
+            label: "Lift merge hold",
+            icon: GitMergeIcon,
+            onSelect: handlers.lift,
+          },
+        ]
       : []),
   ];
 }
@@ -223,7 +238,7 @@ export function VibeCardMoreMenu({
       <MenuPopup align="end" side="bottom" className="min-w-44">
         {actions.map((action) => (
           <MenuItem key={action.id} onClick={action.onSelect}>
-            <GitMergeIcon className="size-4" aria-hidden="true" />
+            <action.icon className="size-4" aria-hidden="true" />
             <span>{action.label}</span>
           </MenuItem>
         ))}
@@ -374,15 +389,10 @@ export function VibeMergeAfterDialog({
   );
   const [reason, setReason] = useState(current?.reason ?? "");
   const [mergeWhenMet, setMergeWhenMet] = useState(current?.mergeWhenMet ?? false);
-  const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
 
   const candidates = useMemo(() => vibeMergeAfterCandidates(item, items), [item, items]);
-  const needle = filter.trim().toLowerCase();
-  const shown = needle
-    ? candidates.filter((candidate) => candidate.title.toLowerCase().includes(needle))
-    : candidates;
   const chosen = candidates.filter((candidate) => targets.has(candidate.itemId));
   const needsApproval =
     releaseApproval === "manual" && item.releaseApprovedAt == null && !item.mergePriority;
@@ -512,55 +522,12 @@ export function VibeMergeAfterDialog({
                   There is no other open ticket on this board to wait for.
                 </p>
               ) : (
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <span id={`${id}-targets`} className={VIBE_FIELD_LABEL_CLASS}>
-                    Tickets{chosen.length > 0 ? ` (${chosen.length} chosen)` : ""}
-                  </span>
-                  {candidates.length > 6 ? (
-                    <Input
-                      size="sm"
-                      type="search"
-                      aria-label="Filter tickets"
-                      placeholder="Filter tickets"
-                      value={filter}
-                      onChange={(event) => setFilter(event.target.value)}
-                      className={VIBE_COMPACT_INPUT_CLASS}
-                      inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
-                    />
-                  ) : null}
-                  <div
-                    role="group"
-                    aria-labelledby={`${id}-targets`}
-                    className="flex max-h-52 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-lg border border-border/75 p-1"
-                  >
-                    {shown.map((candidate) => (
-                      <label
-                        key={candidate.itemId}
-                        className="flex min-w-0 shrink-0 items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent/60"
-                      >
-                        <Checkbox
-                          className="max-md:after:-inset-1 pointer-coarse:after:-inset-1"
-                          checked={targets.has(candidate.itemId)}
-                          disabled={guard.hasAnyPending}
-                          onCheckedChange={(checked) =>
-                            toggleTarget(candidate.itemId, checked === true)
-                          }
-                        />
-                        <span className="min-w-0 flex-1 wrap-anywhere leading-snug text-foreground">
-                          {candidate.title}
-                        </span>
-                        <span className="shrink-0 text-caption leading-snug text-muted-foreground">
-                          {formatVibeItemStatusLabel(candidate.status)}
-                        </span>
-                      </label>
-                    ))}
-                    {shown.length === 0 ? (
-                      <p className={cn(VIBE_FIELD_HELPER_CLASS, "px-2 py-1.5")}>
-                        No ticket matches “{filter.trim()}”.
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
+                <VibeTicketPicker
+                  tickets={candidates}
+                  chosen={targets}
+                  disabled={guard.hasAnyPending}
+                  onToggle={toggleTarget}
+                />
               )
             ) : null}
 

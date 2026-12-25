@@ -9,12 +9,13 @@ import {
   findVibeStuckWaits,
   formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
+  isVibeWaitingForMergeGroup,
   vibeActivationBlocker,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
 import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
 
-import { describeMergeGroup, isWaitingForMergeGroup } from "../../../vibe/mergeGroups.ts";
+import { describeMergeGroup } from "../../../vibe/mergeGroups.ts";
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import type { VibeBoardSettings, VibeBoardToolBoard, VibeBoardToolRow } from "./types.ts";
 
@@ -156,7 +157,7 @@ export function describeVibeItemWait(
     }
     case "ready-to-release":
       if (item.mergeAfter) return shorten(describeMergeAfter(item, item.mergeAfter));
-      if (isWaitingForMergeGroup(item)) return shorten(describeMergeGroup(item));
+      if (isVibeWaitingForMergeGroup(item)) return shorten(describeMergeGroup(item));
       return item.releaseApprovedAt ? "Its release to start" : "Release approval";
   }
   if (item.spaceWait) return shorten(item.spaceWait.message);

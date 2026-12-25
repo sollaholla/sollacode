@@ -15,6 +15,7 @@ import {
   resolveThreadReference,
   type NamedThread,
 } from "@t3tools/shared/threadRouting";
+import { isVibeWaitingForMergeGroup } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -24,7 +25,7 @@ import type {
   WorkspaceConsultInput,
   WorkspaceConsultResult,
 } from "../mcp/toolkits/consult/types.ts";
-import { describeMergeGroup, isWaitingForMergeGroup } from "../vibe/mergeGroups.ts";
+import { describeMergeGroup } from "../vibe/mergeGroups.ts";
 import { describeMergeAfter } from "../vibe/mergeWaits.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
 
@@ -68,7 +69,7 @@ export function ticketWaitsFor(item: VibeItem): string | null {
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
   if (item.mergeAfter && item.status === "ready-to-release")
     return clip(describeMergeAfter(item, item.mergeAfter), 200);
-  if (isWaitingForMergeGroup(item)) return clip(describeMergeGroup(item), 200);
+  if (isVibeWaitingForMergeGroup(item)) return clip(describeMergeGroup(item), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
   return item.spaceWait === undefined ? null : "free disk space";

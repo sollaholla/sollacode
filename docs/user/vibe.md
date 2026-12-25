@@ -783,6 +783,34 @@ A hold is not an approval. On a board with **Manual release**, an item you have 
 
 **From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_after` and `lift_merge_after`. Give one condition: `mergeAfterItemIds`, `mergeNotBefore` (a time with its UTC offset, such as `2026-12-28T09:00:00-05:00`) or `mergeUntilReleased`. `mergeHoldReason` and `mergeWhenHoldEnds` are optional. The item's details say which chat set the hold. Builder, Reviewer, Advisor, Release and Deploy chats cannot hold another item's merge; a Builder keeps `vibe_merge_wait` for its own work.
 
+## Merging tickets together
+
+Some changes only make sense side by side: a page and the new field it shows, or an API and the app that calls it. Mark them as **Merge together** and Vibe checks them as one combined result and lands all of them in one step, or none of them.
+
+**Set a group.** Choose **Merge together…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details. Tick the other items and, if you like, add a short reason. A group has two to eight items on the same board, with the same repository and target branch. Items can join at any point before they land, also while queued, building or in review.
+
+**While they wait.** Each item is still built and reviewed on its own. One that passes first sits quietly in **Staged**, uses no agent slot, and is not listed under **Needs you**. Its card says who it waits for, for example **Merges together with Add shared schema**, and its details show which of the others are ready. If one of the others will not move by itself, the card says so, such as **Needs you** or **Needs Start**.
+
+**When all have passed**, Vibe builds one combined result from the target branch and every item in the group, runs one release check on it, and moves the target branch once. The items share one release and one version. If the app closes in the middle, Vibe looks at the target branch when it starts again: either all of them are recorded as landed, or none is and it tries again.
+
+A group is not an approval. With **Auto-merge** the group merges by itself. With **Manual release** it waits in **Staged** until you choose **Ship together**.
+
+**When the check fails,** nothing lands and the target branch stays as it was:
+
+- If the release check or a conflict points to one item, that item goes back to its Builder with the details. The others keep their passed reviews and wait for it.
+- If two items conflict with each other, the one merged later is adjusted to fit the earlier one.
+- If it is not clear which item is at fault, one card of the group moves to **Needs you** and says what failed. Choose **Retry merge** to check again, use **Send back** in the details of the item that needs work, or undo the group.
+
+**Shipping one alone** is refused. The message names the others, so you can ship the whole group or undo it first. The release window always selects a group as a whole, and lists groups that are not complete under **Waiting for their group**.
+
+**Change or undo it.** The same menu then offers **Change merge group…** and **Undo merge group**, and the item's details have **Change** and **Undo group**. Undoing makes each one an ordinary item again: a passed one merges under the board's normal approval. If one item's branch already contains another's work, it waits for that one to land first. A landing that has already started cannot be changed.
+
+**Holds and deleted items.** A [merge hold](#holding-a-merge-on-purpose) on one item holds the whole group. If an item in the group is deleted or given up, the others move to **Needs you** and name it; one still being built or reviewed carries on first and asks once it has passed. **Retry merge** goes on without the missing item.
+
+**What cannot be grouped.** Vibe refuses items on different boards, repositories or target branches, items that already belong to another group, repairs of a failed deploy, items on a repeating schedule, items that work directly in the project folder, and a group whose items would wait for each other.
+
+**From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_group` (`itemId`, `mergeWithItemIds` and an optional `mergeGroupReason`) and `clear_merge_group`. The item's details say which chat set the group. Builder, Reviewer, Advisor, Release and Deploy chats cannot create, change or undo one.
+
 ## Scheduled and recurring tickets
 
 You can defer a Vibe ticket to start at a future date and time or configure a recurring maintenance/audit schedule—without risking duplicate tickets flooding the queue.

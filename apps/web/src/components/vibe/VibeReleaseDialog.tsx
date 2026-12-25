@@ -1,3 +1,4 @@
+import { describeVibeMergeGroup, VibeGroupedItemList } from "./VibeMergeGroup";
 import { VibeHeldItemList } from "./VibeMergeHold";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import { VibeSharedProvider } from "./VibeSharedProvider";
@@ -221,6 +222,10 @@ function UnifiedDiffView({
   );
 }
 
+/** The tickets that ship when this one does: its whole merge group, or just itself. */
+const shippedTogether = (item: VibeReleasePreviewItem): ReadonlyArray<VibeItemId> =>
+  item.mergeGroup?.members.map((member) => member.itemId) ?? [item.itemId];
+
 function ReleaseItemCard({
   environmentId,
   item,
@@ -322,6 +327,12 @@ function ReleaseItemCard({
               ) : null}
             </div>
           </div>
+
+          {item.mergeGroup ? (
+            <p className="mt-1 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+              {describeVibeMergeGroup({ itemId: item.itemId, mergeGroup: item.mergeGroup })}
+            </p>
+          ) : null}
 
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
             {item.priority ? (
@@ -614,7 +625,7 @@ function ReleaseItemCard({
                           onClick={onShipSingle}
                         >
                           <RocketIcon className="size-3" />
-                          Ship only this
+                          {item.mergeGroup ? "Ship together" : "Ship only this"}
                         </Button>
                       ) : null}
                     </div>
@@ -1133,6 +1144,7 @@ export function VibeReleaseDialog({
   const availableBranches = preview?.availableBranches ?? [];
   const stagedItems = canRelease ? (preview?.stagedItems ?? []) : [];
   const heldItems = canRelease ? (preview?.heldItems ?? []) : [];
+  const groupedItems = canRelease ? (preview?.groupedItems ?? []) : [];
   const shippingItems = preview?.shippingItems ?? [];
   const recentReleases = useMemo(() => {
     const entries = liveRecentReleases ?? preview?.recentReleases ?? [];
@@ -3339,19 +3351,25 @@ export function VibeReleaseDialog({
                           onToggleSelected={() => {
                             setSelectedIds((prev) => {
                               const next = new Set(prev);
-                              if (next.has(item.itemId)) next.delete(item.itemId);
-                              else next.add(item.itemId);
+                              const include = !next.has(item.itemId);
+                              // Tickets that merge together are only ever chosen together.
+                              for (const itemId of shippedTogether(item)) {
+                                if (include) next.add(itemId);
+                                else next.delete(itemId);
+                              }
                               return next;
                             });
                           }}
                           busy={busy}
-                          onShipSingle={() => void handleShip([item.itemId])}
+                          onShipSingle={() => void handleShip(shippedTogether(item))}
                           onReject={(feedback) => handleReject(item.itemId, feedback)}
                           onOpenThread={openThreadFromRelease}
                         />
                       ))}
                     </section>
-                  ) : shippingItems.length === 0 && heldItems.length === 0 ? (
+                  ) : shippingItems.length === 0 &&
+                    heldItems.length === 0 &&
+                    groupedItems.length === 0 ? (
                     <TabEmptyState
                       icon={<RocketIcon className="size-4" aria-hidden="true" />}
                       title={
@@ -3374,6 +3392,19 @@ export function VibeReleaseDialog({
                       <p className="text-caption leading-relaxed text-muted-foreground">
                         Shipping leaves these out. Change or lift a hold from the ticket on the
                         board.
+                      </p>
+                    </section>
+                  ) : null}
+
+                  {groupedItems.length > 0 ? (
+                    <section aria-label="Waiting for their group" className="flex flex-col gap-2.5">
+                      <TabSectionHeading
+                        title={`Waiting for their group (${groupedItems.length})`}
+                      />
+                      <VibeGroupedItemList groupedItems={groupedItems} />
+                      <p className="text-caption leading-relaxed text-muted-foreground">
+                        These ship together once the whole group is ready. Change or undo a group
+                        from the ticket on the board.
                       </p>
                     </section>
                   ) : null}

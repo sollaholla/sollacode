@@ -1151,6 +1151,17 @@ export function vibeMergeGroupMates(
   return item.mergeGroup?.members.filter(({ itemId }) => itemId !== item.itemId) ?? [];
 }
 
+/** Whether a passed ticket waits for its group, not for approval: another one is not ready yet. */
+export function isVibeWaitingForMergeGroup<
+  T extends Pick<VibeItem, "itemId" | "status"> & Partial<Pick<VibeItem, "mergeGroup">>,
+>(item: T): item is T & { readonly mergeGroup: VibeMergeGroup } {
+  return (
+    item.status === "ready-to-release" &&
+    item.mergeGroup != null &&
+    (item.mergeGroup.merging === true || vibeMergeGroupMates(item).some(({ ready }) => !ready))
+  );
+}
+
 /** The one line a grouped ticket shows, such as "Merges together with Add shared schema". */
 export function formatVibeMergeGroupLabel(
   item: Pick<VibeItem, "itemId"> & { readonly mergeGroup: VibeMergeGroup },

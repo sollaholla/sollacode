@@ -9,6 +9,7 @@ import type {
   VibeDeployAttemptsPage,
   VibeDeployWorkflowFile,
   VibeItemId,
+  VibeMergeGroupId,
   VibeReleaseHistoryEntry,
   VibeReleaseHistoryInput,
   VibeReleaseHistoryPage,
@@ -311,6 +312,85 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       await render();
       expect(fastAudit()).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("chooses and ships a merge group whole, and lists one that is not ready", async () => {
+    fixture.noopCommand.mockClear();
+    const preview = makePreview("");
+    const [staged] = preview.stagedItems;
+    const group = (...members: ReadonlyArray<readonly [string, string, boolean]>) => ({
+      groupId: `group-${members[0]![0]}` as VibeMergeGroupId,
+      members: members.map(([id, title, ready]) => ({ itemId: id as VibeItemId, title, ready })),
+      setBy: { kind: "owner" } as const,
+      setAt: "2026-12-10T10:00:00.000Z",
+    });
+    const pair = group(["item-1", "Add shared schema", true], ["item-2", "Show the field", true]);
+    fixture.previewResult = AsyncResult.success({
+      ...preview,
+      stagedItems: [
+        { ...staged!, title: "Add shared schema", mergeGroup: pair },
+        { ...staged!, itemId: "item-2" as VibeItemId, title: "Show the field", mergeGroup: pair },
+        { ...staged!, itemId: "item-3" as VibeItemId, title: "Tidy the footer" },
+      ],
+      groupedItems: [
+        {
+          itemId: "item-4" as VibeItemId,
+          title: "Raise the prices",
+          mergeGroup: group(
+            ["item-4", "Raise the prices", true],
+            ["item-5", "Announce the sale", false],
+          ),
+        },
+      ],
+    } satisfies VibeReleasePreviewResult);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const box = (title: string) =>
+        document.body.querySelector<HTMLInputElement>(
+          `[aria-label="Include ${title} in release"]`,
+        )!;
+      const chosen = () =>
+        ["Add shared schema", "Show the field", "Tidy the footer"].map(
+          (title) => box(title).checked,
+        );
+      expect(chosen()).toEqual([true, true, true]);
+      await act(async () => box("Show the field").click());
+      expect(chosen()).toEqual([false, false, true]);
+      await act(async () => box("Add shared schema").click());
+      expect(chosen()).toEqual([true, true, true]);
+      const together = [...document.body.querySelectorAll("button")].filter(
+        (button) => button.textContent === "Ship together",
+      );
+      expect(together).toHaveLength(2);
+      await act(async () => together[1]!.click());
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: expect.objectContaining({ itemIds: ["item-1", "item-2"] }),
+      });
+      const waiting = document.body.querySelector('[aria-label="Waiting for their group"]');
+      expect(waiting?.textContent).toContain("Raise the prices");
+      expect(waiting?.textContent).toContain("Merges together with Announce the sale");
     } finally {
       await act(async () => root.unmount());
       container.remove();

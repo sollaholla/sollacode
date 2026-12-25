@@ -27,6 +27,7 @@ import {
   type VibeBoardSteeringState,
   type VibeItem,
   type VibeItemId,
+  type VibeMergeGroupId,
   type VibeNote,
   type VibeNoteId,
   type VibeReleaseHistoryEntry,
@@ -82,6 +83,7 @@ const fixture = vi.hoisted(() => ({
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly environment: { readonly label: string };
       readonly vibeMergeAfter?: boolean;
+      readonly vibeMergeGroups?: boolean;
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
@@ -165,6 +167,8 @@ const fixture = vi.hoisted(() => ({
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   setMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   liftMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  setMergeGroup: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  clearMergeGroup: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   shipRelease: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   retryItem: vi.fn(
@@ -606,6 +610,8 @@ vi.mock("../../state/vibe", () => ({
     startItem: { _tag: "startItem" },
     setMergeAfter: { _tag: "setMergeAfter" },
     liftMergeAfter: { _tag: "liftMergeAfter" },
+    setMergeGroup: { _tag: "setMergeGroup" },
+    clearMergeGroup: { _tag: "clearMergeGroup" },
     clearMergeWait: { _tag: "clearMergeWait" },
     retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
@@ -635,6 +641,8 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "shipRelease") return fixture.shipRelease;
     if (cmd?._tag === "setMergeAfter") return fixture.setMergeAfter;
     if (cmd?._tag === "liftMergeAfter") return fixture.liftMergeAfter;
+    if (cmd?._tag === "setMergeGroup") return fixture.setMergeGroup;
+    if (cmd?._tag === "clearMergeGroup") return fixture.clearMergeGroup;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
     if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
@@ -12971,7 +12979,12 @@ describe("VibeBoardPage", () => {
       fixture.configs = new Map([
         [
           ENV_ID,
-          { providers: [], environment: { label: "Studio Mac" }, vibeMergeAfter: supported },
+          {
+            providers: [],
+            environment: { label: "Studio Mac" },
+            vibeMergeAfter: supported,
+            vibeMergeGroups: supported,
+          },
         ],
       ]);
       fixture.boardResult = AsyncResult.success(
@@ -12979,6 +12992,8 @@ describe("VibeBoardPage", () => {
       );
       fixture.setMergeAfter.mockClear();
       fixture.liftMergeAfter.mockClear();
+      fixture.setMergeGroup.mockClear();
+      fixture.clearMergeGroup.mockClear();
       fixture.shipRelease.mockClear();
       const container = document.createElement("div");
       container.style.height = "100dvh";
@@ -13014,7 +13029,9 @@ describe("VibeBoardPage", () => {
       };
     };
     const dialog = () =>
-      document.querySelector<HTMLElement>('[data-testid="vibe-merge-after-dialog"]')!;
+      document.querySelector<HTMLElement>(
+        '[data-testid="vibe-merge-after-dialog"], [data-testid="vibe-merge-group-dialog"]',
+      )!;
     const labelled = <T extends HTMLElement>(text: string, selector: string) => {
       const label = [...dialog().querySelectorAll("label")].find((entry) =>
         entry.textContent?.includes(text),
@@ -13218,6 +13235,195 @@ describe("VibeBoardPage", () => {
       }
     });
 
+    const groupOf = (...members: ReadonlyArray<readonly [VibeItem, boolean]>) => ({
+      groupId: "group-1" as VibeMergeGroupId,
+      members: members.map(([{ itemId, title }, ready]) => ({ itemId, title, ready })),
+      reason: "one release",
+      setBy,
+      setAt,
+    });
+    const passed: VibeItem = { ...held, mergeAfter: null };
+
+    it("waits for its merge group with one quiet line, and is not offered to ship", async () => {
+      const mergeGroup = groupOf([passed, true], [schema, false]);
+      const board = await open({
+        releaseApproval: "manual",
+        items: [
+          { ...passed, mergeGroup },
+          { ...schema, mergeGroup },
+        ],
+      });
+      try {
+        const line = board.find("vibe-item-merge-group-held")!;
+        expect(line.textContent).toBe("Merges together with Add shared schema: one release");
+        expect(board.find("vibe-item-merge-group-schema")?.textContent).toBe(
+          "Merges together with Build dashboard card: one release",
+        );
+        expect(line.parentElement!.textContent).not.toContain("Ready to release");
+        expect(board.find("vibe-item-stuck-wait-held")).toBeNull();
+        expect(board.find("vibe-board-release-banner")).toBeNull();
+        expect(board.container.textContent).not.toMatch(/\d+ ready to release/u);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("names the grouped ticket that needs the owner", async () => {
+      const mergeGroup = groupOf([passed, true], [schema, false]);
+      const stopped: VibeItem = {
+        ...schema,
+        status: "needs-you",
+        attention: { kind: "merge-blocked", message: "The check failed.", at: setAt },
+        mergeGroup,
+      };
+      const board = await open({ items: [{ ...passed, mergeGroup }, stopped] });
+      try {
+        const badge = board.find("vibe-item-stuck-wait-held")!;
+        expect(badge.textContent).toBe("Merges together with Add shared schema · Needs you");
+        expect(board.find("vibe-item-merge-group-held")).toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("ships a complete group whole, and names one it leaves out", async () => {
+      const toasts = vi.spyOn(toastManager, "add");
+      const ready = (id: string, title: string): VibeItem => ({
+        ...passed,
+        itemId: id as VibeItemId,
+        title,
+      });
+      const [one, two] = [ready("one", "Add the parser"), ready("two", "Add the form")];
+      const complete = groupOf([one, true], [two, true]);
+      const waiting = groupOf([passed, true], [schema, false]);
+      const board = await open({
+        releaseApproval: "manual",
+        items: [
+          { ...one, mergeGroup: complete },
+          { ...two, mergeGroup: complete },
+          { ...passed, mergeGroup: waiting },
+          { ...schema, mergeGroup: waiting },
+        ],
+      });
+      try {
+        const ship = [...board.container.querySelectorAll("button")].find((button) =>
+          button.textContent?.includes("Approve & Ship"),
+        )!;
+        await act(async () => ship.click());
+        expect(fixture.shipRelease).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            itemIds: ["one", "two"],
+            repositoryRoot: REPOSITORY_ROOT,
+          },
+        });
+        expect(toasts).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "Shipping 2 items",
+            description: expect.stringContaining(
+              'Left out until their whole group is ready: "Build dashboard card" (Merges together with Add shared schema: one release).',
+            ),
+          }),
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("sets, changes and undoes a merge group from the card's menu", async () => {
+      const building: VibeItem = { ...passed, status: "working" };
+      const parser: VibeItem = {
+        ...schema,
+        itemId: "parser" as VibeItemId,
+        title: "Add the parser",
+      };
+      const elsewhere: VibeItem = {
+        ...schema,
+        itemId: "elsewhere" as VibeItemId,
+        title: "Kept elsewhere",
+        repositoryRoot: "/Users/me/other",
+      };
+      const taken: VibeItem = { ...schema, itemId: "taken" as VibeItemId, title: "Taken" };
+      const items = [
+        building,
+        schema,
+        parser,
+        elsewhere,
+        {
+          ...taken,
+          mergeGroup: { ...groupOf([taken, false]), groupId: "group-2" as VibeMergeGroupId },
+        },
+        landed,
+      ];
+      const board = await open({ maxConcurrentAgents: 5, items });
+      try {
+        await board.pick("held", "Merge together…");
+        const offered = [...dialog().querySelectorAll('[role="group"] label')].map(
+          (label) => label.textContent,
+        );
+        // One in another group is shown but cannot be ticked; another repository's is not offered.
+        expect(offered).toEqual([
+          "Add shared schemaIn progress",
+          "Add the parserIn progress",
+          "TakenIn another group",
+        ]);
+        await press("Merge together");
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "Choose at least one ticket.",
+        );
+        await act(async () => labelled("Taken", '[role="checkbox"]').click());
+        await act(async () => labelled("Add shared schema", '[type="checkbox"]').click());
+        await type(labelled("Reason", "input"), " one release ");
+        fixture.setMergeGroup.mockResolvedValueOnce({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("These tickets would wait for themselves.")),
+        });
+        await press("Merge together");
+        expect(fixture.setMergeGroup).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held", itemIds: ["schema"], reason: "one release" },
+        });
+        // Refused: the dialog stays, with the reason.
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+          "These tickets would wait for themselves.",
+        );
+        await press("Cancel");
+
+        const mergeGroup = groupOf([building, false], [schema, false]);
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            usesWorktrees: true,
+            repositoryRoot: REPOSITORY_ROOT,
+            maxConcurrentAgents: 5,
+            items: [{ ...building, mergeGroup }, { ...schema, mergeGroup }, parser],
+          }),
+        );
+        await board.render();
+        await board.pick("held", "Change merge group…");
+        const checked = (title: string) =>
+          labelled(title, '[role="checkbox"]').getAttribute("aria-checked");
+        expect([checked("Add shared schema"), checked("Add the parser")]).toEqual([
+          "true",
+          "false",
+        ]);
+        await act(async () => labelled("Add the parser", '[type="checkbox"]').click());
+        await press("Save");
+        expect(fixture.setMergeGroup).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held", itemIds: ["schema", "parser"], reason: "one release" },
+        });
+        expect(dialog()).toBeNull();
+        await board.pick("schema", "Undo merge group");
+        expect(fixture.clearMergeGroup).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "schema" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
     it("offers no hold on a folder board, or where the server cannot hold merges", async () => {
       for (const [snapshot, supported] of [
         [{ usesWorktrees: false }, true],
@@ -13232,6 +13438,74 @@ describe("VibeBoardPage", () => {
         }
       }
     });
+
+    defineTest.runIf(inBrowser)(
+      "keeps a merge group's line, menu and dialog inside the screen from desktop to 320px",
+      async () => {
+        const { page, userEvent } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const long = "Add the shared schema every dashboard card reads its numbers from";
+        const mate: VibeItem = { ...schema, title: long };
+        const third: VibeItem = { ...schema, itemId: "api" as VibeItemId, title: "Ship the API" };
+        const mergeGroup = {
+          ...groupOf([passed, true], [mate, false], [third, false]),
+          reason: "the dashboard only makes sense with both of them",
+        };
+        const board = await open({
+          releaseApproval: "manual",
+          items: [passed, mate, third].map((entry) => ({ ...entry, mergeGroup })),
+        });
+        const pointer = await createPointer();
+        const within = (inner: Element, left: number, right: number) => {
+          const box = inner.getBoundingClientRect();
+          expect(box.width).toBeGreaterThan(0);
+          expect(box.left).toBeGreaterThanOrEqual(left - 1);
+          expect(box.right).toBeLessThanOrEqual(right + 1);
+        };
+        try {
+          for (const width of [1280, 430, 375, 320]) {
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            if (width < 768) {
+              const lane = [...board.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                (tab) => tab.textContent?.startsWith("Staged"),
+              )!;
+              await act(async () => lane.click());
+            }
+            const line = board.find("vibe-item-merge-group-held")!;
+            const card = line.parentElement!.getBoundingClientRect();
+            within(line, Math.max(0, card.left), Math.min(width, card.right));
+            expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+            expect(line.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+
+            const more = board.find("vibe-item-more-held")!;
+            expect(more.checkVisibility()).toBe(true);
+            await pointer.click(centerOf(more));
+            const entry = await vi.waitFor(() => {
+              const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+                (candidate) => candidate.textContent === "Change merge group…",
+              );
+              expect(found?.checkVisibility()).toBe(true);
+              return found!;
+            });
+            await settle(200);
+            within(entry, 0, width);
+            await pointer.click(centerOf(entry));
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            await settle(300);
+            within(dialog(), 0, width);
+            expect(dialog().scrollWidth).toBeLessThanOrEqual(dialog().clientWidth);
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+            await vi.waitFor(() => expect(document.activeElement?.id).toBe("vibe-item-card-held"));
+          }
+        } finally {
+          await board.close();
+        }
+      },
+      40_000,
+    );
 
     defineTest.runIf(inBrowser)(
       "keeps the quiet line, the menu and the dialog inside the screen from desktop to 320px",
