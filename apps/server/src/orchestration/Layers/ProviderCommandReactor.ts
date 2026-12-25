@@ -66,6 +66,7 @@ import {
 import { makeTurnControlHandlers } from "./providerCommandReactor/turnControlHandlers.ts";
 import { makeApprovalAndForkHandlers } from "./providerCommandReactor/approvalAndForkHandlers.ts";
 import { makeRecoveryWorkHandlers } from "./providerCommandReactor/recoveryWorkHandlers.ts";
+import { makeRestartedBackgroundTaskHandlers } from "./providerCommandReactor/restartedBackgroundTasks.ts";
 
 export type { ProviderCommandReactorLiveOptions } from "./providerCommandReactor/reactorContext.ts";
 
@@ -122,6 +123,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       processSessionStopRequested,
       processThreadForked,
     } = approvalAndFork;
+
+    const { settleBackgroundTasksFromPreviousProcess, followSurvivingTasks, observeTaskEvent } =
+      makeRestartedBackgroundTaskHandlers(ctx);
 
     const recovery = makeRecoveryWorkHandlers(ctx, turnControl, options);
     const {
@@ -714,36 +718,6 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           }),
         );
 
-    /**
-     * Closes the background tasks the previous server process left open.
-     *
-     * Nothing a provider runs survives a restart, and a runtime that dies
-     * never reports its tasks finished. Left open they read as live work: the
-     * task panel lists them as running and the thread summary keeps the thread
-     * "working" until they go quiet past the staleness window, after every app
-     * update. Settling them at boot says what happened, once.
-     */
-    const settleBackgroundTasksFromPreviousProcess = Effect.fn(
-      "settleBackgroundTasksFromPreviousProcess",
-    )(function* () {
-      const listOpen = projectionSnapshotQuery.listOpenBackgroundTasksBefore;
-      if (listOpen === undefined) return;
-      const tasks = yield* listOpen({
-        before: DateTime.formatIso(DateTime.makeUnsafe(processStartedAtEpochMs)),
-      });
-      if (tasks.length === 0) return;
-      const createdAt = DateTime.formatIso(yield* DateTime.now);
-      for (const task of tasks) {
-        yield* appendTaskStoppedActivity({
-          threadId: task.threadId,
-          taskId: RuntimeTaskId.make(task.taskId),
-          createdAt,
-          detail: "Solla Code restarted before this task finished.",
-        });
-      }
-      yield* Effect.logInfo("provider.background-tasks.restart-settled", { count: tasks.length });
-    });
-
     const replayMissingMuseTranscripts = Effect.fn("replayMissingMuseTranscripts")(function* () {
       const snapshot = yield* projectionSnapshotQuery.getShellSnapshot();
       const candidates = snapshot.threads
@@ -874,6 +848,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // they re-read the exact receipt.
           yield* wakeDeliveryStateWaiters(event.payload.threadId);
         }
+        yield* observeTaskEvent(event);
         if (event.type === "thread.deleted") {
           const threadKey = String(event.payload.threadId);
           historyRecoveriesByThread.delete(threadKey);
@@ -1053,6 +1028,11 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             cause: Cause.pretty(cause),
           });
         }),
+        Effect.forkScoped,
+      );
+      yield* Fiber.join(startupTaskSettle).pipe(
+        Effect.andThen(followSurvivingTasks()),
+        Effect.ignoreCause({ log: true }),
         Effect.forkScoped,
       );
       startupTranscriptReplay = yield* replayMissingMuseTranscripts().pipe(

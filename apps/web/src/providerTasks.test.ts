@@ -22,6 +22,32 @@ function activity(
   return { kind, createdAt, payload } as unknown as OrchestrationThreadActivity;
 }
 
+describe("a task whose process outlived a restart", () => {
+  const rows = [
+    activity("task.started", "2026-08-01T10:00:00Z", { taskId: "a1", detail: "Serve the preview" }),
+    activity("task.started", "2026-08-01T10:05:00Z", {
+      taskId: "a1",
+      detail: "Serve the preview",
+      survivingProcessId: 4321,
+    }),
+  ];
+
+  it("stays running after its session ended, without a Stop that can't work", () => {
+    const [task] = foldProviderTasks(rows, { providerSessionEnded: true });
+    NodeAssert.equal(task?.status, "running");
+    NodeAssert.equal(task?.startedAt, "2026-08-01T10:00:00Z");
+    NodeAssert.equal(canStopProviderTask({ task: task! }), false);
+  });
+
+  it("closes when the server reports the process gone", () => {
+    const [task] = foldProviderTasks([
+      ...rows,
+      activity("task.completed", "2026-08-01T10:10:00Z", { taskId: "a1", status: "stopped" }),
+    ]);
+    NodeAssert.equal(task?.status, "stopped");
+  });
+});
+
 describe("deriveProviderTasks", () => {
   it("loads the final metadata replacement from a fresh persisted activity snapshot", () => {
     // The SQL projection replaces progress and completion under one lifecycle ID.

@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { lowerSpawnedJob } from "../../process/processPriority.ts";
+import { noteSpawnedChatProcess } from "../chatProcessRoots.ts";
 import { spawnTurnProcess } from "../../vibe/processRegistry.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
@@ -708,7 +709,10 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
                   forceKillAfter: "2 seconds",
                 }),
               )
-              .pipe(Effect.tap(lowerSpawnedJob(command))),
+              .pipe(
+                Effect.tap(lowerSpawnedJob(command)),
+                Effect.tap(noteSpawnedChatProcess(environment.SOLLA_THREAD_ID)),
+              ),
           );
           if (active.interrupted) return;
           context.effort = selectedEffort;

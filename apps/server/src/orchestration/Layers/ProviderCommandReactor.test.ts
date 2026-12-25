@@ -1,3 +1,5 @@
+import * as BackgroundTaskProcesses from "../../backgroundTasks/BackgroundTaskProcesses.ts";
+import type { ProcessTableRow } from "../../process/processTable.ts";
 import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
 import { VIBE_PAUSE_COMMAND_PREFIX, VibeStore } from "../../persistence/Services/VibeStore.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -704,6 +706,15 @@ describe("ProviderCommandReactor", () => {
     readonly sessionModelSwitch?: "unsupported" | "in-session";
     readonly liveSteering?: "native" | "unsupported";
     readonly startReactor?: boolean;
+    /** What the previous server knew of its tasks' processes, and what runs now. */
+    readonly taskProcesses?: {
+      readonly recorded: ReadonlyArray<{
+        readonly threadId: string;
+        readonly taskId: string;
+        readonly processes: string;
+      }>;
+      readonly running: ReadonlyArray<ProcessTableRow>;
+    };
     readonly transcriptReplayBinding?: ProviderRuntimeBinding;
     /** Claude instances read one session store, as separate logins do. */
     readonly sharedClaudeSessions?: boolean;
@@ -1114,6 +1125,25 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(RuntimeLeaseRegistryLive),
     );
     const vibeStoreLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
+    const taskProcesses = input?.taskProcesses;
+    const taskProcessesLayer =
+      taskProcesses === undefined
+        ? Layer.empty
+        : Layer.effect(
+            BackgroundTaskProcesses.BackgroundTaskProcesses,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              for (const { threadId, taskId, processes } of taskProcesses.recorded) {
+                yield* sql`
+                  INSERT INTO background_task_processes (thread_id, task_id, processes_json)
+                  VALUES (${threadId}, ${taskId}, ${processes})
+                `;
+              }
+              return yield* BackgroundTaskProcesses.make({
+                readProcessTable: Effect.sync(() => taskProcesses.running),
+              });
+            }),
+          ).pipe(Layer.provide(SqlitePersistenceMemory));
     const providerCommandReactorLayer = makeProviderCommandReactorLive(
       input?.providerSilenceRestartMs === undefined &&
         input?.providerMidTurnSilenceRestartMs === undefined &&
@@ -1131,6 +1161,7 @@ describe("ProviderCommandReactor", () => {
               : { staleSteerReconcileGraceMs: input.staleSteerReconcileGraceMs }),
           },
     ).pipe(
+      Layer.provide(taskProcessesLayer),
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(ActionApprovalBroker.layer),
       Layer.provideMerge(vibeStoreLayer),
@@ -3070,6 +3101,133 @@ describe("ProviderCommandReactor", () => {
         summary: "Solla Code restarted before this task finished.",
       },
     ]);
+  });
+
+  describe("background tasks whose process may have outlived a restart", () => {
+    const threadId = ThreadId.make("thread-1");
+    const startedMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const recorded = (taskId: string, pid: number) => ({
+      threadId,
+      taskId,
+      processes: `[[{"pid":${pid},"startedAtMs":${startedMs}}]]`,
+    });
+
+    /** Starts the tasks before the restart, then the reactor of the server after it. */
+    const restartWith = async (
+      taskProcesses: NonNullable<Parameters<typeof createHarness>[0]>["taskProcesses"],
+      tasks: ReadonlyArray<{ readonly taskId: string; readonly detail: string }>,
+    ) => {
+      const harness = await createHarness({
+        startReactor: false,
+        ...(taskProcesses === undefined ? {} : { taskProcesses }),
+      });
+      const createdAt = DateTime.formatIso(
+        DateTime.makeUnsafe(DateTime.toEpochMillis(DateTime.nowUnsafe()) - 10 * 60_000),
+      );
+      for (const { taskId, detail } of tasks) {
+        await harness.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(`cmd-started-${taskId}`),
+          threadId,
+          activity: {
+            id: EventId.make(`activity-started-${taskId}`),
+            tone: "info",
+            kind: "task.started",
+            summary: "local_bash task started",
+            payload: { taskId, taskType: "local_bash", detail },
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+      }
+      await harness.startReactor();
+      await harness.drain();
+      const activities = async () =>
+        (await harness.readModel()).threads.find((entry) => entry.id === threadId)!.activities;
+      return { harness, activities };
+    };
+
+    it("tells the chat once which tasks still run, and never calls those finished", async () => {
+      const { harness, activities } = await restartWith(
+        {
+          recorded: [recorded("task-serve", 4321), recorded("task-build", 5000)],
+          running: [
+            { pid: 4321, parentPid: 1, startedAtMs: startedMs },
+            // The build has gone, and its number belongs to something newer.
+            { pid: 5000, parentPid: 1, startedAtMs: startedMs + 3_600_000 },
+          ],
+        },
+        [
+          { taskId: "task-serve", detail: "Serve the preview" },
+          { taskId: "task-build", detail: "Build the site" },
+          { taskId: "task-lint", detail: "Lint" },
+        ],
+      );
+
+      const shown = await activities();
+      expect(
+        shown
+          .filter((activity) => activity.kind === "task.completed")
+          .map((activity) => activity.payload),
+      ).toEqual([
+        {
+          taskId: "task-build",
+          status: "stopped",
+          summary: "Solla Code restarted before this task finished.",
+        },
+        {
+          taskId: "task-lint",
+          status: "stopped",
+          summary: "Solla Code restarted and can't confirm whether this task is still running.",
+        },
+      ]);
+      const notices = shown.filter((activity) => activity.kind === "background-tasks.restarted");
+      expect(notices.map(({ summary, payload }) => ({ summary, payload }))).toEqual([
+        {
+          summary: "Solla Code restarted. Still running: Serve the preview (process 4321)",
+          payload: {
+            detail: [
+              "- Serve the preview: still running as process 4321.",
+              "- Lint: can't be confirmed; it may or may not still be running.",
+              "- Build the site: no longer running; its result was not captured.",
+            ].join("\n"),
+          },
+        },
+      ]);
+      // Telling the chat is not a turn: nothing is sent until someone writes.
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+    });
+
+    it("refuses to stop a task it can't end, and says which process it is", async () => {
+      const { harness, activities } = await restartWith(
+        {
+          recorded: [recorded("task-serve", 4321)],
+          running: [{ pid: 4321, parentPid: 1, startedAtMs: startedMs }],
+        },
+        [{ taskId: "task-serve", detail: "Serve the preview" }],
+      );
+      await harness.dispatch({
+        type: "thread.task.stop",
+        commandId: CommandId.make("cmd-stop-survivor"),
+        threadId,
+        taskId: RuntimeTaskId.make("task-serve"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      await harness.drain();
+
+      const shown = await activities();
+      expect(harness.stopTask).not.toHaveBeenCalled();
+      expect(shown.some((activity) => activity.kind === "task.completed")).toBe(false);
+      expect(
+        shown.find((activity) => activity.kind === "provider.task.stop.failed")?.payload,
+      ).toMatchObject({ detail: expect.stringContaining("still running as process 4321") });
+    });
+
+    it("says nothing to a chat without background tasks", async () => {
+      const { activities } = await restartWith({ recorded: [], running: [] }, []);
+      expect(await activities()).toEqual([]);
+    });
   });
 
   it("cancels persisted browser cleanup when its source turn signed off", async () => {

@@ -1,4 +1,5 @@
 import { lowerSpawnedJob } from "../../../process/processPriority.ts";
+import { noteSpawnedChatProcess } from "../../chatProcessRoots.ts";
 import { spawnTurnProcess } from "../../../vibe/processRegistry.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -190,6 +191,7 @@ export function makeProcessLifecycle(
           )
           .pipe(
             Effect.tap(lowerSpawnedJob(command)),
+            Effect.tap(noteSpawnedChatProcess(turnEnvironment.SOLLA_THREAD_ID)),
             Effect.provideService(Scope.Scope, procScope),
           ),
       );

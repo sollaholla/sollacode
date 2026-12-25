@@ -19,3 +19,15 @@ export const BACKGROUND_TASK_STALE_AFTER_MS = 30 * 60 * 1000;
  * server-side jobs that run outside the turn stream, and nothing waits on them.
  */
 export const NON_WORK_TASK_TYPES: ReadonlyArray<string> = ["plan", "plan-refresh"];
+
+/**
+ * The process number on the `task.started` row Solla Code writes when a task's
+ * process outlived a restart, or null for every other task row. No provider
+ * session owns such a task any more: ending a session doesn't end it, and no
+ * provider will report that it finished.
+ */
+export function survivingTaskProcessId(payload: unknown): number | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const value = (payload as { readonly survivingProcessId?: unknown }).survivingProcessId;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}

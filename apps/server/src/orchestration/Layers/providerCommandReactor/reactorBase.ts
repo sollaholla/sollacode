@@ -1,3 +1,4 @@
+import { BackgroundTaskProcesses } from "../../../backgroundTasks/BackgroundTaskProcesses.ts";
 import { sharedProviderSelection } from "@t3tools/shared/serverSettings";
 import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { resolveThreadModelPolicies, modelPolicyError } from "../../modelAccessPolicy.ts";
@@ -106,6 +107,9 @@ export const makeProviderCommandReactorBase = () =>
     const agentContacts = yield* Effect.serviceOption(AgentContacts);
     const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
     const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
+    const backgroundTaskProcesses = Option.getOrUndefined(
+      yield* Effect.serviceOption(BackgroundTaskProcesses),
+    );
     const serverCommandId = (tag: string) =>
       crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
     const serverEventId = () => crypto.randomUUIDv4.pipe(Effect.map(EventId.make));
@@ -923,6 +927,7 @@ export const makeProviderCommandReactorBase = () =>
       agentContacts,
       projectCheckStore,
       sollaSkillsStore,
+      backgroundTaskProcesses,
       serverCommandId,
       serverEventId,
       handledTurnStartKeys,

@@ -18,6 +18,7 @@ import {
   isProviderAuthenticationFailure,
   shouldAgentContinueAfterReply,
 } from "@t3tools/shared/agentMode";
+import { survivingTaskProcessId } from "@t3tools/shared/backgroundTasks";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
@@ -146,7 +147,8 @@ export interface OutstandingBackgroundTask {
 /**
  * Folds the append-only `task.*` stream into the set of tasks that were started
  * and never reported terminal. Plan tasks are excluded: they are a UI-side plan
- * refresh that runs outside the turn stream and nothing waits on them.
+ * refresh that runs outside the turn stream and nothing waits on them. So are
+ * tasks whose process outlived a restart: no session owns them any more.
  */
 export function outstandingBackgroundTasks(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
@@ -158,6 +160,11 @@ export function outstandingBackgroundTasks(
     switch (activity.kind) {
       case "task.started": {
         if (fields.taskType === PLAN_TASK_TYPE) break;
+        // It outlived a restart, so no provider will report on it again.
+        if (survivingTaskProcessId(activity.payload) !== null) {
+          running.delete(fields.taskId);
+          break;
+        }
         running.set(fields.taskId, {
           taskId: fields.taskId,
           taskType: fields.taskType,
@@ -367,6 +374,11 @@ export function threadLostBackgroundTaskAtRestart(input: {
     const at = Date.parse(activity.createdAt);
     if (!Number.isFinite(at)) continue;
     if (activity.kind === "task.started") {
+      // An earlier restart left it running, and the agent was told so then.
+      if (survivingTaskProcessId(activity.payload) !== null) {
+        startedAt.delete(fields.taskId);
+        continue;
+      }
       if (!startedAt.has(fields.taskId)) startedAt.set(fields.taskId, at);
       terminal.delete(fields.taskId);
       continue;

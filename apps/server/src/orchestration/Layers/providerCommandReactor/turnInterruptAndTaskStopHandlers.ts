@@ -18,6 +18,7 @@ export function makeTurnInterruptAndTaskStopHandlers(
     setThreadSession,
     resolveThread,
     appendTaskStoppedActivity,
+    backgroundTaskProcesses,
     stopProviderSession,
   } = ctx;
 
@@ -39,8 +40,25 @@ export function makeTurnInterruptAndTaskStopHandlers(
     const { threadId, taskId, createdAt } = event.payload;
     const thread = yield* resolveThread(threadId);
     if (!thread) return;
-
     const session = thread.session;
+
+    // No session owns a task that outlived a restart, and ending a process by
+    // its number alone is not safe. Say so instead of claiming it stopped.
+    const survivor = yield* (
+      backgroundTaskProcesses?.survivor({ threadId, taskId }) ?? Effect.succeed(undefined)
+    );
+    if (survivor !== undefined) {
+      yield* appendProviderFailureActivity({
+        threadId,
+        kind: "provider.task.stop.failed",
+        summary: "Could not stop the task",
+        detail: `It was started before Solla Code restarted and is still running as process ${survivor}. End that process on the computer it runs on, or ask the agent to.`,
+        turnId: session?.activeTurnId ?? null,
+        createdAt,
+      });
+      return;
+    }
+
     if (!session || session.status === "stopped") {
       // Nothing is left to kill, but the row still claims to run — settle it
       // rather than reporting a failure the user cannot act on.

@@ -141,9 +141,9 @@ export interface OpenBackgroundTask {
  * Tasks still open on threads active within the lookback window whose last
  * report came before `before`.
  *
- * Nothing a provider runs survives a server restart, so at boot these are
- * exactly the tasks the previous process left behind: their runtime is gone
- * and no completion will ever arrive for them.
+ * At boot these are the tasks the previous server left behind. The session
+ * that ran them is gone, so no completion will ever arrive for them, even for
+ * one whose process is still running (see `BackgroundTaskProcesses`).
  */
 export const listOpenBackgroundTasksBefore = (
   sql: SqlClient.SqlClient,
@@ -196,3 +196,33 @@ export const listOpenBackgroundTasksBefore = (
     `;
     return rows.map(({ threadId, taskId }) => ({ threadId, taskId }));
   });
+
+/**
+ * What each task is: the description and kind the provider gave when it last
+ * announced it. A task without a stored `task.started` row is left out.
+ */
+export const describeBackgroundTasks = Effect.fn("describeBackgroundTasks")(function* (
+  sql: SqlClient.SqlClient,
+  input: { readonly threadId: string; readonly taskIds: ReadonlyArray<string> },
+) {
+  if (input.taskIds.length === 0) return [];
+  // SQLite takes the other columns from the row that holds the MAX.
+  return yield* sql<{
+    readonly taskId: string;
+    readonly taskType: string | null;
+    readonly detail: string | null;
+    readonly startedAt: string;
+  }>`
+    SELECT
+      json_extract(payload_json, '$.taskId') AS "taskId",
+      json_extract(payload_json, '$.taskType') AS "taskType",
+      substr(json_extract(payload_json, '$.detail'), 1, 400) AS "detail",
+      MAX(created_at) AS "startedAt"
+    FROM projection_thread_activities
+    WHERE thread_id = ${input.threadId}
+      AND kind = 'task.started'
+      AND json_valid(payload_json)
+      AND json_extract(payload_json, '$.taskId') IN ${sql.in(input.taskIds)}
+    GROUP BY json_extract(payload_json, '$.taskId')
+  `;
+});

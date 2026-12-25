@@ -262,13 +262,15 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
           readonly taskId: string | null;
           readonly taskType: string | null;
           readonly status: string | null;
+          readonly survivingProcessId: number | null;
         }>`
           SELECT
             kind,
             created_at AS "createdAt",
             json_extract(payload_json, '$.taskId') AS "taskId",
             json_extract(payload_json, '$.taskType') AS "taskType",
-            json_extract(payload_json, '$.status') AS "status"
+            json_extract(payload_json, '$.status') AS "status",
+            json_extract(payload_json, '$.survivingProcessId') AS "survivingProcessId"
           FROM projection_thread_activities
             -- Pinned like the task-title lookup: left to the planner, this
             -- walks every activity since oldestCompletedAt, not just tasks.
@@ -290,6 +292,9 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
                   ...(taskRow.taskId === null ? {} : { taskId: taskRow.taskId }),
                   ...(taskRow.taskType === null ? {} : { taskType: taskRow.taskType }),
                   ...(taskRow.status === null ? {} : { status: taskRow.status }),
+                  ...(taskRow.survivingProcessId === null
+                    ? {}
+                    : { survivingProcessId: taskRow.survivingProcessId }),
                 },
               }))
               .toReversed(),

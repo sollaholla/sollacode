@@ -1,4 +1,5 @@
 import { WebPushLive, WebPushTransport } from "./notifications/WebPush.ts";
+import * as BackgroundTaskProcesses from "./backgroundTasks/BackgroundTaskProcesses.ts";
 import { WebPushReactorLive } from "./notifications/WebPushReactor.ts";
 import { FollowUpSuggestionsLive } from "./composer/FollowUpSuggestions.ts";
 import * as PreviewControlNotices from "./preview/ControlNotices.ts";
@@ -322,11 +323,18 @@ const PersistenceLayerLive = Layer.empty.pipe(
 
 const VibePersistenceLive = VibeStoreLive.pipe(Layer.provide(PersistenceLayerLive));
 
+// The command reactor records and checks the processes; the provider service
+// adds what it found to a chat's next prompt. Both need the same instance.
+const BackgroundTaskProcessesLive = BackgroundTaskProcesses.layer.pipe(
+  Layer.provide(PersistenceLayerLive),
+);
+
 const ProviderCommandReactorWithActionApprovalLive = Layer.mergeAll(
   ActionApprovalBroker.layer,
   ProviderCommandReactorLive.pipe(
     Layer.provide(ActionApprovalBroker.layer),
     Layer.provide(VibePersistenceLive),
+    Layer.provide(BackgroundTaskProcessesLive),
   ),
 );
 
@@ -363,6 +371,7 @@ const ProviderSessionDirectoryLayerLive = ProviderSessionDirectoryLive.pipe(
 // `ProviderService` and the per-instance drivers read the same logger pair.
 const ProviderLayerLive = ProviderServiceLive.pipe(
   Layer.provide(VibePersistenceLive),
+  Layer.provide(BackgroundTaskProcessesLive),
   Layer.provide(ProviderAdapterRegistryLive),
   Layer.provideMerge(ProviderSessionDirectoryLayerLive),
 );

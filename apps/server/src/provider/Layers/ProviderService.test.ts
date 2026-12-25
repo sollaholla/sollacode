@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { BackgroundTaskProcesses } from "../../backgroundTasks/BackgroundTaskProcesses.ts";
 import {
   AGENT_CONTINUE_PROMPT,
   AGENT_CONTINUE_PROMPT_WITH_RULES,
@@ -381,7 +382,9 @@ const hasMetricSnapshot = (
       Object.entries(attributes).every(([key, value]) => snapshot.attributes?.[key] === value),
   );
 
-function makeProviderServiceLayer() {
+function makeProviderServiceLayer(options?: {
+  readonly taskNotices?: Pick<BackgroundTaskProcesses["Service"], "notice">;
+}) {
   const codex = makeFakeCodexAdapter();
   const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER, {
     messageDeliveryReceipts: true,
@@ -413,6 +416,11 @@ function makeProviderServiceLayer() {
         Layer.provide(providerAdapterLayer),
         Layer.provide(directoryLayer),
         Layer.provide(vibeLayer),
+        Layer.provide(
+          options?.taskNotices
+            ? Layer.mock(BackgroundTaskProcesses)(options.taskNotices)
+            : Layer.empty,
+        ),
         Layer.provide(defaultServerSettingsLayer),
         Layer.provideMerge(AnalyticsService.layerTest),
         Layer.provide(
@@ -2528,6 +2536,58 @@ it.effect(
       NodeFS.rmSync(tempDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+{
+  let waiting: string | undefined;
+  const restarted = makeProviderServiceLayer({
+    taskNotices: {
+      notice: () =>
+        Effect.sync(() =>
+          waiting === undefined
+            ? undefined
+            : {
+                text: waiting,
+                acknowledge: Effect.sync(() => {
+                  waiting = undefined;
+                }),
+              },
+        ),
+    },
+  });
+  restarted.layer("Background tasks after a restart", (it) => {
+    it.effect("tells the agent with its next message, once the provider has taken it", () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const threadId = asThreadId("thread-restarted-tasks");
+        yield* provider.startSession(threadId, {
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeMode: "full-access",
+        });
+        waiting = "A task is still running as process 4321.";
+        const send = restarted.codex.sendTurn;
+        send.mockImplementationOnce(() =>
+          Effect.fail(
+            new ProviderAdapterRequestError({
+              provider: CODEX_DRIVER,
+              method: "turn/start",
+              detail: "offline",
+            }),
+          ),
+        );
+        yield* Effect.flip(provider.sendTurn({ threadId, input: "Go on." }));
+        yield* provider.sendTurn({ threadId, input: "Go on." });
+        yield* provider.sendTurn({ threadId, input: "And then?" });
+        const inputs = send.mock.calls.map(([sent]) => sent.input ?? "");
+        assert.deepEqual(
+          inputs.map((input) => input.includes("process 4321")),
+          [true, true, false],
+        );
+        assert.include(inputs[1], "Go on.");
+      }),
+    );
+  });
+}
 
 const resumedJobs = makeProviderServiceLayer();
 resumedJobs.layer("Vibe resumed dispatch", (it) => {

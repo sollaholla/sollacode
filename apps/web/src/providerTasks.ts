@@ -1,5 +1,8 @@
 import type { OrchestrationThreadActivity } from "@t3tools/contracts";
-import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
+import {
+  BACKGROUND_TASK_STALE_AFTER_MS,
+  survivingTaskProcessId,
+} from "@t3tools/shared/backgroundTasks";
 
 /**
  * Sub-agents and background work a provider starts during a turn.
@@ -62,6 +65,8 @@ export interface ProviderTask {
   readonly toolUses: number | null;
   /** Provider-reported cumulative task tokens; absent means unknown. */
   readonly totalTokens?: number | null;
+  /** Set when the task's process outlived a Solla Code restart. */
+  readonly survivingProcessId?: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -136,6 +141,7 @@ export function foldProviderTasks(
     if (!taskId) continue;
 
     const existing = byTaskId.get(taskId);
+    const survivingProcessId = survivingTaskProcessId(payload);
     const title =
       stringField(payload, "title") ??
       stringField(payload, "description") ??
@@ -161,6 +167,7 @@ export function foldProviderTasks(
       updatedAt: activity.createdAt,
       toolUses: toolUseCount(payload) ?? existing?.toolUses ?? null,
       totalTokens: taskTokenCount(payload) ?? existing?.totalTokens ?? null,
+      ...(survivingProcessId === null ? {} : { survivingProcessId }),
     });
   }
 
@@ -168,9 +175,13 @@ export function foldProviderTasks(
   // provider session is torn down there is nothing left to run, so a row
   // still folded as "running" is a ghost: the runtime died before it could
   // emit `task.completed`, and the fold has no other way to learn that.
-  // `stopped` is the honest status: we know it is not running.
+  // `stopped` is the honest status: we know it is not running. A task whose
+  // process outlived a server restart is the exception: no session owns it, and
+  // the server closes its row once the process is gone.
   return [...byTaskId.values()].map((task) =>
-    options?.providerSessionEnded === true && !isFinished(task.status)
+    options?.providerSessionEnded === true &&
+    task.survivingProcessId === undefined &&
+    !isFinished(task.status)
       ? {
           ...task,
           status: "stopped" as const,
@@ -226,11 +237,15 @@ export function isProviderTaskActive(task: ProviderTask): boolean {
  * press. The server makes the same distinction on the other side, killing the
  * task where a runtime still owns it and settling the row where none does.
  *
+ * A task that outlived a restart is excluded: no session owns it, so nothing
+ * here can end it.
+ *
  * `plan-refresh` is excluded deliberately: it is server-side work synthesised
  * into the same activity stream, so there is no provider task behind the id.
  */
 export function canStopProviderTask(input: { readonly task: ProviderTask }): boolean {
   if (input.task.status !== "running") return false;
+  if (input.task.survivingProcessId !== undefined) return false;
   if (input.task.taskType === "plan-refresh") return false;
   return true;
 }

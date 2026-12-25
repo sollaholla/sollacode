@@ -5,6 +5,7 @@
  *
  * @module providerService/serviceRuntime
  */
+import { BackgroundTaskProcesses } from "../../../backgroundTasks/BackgroundTaskProcesses.ts";
 import { recoveryDeliverySourceMessageId } from "../../../orchestration/agentModeContinuation.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
@@ -135,6 +136,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
   const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
+  const backgroundTaskProcesses = Option.getOrUndefined(
+    yield* Effect.serviceOption(BackgroundTaskProcesses),
+  );
   const resolveAndProvisionScratchDir = Effect.fn("ProviderService.resolveScratchDir")(function* (
     threadId: ThreadId,
     cwd: string | undefined,
@@ -975,14 +979,27 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       vibeStore
         ?.recordRecoverableStopAllDeploys(recordedAt)
         .pipe(Effect.ignoreCause({ log: true })) ?? Effect.void,
-    processRecovery: (thread: ThreadId, turn?: { cwd: string | undefined }) =>
-      vibeStore?.processes
-        ?.recovery(thread, turn)
-        .pipe(
-          Effect.catch(
-            vibeOwnershipFailure("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
-          ),
-        ) ?? Effect.succeed(undefined),
+    /** What a restart left behind for this chat, for its next prompt. Acknowledge it once sent. */
+    processRecovery: Effect.fn("ProviderService.processRecovery")(function* (
+      thread: ThreadId,
+      turn?: { cwd: string | undefined },
+    ) {
+      const jobs = yield* (
+        vibeStore?.processes
+          ?.recovery(thread, turn)
+          .pipe(
+            Effect.catch(
+              vibeOwnershipFailure("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
+            ),
+          ) ?? Effect.succeed(undefined)
+      );
+      const tasks = yield* backgroundTaskProcesses?.notice(thread) ?? Effect.succeed(undefined);
+      if (!jobs || !tasks) return jobs ?? tasks;
+      return {
+        text: `${jobs.text}\n\n${tasks.text}`,
+        acknowledge: Effect.andThen(jobs.acknowledge, tasks.acknowledge),
+      };
+    }),
     validateDeployAdmission,
     resolveAndProvisionScratchDir,
     prepareMcpSession,

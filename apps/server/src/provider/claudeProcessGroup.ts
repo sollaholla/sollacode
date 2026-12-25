@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - The Claude SDK's spawn hook is a synchronous Node API.
 import { lowerJobPriority } from "../process/processPriority.ts";
 import { ownedCommand, windowsJobHost } from "../vibe/processHost.ts";
+import { noteChatProcess } from "./chatProcessRoots.ts";
 import * as NodeChildProcess from "node:child_process";
 
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -15,7 +16,8 @@ const CLAUDE_GROUP_WATCH_SCRIPT = [
 
 /**
  * Spawns the Claude CLI in its own process group, for the SDK's
- * `spawnClaudeCodeProcess` option. Windows Vibe sessions use a job instead.
+ * `spawnClaudeCodeProcess` option. Windows has no such groups: Vibe sessions
+ * use a job there, and other chats start the CLI as the SDK itself would.
  *
  * Two leaks it closes:
  * - When the CLI exits it stops the MCP servers it started, but not their
@@ -36,9 +38,11 @@ export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
       env: options.env,
       signal: options.signal,
       windowsHide: true,
-      stdio: "pipe",
+      // Nothing reads the CLI's error output, and a full pipe would block it.
+      stdio: ["pipe", "pipe", "ignore"],
     });
     lowerJobPriority(launch, child.pid);
+    noteChatProcess(options.env.SOLLA_THREAD_ID, child.pid);
     return child;
   }
   const child = NodeChildProcess.spawn(
@@ -53,6 +57,7 @@ export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
     },
   );
   lowerJobPriority(launch, child.pid);
+  noteChatProcess(options.env.SOLLA_THREAD_ID, child.pid);
   child.once("exit", () => signalProcessGroup(child.pid, "SIGKILL"));
   // Node's typings make stdin and stdout nullable once stdio has a fourth
   // entry; both are pipes here.

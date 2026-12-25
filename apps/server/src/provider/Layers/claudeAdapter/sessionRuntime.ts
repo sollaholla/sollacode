@@ -19,7 +19,6 @@ import {
   type ProviderRuntimeEvent,
   type ThreadId,
 } from "@t3tools/contracts";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -31,7 +30,6 @@ import * as Queue from "effect/Queue";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { makeClaudeTransport } from "../ClaudeTokenOptimizerProxy.ts";
 import { ServerConfig } from "../../../config.ts";
-import { ownsProcessSession } from "../../../vibe/processHost.ts";
 import { spawnClaudeProcessGroup } from "../../claudeProcessGroup.ts";
 import { resolveClaudeSdkExecutablePath } from "../../Drivers/ClaudeExecutable.ts";
 import { makeClaudeEnvironment } from "../../Drivers/ClaudeHome.ts";
@@ -115,8 +113,6 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
   const managedNativeEventLogger =
     options?.nativeEventLogger === undefined ? nativeEventLogger : undefined;
 
-  // On Windows only Vibe needs the hook to launch in a kernel job.
-  const groupClaudeProcesses = (yield* HostProcessPlatform) !== "win32";
   const createQuery =
     options?.createQuery ??
     (async (input: {
@@ -131,8 +127,6 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
       // MCP servers) before releasing the first prompt to Claude.
       const warmQuery = await startup({
         options:
-          (!groupClaudeProcesses &&
-            !ownsProcessSession(input.options.env?.SOLLA_THREAD_ID ?? "")) ||
           input.options.spawnClaudeCodeProcess !== undefined
             ? input.options
             : { ...input.options, spawnClaudeCodeProcess: spawnClaudeProcessGroup },

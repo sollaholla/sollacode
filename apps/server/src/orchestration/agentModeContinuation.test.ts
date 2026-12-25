@@ -508,6 +508,7 @@ function taskActivity(input: {
   readonly offsetMs: number;
   readonly taskType?: string;
   readonly status?: string;
+  readonly survivingProcessId?: number;
 }): OrchestrationThreadActivity {
   return {
     id: EventId.make(`${input.kind}:${input.taskId}:${input.offsetMs}`),
@@ -518,6 +519,9 @@ function taskActivity(input: {
       taskId: input.taskId,
       ...(input.taskType === undefined ? {} : { taskType: input.taskType }),
       ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.survivingProcessId === undefined
+        ? {}
+        : { survivingProcessId: input.survivingProcessId }),
     },
     turnId: null,
     createdAt: isoAt(T0 + input.offsetMs),
@@ -525,6 +529,20 @@ function taskActivity(input: {
 }
 
 describe("outstandingBackgroundTasks", () => {
+  it("does not wait for a task that outlived a restart: nothing will report it finished", () => {
+    expect(
+      outstandingBackgroundTasks([
+        taskActivity({ kind: "task.started", taskId: "bash-1", offsetMs: 0 }),
+        taskActivity({
+          kind: "task.started",
+          taskId: "bash-1",
+          offsetMs: 60_000,
+          survivingProcessId: 4321,
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
   it("reports a task that started and never reported terminal", () => {
     expect(
       outstandingBackgroundTasks([
@@ -779,6 +797,24 @@ describe("isControlOnlyAgentTurn", () => {
 });
 
 describe("threadLostBackgroundTaskAtRestart", () => {
+  it("does not resume the chat again for a task an earlier restart already reported", () => {
+    expect(
+      threadLostBackgroundTaskAtRestart({
+        activities: [
+          taskActivity({ kind: "task.started", taskId: "bash-1", offsetMs: 0 }),
+          taskActivity({
+            kind: "task.started",
+            taskId: "bash-1",
+            offsetMs: 10_000,
+            survivingProcessId: 4321,
+          }),
+        ],
+        turnCompletedAt: isoAt(T0 + 30_000),
+        bootedAtEpochMs: T0 + 130_000,
+      }),
+    ).toBe(false);
+  });
+
   // The reported shape: the agent backgrounds a test run, signs off to wait,
   // and the provider reports the task stopped as the app shuts down. Nothing is
   // left alive to re-invoke it.
