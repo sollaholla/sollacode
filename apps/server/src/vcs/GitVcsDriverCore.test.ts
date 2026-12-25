@@ -1604,6 +1604,147 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    describe("primary remote lookup", () => {
+      /** Checks out `feature`, with `main` two commits deep, in a repository without remotes. */
+      const initFeatureRepo = (cwd: string) =>
+        Effect.gen(function* () {
+          yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["branch", "-M", "main"]);
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "second commit"]);
+          yield* git(cwd, ["checkout", "-b", "feature"]);
+        });
+
+      /** The ahead counts one local and one remote status poll report. */
+      const pollAheadCounts = (driver: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+        Effect.gen(function* () {
+          const local = yield* driver.statusDetailsLocal(cwd);
+          const remote = yield* driver.statusDetailsRemote(cwd);
+          return [local.aheadCount, remote.aheadCount];
+        });
+
+      for (const scenario of [
+        { name: "no remotes", remote: null, upstream: false, firstRemoteLists: 1 },
+        {
+          name: "only a non-origin remote",
+          remote: "backup",
+          upstream: false,
+          firstRemoteLists: 1,
+        },
+        { name: "origin", remote: "origin", upstream: false, firstRemoteLists: 0 },
+        { name: "origin and an upstream", remote: "origin", upstream: true, firstRemoteLists: 0 },
+      ]) {
+        it.effect(`repeated status polls look remotes up once with ${scenario.name}`, () =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            yield* initFeatureRepo(cwd);
+            yield* git(cwd, ["commit", "--allow-empty", "-m", "feature commit"]);
+            if (scenario.remote !== null) {
+              const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+              yield* git(remote, ["init", "--bare"]);
+              yield* git(cwd, ["remote", "add", scenario.remote, remote]);
+              yield* git(cwd, ["push", scenario.remote, "main"]);
+              if (scenario.upstream) {
+                yield* git(cwd, ["push", "-u", scenario.remote, "feature"]);
+              }
+            }
+            const { driver, commands } = yield* makeRecordingDriver();
+            const pollRound = Effect.gen(function* () {
+              commands.length = 0;
+              const local = yield* driver.statusDetailsLocal(cwd);
+              const remote = yield* driver.statusDetailsRemote(cwd);
+              const ran = (args: string) =>
+                commands.filter((command) => command.join(" ") === args).length;
+              return {
+                status: { local, remote },
+                lookups: { originExists: ran("remote get-url origin"), listRemotes: ran("remote") },
+              };
+            });
+
+            const first = yield* pollRound;
+            const second = yield* pollRound;
+
+            assert.deepStrictEqual(
+              { first: first.lookups, second: second.lookups },
+              {
+                first: { originExists: 1, listRemotes: scenario.firstRemoteLists },
+                second: { originExists: 0, listRemotes: 0 },
+              },
+            );
+            assert.deepStrictEqual(second.status, first.status);
+            assert.equal(first.status.local.aheadOfDefaultCount, 1);
+            assert.equal(first.status.remote.aheadOfDefaultCount, 1);
+          }),
+        );
+      }
+
+      it.effect("polls see a remote added through the driver straight away", () =>
+        Effect.gen(function* () {
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const cwd = yield* makeTmpDir();
+          const linked = yield* makeTmpDir("git-vcs-driver-linked-");
+          const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+          yield* initFeatureRepo(cwd);
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "feature commit"]);
+          yield* git(cwd, ["worktree", "add", "-b", "linked", linked]);
+          // One commit behind the local main, so the count tells which base was used.
+          yield* git(cwd, ["update-ref", "refs/remotes/backup/main", "main~1"]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [1, 1]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, linked), [1, 1]);
+
+          yield* driver.ensureRemote({ cwd, preferredName: "backup", url: remote });
+
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [2, 2]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, linked), [2, 2]);
+        }),
+      );
+
+      it.effect("polls see an outside remote change after the TTL and actions see it at once", () =>
+        Effect.gen(function* () {
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+          yield* initFeatureRepo(cwd);
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "feature commit"]);
+          yield* git(cwd, ["update-ref", "refs/remotes/backup/main", "main~1"]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [1, 1]);
+
+          // Raw git, so the change bypasses the driver's own invalidation.
+          yield* git(cwd, ["remote", "add", "backup", remote]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [1, 1]);
+          assert.equal((yield* driver.statusDetails(cwd)).aheadCount, 2);
+          assert.equal(yield* driver.findPrimaryRemoteName(cwd), "backup");
+
+          yield* TestClock.adjust("6 minutes");
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [2, 2]);
+
+          yield* git(cwd, ["remote", "rename", "backup", "mirror"]);
+          assert.equal(yield* driver.findPrimaryRemoteName(cwd), "mirror");
+          yield* git(cwd, ["remote", "remove", "mirror"]);
+          assert.equal(yield* driver.findPrimaryRemoteName(cwd), null);
+        }),
+      );
+
+      it.effect("a push ignores the remote lookup cached by earlier polls", () =>
+        Effect.gen(function* () {
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+          yield* initFeatureRepo(cwd);
+          yield* git(remote, ["init", "--bare"]);
+          yield* git(cwd, ["update-ref", "refs/remotes/backup/main", "main~1"]);
+          yield* git(cwd, ["update-ref", "refs/remotes/backup/feature", "main~1"]);
+          assert.deepStrictEqual(yield* pollAheadCounts(driver, cwd), [0, 0]);
+          yield* git(cwd, ["remote", "add", "backup", remote]);
+
+          // Compared with the cached answer, no remote, there would be nothing to push.
+          assert.deepInclude(yield* driver.pushCurrentBranch(cwd, null), {
+            status: "pushed",
+            upstreamBranch: "backup/feature",
+          });
+        }),
+      );
+    });
+
     it.effect("reports combined staged and unstaged edits to the same file", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
