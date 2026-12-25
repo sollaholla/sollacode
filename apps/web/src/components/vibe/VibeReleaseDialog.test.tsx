@@ -67,6 +67,7 @@ vi.mock("../../state/vibe", () => ({
     releaseHistory: fixture.releaseHistoryAtom,
     deployAttempts: fixture.deployAttemptsAtom,
     shipRelease: { _tag: "shipRelease" },
+    mergeAnyway: { _tag: "mergeAnyway" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
     deployRelease: { _tag: "deployRelease" },
@@ -435,6 +436,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               projectTitle="Acme Demo"
               workspaceRoot="/Users/me/acme"
               releaseApproval="manual"
+              canMergeAnyway
             />
           </TooltipProvider>,
         );
@@ -445,6 +447,32 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(held?.textContent).toContain("Merges after Add shared schema: needs the new field");
       // The empty message would contradict the list.
       expect(document.body.textContent).not.toContain("No items staged for release yet");
+
+      const merge = held!.querySelector<HTMLButtonElement>(
+        '[aria-label="Merge Build dashboard card anyway"]',
+      )!;
+      await act(async () => merge.click());
+      const confirmation = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-merge-anyway-dialog"]',
+      )!;
+      expect(confirmation.textContent).toContain(
+        "Build dashboard card waits for Add shared schema: needs the new field.",
+      );
+      fixture.noopCommand.mockClear();
+      fixture.noopCommand.mockResolvedValueOnce({
+        _tag: "Success",
+        value: { status: "merging" },
+      } as never);
+      await act(async () =>
+        [...confirmation.querySelectorAll("button")]
+          .find((button) => button.textContent === "Merge anyway")!
+          .click(),
+      );
+      expect(fixture.noopCommand).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: "item-held", expectedSetAt: "2026-12-10T10:00:00.000Z" },
+      });
+      expect(document.querySelector('[data-testid="vibe-merge-anyway-dialog"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();

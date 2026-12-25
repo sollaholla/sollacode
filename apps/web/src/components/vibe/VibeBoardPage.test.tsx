@@ -84,6 +84,7 @@ const fixture = vi.hoisted(() => ({
       readonly environment: { readonly label: string };
       readonly vibeMergeAfter?: boolean;
       readonly vibeMergeGroups?: boolean;
+      readonly vibeMergeAnyway?: boolean;
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
@@ -169,6 +170,12 @@ const fixture = vi.hoisted(() => ({
   liftMergeAfter: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   setMergeGroup: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
   clearMergeGroup: vi.fn(async (_args?: unknown): Promise<unknown> => ({ _tag: "Success" })),
+  mergeAnyway: vi.fn(
+    async (_args?: unknown): Promise<unknown> => ({
+      _tag: "Success",
+      value: { status: "merging" },
+    }),
+  ),
   shipRelease: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   retryItem: vi.fn(
@@ -612,6 +619,7 @@ vi.mock("../../state/vibe", () => ({
     liftMergeAfter: { _tag: "liftMergeAfter" },
     setMergeGroup: { _tag: "setMergeGroup" },
     clearMergeGroup: { _tag: "clearMergeGroup" },
+    mergeAnyway: { _tag: "mergeAnyway" },
     clearMergeWait: { _tag: "clearMergeWait" },
     retryItem: { _tag: "retryItem" },
     steerItem: { _tag: "steerItem" },
@@ -643,6 +651,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "liftMergeAfter") return fixture.liftMergeAfter;
     if (cmd?._tag === "setMergeGroup") return fixture.setMergeGroup;
     if (cmd?._tag === "clearMergeGroup") return fixture.clearMergeGroup;
+    if (cmd?._tag === "mergeAnyway") return fixture.mergeAnyway;
     if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
     if (cmd?._tag === "retryItem") return fixture.retryItem;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
@@ -12975,7 +12984,11 @@ describe("VibeBoardPage", () => {
       workspaceKind: "worktree",
     };
     const landed: VibeItem = { ...makeItem("landed", "done"), title: "Landed work" };
-    const open = async (snapshot: Parameters<typeof makeSnapshot>[0], supported = true) => {
+    const open = async (
+      snapshot: Parameters<typeof makeSnapshot>[0],
+      supported = true,
+      canMergeAnyway = supported,
+    ) => {
       fixture.configs = new Map([
         [
           ENV_ID,
@@ -12984,6 +12997,7 @@ describe("VibeBoardPage", () => {
             environment: { label: "Studio Mac" },
             vibeMergeAfter: supported,
             vibeMergeGroups: supported,
+            vibeMergeAnyway: canMergeAnyway,
           },
         ],
       ]);
@@ -12994,6 +13008,7 @@ describe("VibeBoardPage", () => {
       fixture.liftMergeAfter.mockClear();
       fixture.setMergeGroup.mockClear();
       fixture.clearMergeGroup.mockClear();
+      fixture.mergeAnyway.mockClear();
       fixture.shipRelease.mockClear();
       const container = document.createElement("div");
       container.style.height = "100dvh";
@@ -13108,6 +13123,7 @@ describe("VibeBoardPage", () => {
         expect(toasts).toHaveBeenCalledWith(
           expect.objectContaining({
             title: "Shipping 1 item",
+            actionProps: expect.objectContaining({ children: "Show held" }),
             description: expect.stringContaining(
               'Left out, held on purpose: "Build dashboard card" (Merges after Add shared schema: needs the new field).',
             ),
@@ -13422,6 +13438,184 @@ describe("VibeBoardPage", () => {
       } finally {
         await board.close();
       }
+    });
+
+    const confirmation = () =>
+      document.querySelector<HTMLElement>('[data-testid="vibe-merge-anyway-dialog"]');
+    const answer = (label: string) =>
+      act(async () =>
+        [...confirmation()!.querySelectorAll("button")]
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    const alertText = () => confirmation()!.querySelector('[role="alert"]')?.textContent;
+
+    it("merges a held ticket anyway once its reason was confirmed, and Cancel changes nothing", async () => {
+      const board = await open({ items: [held, schema] });
+      try {
+        await board.pick("held", "Merge anyway…");
+        expect(confirmation()!.textContent).toContain(
+          "Build dashboard card waits for Add shared schema: needs the new field.",
+        );
+        expect(confirmation()!.textContent).not.toContain("paused");
+        await answer("Cancel");
+        expect(confirmation()).toBeNull();
+        expect(fixture.mergeAnyway).not.toHaveBeenCalled();
+
+        await board.pick("held", "Merge anyway…");
+        await answer("Merge anyway");
+        expect(fixture.mergeAnyway).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held", expectedSetAt: setAt },
+        });
+        expect(confirmation()).toBeNull();
+        expect(fixture.liftMergeAfter).not.toHaveBeenCalled();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("shows a hold that changed while the confirmation was open before anyone can merge", async () => {
+      const replaced: VibeItem = {
+        ...held,
+        mergeAfter: {
+          condition: { kind: "release" },
+          reason: "launch day",
+          mergeWhenMet: false,
+          setBy,
+          setAt: "2026-12-10T11:00:00.000Z",
+        },
+      };
+      const update = async (item: VibeItem) => {
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({
+            usesWorktrees: true,
+            repositoryRoot: REPOSITORY_ROOT,
+            items: [item, schema],
+          }),
+        );
+        await board.render();
+      };
+      const board = await open({ items: [held, schema] });
+      try {
+        await board.pick("held", "Merge anyway…");
+        await update(replaced);
+        expect(alertText()).toContain("This hold was changed while you were reading.");
+        await answer("Show new hold");
+        expect(fixture.mergeAnyway).not.toHaveBeenCalled();
+        expect(confirmation()!.textContent).toContain(
+          "is held until someone releases it: launch day.",
+        );
+        expect(alertText()).toBe("");
+        await answer("Merge anyway");
+        expect(fixture.mergeAnyway).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { itemId: "held", expectedSetAt: "2026-12-10T11:00:00.000Z" },
+        });
+
+        // Changed so late that only the server noticed.
+        await update(held);
+        await board.pick("held", "Merge anyway…");
+        fixture.mergeAnyway.mockImplementationOnce(async () => {
+          await update(replaced);
+          return { _tag: "Failure", cause: Cause.fail(new Error("The merge hold changed.")) };
+        });
+        await answer("Merge anyway");
+        expect(alertText()).toBe("The merge hold changed.");
+        expect(confirmation()!.textContent).toContain("launch day.");
+        fixture.mergeAnyway.mockClear();
+        await update({ ...held, mergeAfter: null });
+        expect(confirmation()!.textContent).toContain("was held, but its hold has ended.");
+        await answer("Merge anyway");
+        expect(fixture.mergeAnyway).toHaveBeenCalledOnce();
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("says what still comes first when the board is paused or a priority ticket holds it", async () => {
+      const blocker: VibeItem = {
+        ...makeItem("blocker", "needs-you"),
+        title: "Repair the build",
+        mergePriority: true,
+        attention: { kind: "turn-failed", message: "It stopped.", at: setAt },
+      };
+      for (const [snapshot, text] of [
+        [{ status: "paused" }, "The board is paused, so it merges once the board runs again."],
+        [{}, "Repair the build holds the board, so it merges after that ticket."],
+      ] as const) {
+        const board = await open({ ...snapshot, items: [held, schema, blocker] });
+        try {
+          await board.pick("held", "Merge anyway…");
+          expect(confirmation()!.textContent).toContain(text);
+        } finally {
+          await board.close();
+        }
+      }
+    });
+
+    it("names the ticket that holds the board once a hold is over, and only then blames a pause", async () => {
+      const over: VibeItem = { ...held, mergeAfter: { ...held.mergeAfter!, metAt: setAt } };
+      const blocker: VibeItem = {
+        ...makeItem("blocker", "needs-you"),
+        title: "Repair the build",
+        mergePriority: true,
+        attention: { kind: "turn-failed", message: "It stopped.", at: setAt },
+      };
+      for (const [snapshot, badge] of [
+        [
+          { items: [over, schema, blocker] },
+          "Waiting to merge behind Repair the build · Needs you",
+        ],
+        [{ status: "paused", items: [over, schema, blocker] }, "Ready to merge · Board paused"],
+      ] as const) {
+        const board = await open(snapshot);
+        try {
+          expect(board.find("vibe-item-stuck-wait-held")?.textContent).toBe(badge);
+          expect(board.container.textContent).not.toContain("Merges when the board runs");
+        } finally {
+          await board.close();
+        }
+      }
+      // A priority ticket that is being worked on needs nobody, so the card only says it waits.
+      const board = await open({
+        items: [over, schema, { ...blocker, status: "working", attention: null }],
+      });
+      try {
+        expect(board.find("vibe-item-stuck-wait-held")).toBeNull();
+        expect(board.find("vibe-item-merge-hold-held")).toBeNull();
+        expect(
+          [...board.container.querySelectorAll("span")].find(
+            (span) => span.textContent === "Waiting to merge",
+          )?.title,
+        ).toContain("Repair the build");
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("offers Merge anyway only where nothing but the merge is left and the server has it", async () => {
+      const labels = async (item: VibeItem, canMergeAnyway: boolean) => {
+        const board = await open({ items: [item, schema] }, true, canMergeAnyway);
+        try {
+          await act(async () => board.find("vibe-item-more-held")!.click());
+          return [...document.querySelectorAll('[role="menuitem"]')].map(
+            (entry) => entry.textContent,
+          );
+        } finally {
+          await board.close();
+        }
+      };
+      expect(await labels(held, true)).toEqual([
+        "Change merge hold…",
+        "Lift merge hold",
+        "Merge anyway…",
+      ]);
+      expect(await labels(held, false)).not.toContain("Merge anyway…");
+      expect(await labels({ ...held, status: "reviewing" }, true)).not.toContain("Merge anyway…");
+      // One that merges together with others never lands without them.
+      const mergeGroup = groupOf([held, false], [schema, false]);
+      expect(await labels({ ...held, mergeGroup }, true)).not.toContain("Merge anyway…");
     });
 
     it("offers no hold on a folder board, or where the server cannot hold merges", async () => {

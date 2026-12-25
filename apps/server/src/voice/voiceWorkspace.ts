@@ -15,7 +15,14 @@ import {
   resolveThreadReference,
   type NamedThread,
 } from "@t3tools/shared/threadRouting";
-import { isVibeWaitingForMergeGroup } from "@t3tools/shared/vibe";
+import {
+  describeVibeStuckWait,
+  findVibeStuckWaits,
+  isVibeMergeHeld,
+  isVibeWaitingForMergeGroup,
+  type VibeStuckWait,
+} from "@t3tools/shared/vibe";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -62,21 +69,27 @@ const byNewest = (left: ChatRow, right: ChatRow) =>
   (right.lastActivityAt ?? "").localeCompare(left.lastActivityAt ?? "");
 
 /** What keeps a ticket from going on, or null when nothing does. */
-export function ticketWaitsFor(item: VibeItem): string | null {
+export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | null {
   if (item.openQuestions?.some((question) => question.askedAfterReviewRound === undefined))
     return "an answer from the person";
   if (item.attention !== null) return clip(item.attention.message, 200);
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
-  if (item.mergeAfter && item.status === "ready-to-release")
-    return clip(describeMergeAfter(item, item.mergeAfter), 200);
+  if (item.mergeAfter && item.status === "ready-to-release") {
+    // The hold is over, so what keeps it is the ticket that holds the board.
+    const behind = stuck && stuck.itemId !== item.itemId && !isVibeMergeHeld(item);
+    return clip(
+      behind ? describeVibeStuckWait(item, stuck) : describeMergeAfter(item, item.mergeAfter),
+      200,
+    );
+  }
   if (isVibeWaitingForMergeGroup(item)) return clip(describeMergeGroup(item), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
   return item.spaceWait === undefined ? null : "free disk space";
 }
 
-const ticketRow = (item: VibeItem) => {
-  const waitsFor = ticketWaitsFor(item);
+const ticketRow = (item: VibeItem, stuck?: VibeStuckWait) => {
+  const waitsFor = ticketWaitsFor(item, stuck);
   return {
     title: item.title,
     stage: item.status,
@@ -267,6 +280,13 @@ export const makeVoiceWorkspace = Effect.gen(function* () {
   ) {
     const project = yield* findBoardProject(speaksFor, projectName);
     const { board, items } = yield* boards.snapshot(project.projectId);
+    const stuckWaits = findVibeStuckWaits({
+      items,
+      boardStatus: board.status,
+      autoDequeue: board.autoDequeue !== false,
+      nowMs: yield* Clock.currentTimeMillis,
+    });
+    const row = (item: VibeItem) => ticketRow(item, stuckWaits.get(item.itemId));
     if (ticket !== undefined) {
       const found = resolveThreadReference(
         new Map(
@@ -285,13 +305,13 @@ export const makeVoiceWorkspace = Effect.gen(function* () {
             found.kind === "ambiguous"
               ? `Several tickets fit "${ticket}".`
               : `No ticket is called "${ticket}".`,
-          closest: close.slice(0, MAX_CANDIDATES).map(({ item }) => ticketRow(item)),
+          closest: close.slice(0, MAX_CANDIDATES).map(({ item }) => row(item)),
         };
       }
       const { item, notes } = yield* boards.itemDetail(found.thread.item.itemId);
       return {
         project: project.title,
-        ...ticketRow(item),
+        ...row(item),
         description: clip(item.description, 1_500),
         ...(item.submittedSummary === null ? {} : { summary: clip(item.submittedSummary, 1_000) }),
         reviewRounds: item.reviewRound,
@@ -310,7 +330,7 @@ export const makeVoiceWorkspace = Effect.gen(function* () {
       ...(board.snoozedUntil ? { snoozedUntil: board.snoozedUntil } : {}),
       openTickets: open.length,
       doneTickets: done.length,
-      tickets: open.slice(0, MAX_LISTED_TICKETS).map(ticketRow),
+      tickets: open.slice(0, MAX_LISTED_TICKETS).map(row),
       latestDone: done.slice(0, MAX_LISTED_DONE).map((item) => item.title),
     };
   });

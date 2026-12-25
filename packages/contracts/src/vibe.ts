@@ -448,7 +448,10 @@ export const VibeMergeAfter = Schema.Struct({
   setAt: IsoDateTime,
   /** When the condition was met, while the merge still waits for its review or for the board. */
   metAt: Schema.optionalKey(IsoDateTime),
-  /** When the ticket moved to Needs you because a ticket it waited for is gone. */
+  /**
+   * When the ticket moved to Needs you over this hold: a ticket it waits for is gone, or, with
+   * `metAt` set, the hold ended but the merge could not start.
+   */
   brokenAt: Schema.optionalKey(IsoDateTime),
   /**
    * Solla put this hold on a ticket whose merge group lost the ticket named in `condition`, so
@@ -457,14 +460,6 @@ export const VibeMergeAfter = Schema.Struct({
   mergedTogether: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeMergeAfter = typeof VibeMergeAfter.Type;
-
-/** A held ticket left out of a release. */
-export const VibeMergeHeldItem = Schema.Struct({
-  itemId: VibeItemId,
-  title: Schema.String,
-  mergeAfter: VibeMergeAfter,
-});
-export type VibeMergeHeldItem = typeof VibeMergeHeldItem.Type;
 
 export const VibeMergeGroupMember = Schema.Struct({
   itemId: VibeItemId,
@@ -491,6 +486,16 @@ export const VibeMergeGroup = Schema.Struct({
   merging: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeMergeGroup = typeof VibeMergeGroup.Type;
+
+/** A held ticket left out of a release. */
+export const VibeMergeHeldItem = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.String,
+  mergeAfter: VibeMergeAfter,
+  /** Set when it merges together with others, so it cannot be merged without them. */
+  mergeGroup: Schema.optionalKey(VibeMergeGroup),
+});
+export type VibeMergeHeldItem = typeof VibeMergeHeldItem.Type;
 
 /** A staged ticket left out of a release because its group is not ready. */
 export const VibeMergeGroupedItem = Schema.Struct({
@@ -2043,6 +2048,13 @@ export const VibeItemSetMergeGroupInput = Schema.Struct({
   ),
 });
 export type VibeItemSetMergeGroupInput = typeof VibeItemSetMergeGroupInput.Type;
+
+export const VibeItemMergeAnywayInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** `setAt` of the hold the person was shown. Any other hold is refused, so they read it first. */
+  expectedSetAt: IsoDateTime,
+});
+export type VibeItemMergeAnywayInput = typeof VibeItemMergeAnywayInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,

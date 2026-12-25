@@ -215,6 +215,8 @@ import {
   buildMergeWaitResumeNote,
   buildMergeWaitResumeSystemNote,
   describeMergeAfter,
+  describeMergeFailure,
+  VIBE_MERGE_STALL_MS,
 } from "./mergeWaits.ts";
 import {
   describeGroupConflict,
@@ -397,14 +399,14 @@ export const VIBE_SCHEDULER_STEP_TIMEOUT_MS = 12 * 60_000;
  */
 export const VIBE_MERGE_WAIT_NOTE_MS = 60_000;
 /**
- * A merging item that has waited this long on something that should clear by
+ * A merging item that has waited `VIBE_MERGE_STALL_MS` on something that should clear by
  * itself (the merge lock, its own earlier step, the project folder) goes to
  * Needs you with Retry merge instead of merging forever. Waiting behind a
  * priority blocker, an interrupt hold or another item on the shared Release
  * Agent chat never escalates: each has its own bound or owner control. The
  * priority blocker itself waits for that chat only while a check runs in it.
  */
-export const VIBE_MERGE_STALL_MS = 30 * 60_000;
+export { VIBE_MERGE_STALL_MS };
 /** Consecutive failed merge steps before the item goes to Needs you with the error. */
 export const VIBE_MERGE_STEP_FAILURE_LIMIT = 3;
 
@@ -1893,17 +1895,10 @@ export const make = Effect.gen(function* () {
         return;
       }
       mergeStepFailures.delete(item.itemId);
-      const error = Cause.squash(cause);
-      const detail =
-        typeof error === "object" && error !== null && "detail" in error
-          ? String(error.detail)
-          : error instanceof Error
-            ? error.message
-            : String(error);
       yield* needsYou(
         item,
         "merge-blocked",
-        `Merging into ${mergeTargetLabel(item)} failed ${failures} times in a row: ${detail.replace(/\s+/gu, " ").slice(0, 400)}. Retry merge, or delete the item.`,
+        `Merging into ${mergeTargetLabel(item)} failed ${failures} times in a row: ${describeMergeFailure(cause)}. Retry merge, or delete the item.`,
       );
     });
 

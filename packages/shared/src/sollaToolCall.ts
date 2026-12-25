@@ -962,6 +962,8 @@ export function describeSollaToolCall(
           return described("task", "Set Vibe tickets to merge together");
         case "clear_merge_group":
           return described("task", "Undid a Vibe merge group");
+        case "merge_anyway":
+          return described("task", "Merged a held Vibe ticket without waiting");
         case "clear_merge_wait":
           return described("task", "Cleared a merge wait");
         case "check_verification_config":

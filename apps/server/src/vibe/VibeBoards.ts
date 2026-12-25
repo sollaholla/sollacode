@@ -186,6 +186,7 @@ import {
   type RelayedEnvironment,
   type VibeDeployComputer,
   type VibeActor,
+  type VibeItemMergeAnywayInput,
   type VibeItemSetMergeAfterInput,
   type VibeMergeHeldItem,
   VibeMergeGroupId,
@@ -222,11 +223,13 @@ import {
   clearMergeWaitForOwnerTx,
   clearMergeWaitForWorkerTx,
   describeMergeAfter,
+  describeMergeFailure,
   isVibeItemCancelled,
   readWorkerMergeWaitStatus,
   reconcileMergeWaitsTx,
   requestMergeWaitTx,
   toVibeItemMergeWait,
+  VIBE_MERGE_STALL_MS,
   type ClearMergeWaitWorkerResult,
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
@@ -1014,6 +1017,16 @@ export interface VibeBoardsShape {
   /** Ends an item's merge hold now, as if its condition had been met. */
   readonly liftMergeAfter: (
     itemId: VibeItemId,
+    by: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Merges a held item without waiting: ends its hold and approves its release in one write, then
+   * starts the normal merge as soon as the board allows it. Only for an item whose merge is all
+   * that is left. Refused when `expectedSetAt` is not the hold the item has now, so nobody confirms
+   * a reason they did not see. A hold that ended by itself meanwhile simply merges.
+   */
+  readonly mergeAnyway: (
+    input: VibeItemMergeAnywayInput,
     by: VibeActor,
   ) => Effect.Effect<VibeItem, VibeError>;
   /**
@@ -2396,6 +2409,13 @@ const latestOpenReview = (reviews: ReadonlyArray<VibeReviewRecord>) =>
       (latest, review) => (latest === null || review.round > latest.round ? review : latest),
       null,
     );
+
+/** For a group whose tickets came to merge into different places. */
+const SPLIT_GROUP_MESSAGE =
+  "The tickets in this merge group no longer merge into the same branch of the same repository, so they cannot land together. Nothing landed. Undo the group, then merge them one by one.";
+
+/** Ends a sentence whose last words someone else wrote, who may have ended it already. */
+const withPeriod = (text: string) => (/[.!?]$/u.test(text) ? text : `${text}.`);
 
 const clip = (text: string, max: number) => {
   const trimmed = text.trim();
@@ -5392,7 +5412,7 @@ export const make = Effect.gen(function* () {
    * Moves staged items whose merge hold is met on: into merging when they are approved, and to
    * ordinary Staged when they still need the owner's release. A paused board, or one another
    * item holds, lands nothing yet, so an approved item stays until a later pass. Runs under the
-   * caller's lock; one item's failure never keeps the others.
+   * caller's lock; one item's failure never keeps the others, and one that lasts goes to the owner.
    */
   const releaseMetHolds = (projectId?: ProjectId) =>
     Effect.gen(function* () {
@@ -5401,12 +5421,9 @@ export const make = Effect.gen(function* () {
       for (const item of yield* store.listMergeAfterItems(projectId)) {
         if (item.status !== "ready-to-release" || item.mergeAfter?.metAt === undefined) continue;
         const outcome = yield* releaseMetHold(item).pipe(
-          Effect.catchCause((cause) =>
-            Effect.as(
-              Effect.logWarning("vibe.merge-hold.release-failed", { itemId: item.itemId, cause }),
-              "waiting" as const,
-            ),
-          ),
+          // A paused or held board is an ordinary wait, so it starts the count again.
+          Effect.tap(() => Effect.sync(() => holdStartFailures.delete(item.itemId))),
+          Effect.catchCause((cause) => holdStartFailed(item, cause)),
         );
         if (outcome === "waiting") continue;
         changedProjects.add(item.projectId);
@@ -5414,6 +5431,60 @@ export const make = Effect.gen(function* () {
       }
       return { changedProjects, promotedAny };
     });
+
+  /** Merges that keep failing to start after their hold ended, and since when. */
+  const holdStartFailures = new Map<
+    VibeItemId,
+    { readonly metAt: string; readonly sinceMs: number }
+  >();
+
+  /** Tries again on the next pass, and asks the owner once it has failed for too long. */
+  const holdStartFailed = (item: VibeItemRecord, cause: Cause.Cause<unknown>) =>
+    Effect.gen(function* () {
+      const metAt = item.mergeAfter?.metAt;
+      if (metAt === undefined || Cause.hasInterruptsOnly(cause)) return "waiting" as const;
+      yield* Effect.logWarning("vibe.merge-hold.release-failed", { itemId: item.itemId, cause });
+      const nowMs = yield* Clock.currentTimeMillis;
+      const prior = holdStartFailures.get(item.itemId);
+      const failing =
+        prior !== undefined && prior.metAt === metAt ? prior : { metAt, sinceMs: nowMs };
+      holdStartFailures.set(item.itemId, failing);
+      const waitedMs = nowMs - failing.sinceMs;
+      if (waitedMs < VIBE_MERGE_STALL_MS) return "waiting" as const;
+      const asked = yield* store.withTransaction(
+        Effect.gen(function* () {
+          const current = Option.getOrNull(yield* store.getItem(item.itemId));
+          const hold = current?.mergeAfter;
+          if (current?.status !== "ready-to-release" || hold == null || hold.metAt !== metAt) {
+            return false;
+          }
+          const now = yield* nowIso;
+          const message = `The merge hold ended, but the merge could not start for ${Math.round(waitedMs / 60_000)} minutes: ${describeMergeFailure(cause).replace(/\.+$/u, "")}. Nothing landed. Retry merge, or delete the item.`;
+          yield* store.saveItem({
+            ...current,
+            status: "needs-you",
+            attention: { kind: "merge-blocked", message, at: now },
+            updatedAt: now,
+          });
+          // Retry merge takes the merge up from its hold, with any approval that came with it.
+          yield* store.setMergeAfter(item.itemId, { ...hold, brokenAt: now });
+          yield* addLeaseSystemNote(current, `Needs you: ${message}`);
+          return true;
+        }),
+      );
+      holdStartFailures.delete(item.itemId);
+      return asked ? ("stopped" as const) : ("waiting" as const);
+    }).pipe(
+      Effect.catchCause((failure) =>
+        Effect.as(
+          Effect.logWarning("vibe.merge-hold.escalation-failed", {
+            itemId: item.itemId,
+            cause: failure,
+          }),
+          "waiting" as const,
+        ),
+      ),
+    );
 
   const releaseMetHold = Effect.fn("VibeBoards.releaseMetHold")(function* (item: VibeItemRecord) {
     // A ticket in a merge group still waits for the others, with the approval the hold gave it.
@@ -5511,22 +5582,54 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const started = new Set<ProjectId>();
       for (const state of yield* listMergeGroupStates(store, projectId)) {
-        if (!isMergeGroupReady(state) || isMergeGroupLanding(state)) continue;
+        if (!isMergeGroupReady(state) || isMergeGroupLanding(state)) {
+          groupStartFailures.delete(state.group.groupId);
+          continue;
+        }
         const begun = yield* startGroupMerge(state).pipe(
-          Effect.catchCause((cause) =>
-            Effect.as(
-              Effect.logWarning("vibe.merge-group.start-failed", {
-                groupId: state.group.groupId,
-                cause,
-              }),
-              false,
-            ),
-          ),
+          Effect.tap(() => Effect.sync(() => groupStartFailures.delete(state.group.groupId))),
+          Effect.catchCause((cause) => groupStartFailed(state, cause)),
         );
         if (begun) started.add(state.group.projectId);
       }
       return started;
     });
+
+  /** Groups whose merge keeps failing to start, and since when. */
+  const groupStartFailures = new Map<VibeMergeGroupId, number>();
+
+  /** Tries again on the next pass, and asks the owner once it has failed for too long. */
+  const groupStartFailed = (state: MergeGroupState, cause: Cause.Cause<unknown>) =>
+    Effect.gen(function* () {
+      if (Cause.hasInterruptsOnly(cause)) return false;
+      const { groupId } = state.group;
+      yield* Effect.logWarning("vibe.merge-group.start-failed", { groupId, cause });
+      const nowMs = yield* Clock.currentTimeMillis;
+      const sinceMs = groupStartFailures.get(groupId) ?? nowMs;
+      groupStartFailures.set(groupId, sinceMs);
+      if (nowMs - sinceMs < VIBE_MERGE_STALL_MS) return false;
+      yield* stopGroupLead(
+        groupLead(state),
+        yield* nowIso,
+        `Every ticket in this merge group passed, but the merge could not start for ${Math.round((nowMs - sinceMs) / 60_000)} minutes: ${describeMergeFailure(cause).replace(/\.+$/u, "")}. Nothing landed. Retry merge, or undo the group.`,
+      );
+      groupStartFailures.delete(groupId);
+      return true;
+    }).pipe(
+      Effect.catchCause((failure) =>
+        Effect.as(
+          Effect.logWarning("vibe.merge-group.escalation-failed", {
+            groupId: state.group.groupId,
+            cause: failure,
+          }),
+          false,
+        ),
+      ),
+    );
+
+  /** The ticket that carries the group's merge: one the board gives priority, or the oldest. */
+  const groupLead = ({ members }: MergeGroupState) =>
+    members.find((member) => member.mergePriority) ?? members[0]!;
 
   /** The one place a group's tickets agree on: where they merge, and whether each is approved. */
   const groupMergePlan = Effect.fn("VibeBoards.groupMergePlan")(function* (state: MergeGroupState) {
@@ -5553,13 +5656,12 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  /** Stops a group whose tickets came to merge into different places. */
-  const blockSplitGroup = Effect.fn("VibeBoards.blockSplitGroup")(function* (
+  /** Hands a group's merge to the owner on the ticket that carries it. */
+  const stopGroupLead = Effect.fn("VibeBoards.stopGroupLead")(function* (
     lead: VibeItemRecord,
     now: string,
+    message: string,
   ) {
-    const message =
-      "The tickets in this merge group no longer merge into the same branch of the same repository, so they cannot land together. Nothing landed. Undo the group, then merge them one by one.";
     const blocked: VibeItemRecord = {
       ...lead,
       status: "needs-you",
@@ -5575,11 +5677,11 @@ export const make = Effect.gen(function* () {
   ) {
     const plan = yield* groupMergePlan(state);
     if (plan.stored.status !== "running" || !plan.approved) return false;
-    const lead = state.members.find((member) => member.mergePriority) ?? state.members[0]!;
+    const lead = groupLead(state);
     if (!vibeCanActivate(yield* activationGate(lead.projectId), lead.itemId)) return false;
     const now = yield* nowIso;
     if (!plan.sameTarget) {
-      yield* blockSplitGroup(lead, now);
+      yield* stopGroupLead(lead, now, SPLIT_GROUP_MESSAGE);
       return true;
     }
     const members = state.members.map(
@@ -10915,12 +11017,24 @@ export const make = Effect.gen(function* () {
       return parked;
     });
 
-  /** Marks a hold met now, returning an item it stopped to Staged. */
-  const endHold = (item: VibeItemRecord, now: string, note: string) =>
+  /**
+   * Marks a hold met now, returning an item it stopped to Staged. `approve` also gives the release
+   * approval, in the same write.
+   */
+  const endHold = (
+    item: VibeItemRecord,
+    now: string,
+    note: string,
+    options?: { readonly approve: boolean },
+  ) =>
     store.withTransaction(
       Effect.gen(function* () {
         const { brokenAt: _broken, ...hold } = item.mergeAfter!;
-        const mergeAfter = { ...hold, metAt: now };
+        const mergeAfter = {
+          ...hold,
+          metAt: now,
+          ...(options?.approve ? { mergeWhenMet: true } : {}),
+        };
         const next = isVibeMergeAfterBroken(item)
           ? yield* parkMerge(item, now)
           : { ...item, updatedAt: now };
@@ -11006,7 +11120,7 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({ detail: "This ticket's merge is not held." });
         }
         const now = yield* nowIso;
-        if (item.mergeAfter.metAt === undefined) {
+        if (item.mergeAfter.metAt === undefined || isVibeMergeAfterBroken(item)) {
           return yield* endHold(item, now, `Merge hold lifted by ${who}.`).pipe(
             Effect.mapError(storeFailure("lifting the merge hold")),
           );
@@ -11024,6 +11138,79 @@ export const make = Effect.gen(function* () {
           )
           .pipe(Effect.mapError(storeFailure("lifting the merge hold")));
         return item;
+      }),
+    ).pipe(Effect.andThen(settledItem(itemId)));
+
+  const mergeAnyway: VibeBoardsShape["mergeAnyway"] = ({ itemId, expectedSetAt }, by) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+        const held = isVibeMergeHeld(item);
+        if (
+          item.status === "done" ||
+          vibeRecoveryAwaitsRedeploy(item) ||
+          (item.status === "merging" && !held)
+        ) {
+          return;
+        }
+        const group = yield* mergeGroupState(item);
+        if (group !== null) {
+          return yield* refuse(
+            `"${item.title}" merges together with ${mergeGroupOthers(group, item)}, so it cannot merge alone. ${held ? "Lift its hold" : "Ship the whole group"}, or undo the group first.`,
+          );
+        }
+        const broken = isVibeMergeAfterBroken(item);
+        if (!broken && item.status !== "ready-to-release" && item.status !== "merging") {
+          return yield* refuse(
+            `Only a ticket that has nothing left but its merge can be merged now. This one is not there yet (status: ${formatVibeItemStatusLabel(item.status)}).${held ? " Lift its hold if it should not wait later." : ""}`,
+          );
+        }
+        const now = yield* nowIso;
+        const who = formatVibeActor(by, "the owner");
+        const approve = (mergeAfter: VibeMergeAfter) =>
+          store
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* store.saveItem({ ...item, updatedAt: now });
+                yield* store.setMergeAfter(itemId, { ...mergeAfter, mergeWhenMet: true });
+                yield* addLeaseSystemNote(
+                  item,
+                  `Merge approved by ${who}. Its hold had already ended.`,
+                );
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("approving the merge")));
+
+        const { mergeAfter } = item;
+        if (mergeAfter == null) {
+          // It ended while they were deciding, which leaves nothing to carry the approval.
+          return yield* approve({
+            condition: { kind: "release" },
+            mergeWhenMet: true,
+            setBy: by,
+            setAt: now,
+            metAt: now,
+          });
+        }
+        if (!held && !broken) {
+          if (mergeAfter.mergeWhenMet || item.releaseApprovedAt != null) return;
+          return yield* approve(mergeAfter);
+        }
+        const hold = withPeriod(describeMergeAfter(item, mergeAfter));
+        if (held && mergeAfter.setAt !== expectedSetAt) {
+          return yield* refuse(
+            `This ticket's merge hold changed, so nothing was merged. It now says: ${hold} Confirm again if it should still merge without waiting.`,
+          );
+        }
+        yield* endHold(
+          item,
+          now,
+          held
+            ? `Merge approved by ${who}, without waiting. It was held: ${hold}`
+            : `Merge approved by ${who}. Its hold had already ended.`,
+          { approve: true },
+        ).pipe(Effect.mapError(storeFailure("ending the merge hold")));
       }),
     ).pipe(Effect.andThen(settledItem(itemId)));
 
@@ -11378,7 +11565,7 @@ export const make = Effect.gen(function* () {
           return { admitted: false, parked: { projectId: item.projectId, releaseTurn } };
         }
         if (!plan.sameTarget) {
-          yield* blockSplitGroup(item, now);
+          yield* stopGroupLead(item, now, SPLIT_GROUP_MESSAGE);
           return { admitted: false, parked: { projectId: item.projectId, releaseTurn: null } };
         }
         const shared = (yield* listOpenReleasesOf(item)).find((release) =>
@@ -17037,7 +17224,7 @@ export const make = Effect.gen(function* () {
           (item.mergeGroupId == null || shippableGroups.has(item.mergeGroupId)),
       );
       const groupedItems = yield* listGroupedItems(items, groupStates, context);
-      const heldItems = yield* listHeldItems(items, context);
+      const heldItems = yield* listHeldItems(items, groupStates, context);
       const stagedRoots = yield* Effect.forEach(allStaged, (item) =>
         itemRepositoryRoot(item, context),
       );
@@ -17148,15 +17335,21 @@ export const make = Effect.gen(function* () {
     });
 
   /** Staged items of the selected repository whose merge is held, with what holds each one. */
-  const listHeldItems = (items: ReadonlyArray<VibeItemRecord>, context: VibeProjectContext) =>
+  const listHeldItems = (
+    items: ReadonlyArray<VibeItemRecord>,
+    states: ReadonlyArray<MergeGroupState>,
+    context: VibeProjectContext,
+  ) =>
     Effect.gen(function* () {
+      const groups = mergeGroupsByItem(states);
       const held: Array<VibeMergeHeldItem> = [];
       for (const item of items) {
         const { itemId, title, status, mergeAfter } = item;
         if (status !== "ready-to-release" || mergeAfter == null) continue;
         const root = yield* itemRepositoryRoot(item, context);
         if (sameVibeWorkspacePath(root, context.workspaceRoot)) {
-          held.push({ itemId, title, mergeAfter });
+          const mergeGroup = groups.get(itemId);
+          held.push({ itemId, title, mergeAfter, ...(mergeGroup ? { mergeGroup } : {}) });
         }
       }
       return held;
@@ -17251,12 +17444,12 @@ export const make = Effect.gen(function* () {
         const groupedItems = yield* listGroupedItems(staged, groupStates, context);
         // One ticket carries its group's merge. The others stay in Staged until all have landed.
         const carried = new Set(
-          readyGroups.flatMap(({ members }) => {
-            const lead = members.find((member) => member.mergePriority) ?? members[0];
-            return members.flatMap(({ itemId }) => (itemId === lead?.itemId ? [] : [itemId]));
+          readyGroups.flatMap((state) => {
+            const lead = groupLead(state);
+            return state.members.flatMap(({ itemId }) => (itemId === lead.itemId ? [] : [itemId]));
           }),
         );
-        const heldItems = yield* listHeldItems(staged, context);
+        const heldItems = yield* listHeldItems(staged, groupStates, context);
         const targets = yield* Effect.filter(requested, (item) =>
           Effect.map(itemRepositoryRoot(item, context), (root) =>
             sameVibeWorkspacePath(root, context.workspaceRoot),
@@ -17284,7 +17477,11 @@ export const make = Effect.gen(function* () {
                         (held) =>
                           `"${held.title}": ${describeMergeAfter({ status: "ready-to-release" }, held.mergeAfter)}`,
                       )
-                      .join("; ")}. Lift a hold to ship its ticket now.`,
+                      .join("; ")}. ${
+                      heldItems.some(({ mergeGroup }) => mergeGroup === undefined)
+                        ? "Choose Merge anyway on a ticket to ship it now without waiting."
+                        : "Lift the hold to let the merge group go on, or undo the group."
+                    }`,
                     VIBE_NOTE_MAX_LENGTH,
                   ),
           });
@@ -20799,6 +20996,7 @@ export const make = Effect.gen(function* () {
     cancelMerge,
     setMergeAfter,
     liftMergeAfter,
+    mergeAnyway,
     parkHeldMerge,
     setMergeGroup,
     clearMergeGroup,

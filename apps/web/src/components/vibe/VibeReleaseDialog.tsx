@@ -1,5 +1,5 @@
 import { describeVibeMergeGroup, VibeGroupedItemList } from "./VibeMergeGroup";
-import { VibeHeldItemList } from "./VibeMergeHold";
+import { VibeHeldItemList, VibeMergeAnywayDialog } from "./VibeMergeHold";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import { VibeSharedProvider } from "./VibeSharedProvider";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
@@ -24,6 +24,7 @@ import {
   type VibeResourceEstimate,
   type VibeDeployWorkflowFile,
   type VibeItemId,
+  type VibeMergeHeldItem,
   type VibeReleaseApprovalMode,
   type VibeReleaseChangedFile,
   type VibeReleaseHistoryEntry,
@@ -46,6 +47,7 @@ import {
   resolveVibeReleaseItemChats,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
+  vibeActivationBlocker,
   validateVibeDeployWorkflowPath,
   type VibeWorkflowChatEntry,
 } from "@t3tools/shared/vibe";
@@ -859,6 +861,7 @@ export function VibeReleaseDialog({
   initialTab,
   initialHistoryReleaseId,
   heldReleaseIds,
+  canMergeAnyway = false,
   onOpenChange,
   onCloseComplete,
   environmentId,
@@ -901,6 +904,8 @@ export function VibeReleaseDialog({
   readonly initialHistoryReleaseId?: VibeReleaseId | undefined;
   readonly heldReleaseIds?: ReadonlyArray<VibeReleaseId> | undefined;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
+  /** Whether this board's computer can merge a held ticket without waiting. */
+  readonly canMergeAnyway?: boolean | undefined;
   readonly onOpenChange: (open: boolean) => void;
   readonly onCloseComplete?: (() => void) | undefined;
   readonly environmentId: EnvironmentId;
@@ -1145,6 +1150,13 @@ export function VibeReleaseDialog({
   const stagedItems = canRelease ? (preview?.stagedItems ?? []) : [];
   const heldItems = canRelease ? (preview?.heldItems ?? []) : [];
   const groupedItems = canRelease ? (preview?.groupedItems ?? []) : [];
+  const [mergeAnywayHeld, setMergeAnywayHeld] = useState<VibeMergeHeldItem | null>(null);
+  const mergeAnywayTriggerRef = useRef<HTMLElement | null>(null);
+  const boardPaused = currentSnapshot?.board.status === "paused";
+  const blockerTitle = useMemo(
+    () => vibeActivationBlocker(currentSnapshot?.items ?? [])?.title,
+    [currentSnapshot?.items],
+  );
   const shippingItems = preview?.shippingItems ?? [];
   const recentReleases = useMemo(() => {
     const entries = liveRecentReleases ?? preview?.recentReleases ?? [];
@@ -1531,6 +1543,8 @@ export function VibeReleaseDialog({
               failure instanceof Error ? failure.message : String(failure),
             ),
           });
+          // It may have been refused over a hold set since, which the list then shows.
+          refreshPreview();
         } else {
           setVersionInput("");
           toastManager.add({
@@ -3388,10 +3402,22 @@ export function VibeReleaseDialog({
                   {heldItems.length > 0 ? (
                     <section aria-label="Held on purpose" className="flex flex-col gap-2.5">
                       <TabSectionHeading title={`Held on purpose (${heldItems.length})`} />
-                      <VibeHeldItemList heldItems={heldItems} />
+                      <VibeHeldItemList
+                        heldItems={heldItems}
+                        blockerTitle={boardPaused ? undefined : blockerTitle}
+                        onMergeAnyway={
+                          canMergeAnyway
+                            ? (held, trigger) => {
+                                mergeAnywayTriggerRef.current = trigger;
+                                setMergeAnywayHeld(held);
+                              }
+                            : undefined
+                        }
+                      />
                       <p className="text-caption leading-relaxed text-muted-foreground">
-                        Shipping leaves these out. Change or lift a hold from the ticket on the
-                        board.
+                        {canMergeAnyway && heldItems.some((held) => held.mergeGroup === undefined)
+                          ? "Shipping leaves these out. Merge anyway approves one and merges it without waiting. Change or lift a hold from the ticket on the board."
+                          : "Shipping leaves these out. Change or lift a hold from the ticket on the board."}
                       </p>
                     </section>
                   ) : null}
@@ -3850,6 +3876,21 @@ export function VibeReleaseDialog({
             ) : null}
           </div>
         </DialogFooter>
+        {mergeAnywayHeld ? (
+          <VibeMergeAnywayDialog
+            key={mergeAnywayHeld.itemId}
+            environmentId={environmentId}
+            held={mergeAnywayHeld}
+            live={currentSnapshot?.items.find((item) => item.itemId === mergeAnywayHeld.itemId)}
+            boardPaused={boardPaused}
+            blockerTitle={blockerTitle}
+            finalFocus={() =>
+              mergeAnywayTriggerRef.current?.isConnected ? mergeAnywayTriggerRef.current : null
+            }
+            onClose={() => setMergeAnywayHeld(null)}
+            onSettled={refreshPreview}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   );

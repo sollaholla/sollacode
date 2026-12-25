@@ -768,7 +768,16 @@ You can set a hold on any item that has not landed yet, including one that is qu
 
 **Change or lift it.** The same menu then offers **Change merge hold…** and **Lift merge hold**, and the item's details have **Change** and **Lift hold**.
 
-**When the hold ends**, the item goes through its normal release check and merges by itself. Its passed review stays valid, and the Builder is only woken for a conflict or a failed check. If the board is paused, the merge follows when the board runs again.
+**Merge anyway.** When only the merge is left and you don't want to wait any longer, choose **Merge anyway** in the card's menu, in the item's details, or next to the item under **Held on purpose** in the release window. A short confirmation shows what the item waits for and why, for example "Add new field waits for Add shared schema: needs the new field." Confirming ends the hold and starts the normal merge in one step.
+
+- **Merge anyway** counts as your approval, also with **Manual release**. **Lift hold** only ends the hold: an item you have not approved then waits in **Staged** for you.
+- It skips the wait, never the checks. The review has already passed, the release check still runs, and a failed check or a conflict is handled as for any other item.
+- If the board is paused, or a priority item holds it, that comes first. The confirmation says so, and the merge follows by itself.
+- If the hold was changed while the confirmation was open, nothing is merged until you have seen the new one.
+- It is not offered while the item is still queued, being built or in review. Use **Lift hold** there.
+- The item's history says that you merged it without waiting, and what it was waiting for.
+
+**When the hold ends**, the item goes through its normal release check and merges by itself. Its passed review stays valid, and the Builder is only woken for a conflict or a failed check. If the board is paused, the merge follows when the board runs again. If a priority item holds the board, the card names that item, as it does for an item that is merging.
 
 A hold is not an approval. On a board with **Manual release**, an item you have not approved goes back to waiting in **Staged** for you. To skip that step, tick **Merge by itself when the hold ends**, which approves the release in advance. Boards with **Auto-merge** and items you already approved need nothing extra.
 
@@ -777,11 +786,12 @@ A hold is not an approval. On a board with **Manual release**, an item you have 
 **When a hold needs you:**
 
 - If an item it waits for is deleted or given up, the held item moves to **Needs you** and names that item. One that is still being built or reviewed carries on first, with a note on its card, and asks once only the merge is left. Choose **Retry merge** to merge without it, or change the hold.
+- If the hold has ended but the merge keeps failing to start, the item moves to **Needs you** after 30 minutes with the reason. Choose **Retry merge** to try again.
 - If the other item will not move by itself, the card says so in the same words as [a Builder's wait](#waiting-on-another-item-to-merge), such as **Needs Start**.
 
 **What cannot be held.** Vibe refuses a circle, where items would end up waiting for each other, and counts the waits Builders set themselves. It also refuses a deploy recovery that is holding the board, because everything else waits for that one, and items that work directly in the project folder, because they have no separate merge.
 
-**From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_after` and `lift_merge_after`. Give one condition: `mergeAfterItemIds`, `mergeNotBefore` (a time with its UTC offset, such as `2026-12-28T09:00:00-05:00`) or `mergeUntilReleased`. `mergeHoldReason` and `mergeWhenHoldEnds` are optional. The item's details say which chat set the hold. Builder, Reviewer, Advisor, Release and Deploy chats cannot hold another item's merge; a Builder keeps `vibe_merge_wait` for its own work.
+**From a chat.** A chat that may manage the board can call `vibe_board` with `set_merge_after` and `lift_merge_after`. Give one condition: `mergeAfterItemIds`, `mergeNotBefore` (a time with its UTC offset, such as `2026-12-28T09:00:00-05:00`) or `mergeUntilReleased`. `mergeHoldReason` and `mergeWhenHoldEnds` are optional. The item's details say which chat set the hold. When you ask for it, the chat can also use `merge_anyway` with `expectedHoldSetAt`, the `mergeAfter.setAt` of the hold it told you about; the item's history then names that chat. Builder, Reviewer, Advisor, Release and Deploy chats cannot hold another item's merge or merge a held one; a Builder keeps `vibe_merge_wait` for its own work.
 
 ## Merging tickets together
 
@@ -800,12 +810,13 @@ A group is not an approval. With **Auto-merge** the group merges by itself. With
 - If the release check or a conflict points to one item, that item goes back to its Builder with the details. The others keep their passed reviews and wait for it.
 - If two items conflict with each other, the one merged later is adjusted to fit the earlier one.
 - If it is not clear which item is at fault, one card of the group moves to **Needs you** and says what failed. Choose **Retry merge** to check again, use **Send back** in the details of the item that needs work, or undo the group.
+- If every item has passed but the merge keeps failing to start, one card moves to **Needs you** after 30 minutes with the reason.
 
 **Shipping one alone** is refused. The message names the others, so you can ship the whole group or undo it first. The release window always selects a group as a whole, and lists groups that are not complete under **Waiting for their group**.
 
 **Change or undo it.** The same menu then offers **Change merge group…** and **Undo merge group**, and the item's details have **Change** and **Undo group**. Undoing makes each one an ordinary item again: a passed one merges under the board's normal approval. If one item's branch already contains another's work, it waits for that one to land first. A landing that has already started cannot be changed.
 
-**Holds and deleted items.** A [merge hold](#holding-a-merge-on-purpose) on one item holds the whole group. If an item in the group is deleted or given up, the others move to **Needs you** and name it; one still being built or reviewed carries on first and asks once it has passed. **Retry merge** goes on without the missing item.
+**Holds and deleted items.** A [merge hold](#holding-a-merge-on-purpose) on one item holds the whole group. **Merge anyway** is not offered for an item in a group, because it would land without the others: lift the hold, or undo the group first. If an item in the group is deleted or given up, the others move to **Needs you** and name it; one still being built or reviewed carries on first and asks once it has passed. **Retry merge** goes on without the missing item.
 
 **What cannot be grouped.** Vibe refuses items on different boards, repositories or target branches, items that already belong to another group, repairs of a failed deploy, items on a repeating schedule, items that work directly in the project folder, and a group whose items would wait for each other.
 

@@ -1,7 +1,12 @@
-import type { VibeMergeAfter } from "@t3tools/contracts";
+import type { VibeItemId, VibeMergeAfter } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeVibeHeldItems, describeVibeMergeHold, formatVibeMergeTime } from "./VibeMergeHold";
+import {
+  describeVibeHeldItems,
+  describeVibeHoldReason,
+  describeVibeMergeHold,
+  formatVibeMergeTime,
+} from "./VibeMergeHold";
 
 describe("formatVibeMergeTime", () => {
   // Built from local parts, so these hold in whatever time zone the viewer is in.
@@ -39,6 +44,32 @@ describe("what holds a merge, in words", () => {
       `Merges ${formatVibeMergeTime(at, "24-hour")}: launch day`,
     );
     expect(staged(hold({ kind: "release" }))).toBe("Merge held until released");
+  });
+
+  it("says after a title what it waits for, naming every ticket that has not landed", () => {
+    const why = (...args: Parameters<typeof hold>) =>
+      describeVibeHoldReason(hold(...args), "24-hour");
+    const targets = (["Add shared schema", "Ship the API", "Move the logo"] as const).map(
+      (title, index) => ({
+        itemId: `item-${index}` as VibeItemId,
+        title,
+        state: "waiting" as const,
+      }),
+    );
+    expect(why({ kind: "items", targets: [targets[0]!] }, "needs the new field")).toBe(
+      "waits for Add shared schema: needs the new field.",
+    );
+    expect(why({ kind: "items", targets })).toBe(
+      "waits for Add shared schema, Ship the API, and Move the logo.",
+    );
+    expect(
+      why({ kind: "items", targets: [{ ...targets[0]!, state: "landed" }, targets[1]!] }, "Why?"),
+    ).toBe("waits for Ship the API: Why?");
+    const at = new Date(2026, 11, 28, 9, 0).toISOString();
+    expect(why({ kind: "time", at }, "launch day.")).toBe(
+      `is held until ${formatVibeMergeTime(at, "24-hour")}: launch day.`,
+    );
+    expect(why({ kind: "release" })).toBe("is held until someone releases it.");
   });
 
   it("lists what a release leaves out, or says nothing", () => {
