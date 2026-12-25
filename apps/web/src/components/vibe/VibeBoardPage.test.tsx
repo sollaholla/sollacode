@@ -2513,7 +2513,7 @@ describe("VibeBoardPage", () => {
           if (!tab) throw new Error(`Missing ${label} tab`);
           await act(async () => tab.click());
           const target = Array.from(container.querySelectorAll("button")).find((button) =>
-            button.textContent.startsWith(`Item ${status}-15`),
+            button.textContent.startsWith(`Item ${status}-8`),
           );
           const scrollport = target?.closest<HTMLElement>(boardScrollportSelector);
           if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
@@ -9364,13 +9364,13 @@ describe("VibeBoardPage", () => {
       container.querySelectorAll(`[id^="vibe-item-card-${prefix}-"]`).length;
     try {
       await board.render();
-      expect(cardIds("queued")).toBe(50);
+      expect(cardIds("queued")).toBe(20);
       await act(async () =>
         [...container.querySelectorAll("button")]
           .find((button) => button.textContent?.startsWith("Shipped archive (50)"))!
           .click(),
       );
-      expect(cardIds("shipped")).toBe(50);
+      expect(cardIds("shipped")).toBe(20);
 
       // An update as it arrives while an agent works: new board object, one changed item, one note.
       fixture.redrawnCards.length = 0;
@@ -9410,6 +9410,513 @@ describe("VibeBoardPage", () => {
       await board.unmount();
       container.remove();
     }
+  });
+
+  describe("long lanes", () => {
+    /** `Date.now` follows the fixture, and the board's own clock ticks when the test says so. */
+    async function passTime(minutes: number) {
+      fixture.nowMs += minutes * 60_000;
+      await act(async () => vi.advanceTimersByTime(30_000));
+    }
+    const note = (itemId: string, over: Partial<VibeNote> = {}) =>
+      ({
+        noteId: `note-${itemId}` as VibeNoteId,
+        itemId: itemId as VibeItemId,
+        projectId: PROJECT_ID,
+        kind: "progress",
+        text: "Reading the code",
+        createdAt: "2026-12-10T11:00:00.000Z",
+        ...over,
+      }) as unknown as VibeNote;
+    const release = (releaseId: string, over: Partial<VibeReleaseHistoryEntry> = {}) =>
+      ({
+        releaseId,
+        status: "shipped",
+        releaseVersion: releaseId,
+        itemIds: [],
+        createdAt: "2026-12-10T10:00:00.000Z",
+        shippedAt: "2026-12-10T10:00:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        ...over,
+      }) as unknown as VibeReleaseHistoryEntry;
+    const openBoard = async () => {
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      return {
+        container,
+        render: board.render,
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+    const card = (container: HTMLElement, itemId: string) =>
+      container.querySelector<HTMLElement>(`#vibe-item-card-${itemId}`);
+    const cardsIn = (container: HTMLElement, prefix: string) =>
+      [...container.querySelectorAll<HTMLElement>(`[id^="vibe-item-card-${prefix}-"]`)].map(
+        (element) => element.id.slice("vibe-item-card-".length),
+      );
+    const openLane = (container: HTMLElement, label: string) =>
+      act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Board columns"] button')]
+          .find((tab) => tab.firstElementChild?.textContent === label)!
+          .click(),
+      );
+    const mockPhoneWidth = () => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(max-width: 767px)"
+          ? {
+              ...matchMedia(query),
+              matches: true,
+              addEventListener: () => {},
+              removeEventListener: () => {},
+            }
+          : matchMedia(query),
+      );
+    };
+
+    it("lets the clock redraw only the cards that show a time, and keeps those times right", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const at = (minutes: number) =>
+        new Date(fixture.nowMs + minutes * 60_000).toISOString() as IsoDateTime;
+      const plain = [
+        ...Array.from({ length: 10 }, (_, index) => makeItem(`plain-${index}`, "queued")),
+        // It worked once, but its card says nothing about when.
+        { ...makeItem("plain-requeued", "queued"), lastWorkerActivityAt: at(-5) },
+        { ...makeItem("plain-staged", "done"), lastWorkerActivityAt: at(-5) },
+      ];
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            ...plain,
+            {
+              ...makeItem("scheduled", "queued"),
+              schedule: { kind: "once" as const, runAt: at(10) },
+              nextRunAt: at(10),
+            },
+            {
+              ...makeItem("active", "working"),
+              workerActivityState: "running",
+              lastWorkerActivityAt: at(-1),
+            },
+            makeItem("interrupted", "queued"),
+          ],
+          notes: [
+            note("plain-1"),
+            note("interrupted", {
+              kind: "system",
+              text: "The worker was interrupted.",
+              repeatCount: 3,
+              lastOccurredAt: at(-4),
+            } as Partial<VibeNote>),
+          ],
+        }),
+      );
+      const board = await openBoard();
+      const textOf = (itemId: string) => card(board.container, itemId)!.textContent;
+      try {
+        expect(textOf("active")).toContain("Active 1m ago");
+        expect(textOf("interrupted")).toContain("Interrupted 3x, last 4m ago");
+        const schedule = textOf("scheduled");
+
+        fixture.redrawnCards.length = 0;
+        await passTime(3);
+        expect(textOf("active")).toContain("Active 4m ago");
+        expect(textOf("interrupted")).toContain("Interrupted 3x, last 7m ago");
+        expect(textOf("scheduled")).not.toBe(schedule);
+        expect(new Set(fixture.redrawnCards)).toEqual(
+          new Set(["active", "scheduled", "interrupted"]),
+        );
+
+        await passTime(10);
+        expect(textOf("scheduled")).toContain("Due now");
+      } finally {
+        await board.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("redraws only a release's own cards when that release changes", async () => {
+      const items = Array.from({ length: 12 }, (_, index) => makeItem(`staged-${index}`, "done"));
+      const other = release("v1", { itemIds: ["staged-1" as VibeItemId] });
+      const deploying = release("v2", { itemIds: ["staged-4" as VibeItemId] });
+      const first = makeSnapshot({ items, recentReleases: [deploying, other] });
+      fixture.boardResult = AsyncResult.success(first);
+      const board = await openBoard();
+      try {
+        fixture.redrawnCards.length = 0;
+        fixture.boardResult = AsyncResult.success({
+          ...first,
+          recentReleases: [
+            {
+              ...deploying,
+              deployStatus: "running",
+              deployThreadId: "thread-deploy" as ThreadId,
+            } as VibeReleaseHistoryEntry,
+            other,
+          ],
+        });
+        await board.render();
+        expect(new Set(fixture.redrawnCards)).toEqual(new Set(["staged-4"]));
+        expect(card(board.container, "staged-4")!.closest("[data-item-id]")!.innerHTML).toContain(
+          "thread-deploy",
+        );
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("mounts only the open lane's cards on a phone, and keeps an unsent message elsewhere", async () => {
+      mockPhoneWidth();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            ...Array.from({ length: 150 }, (_, index) => ({
+              ...makeItem(`queue-${index}`, "queued"),
+              position: index,
+            })),
+            ...Array.from({ length: 150 }, (_, index) => makeItem(`staged-${index}`, "done")),
+            makeItem("work-1", "working"),
+            makeItem("review-1", "reviewing"),
+            makeItem("stuck-1", "needs-you"),
+          ],
+        }),
+      );
+      const board = await openBoard();
+      const { container } = board;
+      const lanes = () =>
+        Object.fromEntries(
+          ["queue", "staged", "work", "review", "stuck"].map((lane) => [
+            lane,
+            cardsIn(container, lane).length,
+          ]),
+        );
+      const none = { queue: 0, staged: 0, work: 0, review: 0, stuck: 0 };
+      try {
+        expect(lanes()).toEqual({ ...none, queue: 20 });
+        for (const [label, lane, count] of [
+          ["Staged", "staged", 20],
+          ["In progress", "work", 1],
+          ["In review", "review", 1],
+          ["Needs you", "stuck", 1],
+          ["Queue", "queue", 20],
+        ] as const) {
+          await openLane(container, label);
+          expect(lanes(), label).toEqual({ ...none, [lane]: count });
+          // Each tab still names a panel that exists.
+          for (const tab of container.querySelectorAll('[aria-label="Board columns"] button')) {
+            expect(document.getElementById(tab.getAttribute("aria-controls")!)).not.toBeNull();
+          }
+        }
+
+        await act(async () =>
+          container.querySelector<HTMLElement>('[aria-label="Steer Item queue-3"]')!.click(),
+        );
+        const message = () =>
+          container.querySelector<HTMLTextAreaElement>(
+            '[aria-label="Steering instruction for Item queue-3"]',
+          );
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            message(),
+            "Use the shared header",
+          );
+          message()!.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await openLane(container, "Staged");
+        expect(cardsIn(container, "queue")).toEqual(["queue-3"]);
+        await openLane(container, "Queue");
+        expect(cardsIn(container, "queue")).toHaveLength(20);
+        expect(message()?.value).toBe("Use the shared header");
+
+        // Sent and confirmed, the card is like any other again.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await act(async () => message()!.form!.requestSubmit());
+        expect(message()).toBeNull();
+        await act(async () => vi.advanceTimersByTime(4_000));
+        await openLane(container, "Staged");
+        expect(cardsIn(container, "queue")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        await board.close();
+      }
+    });
+
+    it("moves a card within a lane that shows only part of it, by the whole lane's order", async () => {
+      const items = Array.from({ length: 150 }, (_, index) => ({
+        ...makeItem(`queue-${index}`, "queued"),
+        position: index,
+      }));
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+      const board = await openBoard();
+      const menuEntry = async (itemId: string, label: string) => {
+        await act(async () =>
+          board.container
+            .querySelector<HTMLElement>(`[aria-label="Reorder or move Item ${itemId}"]`)!
+            .click(),
+        );
+        return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (entry) => entry.textContent === label,
+        )!;
+      };
+      try {
+        // The last mounted card is not the lane's last.
+        const down = await menuEntry("queue-19", "Move down");
+        expect(down.hasAttribute("data-disabled")).toBe(false);
+        await act(async () => down.click());
+        expect(fixture.moveItem).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { itemId: "queue-19", beforeItemId: "queue-21" },
+        });
+        const bottom = await menuEntry("queue-2", "Move to bottom");
+        await act(async () => bottom.click());
+        expect(fixture.moveItem).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { itemId: "queue-2", beforeItemId: null },
+        });
+        // It was the last card used, so the focus still has somewhere to be.
+        expect(card(board.container, "queue-2")).not.toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    describe("in a browser", () => {
+      const words = "Keep the shared header readable while a long list of tickets loads".split(" ");
+      /** Titles and descriptions of every length, so no two neighbors are equally tall. */
+      const varied = (prefix: string, status: VibeItem["status"], count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          ...makeItem(`${prefix}-${index}`, status),
+          title: `Ticket ${index} ${words.slice(0, (index * 5) % 13).join(" ")}`,
+          description: index % 3 === 0 ? "" : words.slice(0, 4 + ((index * 7) % 9)).join(" "),
+          tags: (index % 4 === 0 ? ["ui", "polish"] : []) as unknown as ReadonlyArray<VibeTag>,
+          position: index,
+        }));
+      const setup = async (width: number, height = 800) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await act(async () => page.viewport(width, height));
+        return page;
+      };
+      const frames = () =>
+        act(async () => {
+          for (let frame = 0; frame < 2; frame += 1) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          }
+        });
+      const rowsOf = (container: HTMLElement, prefix: string) => [
+        ...container.querySelectorAll<HTMLElement>(`[data-item-id^="${prefix}-"]`),
+      ];
+      const scrollerOf = (row: HTMLElement) =>
+        innerWidth < 768
+          ? row.closest<HTMLElement>(boardScrollportSelector)!
+          : row.closest<HTMLElement>('[class~="md:overflow-y-auto"]')!;
+
+      defineTest.runIf(inBrowser).each([320, 375, 430, 1280])(
+        "mounts as much for 300 tickets as for 60, with cards on screen everywhere, at %i px",
+        async (width) => {
+          await setup(width);
+          const show = (count: number) => {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                items: [
+                  ...varied("queue", "queued", count),
+                  ...varied("staged", "ready-to-release", count),
+                  ...varied("shipped", "done", count),
+                ],
+              }),
+            );
+          };
+          show(60);
+          const board = await openBoard();
+          const { container } = board;
+          /** Scrolls the lane that holds `prefix` through its length, and returns its peak size. */
+          const survey = async (prefix: string, gap: number) => {
+            let nodes = 0;
+            for (const share of [0, 0.3, 0.5, 0.8, 1]) {
+              const row = rowsOf(container, prefix)[0]!;
+              const list = row.parentElement!;
+              const scroller = scrollerOf(row);
+              const listTop =
+                list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+              const reach = Math.max(0, list.offsetHeight - scroller.clientHeight);
+              scroller.scrollTop += listTop + share * reach;
+              await frames();
+              const rows = rowsOf(container, prefix);
+              expect(rows.length, `${prefix} at ${share}`).toBeLessThan(40);
+              nodes = Math.max(nodes, list.querySelectorAll("*").length);
+              const view = scroller.getBoundingClientRect();
+              const boxes = rows
+                .map((entry) => entry.getBoundingClientRect())
+                .filter((box) => box.bottom > view.top && box.top < view.bottom);
+              expect(boxes.length, `${prefix} at ${share}`).toBeGreaterThan(1);
+              boxes.slice(1).forEach((box, index) => {
+                expect(box.top - boxes[index]!.bottom).toBeCloseTo(gap, 1);
+              });
+              for (const box of boxes) {
+                expect(box.left).toBeGreaterThanOrEqual(view.left);
+                expect(box.right).toBeLessThanOrEqual(view.right);
+              }
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              if (share === 1) expect(rows.at(-1)!.dataset.itemId).toBe(`${prefix}-${total - 1}`);
+            }
+            return nodes;
+          };
+          let total = 60;
+          const toTop = async (prefix: string) => {
+            for (const element of container.querySelectorAll<HTMLElement>(
+              `${boardScrollportSelector}, [class~="md:overflow-y-auto"]`,
+            )) {
+              element.scrollTop = 0;
+            }
+            await frames();
+            return prefix;
+          };
+          const surveyAll = async () => {
+            const nodes: Record<string, number> = {};
+            nodes.queue = await survey(await toTop("queue"), 10);
+            if (width < 768) {
+              await openLane(container, "Staged");
+              expect(cardsIn(container, "queue")).toEqual([]);
+            }
+            nodes.staged = await survey(await toTop("staged"), 10);
+            nodes.shipped = await survey("shipped", 8);
+            return nodes;
+          };
+          try {
+            if (width < 768) await openLane(container, "Staged");
+            await act(async () =>
+              [...container.querySelectorAll("button")]
+                .find((button) => button.textContent?.startsWith("Shipped archive"))!
+                .click(),
+            );
+            if (width < 768) await openLane(container, "Queue");
+            const small = await surveyAll();
+            total = 300;
+            show(total);
+            await board.render();
+            if (width < 768) await openLane(container, "Queue");
+            const large = await surveyAll();
+            for (const lane of ["queue", "staged", "shipped"]) {
+              expect(large[lane], lane).toBeLessThan(small[lane]! * 1.25);
+            }
+          } finally {
+            await board.close();
+          }
+        },
+      );
+
+      defineTest.runIf(inBrowser)(
+        "opens a ticket far down the lane and uses its menu on a phone",
+        async () => {
+          await setup(375, 760);
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({ items: varied("queue", "queued", 200) }),
+          );
+          const board = await openBoard();
+          const { container } = board;
+          const pointer = await createPointer();
+          try {
+            const scroller = container.querySelector<HTMLElement>(boardScrollportSelector)!;
+            scroller.scrollTop = scroller.scrollHeight / 2;
+            await frames();
+            const row = rowsOf(container, "queue").find((entry) => {
+              const box = entry.getBoundingClientRect();
+              return box.top > 200 && box.bottom < 600;
+            })!;
+            const itemId = row.dataset.itemId!;
+            expect(Number(itemId.split("-")[1])).toBeGreaterThan(50);
+            const menu = row.querySelector('[aria-label^="Reorder or move"]')!;
+            await pointer.click(centerOf(menu));
+            const bottom = await vi.waitFor(() => {
+              const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+                (candidate) => candidate.textContent === "Move to bottom",
+              );
+              expect(entry?.checkVisibility()).toBe(true);
+              return entry!;
+            });
+            await settle(200);
+            await pointer.click(centerOf(bottom));
+            expect(fixture.moveItem).toHaveBeenLastCalledWith({
+              environmentId: ENV_ID,
+              input: { itemId, beforeItemId: null },
+            });
+            expect(card(container, itemId)?.closest("[data-item-id]")).toBe(row);
+            await settle(200);
+
+            row.scrollIntoView({ block: "center" });
+            await frames();
+            await pointer.click(centerOf(card(container, itemId)!));
+            expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+              `Ticket ${itemId.split("-")[1]} `.trim(),
+            );
+            // Closing the details looks for this card, wherever the lane is by then.
+            scroller.scrollTop = 0;
+            await frames();
+            expect(card(container, itemId)?.closest("[data-item-id]")).toBe(row);
+          } finally {
+            await board.close();
+          }
+        },
+      );
+
+      defineTest.runIf(inBrowser)(
+        "drags a card far past the first cards of a long queue and drops it there",
+        async () => {
+          await setup(1280);
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({ items: varied("queue", "queued", 200) }),
+          );
+          const board = await openBoard();
+          const { container } = board;
+          const pointer = await createPointer();
+          try {
+            const row = container.querySelector<HTMLElement>('[data-item-id="queue-2"]')!;
+            const scroller = scrollerOf(row);
+            const view = scroller.getBoundingClientRect();
+            const start = centerOf(row.querySelector('[aria-label^="Reorder Ticket 2"]')!);
+            const drag = await pointer.drag(start);
+            await drag.moveTo({ x: start.x, y: start.y + 20 });
+            await drag.moveTo({ x: start.x + 40, y: view.bottom - 12 });
+            await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(5_000), {
+              timeout: 20_000,
+            });
+            const middle = { x: start.x + 40, y: (view.top + view.bottom) / 2 };
+            await drag.moveTo(middle);
+            await vi.waitFor(async () => {
+              const before = scroller.scrollTop;
+              await frames();
+              expect(scroller.scrollTop).toBe(before);
+            });
+            expect(row.isConnected).toBe(true);
+            expect(row.querySelector('[data-dragging="true"]')).not.toBeNull();
+            expect(rowsOf(container, "queue").length).toBeLessThan(40);
+            expect(cardsIn(container, "queue")).not.toContain("queue-10");
+            await drag.dropAt(middle);
+
+            const { input } = fixture.moveItem.mock.lastCall![0] as {
+              readonly input: { readonly itemId: string; readonly beforeItemId: string };
+            };
+            expect(input.itemId).toBe("queue-2");
+            await frames();
+            // It lands where it was let go, right above the card the server was told.
+            const dropped = row.getBoundingClientRect();
+            expect(Math.abs((dropped.top + dropped.bottom) / 2 - middle.y)).toBeLessThan(200);
+            expect(row.nextElementSibling?.getAttribute("data-item-id")).toBe(input.beforeItemId);
+            expect(Number(input.beforeItemId.split("-")[1])).toBeGreaterThan(30);
+          } finally {
+            await board.close();
+          }
+        },
+      );
+    });
   });
 
   it("does not redraw the board for any chat's tool calls, only its own card, and still ends and stops runs", async () => {
@@ -16859,9 +17366,11 @@ describe("VibeBoardPage", () => {
           await page.viewport(1280, 820);
         }
         await render();
-        const retry = container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Retry Check GPU results"]',
-        )!;
+        const retryButton = () =>
+          container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Retry Check GPU results"]',
+          )!;
+        let retry = retryButton();
         expect(retry.textContent).toBe("Retry");
         expect(container.textContent).not.toContain("Retrying");
         expect(container.textContent).toContain("The agent's turn failed.");
@@ -16875,6 +17384,8 @@ describe("VibeBoardPage", () => {
             await act(async () => {
               await new Promise((r) => setTimeout(r, 80));
             });
+            // A phone mounts the card only once its lane is open.
+            retry = retryButton();
             retry.scrollIntoView({ block: "center" });
             expect(retry.getBoundingClientRect().height).toBeGreaterThan(0);
             expect(retry.getBoundingClientRect().height).toBeLessThan(40);

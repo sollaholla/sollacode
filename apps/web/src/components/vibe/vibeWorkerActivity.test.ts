@@ -14,6 +14,7 @@ import {
   formatWorkerActivityPresentation,
   groupActivityNotes,
   isStalledEscalation,
+  vibeCardShowsMovingTime,
 } from "./vibeWorkerActivity";
 
 const NOW_ISO = "2026-12-18T12:10:00.000Z";
@@ -40,6 +41,46 @@ describe("vibeWorkerActivity", () => {
       expect(formatCompactRelativeAgo("not-a-timestamp", NOW_MS)).toBeNull();
       expect(formatCompactRelativeAgo(null, NOW_MS)).toBeNull();
       expect(formatCompactRelativeAgo(undefined, NOW_MS)).toBeNull();
+    });
+  });
+
+  describe("vibeCardShowsMovingTime", () => {
+    const resting = {
+      status: "queued",
+      attention: null,
+      schedule: null,
+      nextRunAt: null,
+      workerActivityState: null,
+      lastWorkerActivityAt: null,
+      consecutiveInterruptCount: NonNegativeInt.make(0),
+      updatedAt: IsoDateTime.make("2026-12-18T11:00:00.000Z"),
+    } as const;
+    const at = IsoDateTime.make("2026-12-18T12:08:00.000Z");
+
+    it("is false for a ticket that just waits or is finished", () => {
+      expect(vibeCardShowsMovingTime(resting, undefined)).toBe(false);
+      expect(vibeCardShowsMovingTime({ ...resting, status: "done" }, undefined)).toBe(false);
+      const note = makeNote("p1", { kind: "progress", text: "Building", createdAt: at });
+      expect(vibeCardShowsMovingTime(resting, note)).toBe(false);
+    });
+
+    it("is true for a schedule, a next run, a live worker and an interrupt notice", () => {
+      const schedule = { kind: "once" as const, runAt: at };
+      expect(vibeCardShowsMovingTime({ ...resting, schedule }, undefined)).toBe(true);
+      expect(vibeCardShowsMovingTime({ ...resting, nextRunAt: at }, undefined)).toBe(true);
+      const working = {
+        ...resting,
+        status: "working",
+        workerActivityState: "running",
+        lastWorkerActivityAt: at,
+      } as const;
+      expect(vibeCardShowsMovingTime(working, undefined)).toBe(true);
+      const interrupt = makeNote("s1", {
+        kind: "system",
+        text: "Builder session was interrupted. Retrying.",
+        createdAt: at,
+      });
+      expect(vibeCardShowsMovingTime(resting, interrupt)).toBe(true);
     });
   });
 

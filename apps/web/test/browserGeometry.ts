@@ -39,13 +39,17 @@ export async function createPointer() {
       await sendTouch(type, points);
     });
   }
-  function mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased", point: Point) {
+  function mouse(
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    point: Point,
+    held = type === "mousePressed",
+  ) {
     return act(async () => {
       await session.send("Input.dispatchMouseEvent", {
         type,
         ...toTopLevel(point),
-        buttons: type === "mousePressed" ? 1 : 0,
-        ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
+        buttons: held ? 1 : 0,
+        ...(type === "mouseMoved" && !held ? {} : { button: "left", clickCount: 1 }),
       });
     });
   }
@@ -67,6 +71,15 @@ export async function createPointer() {
       if (holdMs > 0) await settle(holdMs);
       await mouse("mouseReleased", point);
       await mouse("mouseMoved", { x: 1, y: 1 });
+    },
+    /** Presses at `from` and keeps holding. The caller moves on from there and lets go. */
+    async drag(from: Point) {
+      await mouse("mouseMoved", from);
+      await mouse("mousePressed", from);
+      return {
+        moveTo: (point: Point) => mouse("mouseMoved", point, true),
+        dropAt: (point: Point) => mouse("mouseReleased", point),
+      };
     },
   };
 }

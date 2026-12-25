@@ -437,13 +437,15 @@ import {
   formatLatestCardNotePreview,
   formatWorkerActivityPresentation,
   isStalledEscalation,
+  vibeCardShowsMovingTime,
 } from "./vibeWorkerActivity";
 import {
-  SteppedCards,
+  useReleasesByItem,
   useRowsByItem,
   useSameEntriesWhileEqual,
   useSameWhileEqual,
 } from "./vibeCardLists";
+import { NO_SCROLL_ANCHORING, useKeepCardMounted, WindowedCards } from "./vibeWindowedCards";
 import {
   readRememberedMobileColumn,
   writeRememberedMobileColumn,
@@ -592,9 +594,12 @@ function writeRememberedAutoIntakeModel(
 const DRAG_POINTER_OPTIONS = { activationConstraint: { distance: 6 } };
 const DRAG_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 const NO_RELEASES: ReadonlyArray<VibeReleaseHistoryEntry> = [];
+const NO_ITEMS: ReadonlyArray<VibeItem> = [];
 
-const COLUMN_BODY_CLASS =
-  "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
+const COLUMN_BODY_CLASS = cn(
+  "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3",
+  NO_SCROLL_ANCHORING,
+);
 
 function selectionSignature(selection: ModelSelection | null): string {
   if (selection === null) return "null";
@@ -1334,6 +1339,7 @@ function VibeItemCard({
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly mergeHoldTooltip?: string | null | undefined;
+  /** The board's clock, for a card that shows how long ago or how soon something is. */
   readonly scheduleNowMs?: number | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
@@ -1342,6 +1348,14 @@ function VibeItemCard({
     environmentId,
     onSteer: isOverlay ? undefined : onSteer,
   });
+  // The message, its images and the sending state live only in this card.
+  useKeepCardMounted(
+    steer.open ||
+      steer.sending ||
+      steer.confirmation !== null ||
+      steer.draft.length > 0 ||
+      steer.attachments.length > 0,
+  );
   const nowMs = scheduleNowMs ?? Date.now();
   const scheduleInfo = getVibeItemSchedulePresentation(item, nowMs);
   const workerActivity = formatWorkerActivityPresentation(item, nowMs);
@@ -2215,7 +2229,8 @@ interface VibeListCardProps {
   readonly tagStyles: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly roleModelConfig: VibeItemRoleModelConfig | undefined;
-  readonly scheduleNowMs: number;
+  /** Set only while the card shows a time that moves, so the clock does not redraw the others. */
+  readonly scheduleNowMs: number | undefined;
   /** Whether this board can hold merges at all. */
   readonly canHoldMerges: boolean;
   /** Whether this board can merge tickets together at all. */
@@ -2364,7 +2379,7 @@ const QueuedCard = memo(function QueuedCard({
         ? "All agent slots are currently busy with items that cannot be swapped."
         : slotsFull
           ? `Slots full (${capacityLabel}) — click to ${addSlotOffer?.blockedReason === null ? "add a slot or " : ""}pause an active item and start now`
-          : isVibeItemHeldBySchedule(item, scheduleNowMs)
+          : isVibeItemHeldBySchedule(item, scheduleNowMs ?? Date.now())
             ? "Start immediately ahead of schedule"
             : "Start this item now";
   return (
@@ -4694,16 +4709,10 @@ export function VibeBoardPage({
 
   const hasLiveBoardClock = useMemo(
     () =>
-      (snapshot?.items ?? []).some(
-        (entry) =>
-          entry.schedule != null ||
-          entry.status === "working" ||
-          entry.status === "reviewing" ||
-          entry.workerActivityState != null ||
-          entry.lastWorkerActivityAt != null ||
-          (entry.consecutiveInterruptCount ?? 0) > 0,
+      (snapshot?.items ?? []).some((item) =>
+        vibeCardShowsMovingTime(item, notesByItem.get(item.itemId)?.at(-1)),
       ),
-    [snapshot?.items],
+    [notesByItem, snapshot?.items],
   );
   useEffect(() => {
     if (!hasLiveBoardClock) return;
@@ -4944,6 +4953,7 @@ export function VibeBoardPage({
     manualDeployBannerStatus === "queued" ||
     manualDeployBannerStatus === "running";
   const recentReleases = snapshot?.recentReleases ?? NO_RELEASES;
+  const releasesByItem = useReleasesByItem(recentReleases, snapshot?.items ?? NO_ITEMS);
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
@@ -5692,13 +5702,18 @@ export function VibeBoardPage({
   // A provider or settings change reaches every card at once, so the long lists follow in the background.
   const listRoleModelConfig = useDeferredValue(itemRoleModelConfig);
   const queuedItemIds = useMemo(() => columns.queued.map((item) => item.itemId), [columns.queued]);
+  const cardClock = (item: VibeItem) =>
+    vibeCardShowsMovingTime(item, notesByItem.get(item.itemId)?.at(-1))
+      ? scheduleClockMs
+      : undefined;
   /** What every card in a long list needs. Each value keeps its identity until it really changes. */
   const cardData = (item: VibeItem) => ({
     environmentId,
     item,
     reviews: reviewsByItem.get(item.itemId),
     latestNote: notesByItem.get(item.itemId)?.at(-1),
-    recentReleases,
+    recentReleases: releasesByItem.get(item.itemId) ?? NO_RELEASES,
+    scheduleNowMs: cardClock(item),
     tagStyles: cardTagStyles,
     selected: selectedItemId === item.itemId,
     roleModelConfig: listRoleModelConfig,
@@ -6068,11 +6083,17 @@ export function VibeBoardPage({
     mobileLayout,
     settingsExpanded,
   ]);
-  const attentionItems = columns.needsYou.filter(
-    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  /** A phone shows one lane at a time, and the others mount no cards. */
+  const laneShown = (key: MobileColumnKey) => !mobileLayout || effectiveMobileColumn === key;
+  /** Dragging needs the card it started on, and closing the details returns the focus to theirs. */
+  const pinnedCards = [draggingItemId, selectedItemId];
+  const attentionItems = useMemo(
+    () => columns.needsYou.filter((item) => item.attention?.kind !== "reviewer-edit-cancelled"),
+    [columns.needsYou],
   );
-  const cancelledItems = columns.needsYou.filter(
-    (item) => item.attention?.kind === "reviewer-edit-cancelled",
+  const cancelledItems = useMemo(
+    () => columns.needsYou.filter((item) => item.attention?.kind === "reviewer-edit-cancelled"),
+    [columns.needsYou],
   );
   const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
@@ -6472,7 +6493,10 @@ export function VibeBoardPage({
         <div
           ref={boardScrollportRef}
           data-slot="vibe-board-scrollport"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]",
+            NO_SCROLL_ANCHORING,
+          )}
         >
           {/* Top bar: single-row on mobile (identity + status light + top-right overflow menu) and clean primary bar on desktop */}
           <header
@@ -8336,10 +8360,14 @@ export function VibeBoardPage({
                       </section>
                     ) : null}
                     <SortableContext items={queuedItemIds} strategy={verticalListSortingStrategy}>
-                      <SteppedCards key={projectId} items={columns.queued}>
+                      <WindowedCards
+                        key={projectId}
+                        items={columns.queued}
+                        active={laneShown("queue")}
+                        pinned={pinnedCards}
+                      >
                         {(item, index) => (
                           <SortableQueuedCard
-                            key={item.itemId}
                             {...cardData(item)}
                             notes={notesByItem.get(item.itemId)}
                             actions={cardActions}
@@ -8350,10 +8378,9 @@ export function VibeBoardPage({
                             capacityLabel={slotsFull ? capacityLabel : null}
                             swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
                             addSlotOffer={addSlotOffer}
-                            scheduleNowMs={scheduleClockMs}
                           />
                         )}
-                      </SteppedCards>
+                      </WindowedCards>
                     </SortableContext>
                     {columns.queued.length === 0 &&
                     activeAutoIntakes.length === 0 &&
@@ -8424,50 +8451,56 @@ export function VibeBoardPage({
                         </div>
                       </div>
                       <div className={COLUMN_BODY_CLASS}>
-                        {attentionItems.map((item) => {
-                          const acceptEligible = canAcceptBoardItem(item);
-                          return (
-                            <DraggableActiveCard
-                              key={item.itemId}
-                              mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                              mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                              environmentId={environmentId}
-                              item={item}
-                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                              notes={notesByItem.get(item.itemId)}
-                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                              recentReleases={recentReleases}
-                              workflowChats={resolveVibeItemWorkflowChats({
-                                item,
-                                reviews: reviewsByItem.get(item.itemId),
-                                recentReleases,
-                              })}
-                              tagStyles={board?.tagStyles}
-                              selected={selectedItemId === item.itemId}
-                              canAcceptToDone={acceptEligible}
-                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                              onRetry={() => void handleRetryItem(item)}
-                              retryPending={pendingItemIds.has(item.itemId)}
-                              onSteer={(message, attachments) =>
-                                handleSteerItem(item, message, attachments)
-                              }
-                              roleModelConfig={itemRoleModelConfig}
-                              scheduleNowMs={scheduleClockMs}
-                              mobileActions={
-                                acceptEligible
-                                  ? [
-                                      {
-                                        id: "accept-done",
-                                        label: "Accept as Staged…",
-                                        icon: <CheckCircle2Icon className="size-4" />,
-                                        onSelect: () => setPendingDoneDropItem(item),
-                                      },
-                                    ]
-                                  : undefined
-                              }
-                            />
-                          );
-                        })}
+                        <WindowedCards
+                          key={projectId}
+                          items={attentionItems}
+                          active={laneShown("needs-you")}
+                          windowed={false}
+                        >
+                          {(item) => {
+                            const acceptEligible = canAcceptBoardItem(item);
+                            return (
+                              <DraggableActiveCard
+                                mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                                mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                                environmentId={environmentId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                notes={notesByItem.get(item.itemId)}
+                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                recentReleases={recentReleases}
+                                workflowChats={resolveVibeItemWorkflowChats({
+                                  item,
+                                  reviews: reviewsByItem.get(item.itemId),
+                                  recentReleases,
+                                })}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                canAcceptToDone={acceptEligible}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                onRetry={() => void handleRetryItem(item)}
+                                retryPending={pendingItemIds.has(item.itemId)}
+                                onSteer={(message, attachments) =>
+                                  handleSteerItem(item, message, attachments)
+                                }
+                                roleModelConfig={itemRoleModelConfig}
+                                scheduleNowMs={cardClock(item)}
+                                mobileActions={
+                                  acceptEligible
+                                    ? [
+                                        {
+                                          id: "accept-done",
+                                          label: "Accept as Staged…",
+                                          icon: <CheckCircle2Icon className="size-4" />,
+                                          onSelect: () => setPendingDoneDropItem(item),
+                                        },
+                                      ]
+                                    : undefined
+                                }
+                              />
+                            );
+                          }}
+                        </WindowedCards>
                         {cancelledItems.length > 0 ? (
                           <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
                             {attentionItems.length > 0 ? (
@@ -8475,18 +8508,21 @@ export function VibeBoardPage({
                                 Cancelled ({cancelledItems.length})
                               </h3>
                             ) : null}
-                            <SteppedCards key={projectId} items={cancelledItems}>
+                            <WindowedCards
+                              key={projectId}
+                              items={cancelledItems}
+                              active={laneShown("needs-you")}
+                              pinned={pinnedCards}
+                            >
                               {(item) => (
                                 <BoardListCard
-                                  key={item.itemId}
                                   {...cardData(item)}
                                   actions={cardActions}
                                   canRetry
                                   retryPending={pendingItemIds.has(item.itemId)}
-                                  scheduleNowMs={scheduleClockMs}
                                 />
                               )}
-                            </SteppedCards>
+                            </WindowedCards>
                           </section>
                         ) : null}
                       </div>
@@ -8526,105 +8562,113 @@ export function VibeBoardPage({
                       </div>
                     }
                   >
-                    {columns.inProgress.map((item) => {
-                      const hasKnownStatus = isKnownVibeItemStatus(item.status);
-                      const acceptEligible = canAcceptBoardItem(item);
-                      const canClearWait =
-                        item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
-                      const stuckWait = stuckWaits.get(item.itemId);
-                      const unblockLabel = stuckWait ? vibeUnblockLabel(item, stuckWait) : null;
-                      return (
-                        <DraggableActiveCard
-                          key={item.itemId}
-                          mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                          mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                          environmentId={environmentId}
-                          item={item}
-                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                          notes={notesByItem.get(item.itemId)}
-                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                          recentReleases={recentReleases}
-                          workflowChats={resolveVibeItemWorkflowChats({
-                            item,
-                            reviews: reviewsByItem.get(item.itemId),
-                            recentReleases,
-                          })}
-                          tagStyles={board?.tagStyles}
-                          selected={selectedItemId === item.itemId}
-                          canAcceptToDone={acceptEligible}
-                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                          onClearMergeWait={
-                            canClearWait ? () => void handleClearMergeWait(item) : undefined
-                          }
-                          clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
-                          stuckWait={stuckWait}
-                          onUnblock={cardActions.unblock}
-                          onStop={
-                            hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
-                          }
-                          stopDisabled={pendingItemIds.has(item.itemId)}
-                          stopTooltip={
-                            autoDequeue
-                              ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
-                              : "Stop and return to queue"
-                          }
-                          onSteer={
-                            hasKnownStatus
-                              ? (message, attachments) =>
-                                  handleSteerItem(item, message, attachments)
-                              : undefined
-                          }
-                          roleModelConfig={itemRoleModelConfig}
-                          scheduleNowMs={scheduleClockMs}
-                          mobileActions={[
-                            ...(stuckWait && unblockLabel
-                              ? [
-                                  {
-                                    id: "unblock",
-                                    label: unblockLabel,
-                                    icon: <VibeUnblockIcon stuck={stuckWait} className="size-4" />,
-                                    disabled: stuckWait.pending,
-                                    onSelect: () => handleUnblock(stuckWait),
-                                  },
-                                ]
-                              : []),
-                            ...(canClearWait
-                              ? [
-                                  {
-                                    id: "clear-merge-wait",
-                                    label: "Resume without it",
-                                    icon: <PlayIcon className="size-4" />,
-                                    disabled: pendingItemIds.has(item.itemId),
-                                    onSelect: () => void handleClearMergeWait(item),
-                                  },
-                                ]
-                              : []),
-                            ...(hasKnownStatus
-                              ? [
-                                  {
-                                    id: "return-queue",
-                                    label: "Stop & return to queue",
-                                    icon: <Undo2Icon className="size-4" />,
-                                    disabled: pendingItemIds.has(item.itemId),
-                                    onSelect: () => void handleStopActiveItem(item),
-                                  },
-                                ]
-                              : []),
-                            ...(acceptEligible
-                              ? [
-                                  {
-                                    id: "accept-done",
-                                    label: "Accept as Staged…",
-                                    icon: <CheckCircle2Icon className="size-4" />,
-                                    separatorBefore: true,
-                                    onSelect: () => setPendingDoneDropItem(item),
-                                  },
-                                ]
-                              : []),
-                          ]}
-                        />
-                      );
-                    })}
+                    <WindowedCards
+                      key={projectId}
+                      items={columns.inProgress}
+                      active={laneShown("in-progress")}
+                      windowed={false}
+                    >
+                      {(item) => {
+                        const hasKnownStatus = isKnownVibeItemStatus(item.status);
+                        const acceptEligible = canAcceptBoardItem(item);
+                        const canClearWait =
+                          item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
+                        const stuckWait = stuckWaits.get(item.itemId);
+                        const unblockLabel = stuckWait ? vibeUnblockLabel(item, stuckWait) : null;
+                        return (
+                          <DraggableActiveCard
+                            mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                            mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                            environmentId={environmentId}
+                            item={item}
+                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            notes={notesByItem.get(item.itemId)}
+                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            recentReleases={recentReleases}
+                            workflowChats={resolveVibeItemWorkflowChats({
+                              item,
+                              reviews: reviewsByItem.get(item.itemId),
+                              recentReleases,
+                            })}
+                            tagStyles={board?.tagStyles}
+                            selected={selectedItemId === item.itemId}
+                            canAcceptToDone={acceptEligible}
+                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            onClearMergeWait={
+                              canClearWait ? () => void handleClearMergeWait(item) : undefined
+                            }
+                            clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
+                            stuckWait={stuckWait}
+                            onUnblock={cardActions.unblock}
+                            onStop={
+                              hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
+                            }
+                            stopDisabled={pendingItemIds.has(item.itemId)}
+                            stopTooltip={
+                              autoDequeue
+                                ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                                : "Stop and return to queue"
+                            }
+                            onSteer={
+                              hasKnownStatus
+                                ? (message, attachments) =>
+                                    handleSteerItem(item, message, attachments)
+                                : undefined
+                            }
+                            roleModelConfig={itemRoleModelConfig}
+                            scheduleNowMs={cardClock(item)}
+                            mobileActions={[
+                              ...(stuckWait && unblockLabel
+                                ? [
+                                    {
+                                      id: "unblock",
+                                      label: unblockLabel,
+                                      icon: (
+                                        <VibeUnblockIcon stuck={stuckWait} className="size-4" />
+                                      ),
+                                      disabled: stuckWait.pending,
+                                      onSelect: () => handleUnblock(stuckWait),
+                                    },
+                                  ]
+                                : []),
+                              ...(canClearWait
+                                ? [
+                                    {
+                                      id: "clear-merge-wait",
+                                      label: "Resume without it",
+                                      icon: <PlayIcon className="size-4" />,
+                                      disabled: pendingItemIds.has(item.itemId),
+                                      onSelect: () => void handleClearMergeWait(item),
+                                    },
+                                  ]
+                                : []),
+                              ...(hasKnownStatus
+                                ? [
+                                    {
+                                      id: "return-queue",
+                                      label: "Stop & return to queue",
+                                      icon: <Undo2Icon className="size-4" />,
+                                      disabled: pendingItemIds.has(item.itemId),
+                                      onSelect: () => void handleStopActiveItem(item),
+                                    },
+                                  ]
+                                : []),
+                              ...(acceptEligible
+                                ? [
+                                    {
+                                      id: "accept-done",
+                                      label: "Accept as Staged…",
+                                      icon: <CheckCircle2Icon className="size-4" />,
+                                      separatorBefore: true,
+                                      onSelect: () => setPendingDoneDropItem(item),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+                        );
+                      }}
+                    </WindowedCards>
                     {columns.inProgress.length === 0 ? (
                       <ColumnEmptyState
                         icon={<HammerIcon className="size-4" />}
@@ -8662,63 +8706,69 @@ export function VibeBoardPage({
                       </div>
                     </div>
                     <div className={COLUMN_BODY_CLASS}>
-                      {columns.inReview.map((item) => {
-                        const acceptEligible = canAcceptBoardItem(item);
-                        return (
-                          <DraggableActiveCard
-                            key={item.itemId}
-                            mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
-                            mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
-                            environmentId={environmentId}
-                            item={item}
-                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                            notes={notesByItem.get(item.itemId)}
-                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                            recentReleases={recentReleases}
-                            workflowChats={resolveVibeItemWorkflowChats({
-                              item,
-                              reviews: reviewsByItem.get(item.itemId),
-                              recentReleases,
-                            })}
-                            tagStyles={board?.tagStyles}
-                            selected={selectedItemId === item.itemId}
-                            canAcceptToDone={acceptEligible}
-                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                            onStop={() => void handleStopActiveItem(item)}
-                            stopDisabled={pendingItemIds.has(item.itemId)}
-                            stopTooltip={
-                              autoDequeue
-                                ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
-                                : "Stop review and return to queue"
-                            }
-                            onSteer={(message, attachments) =>
-                              handleSteerItem(item, message, attachments)
-                            }
-                            scheduleNowMs={scheduleClockMs}
-                            roleModelConfig={itemRoleModelConfig}
-                            mobileActions={[
-                              {
-                                id: "return-queue",
-                                label: "Stop & return to queue",
-                                icon: <Undo2Icon className="size-4" />,
-                                disabled: pendingItemIds.has(item.itemId),
-                                onSelect: () => void handleStopActiveItem(item),
-                              },
-                              ...(acceptEligible
-                                ? [
-                                    {
-                                      id: "accept-done",
-                                      label: "Accept as Staged…",
-                                      icon: <CheckCircle2Icon className="size-4" />,
-                                      separatorBefore: true,
-                                      onSelect: () => setPendingDoneDropItem(item),
-                                    },
-                                  ]
-                                : []),
-                            ]}
-                          />
-                        );
-                      })}
+                      <WindowedCards
+                        key={projectId}
+                        items={columns.inReview}
+                        active={laneShown("in-review")}
+                        windowed={false}
+                      >
+                        {(item) => {
+                          const acceptEligible = canAcceptBoardItem(item);
+                          return (
+                            <DraggableActiveCard
+                              mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
+                              mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
+                              environmentId={environmentId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              notes={notesByItem.get(item.itemId)}
+                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                              recentReleases={recentReleases}
+                              workflowChats={resolveVibeItemWorkflowChats({
+                                item,
+                                reviews: reviewsByItem.get(item.itemId),
+                                recentReleases,
+                              })}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              canAcceptToDone={acceptEligible}
+                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onStop={() => void handleStopActiveItem(item)}
+                              stopDisabled={pendingItemIds.has(item.itemId)}
+                              stopTooltip={
+                                autoDequeue
+                                  ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                                  : "Stop review and return to queue"
+                              }
+                              onSteer={(message, attachments) =>
+                                handleSteerItem(item, message, attachments)
+                              }
+                              scheduleNowMs={cardClock(item)}
+                              roleModelConfig={itemRoleModelConfig}
+                              mobileActions={[
+                                {
+                                  id: "return-queue",
+                                  label: "Stop & return to queue",
+                                  icon: <Undo2Icon className="size-4" />,
+                                  disabled: pendingItemIds.has(item.itemId),
+                                  onSelect: () => void handleStopActiveItem(item),
+                                },
+                                ...(acceptEligible
+                                  ? [
+                                      {
+                                        id: "accept-done",
+                                        label: "Accept as Staged…",
+                                        icon: <CheckCircle2Icon className="size-4" />,
+                                        separatorBefore: true,
+                                        onSelect: () => setPendingDoneDropItem(item),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          );
+                        }}
+                      </WindowedCards>
                       {columns.inReview.length === 0 ? (
                         <ColumnEmptyState
                           icon={<ShieldCheckIcon className="size-4" />}
@@ -9071,10 +9121,14 @@ export function VibeBoardPage({
                         ) : null}
                       </div>
                     ) : null}
-                    <SteppedCards key={projectId} items={columns.done}>
+                    <WindowedCards
+                      key={projectId}
+                      items={columns.done}
+                      active={laneShown("done")}
+                      pinned={pinnedCards}
+                    >
                       {(item) => (
                         <BoardListCard
-                          key={item.itemId}
                           {...cardData(item)}
                           notes={notesByItem.get(item.itemId)}
                           actions={cardActions}
@@ -9083,10 +9137,9 @@ export function VibeBoardPage({
                             vibeWaitsToMerge(item) && heldByBlocker(item) ? namedHoldMessage : null
                           }
                           stuckWait={stuckWaits.get(item.itemId)}
-                          scheduleNowMs={scheduleClockMs}
                         />
                       )}
-                    </SteppedCards>
+                    </WindowedCards>
                     {columns.done.length === 0 ? (
                       <ColumnEmptyState
                         icon={<LayersIcon className="size-4" />}
@@ -9179,18 +9232,15 @@ export function VibeBoardPage({
                           </p>
                         ) : null}
                         {columns.shippedArchive.length > 0 && showShippedArchive ? (
-                          <div className="mt-1.5 flex flex-col gap-2">
-                            <SteppedCards items={columns.shippedArchive}>
-                              {(item) => (
-                                <BoardListCard
-                                  key={item.itemId}
-                                  {...cardData(item)}
-                                  actions={cardActions}
-                                  scheduleNowMs={scheduleClockMs}
-                                />
-                              )}
-                            </SteppedCards>
-                          </div>
+                          <WindowedCards
+                            key={projectId}
+                            items={columns.shippedArchive}
+                            active={laneShown("done")}
+                            pinned={pinnedCards}
+                            className="mt-1.5 gap-2"
+                          >
+                            {(item) => <BoardListCard {...cardData(item)} actions={cardActions} />}
+                          </WindowedCards>
                         ) : null}
                       </div>
                     ) : null}
@@ -9214,7 +9264,7 @@ export function VibeBoardPage({
                           recentReleases={recentReleases}
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === draggingItem.itemId}
-                          scheduleNowMs={scheduleClockMs}
+                          scheduleNowMs={cardClock(draggingItem)}
                           isOverlay
                         />
                       </div>

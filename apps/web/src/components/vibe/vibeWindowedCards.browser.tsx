@@ -1,0 +1,225 @@
+import type { VibeItemId } from "@t3tools/contracts";
+import { act, memo } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+import "../../index.css";
+
+import { NO_SCROLL_ANCHORING, WindowedCards } from "./vibeWindowedCards";
+
+const cards = (count: number, prefix = "card") =>
+  Array.from({ length: count }, (_, index) => ({ itemId: `${prefix}-${index}` as VibeItemId }));
+
+/** Heights from 60 to 203 px that no average predicts. */
+const heightOf = (itemId: string) => 60 + ((Number(itemId.split("-")[1]) * 37) % 144);
+
+const Card = memo(function Card({ itemId }: { readonly itemId: VibeItemId }) {
+  return (
+    <button type="button" className="block w-full border" style={{ height: heightOf(itemId) }}>
+      {itemId}
+    </button>
+  );
+});
+
+describe("WindowedCards in a browser", () => {
+  let scroller: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await page.viewport(375, 700);
+    scroller = document.createElement("div");
+    scroller.style.cssText = "height: 700px; overflow-y: auto";
+    scroller.className = NO_SCROLL_ANCHORING;
+    document.body.append(scroller);
+    root = createRoot(scroller);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    scroller.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const render = (
+    items: ReturnType<typeof cards>,
+    { header = 0, ...props }: { header?: number; active?: boolean; pinned?: VibeItemId[] } = {},
+  ) =>
+    act(async () =>
+      root.render(
+        <>
+          <div style={{ height: header }} />
+          <WindowedCards items={items} active {...props}>
+            {(item) => <Card itemId={item.itemId} />}
+          </WindowedCards>
+        </>,
+      ),
+    );
+  /** Two frames: the scroll event and its update share one, and the size observer needs another. */
+  const frames = () =>
+    act(async () => {
+      for (let frame = 0; frame < 2; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    });
+  const scrollTo = async (top: number) => {
+    scroller.scrollTop = top;
+    await frames();
+  };
+  const rows = () => [...scroller.querySelectorAll<HTMLElement>("[data-item-id]")];
+  const topOf = (itemId: string) =>
+    scroller.querySelector(`[data-item-id="${itemId}"]`)?.getBoundingClientRect().top;
+  const listHeight = (items: ReturnType<typeof cards>) =>
+    items.reduce((sum, { itemId }) => sum + heightOf(itemId), 0) + (items.length - 1) * 10;
+  /** Cards cover the screen from top to bottom, 10 px apart. */
+  const expectScreenFilled = () => {
+    const boxes = rows().map((row) => row.getBoundingClientRect());
+    const onScreen = boxes.filter((box) => box.bottom > 0 && box.top < 700);
+    expect(onScreen.length).toBeGreaterThan(2);
+    expect(onScreen[0]!.top).toBeLessThanOrEqual(10);
+    expect(onScreen.at(-1)!.bottom).toBeGreaterThanOrEqual(690);
+    onScreen.slice(1).forEach((box, index) => {
+      expect(box.top - onScreen[index]!.bottom).toBeCloseTo(10, 1);
+    });
+  };
+
+  it("mounts about as many cards for 300 as for 60, wherever it is scrolled", async () => {
+    for (const items of [cards(60), cards(300)]) {
+      await render(items);
+      for (const share of [0, 0.25, 0.5, 0.9, 1]) {
+        await scrollTo(share * (scroller.scrollHeight - 700));
+        expect(rows().length).toBeLessThan(30);
+        expectScreenFilled();
+      }
+      expect(rows().at(-1)?.dataset.itemId).toBe(items.at(-1)!.itemId);
+    }
+  });
+
+  it("scrolls up into cards it never measured without moving the ones on screen", async () => {
+    const items = cards(200);
+    await render(items, { header: 120 });
+    await scrollTo(9_000);
+    let largestJump = 0;
+    while (scroller.scrollTop > 0) {
+      const visible = rows().find((row) => row.getBoundingClientRect().bottom > 60)!;
+      const itemId = visible.dataset.itemId!;
+      const before = topOf(itemId)!;
+      const step = Math.min(60, scroller.scrollTop);
+      await scrollTo(scroller.scrollTop - step);
+      largestJump = Math.max(largestJump, Math.abs(topOf(itemId)! - before - step));
+      expect(rows().length).toBeLessThan(40);
+    }
+    expect(largestJump).toBeLessThan(1.5);
+    // Every card above is measured by now, so the list starts exactly where it should.
+    expect(topOf("card-0")).toBe(120);
+  });
+
+  it("knows its true height once every card was measured, and keeps it while hidden", async () => {
+    const items = cards(80);
+    await render(items);
+    for (let top = 0; top < listHeight(items); top += 500) await scrollTo(top);
+    const list = scroller.querySelector<HTMLElement>("[data-item-id]")!.parentElement!;
+    expect(list.getBoundingClientRect().height).toBeCloseTo(listHeight(items), 0);
+
+    await scrollTo(4_000);
+    const before = rows().map((row) => row.dataset.itemId);
+    list.parentElement!.style.display = "none";
+    await frames();
+    list.parentElement!.style.display = "";
+    scroller.scrollTop = 4_000;
+    await frames();
+    expect(scroller.scrollTop).toBe(4_000);
+    expect(rows().map((row) => row.dataset.itemId)).toEqual(before);
+    expectScreenFilled();
+  });
+
+  it("shows cards on the first paint of a list that opens already scrolled down", async () => {
+    await render(cards(100, "first"));
+    await scrollTo(6_000);
+    await render(cards(100, "second"));
+    // No frame has passed since the lane changed.
+    expectScreenFilled();
+  });
+
+  it("holds the cards on screen still while tickets above them come, go and grow", async () => {
+    const items = cards(200);
+    await render(items, { header: 120 });
+    await scrollTo(8_000);
+    const visible = rows().find((row) => row.getBoundingClientRect().top > 60)!;
+    const itemId = visible.dataset.itemId!;
+    const before = topOf(itemId)!;
+    const expectStill = () => expect(Math.abs(topOf(itemId)! - before)).toBeLessThan(1);
+
+    const without = items.filter((_, index) => index !== 3 && index !== 20);
+    await render(without, { header: 120 });
+    expectStill();
+    await render([...cards(5, "new"), ...without], { header: 120 });
+    expectStill();
+    await render([...cards(5, "new"), ...without], { header: 300 });
+    expectStill();
+    // A card above the screen, but near enough to be mounted.
+    rows()[0]!.style.height = "500px";
+    await frames();
+    expectStill();
+    expectScreenFilled();
+  });
+
+  it("does not follow a card on screen that moves to the end of the lane", async () => {
+    const items = cards(200);
+    await render(items);
+    await scrollTo(8_000);
+    const onScreen = rows().filter((row) => {
+      const box = row.getBoundingClientRect();
+      return box.bottom > 0 && box.top < 700;
+    });
+    const first = onScreen[0]!;
+    const others = onScreen.slice(1);
+    const tops = others.map((row) => row.getBoundingClientRect().top);
+    const isFirst = (item: { readonly itemId: string }) => item.itemId === first.dataset.itemId;
+    await render([...items.filter((item) => !isFirst(item)), ...items.filter(isFirst)]);
+    others.forEach((row, index) => {
+      expect(Math.abs(row.getBoundingClientRect().top - tops[index]!)).toBeLessThan(1);
+    });
+    expectScreenFilled();
+  });
+
+  it("stays at the top when something new appears there", async () => {
+    await render(cards(100));
+    await render([...cards(1, "new"), ...cards(100)], { header: 40 });
+    expect(scroller.scrollTop).toBe(0);
+    expect(topOf("new-0")).toBe(40);
+  });
+
+  it("follows cards that change height and a change of width", async () => {
+    const items = cards(120);
+    await render(items);
+    await scrollTo(5_000);
+    const grown = rows()[2]!;
+    grown.style.height = "900px";
+    await frames();
+    expectScreenFilled();
+    scroller.style.width = "300px";
+    await frames();
+    expectScreenFilled();
+  });
+
+  it("keeps the focused card and its neighbors, so Tab goes on from there", async () => {
+    await render(cards(200));
+    const button = () => scroller.querySelector<HTMLElement>('[data-item-id="card-4"] button')!;
+    const focused = button();
+    await act(async () => focused.focus());
+    await scrollTo(9_000);
+    expect(button()).toBe(focused);
+    expect(document.activeElement).toBe(focused);
+    expect(
+      rows()
+        .slice(0, 3)
+        .map((row) => row.dataset.itemId),
+    ).toEqual(["card-3", "card-4", "card-5"]);
+    expectScreenFilled();
+    const { userEvent } = await import("vite-plus/test/browser");
+    await act(async () => userEvent.keyboard("{Tab}"));
+    await frames();
+    expect(document.activeElement?.textContent).toBe("card-5");
+    expectScreenFilled();
+  });
+});

@@ -1,8 +1,7 @@
-import type { VibeItemId } from "@t3tools/contracts";
-import { renderToStaticMarkup } from "react-dom/server";
+import type { VibeItem, VibeItemId, VibeReleaseHistoryEntry } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupRowsByItem, keepEqualEntries, SteppedCards } from "./vibeCardLists";
+import { groupReleasesByItem, groupRowsByItem, keepEqualEntries } from "./vibeCardLists";
 
 const row = (id: string, itemId: string) => ({ id, itemId: itemId as VibeItemId });
 
@@ -44,12 +43,34 @@ describe("keepEqualEntries", () => {
   });
 });
 
-describe("SteppedCards", () => {
-  it("starts a long list with only its first cards", () => {
-    const items = Array.from({ length: 100 }, (_, index) => index);
-    const html = renderToStaticMarkup(
-      <SteppedCards items={items}>{(item) => <i key={item} />}</SteppedCards>,
+describe("groupReleasesByItem", () => {
+  const release = (releaseId: string, ...itemIds: ReadonlyArray<string>) =>
+    ({ releaseId, itemIds }) as unknown as VibeReleaseHistoryEntry;
+  const item = (itemId: string, recoveryOf?: string) =>
+    ({
+      itemId,
+      deployRecovery: recoveryOf === undefined ? null : { releaseId: recoveryOf },
+    }) as unknown as VibeItem;
+  const releasesOf = (groups: ReturnType<typeof groupReleasesByItem>, itemId: string) =>
+    groups.get(itemId as VibeItemId)?.map(({ releaseId }) => releaseId);
+
+  it("gives an item its own releases and the one its deploy recovery is about", () => {
+    const groups = groupReleasesByItem(
+      [release("r1", "a"), release("r2", "a", "b"), release("r3", "b")],
+      [item("a"), item("b"), item("fix", "r2"), item("lost", "gone"), item("b", "r3")],
     );
-    expect(html.match(/<i>/g)).toHaveLength(20);
+    expect(releasesOf(groups, "a")).toEqual(["r1", "r2"]);
+    expect(releasesOf(groups, "b")).toEqual(["r2", "r3"]);
+    expect(releasesOf(groups, "fix")).toEqual(["r2"]);
+    expect(releasesOf(groups, "lost")).toBeUndefined();
+  });
+
+  it("keeps an item's array while another item's release changes", () => {
+    const first = release("r1", "a");
+    const items = [item("a"), item("b")];
+    const before = groupReleasesByItem([first, release("r2", "b")], items);
+    const after = groupReleasesByItem([first, release("r2", "b")], items, before);
+    expect(after.get("a" as VibeItemId)).toBe(before.get("a" as VibeItemId));
+    expect(after.get("b" as VibeItemId)).not.toBe(before.get("b" as VibeItemId));
   });
 });

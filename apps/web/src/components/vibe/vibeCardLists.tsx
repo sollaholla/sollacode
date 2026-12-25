@@ -1,10 +1,23 @@
-import type { VibeItemId } from "@t3tools/contracts";
+import type { VibeItem, VibeItemId, VibeReleaseHistoryEntry } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
-import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef } from "react";
 
 import { useIsomorphicLayoutEffect } from "../../hooks/useLatestRef";
 
-const CARDS_PER_STEP = 20;
+/** Hands back an item's previous array while it still holds the same rows. */
+function keepSameRows<T>(
+  groups: ReadonlyMap<VibeItemId, ReadonlyArray<T>>,
+  previous: ReadonlyMap<VibeItemId, ReadonlyArray<T>> | undefined,
+): ReadonlyMap<VibeItemId, ReadonlyArray<T>> {
+  const kept = new Map<VibeItemId, ReadonlyArray<T>>();
+  for (const [itemId, group] of groups) {
+    const before = previous?.get(itemId);
+    const unchanged =
+      before?.length === group.length && group.every((row, index) => row === before[index]);
+    kept.set(itemId, unchanged ? before : group);
+  }
+  return kept;
+}
 
 /**
  * Groups rows by item. An item whose rows did not change gets its previous array back, so its card
@@ -20,14 +33,50 @@ export function groupRowsByItem<T extends { readonly itemId: VibeItemId }>(
     if (group) group.push(row);
     else groups.set(row.itemId, [row]);
   }
-  const kept = new Map<VibeItemId, ReadonlyArray<T>>();
-  for (const [itemId, group] of groups) {
-    const before = previous?.get(itemId);
-    const unchanged =
-      before?.length === group.length && group.every((row, index) => row === before[index]);
-    kept.set(itemId, unchanged ? before : group);
+  return keepSameRows(groups, previous);
+}
+
+/**
+ * The releases each item's card draws on: those that ship it, and the one its deploy recovery is
+ * about, which may not list it. Unchanged groups keep their array, as in {@link groupRowsByItem}.
+ */
+export function groupReleasesByItem(
+  releases: ReadonlyArray<VibeReleaseHistoryEntry>,
+  items: ReadonlyArray<Pick<VibeItem, "itemId" | "deployRecovery">>,
+  previous?: ReadonlyMap<VibeItemId, ReadonlyArray<VibeReleaseHistoryEntry>>,
+): ReadonlyMap<VibeItemId, ReadonlyArray<VibeReleaseHistoryEntry>> {
+  const groups = new Map<VibeItemId, Array<VibeReleaseHistoryEntry>>();
+  const add = (itemId: VibeItemId, release: VibeReleaseHistoryEntry) => {
+    const group = groups.get(itemId);
+    if (!group) groups.set(itemId, [release]);
+    else if (!group.includes(release)) group.push(release);
+  };
+  for (const release of releases) {
+    for (const itemId of release.itemIds) add(itemId, release);
   }
-  return kept;
+  for (const { itemId, deployRecovery } of items) {
+    if (!deployRecovery) continue;
+    const target = releases.find(({ releaseId }) => releaseId === deployRecovery.releaseId);
+    if (target) add(itemId, target);
+  }
+  return keepSameRows(groups, previous);
+}
+
+/** {@link groupReleasesByItem} across renders. */
+export function useReleasesByItem(
+  releases: ReadonlyArray<VibeReleaseHistoryEntry>,
+  items: ReadonlyArray<VibeItem>,
+): ReadonlyMap<VibeItemId, ReadonlyArray<VibeReleaseHistoryEntry>> {
+  const previousRef =
+    useRef<ReadonlyMap<VibeItemId, ReadonlyArray<VibeReleaseHistoryEntry>>>(undefined);
+  const groups = useMemo(
+    () => groupReleasesByItem(releases, items, previousRef.current),
+    [items, releases],
+  );
+  useIsomorphicLayoutEffect(() => {
+    previousRef.current = groups;
+  });
+  return groups;
 }
 
 /** {@link groupRowsByItem} across renders. */
@@ -73,23 +122,4 @@ export function useSameWhileEqual<T>(value: T): T {
     previousRef.current = kept;
   });
   return kept;
-}
-
-/**
- * Mounts a long list a few cards at a time, in the background, so opening it never freezes the page.
- * Every card ends up mounted. `children` should return a memoized card with a key.
- */
-export function SteppedCards<T>({
-  items,
-  children,
-}: {
-  readonly items: ReadonlyArray<T>;
-  readonly children: (item: T, index: number) => ReactNode;
-}) {
-  const [mounted, setMounted] = useState(CARDS_PER_STEP);
-  const more = mounted < items.length;
-  useEffect(() => {
-    if (more) startTransition(() => setMounted((count) => count + CARDS_PER_STEP));
-  }, [more, mounted]);
-  return items.slice(0, mounted).map(children);
 }

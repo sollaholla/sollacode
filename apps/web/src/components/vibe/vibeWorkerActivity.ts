@@ -371,6 +371,29 @@ export function groupActivityNotes(
   return result;
 }
 
+/** Whether a card shows a time that moves by itself, such as "Active 2m ago" or its next run. */
+export function vibeCardShowsMovingTime(
+  item: Pick<
+    VibeItem,
+    | "status"
+    | "attention"
+    | "schedule"
+    | "nextRunAt"
+    | "workerActivityState"
+    | "lastWorkerActivityAt"
+    | "consecutiveInterruptCount"
+    | "updatedAt"
+  >,
+  latestNote: VibeNote | undefined,
+): boolean {
+  return (
+    item.schedule != null ||
+    item.nextRunAt != null ||
+    (latestNote !== undefined && isInterruptSystemNote(latestNote)) ||
+    formatWorkerActivityPresentation(item) !== null
+  );
+}
+
 /** Compact one-line summary for a rolled-up interrupt notice (e.g. `"Interrupted 3x, last 4m ago"`). */
 export function formatInterruptRollupSummary(
   entry: Pick<ActivityNoteInterruptRollupItem, "count" | "lastOccurredAt">,
