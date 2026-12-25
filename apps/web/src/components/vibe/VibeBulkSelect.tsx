@@ -119,13 +119,14 @@ export function VibeBulkSelectToggle({
       className={cn(
         VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
         // Taller than the lane name beside it, and lane headers line up across the board.
-        "md:-my-1 md:-ml-1 md:w-6 md:px-0",
+        "max-[374px]:w-6 max-[374px]:px-0 md:-my-1 md:-ml-1 md:w-6 md:px-0",
         active ? "bg-primary/12 text-primary" : "text-muted-foreground hover:text-foreground",
       )}
       onClick={() => (active ? bulk.exit() : bulk.enter(lane))}
     >
       <ListChecksIcon className="size-3.5" aria-hidden="true" />
-      <span className="md:hidden">Select</span>
+      {/* The smallest phones need the room for the lane's own switches. */}
+      <span className="max-[374px]:hidden md:hidden">Select</span>
     </Button>
   );
 }

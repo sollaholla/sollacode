@@ -17908,6 +17908,7 @@ describe("VibeBoardPage", () => {
           });
           await settle(50);
           expect(scrollport.scrollTop).toBeGreaterThan(300);
+          expect(ui.count()).toBe("2 selected");
           expect(box(bar).top).toBeCloseTo(box(scrollport).top, 0);
           const selectAll = ui.buttonIn(bar, "Select all")!;
           expect(isHit(selectAll)).toBe(true);
@@ -17921,12 +17922,66 @@ describe("VibeBoardPage", () => {
       },
     );
 
-    defineTest.runIf(inBrowser)(
-      "keeps New item beside the button while Manual dequeue has a time at 320 px",
-      async () => {
+    defineTest.runIf(inBrowser).each([320, 390])(
+      "keeps the bar of Needs you on top of the scrolled lane at %i px",
+      async (width) => {
         const { page } = await import("vite-plus/test/browser");
         await import("../../index.css");
-        await page.viewport(320, 780);
+        await page.viewport(width, 700);
+        const pointer = await createPointer();
+        const ui = await openBoard(
+          Array.from({ length: 12 }, (_, index) => ({
+            ...makeItem(`n${index}`, "needs-you"),
+            title: `Keep the import running when ticket ${index} loses its connection halfway`,
+            attention: {
+              kind: "no-submit",
+              message: "The builder stopped before handing in its work.",
+              at: "2026-12-10T11:00:00.000Z",
+            },
+          })),
+        );
+        try {
+          await ui.press(
+            [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+              (tab) => tab.firstElementChild?.textContent === "Needs you",
+            ),
+          );
+          const toggle = ui.toggle("needs-you")!;
+          const header = toggle.parentElement!.parentElement!;
+          expect(box(header).height).toBeLessThanOrEqual(40);
+          expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
+          await pointer.tap(centerOf(toggle));
+          await vi.waitFor(() => expect(ui.bar()).not.toBeNull());
+          await pointer.tap(centerOf(ui.card("n0")));
+          await vi.waitFor(() => expect(ui.count()).toBe("1 selected"));
+
+          const scrollport = ui.container.querySelector<HTMLElement>(boardScrollportSelector)!;
+          await act(async () => {
+            scrollport.scrollTop = scrollport.scrollHeight;
+          });
+          await settle(50);
+          expect(scrollport.scrollTop).toBeGreaterThan(300);
+          const bar = ui.bar()!;
+          expect(box(bar).top).toBeCloseTo(box(scrollport).top, 0);
+          expect(ui.count()).toBe("1 selected");
+          await pointer.tap(centerOf(ui.card("n11")));
+          await vi.waitFor(() => expect(ui.selected()).toEqual(["n0", "n11"]));
+          const requeue = ui.buttonIn(bar, "Requeue")!;
+          expect(isHit(requeue)).toBe(true);
+          await pointer.tap(centerOf(requeue));
+          await vi.waitFor(() => expect(fixture.requeueItem).toHaveBeenCalledTimes(2));
+        } finally {
+          await ui.close();
+        }
+      },
+    );
+
+    defineTest.runIf(inBrowser).each([320, 375])(
+      "keeps the Queue and Staged headers on one row in their longest form at %i px",
+      async (width) => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(width, 780);
         const board = {
           ...makeSnapshot({ autoDequeue: false, autoDequeueResumesAt: null }).board,
         };
@@ -17941,7 +17996,9 @@ describe("VibeBoardPage", () => {
             "New item",
           ]);
           expectClear(controls, box(header));
-          expect(centerOf(controls.at(-1)!).y).toBeCloseTo(centerOf(controls[0]!).y, 0);
+          const rows = (elements: ReadonlyArray<Element>) =>
+            new Set(elements.map((element) => Math.round(centerOf(element).y))).size;
+          expect(rows(controls)).toBe(1);
           expect(box(header).right - box(controls.at(-1)!).right).toBeCloseTo(12, 0);
 
           await ui.press(
@@ -17953,6 +18010,7 @@ describe("VibeBoardPage", () => {
           const stagedControls = [...staged.querySelectorAll("button")].filter(isVisible);
           expect(stagedControls[0]).toBe(ui.toggle("done"));
           expectClear(stagedControls, box(staged));
+          expect(rows(stagedControls)).toBe(1);
         } finally {
           await ui.close();
         }
