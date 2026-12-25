@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import {
+  type DesktopHostMemory,
   DesktopHostTelemetryMessage,
   type DesktopHostTelemetryMessage as DesktopHostTelemetryMessageValue,
   type DesktopHostTelemetrySnapshot,
@@ -159,6 +160,8 @@ export class DesktopTelemetryReceiver extends Context.Service<
       never,
       Scope.Scope
     >;
+    /** The last memory reading. Only the Windows desktop app sends them. */
+    readonly hostMemory: Effect.Effect<Option.Option<DesktopHostMemory>>;
     readonly health: Effect.Effect<DesktopTelemetryReceiverHealth>;
     readonly subscribeHealth: Effect.Effect<
       {
@@ -307,6 +310,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
   const config = yield* ServerConfig;
   const serverSettings = yield* ServerSettingsService;
   const latest = yield* Ref.make(Option.none<DesktopHostTelemetrySnapshot>());
+  const hostMemory = yield* Ref.make(Option.none<DesktopHostMemory>());
   const receiverStartedAt = yield* DateTime.now;
   const lastContactAtMs = yield* Ref.make(
     initialDesktopTelemetryContactAt(
@@ -484,6 +488,10 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
 
     yield* messages.pipe(
       Stream.runForEach((message) => {
+        // Not a contact: it must not hide that power samples stopped coming.
+        if (message.type === "desktopHostMemory") {
+          return Ref.set(hostMemory, Option.some(message));
+        }
         const recordContact = DateTime.now.pipe(
           Effect.flatMap((now) =>
             Ref.set(lastContactAtMs, Option.some(DateTime.toEpochMillis(now))),
@@ -613,6 +621,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
         };
       }),
     ),
+    hostMemory: Ref.get(hostMemory),
     health: Ref.get(health),
     subscribeHealth: subscribeBeforeSnapshotWithoutMutex(healthChanges, Ref.get(health)),
     setDiagnosticsDemand,
@@ -646,6 +655,7 @@ export const layerTest = (
             changes,
           })),
         ),
+      hostMemory: Effect.succeedNone,
       health,
       subscribeHealth:
         overrides.subscribeHealth ??

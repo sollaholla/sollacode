@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { describeOutOfMemoryExit } from "@t3tools/shared/serverExit";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -186,6 +187,7 @@ export const resolveWelcomeBase = Effect.gen(function* () {
   return {
     cwd: serverConfig.cwd,
     projectName,
+    ...(serverConfig.outOfMemoryExit ? { outOfMemoryExit: serverConfig.outOfMemoryExit } : {}),
   } as const;
 });
 
@@ -391,6 +393,12 @@ export const make = Effect.gen(function* () {
 
     yield* startAssetRetention.pipe(Effect.forkScoped);
 
+    if (serverConfig.outOfMemoryExit) {
+      yield* Effect.logWarning(
+        `The previous server stopped. ${describeOutOfMemoryExit(serverConfig.outOfMemoryExit)}`,
+        serverConfig.outOfMemoryExit,
+      );
+    }
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;
     yield* Effect.logDebug("startup phase: preparing welcome payload");

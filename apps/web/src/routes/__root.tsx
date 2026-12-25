@@ -47,6 +47,7 @@ import {
   derivePhysicalProjectKeyFromPath,
   selectProjectGroupingSettings,
 } from "../logicalProject";
+import { claimOutOfMemoryNotice, outOfMemoryNotice } from "../outOfMemoryNotice";
 import { useUiStateStore } from "../uiStateStore";
 import { syncBrowserChromeTheme, useTheme } from "../hooks/useTheme";
 import { configureClientTracing } from "../observability/clientTracing";
@@ -579,6 +580,7 @@ function EventRouter() {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const primaryEnvironment = usePrimaryEnvironment();
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
@@ -597,6 +599,17 @@ function EventRouter() {
     if (!payload) return;
 
     setActiveEnvironmentId(payload.environment.environmentId);
+    const { outOfMemoryExit } = payload;
+    if (outOfMemoryExit && claimOutOfMemoryNotice(outOfMemoryExit)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          ...outOfMemoryNotice(outOfMemoryExit, timestampFormat),
+          // It happened while nobody may have been looking, so it stays until dismissed.
+          timeout: 0,
+        }),
+      );
+    }
     void (async () => {
       if (!payload.bootstrapProjectId || !payload.bootstrapThreadId) {
         return;

@@ -822,7 +822,7 @@ export function endedReleaseAuditThread(event: OrchestrationEvent): ThreadId | n
     : null;
 }
 
-/** Why queued cards wait while the computer is short of memory. Holds no reading, so the cards stay still. */
+/** Why queued cards and new reviews wait while the computer is short of memory. Holds no reading, so the cards stay still. */
 const MEMORY_WAIT = {
   message:
     "Waiting because this computer is low on memory. Vibe starts this automatically once enough is free. Running work continues.",
@@ -1233,6 +1233,12 @@ export const make = Effect.gen(function* () {
   const mergeWaitedThisStep = new Set<VibeItemId>();
   /** Per merging item: consecutive failed steps. */
   const mergeStepFailures = new Map<VibeItemId, number>();
+  /** Handed-in items whose review waits for memory, with their project. */
+  const reviewsHeldForMemory = new Map<VibeItemId, ProjectId>();
+  /** Items whose current step held their review; a step without one ends the wait. */
+  const reviewHeldThisStep = new Set<VibeItemId>();
+  /** Projects the last pickup found removed. Their items keep a slot but run nothing. */
+  let removedProjects: ReadonlySet<string> = new Set();
   /** Per item: how long its verification gate has given no answer, and when to ask again. */
   const runnerWaits = new Map<
     VibeItemId,
@@ -4065,6 +4071,41 @@ export const make = Effect.gen(function* () {
     return latest !== null && latest.commit === commit ? latest.result : null;
   });
 
+  /** The items that keep this computer busy. One in Needs you holds a slot but runs nothing. */
+  const runningItems = (holders: ReadonlyArray<VibeItemRecord>) =>
+    holders.filter((item) => item.status !== "needs-you" && !removedProjects.has(item.projectId));
+
+  /**
+   * Whether a handed-in item's review must wait, with the reason on its card. Only memory
+   * that Windows would refuse holds it: a computer short of physical memory gets slower,
+   * and finishing work is what frees it.
+   * One item may always run: reviews that wait themselves do not hold each other back.
+   */
+  const holdReviewForMemory = Effect.fn("VibeScheduler.holdReviewForMemory")(function* (
+    item: VibeItemRecord,
+  ) {
+    if (
+      (yield* hostMemoryShort.promisable) &&
+      runningItems(yield* boards.slotHolders()).some(
+        (other) => other.itemId !== item.itemId && !reviewsHeldForMemory.has(other.itemId),
+      )
+    ) {
+      reviewsHeldForMemory.set(item.itemId, item.projectId);
+      reviewHeldThisStep.add(item.itemId);
+      yield* boards.setSpaceWait(item, "working", MEMORY_WAIT);
+      return true;
+    }
+    yield* endReviewMemoryHold(item);
+    return false;
+  });
+
+  const endReviewMemoryHold = (item: Pick<VibeItemRecord, "itemId" | "projectId">) =>
+    Effect.suspend(() =>
+      reviewsHeldForMemory.delete(item.itemId)
+        ? boards.setSpaceWait(item, "working", null)
+        : Effect.void,
+    );
+
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
@@ -4075,6 +4116,7 @@ export const make = Effect.gen(function* () {
         });
         return;
       }
+      if (yield* holdReviewForMemory(item)) return;
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
@@ -4417,6 +4459,8 @@ export const make = Effect.gen(function* () {
       }
       return null;
     }
+    // Before the comparison, which reads the whole checkout on every pass.
+    if (yield* holdReviewForMemory(item)) return null;
     const changed = yield* changedSinceCancelledReview(item, cancelled, context);
     if (changed === null) {
       yield* startReview(item, board, context);
@@ -9135,6 +9179,7 @@ export const make = Effect.gen(function* () {
         mergeStepFailures.delete(record.itemId);
       }
       mergeWaitedThisStep.delete(record.itemId);
+      reviewHeldThisStep.delete(record.itemId);
       const runnerWait = runnerWaits.get(record.itemId);
       if (runnerWait) {
         if (runnerWait.key !== runnerWaitKey(record)) runnerWaits.delete(record.itemId);
@@ -9217,6 +9262,7 @@ export const make = Effect.gen(function* () {
         Effect.as("done" as const),
         Effect.catchTag("RunnerGateUnanswered", () => Effect.succeed("unanswered" as const)),
       );
+      if (!reviewHeldThisStep.has(item.itemId)) yield* endReviewMemoryHold(item);
       if (stepped === "unanswered") {
         // The step had the merge lock, so any earlier merge wait is over.
         mergeWaits.delete(item.itemId);
@@ -9275,17 +9321,18 @@ export const make = Effect.gen(function* () {
         goneProjects.add(projectId);
       }
     }
+    removedProjects = goneProjects;
     // Check disk headroom for new worktrees outside the board lock. Items that
     // do not fit wait in the queue with the reason on their card, and items
     // that already have a worktree start ahead of them.
     const spaceBlockedBoards = new Map<ProjectId, WorktreePause | null>();
     // New work would push a computer that is short of memory into swapping, which
     // stalls every chat on it. Running work goes on, and one item may always run.
-    const memoryShort = yield* hostMemoryShort;
-    const runningProjects = memoryShort
-      ? holders.flatMap(({ projectId }) => (goneProjects.has(projectId) ? [] : [projectId]))
-      : [];
-    const holdForMemory = runningProjects.length > 0;
+    const memoryShort = yield* hostMemoryShort.any;
+    const occupiedProjects = holders.flatMap(({ projectId }) =>
+      goneProjects.has(projectId) ? [] : [projectId],
+    );
+    const holdForMemory = memoryShort && runningItems(holders).length > 0;
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
     const waitingForSpace = new Set<VibeItemId>();
     const tightDiskBoards = new Set<ProjectId>();
@@ -9341,8 +9388,8 @@ export const make = Effect.gen(function* () {
             const capacity =
               context?.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
             const freeSlots = Math.min(
-              capacity - runningProjects.filter((id) => id === projectId).length,
-              VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - runningProjects.length,
+              capacity - occupiedProjects.filter((id) => id === projectId).length,
+              VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - occupiedProjects.length,
             );
             const { blockerId } = yield* boards.activationGate(projectId);
             const nowMs = Date.parse(nowText);
@@ -9470,6 +9517,7 @@ export const make = Effect.gen(function* () {
         /** Items that gave up their slot in this pass to a priority-scheduled run. */
         const displaced: typeof started = [];
         const slotsTaken = () => active.length + started.length - displaced.length;
+        const running = runningItems(active).length;
         /** The item a priority-scheduled run may replace on a full board, or `null`. */
         const swapFor = (run: VibeItemRecord) =>
           Effect.gen(function* () {
@@ -9545,7 +9593,8 @@ export const make = Effect.gen(function* () {
               : yield* store.nextQueuedItemId(board.projectId, claimNow, waitingForSpace);
             const queuedNext =
               queuedNextId === null ? null : Option.getOrNull(yield* store.getItem(queuedNextId));
-            const memoryHeld = holdForMemory || (memoryShort && slotsTaken() > 0);
+            const memoryHeld =
+              holdForMemory || (memoryShort && running + started.length > displaced.length);
             const priorityRunDue =
               queuedNext !== null &&
               isVibePriorityRunDue(queuedNext, Date.parse(claimNow)) &&
@@ -12514,6 +12563,9 @@ export const make = Effect.gen(function* () {
     }
     for (const itemId of runnerWaits.keys()) {
       if (!activeItemIds.has(itemId)) runnerWaits.delete(itemId);
+    }
+    for (const [itemId, projectId] of reviewsHeldForMemory) {
+      if (!activeItemIds.has(itemId)) yield* endReviewMemoryHold({ itemId, projectId });
     }
     yield* stepPhaseNow("settle", settleRemainingDoneThreads);
   }).pipe(

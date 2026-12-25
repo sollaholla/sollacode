@@ -263,9 +263,20 @@ export const DesktopHostTelemetryHello = Schema.Struct({
 });
 export type DesktopHostTelemetryHello = typeof DesktopHostTelemetryHello.Type;
 
+/** How much memory Windows can still promise to programs, out of physical memory plus the page file. */
+export const DesktopHostMemory = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("desktopHostMemory"),
+  sampledAtUnixMs: NonNegativeInt,
+  availableCommitBytes: NonNegativeInt,
+  commitLimitBytes: PositiveInt,
+});
+export type DesktopHostMemory = typeof DesktopHostMemory.Type;
+
 export const DesktopHostTelemetryMessage = Schema.Union([
   DesktopHostTelemetryHello,
   DesktopHostTelemetrySnapshot,
+  DesktopHostMemory,
 ]);
 export type DesktopHostTelemetryMessage = typeof DesktopHostTelemetryMessage.Type;
 

@@ -156,6 +156,25 @@ it.effect("resolveWelcomeBase derives cwd and project name from server config", 
   }),
 );
 
+it.effect(
+  "resolveWelcomeBase tells clients that the server before this one ran out of memory",
+  () =>
+    Effect.gen(function* () {
+      const outOfMemoryExit = { at: "2026-01-01T00:00:00.000Z", availableMemoryBytes: 4_096 };
+      const welcome = yield* ServerRuntimeStartup.resolveWelcomeBase.pipe(
+        Effect.provideService(ServerConfig.ServerConfig, {
+          cwd: "/tmp/startup-project",
+          outOfMemoryExit,
+        } as never),
+      );
+      assert.deepStrictEqual(welcome, {
+        cwd: "/tmp/startup-project",
+        projectName: "startup-project",
+        outOfMemoryExit,
+      });
+    }),
+);
+
 it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and thread ids", () => {
   const bootstrapProjectId = ProjectId.make("project-startup-bootstrap");
   const bootstrapThreadId = ThreadId.make("thread-startup-bootstrap");
