@@ -9,6 +9,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import { browserProfileOwnersKey } from "@t3tools/client-runtime/preview/browser-profile-owners";
 import type { PreviewAccountEvent, ThreadId } from "@t3tools/contracts";
 
 import { makeAccountFailureLog } from "./browserAccountFailures.ts";
@@ -100,6 +101,8 @@ export const makeBrowserSessionProfiles = (options: {
     };
 
     const inventories = new Map<string, BrowserProfileInventory>();
+    /** The owners each environment's last finished reconcile was for. */
+    const reconciledOwners = new Map<string, string>();
     let hostedEnvironmentIds: ReadonlyArray<string> = [];
     const accountEventListeners = new Set<(event: PreviewAccountEvent) => void>();
 
@@ -275,12 +278,26 @@ export const makeBrowserSessionProfiles = (options: {
       });
     });
 
+    /**
+     * Folds, sweeps and opens one environment's profiles. A report with the same
+     * owners as the last finished pass does nothing: cookie changes and the hourly
+     * check keep the accounts current without it.
+     */
     const reconcileProfiles = Effect.fn("BrowserSession.reconcileProfiles")(function* (
       inventory: BrowserProfileInventory,
     ) {
       yield* Effect.promise(() => ensureManifestLoaded());
       inventories.set(inventory.environmentId, inventory);
       hostedEnvironmentIds = inventory.hostedEnvironmentIds;
+      const ownersKey = browserProfileOwnersKey(inventory);
+      if (
+        reconciledOwners.get(inventory.environmentId) === ownersKey &&
+        // A failed fold leaves this unset, and the next report should try it again.
+        manifest().migratedEnvironments.includes(inventory.environmentId)
+      ) {
+        return;
+      }
+      reconciledOwners.delete(inventory.environmentId);
       yield* SynchronizedRef.updateEffect(sessionsRef, (sessions) =>
         Effect.gen(function* () {
           if (manifest().migratedEnvironments.includes(inventory.environmentId)) return sessions;
@@ -335,6 +352,10 @@ export const makeBrowserSessionProfiles = (options: {
         }
         const scope = scopeOfDirectory(directory);
         if (scope !== null) yield* openSession(scope).pipe(Effect.ignore);
+      }
+      // A newer report that arrived meanwhile answers for itself.
+      if (inventories.get(inventory.environmentId) === inventory) {
+        reconciledOwners.set(inventory.environmentId, ownersKey);
       }
       yield* checkAccounts().pipe(Effect.forkDetach);
     });
