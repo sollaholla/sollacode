@@ -13610,6 +13610,7 @@ describe("VibeBoardPage", () => {
         "Change merge hold…",
         "Lift merge hold",
         "Merge anyway…",
+        "Merge together…",
       ]);
       expect(await labels(held, false)).not.toContain("Merge anyway…");
       expect(await labels({ ...held, status: "reviewing" }, true)).not.toContain("Merge anyway…");
