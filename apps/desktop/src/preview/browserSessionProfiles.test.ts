@@ -250,8 +250,8 @@ describe("reconcileProfiles", () => {
         yield* manager.reconcileProfiles(report);
         yield* Queue.take(checks);
         yield* manager.reconcileProfiles(report);
-        yield* Queue.take(checks);
         expect(fold).toHaveBeenCalledTimes(2);
+        yield* Queue.take(checks);
 
         // The second fold worked, so a third report has nothing left to do.
         yield* manager.reconcileProfiles(report);
