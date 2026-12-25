@@ -228,7 +228,7 @@ Items that an earlier version parked under **Needs you** with a question move ba
 
 ### Changing several tickets at once
 
-The checklist button at the left of the **Queue**, **Needs you** and **Staged** headers (labelled **Select** on most phones) starts selecting in that lane. Every card gets a checkbox, and a click or tap anywhere on a card selects it instead of opening it. Shift-click selects everything in between. **Select all** takes the tickets the lane shows, so with a filter on, only the matching ones.
+The checklist button at the left of the **Queue**, **Needs you** and **Staged** headers (labelled **Select** on wider phones) starts selecting in that lane. Every card gets a checkbox, and a click or tap anywhere on a card selects it instead of opening it. Shift-click selects everything in between. **Select all** takes the tickets the lane shows, so with a filter on, only the matching ones.
 
 The bar under the header changes all selected tickets together:
 
