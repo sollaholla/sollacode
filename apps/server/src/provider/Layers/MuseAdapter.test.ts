@@ -1082,6 +1082,45 @@ describe("MuseAdapter", () => {
       expect((yield* f.adapter.listSessions())[0]?.runtimeMode).toBe("approval-required");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+  it.live("moves an open session to a changed folder with its next turn", () =>
+    Effect.gen(function* () {
+      // Lets the fixture resume the session it started.
+      const f = yield* setup({ durableTurnId: "01a08e93-3333-7333-8333-333333333333" });
+      const moved = NodePath.join(f.dir, "moved");
+      yield* Effect.promise(() => NodeFSP.mkdir(moved));
+      const start = { threadId, runtimeMode: "auto" } as const;
+      const runTurn = Effect.fn("MuseTest.runTurn")(function* () {
+        const { completed } = yield* observe(f.adapter);
+        const turn = yield* f.adapter.sendTurn({ threadId, input: "hello" });
+        yield* Deferred.await(completed);
+        return turn;
+      }, Effect.scoped);
+
+      yield* f.adapter.startSession({ ...start, cwd: f.dir });
+      yield* runTurn();
+      expect((yield* f.adapter.startSession({ ...start, cwd: moved })).cwd).toBe(moved);
+      // Recycled before the next turn: the woken host must still move.
+      yield* f.adapter.recycleWarmSessions!();
+      const turn = yield* runTurn();
+      // Only the request matters here: the fixture repeats its view cursors, so
+      // a second turn on one host never reports completion.
+      yield* f.adapter.sendTurn({ threadId, input: "hello" });
+      // After a restart the saved cursor says where the session already is.
+      yield* f.adapter.stopSession(threadId);
+      yield* f.adapter.startSession({ ...start, cwd: moved, resumeCursor: turn.resumeCursor });
+      yield* runTurn();
+
+      const calls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const canonical = yield* Effect.promise(() => NodeFSP.realpath(moved));
+      expect(
+        calls
+          .filter((call) => call.method === "turn/start")
+          .map((call) => call.params?.["workspaceRoots"]),
+      ).toEqual([undefined, [canonical], undefined, undefined]);
+      expect(calls.filter((call) => call.method === "session/start")).toHaveLength(1);
+      expect((yield* f.adapter.listSessions())[0]?.cwd).toBe(moved);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.live(
     "reports a dead host and reopens the same-mode thread instead of returning stale readiness",
     () =>

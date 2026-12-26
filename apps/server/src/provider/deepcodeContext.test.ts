@@ -29,6 +29,7 @@ describe("Deep Code context recovery", () => {
       prompt: "Rotate the shirts 90 degrees",
       transcriptPath: "/evidence/original.jsonl",
       excerpts: history.excerpts,
+      reason: "context-exceeded",
     });
     expect(prompt).toContain("/evidence/original.jsonl");
     expect(prompt).toContain("Rotate the shirts 90 degrees");

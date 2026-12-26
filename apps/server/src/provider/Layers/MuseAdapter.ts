@@ -97,7 +97,12 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     "MuseAdapter.startSession",
   )(function* (input) {
     const existing = sessions.get(input.threadId);
-    if (existing) return existing.session;
+    if (existing) {
+      if (input.cwd && input.cwd !== existing.session.cwd) {
+        existing.session = { ...existing.session, cwd: input.cwd, updatedAt: now() };
+      }
+      return existing.session;
+    }
     yield* connect();
     const cwd = input.cwd ?? config.cwd;
     const savedCursor = asRecord(input.resumeCursor);
@@ -177,6 +182,10 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     if (!sessionId) {
       return yield* error("startSession", "Muse did not return a session id.");
     }
+    // A resumed session stays in the folder it last ran in; `session/resume`
+    // has no way to name another one.
+    const workspaceRoot =
+      sessionId === resumeSessionId ? (stringField(savedCursor["workspaceRoot"]) ?? cwd) : cwd;
     // Approval and sandbox posture are independent. Always set the approval
     // mode, including on resume, so a prior allowAll grant cannot survive a downgrade.
     const approvalMode =
@@ -202,6 +211,7 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
       ...(model ? { model } : {}),
       resumeCursor: {
         sessionId,
+        workspaceRoot,
         deliveryCursorVersion: DELIVERY_CURSOR_VERSION,
         viewCursor:
           hasSavedViewCursor && sessionId === resumeSessionId
@@ -214,6 +224,7 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     sessions.set(input.threadId, {
       session,
       sessionId,
+      workspaceRoot,
       effort: getModelSelectionStringOptionValue(input.modelSelection, "effort"),
       activeTurnId: null,
       interrupted: new Set(),
@@ -401,14 +412,15 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
 
     // Persist the pre-admission anchor, never a later cursor whose published
     // events may still be waiting for durable client projection.
-    context.session = {
-      ...context.session,
-      resumeCursor: {
-        sessionId: context.sessionId,
-        deliveryCursorVersion: DELIVERY_CURSOR_VERSION,
-        viewCursor: (context.pageOnlyView ? context.pageCursor : context.viewCursor) ?? null,
-      },
+    const resumeCursor = {
+      sessionId: context.sessionId,
+      workspaceRoot: context.workspaceRoot,
+      deliveryCursorVersion: DELIVERY_CURSOR_VERSION,
+      viewCursor: (context.pageOnlyView ? context.pageCursor : context.viewCursor) ?? null,
     };
+    context.session = { ...context.session, resumeCursor };
+    const cwd = context.session.cwd ?? config.cwd;
+    const movesFolder = cwd !== context.workspaceRoot;
     const result = yield* request("turn/start", {
       commandId: commandId(),
       sessionId: context.sessionId,
@@ -416,11 +428,23 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
       // Queue rather than replace: a second message must never silently
       // discard the turn already running.
       ifBusy: "queue",
+      // Replaces the session's folder for this and later turns. Muse only takes
+      // canonical paths, and answers a missing folder with its own error.
+      ...(movesFolder
+        ? { workspaceRoots: [yield* fs.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd))] }
+        : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(input.input?.trim() ? { displayText: input.input.trim() } : {}),
     });
     const turnIdRaw = stringField(asRecord(result)["turnId"]);
     if (!turnIdRaw) return yield* error("sendTurn", "Muse did not return a turn id.");
+    if (movesFolder) {
+      context.workspaceRoot = cwd;
+      context.session = {
+        ...context.session,
+        resumeCursor: { ...resumeCursor, workspaceRoot: cwd },
+      };
+    }
     const turnId = TurnId.make(turnIdRaw);
     context.activeTurnId = turnId;
     context.lastProgressAtMs = clock.currentTimeMillisUnsafe();
@@ -616,7 +640,7 @@ type MuseScopedHost =
       };
       readonly scope: Scope.Closeable;
       session: ProviderSession;
-      readonly startInput: Parameters<MuseAdapterShape["startSession"]>[0];
+      startInput: Parameters<MuseAdapterShape["startSession"]>[0];
       recycleAfterIdle: boolean;
     }
   | {
@@ -715,8 +739,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           current?.runtimeMode === input.runtimeMode &&
           (yield* existing.adapter.hasSession(input.threadId))
         ) {
-          existing.session = current;
-          return current;
+          // The host moves to a changed folder with its next turn. A recycled
+          // host starts again from `startInput`, so that has to follow too.
+          existing.session = yield* existing.adapter.startSession(input);
+          if (input.cwd) existing.startInput = { ...existing.startInput, cwd: input.cwd };
+          return existing.session;
         }
       }
     }

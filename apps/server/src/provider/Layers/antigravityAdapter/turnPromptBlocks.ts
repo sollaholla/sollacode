@@ -7,7 +7,8 @@ import { encodeString, type AntigravityAdapterContext } from "./adapterContext.t
 
 /**
  * Builds ACP prompt content blocks from user text, resolved attachments, and
- * Solla's interaction-mode instructions.
+ * Solla's interaction-mode instructions. The caller names the working folder
+ * last, once it knows which process will take the prompt.
  */
 export function makeBuildPromptBlocks(
   ctx: Pick<AntigravityAdapterContext, "config" | "fileSystem" | "error">,
@@ -20,7 +21,6 @@ export function makeBuildPromptBlocks(
       Parameters<ProviderAdapterShape<ProviderAdapterRequestError>["sendTurn"]>[0]["attachments"]
     >;
     readonly interactionMode: "default" | "plan" | "agent" | undefined;
-    readonly cwd: string;
   }) {
     const requestedAttachments = input.attachments;
     const resolvedImages: Array<{ readonly path: string; readonly mimeType: string }> = [];
@@ -100,8 +100,9 @@ export function makeBuildPromptBlocks(
         : baseText;
     const progressHint =
       "For longer tasks, briefly acknowledge the work before the first lengthy step. After about a minute without a visible update, give one short sentence about a concrete finding, next step or ongoing wait when you can. Skip routine narration, repeated updates and extra messages for quick answers. Follow the requested output format. In a shared session, use an addressed update for that request only.";
-    const promptText = `${modeInstructions}${progressHint}\n\nThe Solla project working directory is ${encodeString(input.cwd)}. Use that directory explicitly for command tools; AGY's default scratch directory is not this project.\n\n${textBody}`;
+    const promptText = (cwd: string) =>
+      `${modeInstructions}${progressHint}\n\nThe Solla project working directory is ${encodeString(cwd)}. Use that directory explicitly for command tools; AGY's default scratch directory is not this project.\n\n${textBody}`;
 
-    return [{ type: "text" as const, text: promptText }, ...imageBlocks];
+    return (cwd: string) => [{ type: "text" as const, text: promptText(cwd) }, ...imageBlocks];
   });
 }

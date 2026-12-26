@@ -58,7 +58,6 @@ export function makeTurnPromptRecovery(
   lifecycle: TurnLifecycleCallbacks,
 ) {
   const {
-    config,
     authRetryDelayMs,
     maxAuthRetryAttempts,
     scope,
@@ -554,13 +553,11 @@ export function makeTurnPromptRecovery(
       turn.assistantWarningBuffer = "";
       turn.suppressingAuthErrorSegment = false;
 
-      const launchConfig: ProcessLaunchConfig = {
-        skipPermissions: context.session.runtimeMode === "full-access",
-        cwd: context.session.cwd ?? config.cwd,
-      };
+      // Still the same turn, so it keeps the options it was running with.
+      const launchConfig = proc.config;
       const mode = antigravityAcpModeForTurn({
         interactionMode: undefined,
-        runtimeMode: context.session.runtimeMode,
+        runtimeMode: launchConfig.runtimeMode,
       });
       const continuationPromptBlocks = [
         { type: "text" as const, text: ANTIGRAVITY_AUTH_CONTINUATION_PROMPT },

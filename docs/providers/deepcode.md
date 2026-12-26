@@ -29,6 +29,7 @@ Get an API key from the [DeepSeek Platform](https://platform.deepseek.com). The 
 
 - Text prompts through `deepcode --exec` with a short `--prompt` instruction and the full request piped through standard input. This avoids Windows command-line limits, preserves Unicode and multiline requests, and also applies to resumed turns and context-recovery attempts. The CLI prints the final assistant reply when the turn finishes.
 - Native session resume across turns using the session UUID Deep Code stores under `~/.deepcode/projects/<projectCode>/sessions-index.json`.
+- Working folder changes on an open chat. Deep Code keeps its sessions per folder, so the next turn starts a fresh native session in the new folder with bounded excerpts and a reference to the old transcript, as described under [context recovery](#follow-ups-and-context-recovery). Solla remembers which folder a session belongs to only while the server runs.
 - Per-turn model (`DEEPCODE_MODEL`) and reasoning effort (`DEEPCODE_REASONING_EFFORT`: `low`, `high`, or `max`).
 - Turn interruption and session shutdown. Solla owns the spawned child and forces termination after a two-second graceful shutdown window.
 - Tool-call activity. `--exec` prints only the final reply, so after the turn exits the adapter reads the messages this turn appended to `~/.deepcode/projects/<projectCode>/<sessionId>.jsonl` and records each tool call and result as a normal thread activity. A resumed session is fenced to the messages appended after the previous turn, so earlier tool calls are not replayed.
@@ -37,6 +38,8 @@ Get an API key from the [DeepSeek Platform](https://platform.deepseek.com). The 
 The driver probes `deepcode --version` and reads `~/.deepcode/settings.json` (or `DEEPCODE_API_KEY`) for authentication. It never logs the API key. Executable presence is not authentication proof.
 
 ## Transport limits
+
+The CLI has no option for Solla's access mode, so changing it on a chat updates what Solla shows but not what Deep Code may do. Its own `permissions` settings decide that.
 
 Headless `--exec` cannot confirm permission prompts. Keep `permissions.defaultMode` as `allowAll`, or pre-allow the scopes the agent needs. An `ask` policy fails the turn with Deep Code's exec-mode error.
 

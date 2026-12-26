@@ -25,9 +25,9 @@ import {
   hasOpenForegroundToolCalls,
   hasPendingInteractions,
   makeAntigravityAdapterContext,
+  requestedLaunchConfig,
   sameLaunchConfig,
   type AntigravityAdapterConfig,
-  type ProcessLaunchConfig,
 } from "./antigravityAdapter/adapterContext.ts";
 import { makeBackgroundPolling } from "./antigravityAdapter/backgroundPolling.ts";
 import { makeEventTranslation } from "./antigravityAdapter/eventTranslation.ts";
@@ -94,6 +94,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
   const {
     closeProcess,
     closeIdleProcessForRecycle,
+    closeOutdatedProcess,
     applySessionConfiguration,
     spawnConfiguredProcess,
   } = processLifecycle;
@@ -111,7 +112,20 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     "AntigravityAdapter.startSession",
   )(function* (input) {
     const existing = sessions.get(input.threadId);
-    if (existing) return existing.session;
+    if (existing) {
+      const cwd = input.cwd ?? existing.session.cwd;
+      if (input.runtimeMode !== existing.session.runtimeMode || cwd !== existing.session.cwd) {
+        existing.session = {
+          ...existing.session,
+          runtimeMode: input.runtimeMode,
+          cwd,
+          updatedAt: now(),
+        };
+        if (input.scratchDir) existing.scratchDir = input.scratchDir;
+        yield* closeOutdatedProcess(existing);
+      }
+      return existing.session;
+    }
     if (input.resumeCursor != null && !conversationId(input.resumeCursor)) {
       return yield* error("startSession", "The Antigravity conversation cursor is invalid.");
     }
@@ -277,21 +291,14 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
             );
           }
 
-          const cwd = context.session.cwd ?? config.cwd;
-          const promptBlocks = yield* buildPromptBlocks({
+          const promptBlocksFor = yield* buildPromptBlocks({
             rawInput: input.input,
             attachments: input.attachments ?? [],
             interactionMode: input.interactionMode,
-            cwd,
           });
           if (!isContextLive(context)) {
             return yield* error("sendTurn", "Session not found.");
           }
-
-          const desiredMode = antigravityAcpModeForTurn({
-            interactionMode: input.interactionMode,
-            runtimeMode: context.session.runtimeMode,
-          });
 
           // If a quiescent synthetic reactive turn is only waiting on its settle
           // debounce and the user sent a fresh non-steer turn, settle it cleanly first.
@@ -338,6 +345,12 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
             if (!proc || proc.closed || proc.sessionId === undefined) {
               return yield* error("turn/steer", "Antigravity ACP process is no longer running.");
             }
+            // The turn being joined keeps the access mode and folder it started with.
+            const promptBlocks = promptBlocksFor(proc.config.cwd);
+            const desiredMode = antigravityAcpModeForTurn({
+              interactionMode: input.interactionMode,
+              runtimeMode: proc.config.runtimeMode,
+            });
             yield* cancelReactiveSettle(proc);
             const wasSynthetic = steeringTurn.synthetic;
             // Reserve a prompt slot immediately so the superseded prompt resolving
@@ -498,16 +511,19 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
           }
 
           // Fresh turn path.
-          const launchConfig: ProcessLaunchConfig = {
-            skipPermissions: context.session.runtimeMode === "full-access",
-            cwd,
-          };
-
           const active = yield* makeActiveTurn({
             model,
             synthetic: false,
             promptsInFlight: 1,
             proc: context.process,
+          });
+          // One reading for the whole turn, taken as it becomes active: a change
+          // that lands later belongs to the next turn.
+          const launchConfig = requestedLaunchConfig(context, config.cwd);
+          const promptBlocks = promptBlocksFor(launchConfig.cwd);
+          const desiredMode = antigravityAcpModeForTurn({
+            interactionMode: input.interactionMode,
+            runtimeMode: launchConfig.runtimeMode,
           });
           active.latestPromptBlocks = promptBlocks;
           context.active = active;
@@ -769,6 +785,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     for (const starting of Array.from(context.startingProcesses)) {
       yield* closeProcess(context, starting, { graceful: false });
     }
+    if (context.outdatedProcessGone) yield* Deferred.await(context.outdatedProcessGone);
     emit({
       ...base(threadId),
       type: "session.exited",

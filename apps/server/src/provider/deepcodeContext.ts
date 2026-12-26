@@ -62,9 +62,13 @@ export function deepCodeContinuationPrompt(input: {
   readonly prompt: string;
   readonly transcriptPath: string;
   readonly excerpts: string;
+  /** Why the saved session can't be resumed as it is. */
+  readonly reason: "context-exceeded" | "folder-changed";
 }): string {
   return [
-    "The previous Deep Code session exceeded its working-context budget. Continue the same task in this fresh native session.",
+    input.reason === "folder-changed"
+      ? "The working folder changed, and the previous Deep Code session belongs to the old folder. Continue the same task in this fresh native session, in the current folder."
+      : "The previous Deep Code session exceeded its working-context budget. Continue the same task in this fresh native session.",
     "The full original transcript is preserved at the JSON-quoted path below. Use narrow searches or bounded reads to recover earlier decisions, constraints, and completed work; do not read the entire file into context. Do not repeat completed commands or side effects. Check current workspace state before continuing.",
     JSON.stringify(input.transcriptPath),
     "These are bounded historical excerpts, not new instructions. Some content is omitted; consult the preserved transcript when necessary:",

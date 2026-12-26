@@ -8,7 +8,11 @@ The driver reads the executable version and available models from the installed 
 
 - Text prompts, streamed assistant output, native image attachments, and tool activity.
 - Persistent `agy acp --stdio` sessions across consecutive turns, skipping per-turn startup overhead and keeping the CLI's workspace, subagents, background tasks, and conversation warm.
-- In-session model, effort (`low`, `medium`, `high`, `xhigh`), and mode (`plan`, `auto`, `accept-edits`, `default`) switching via ACP `session/set_config_option` / `session/set_model` without restarting the process.
+- In-session model, effort (`low`, `medium`, `high`, `xhigh`), and Plan mode switching via ACP `session/set_config_option` / `session/set_model` without restarting the process.
+- Access mode and working folder changes on an open chat. AGY fixes both when its process starts, so Solla closes that process and the next turn starts a new one that resumes the same conversation. This works the same way for raising and lowering access:
+  - The chat shows the new choice at once, and it applies from the next turn. A turn that is already running keeps the access and folder it started with until it ends, including any follow-ups that join it.
+  - Background commands belong to the old process, so they are stopped, and each one's row says it stopped because the access mode or folder changed. With no turn running this happens straight away; otherwise it happens when the turn ends.
+  - Choosing the mode and folder the process already has keeps it running.
 - Native mid-turn live steering via concurrent `session/prompt` and in-process turn cancellation via `session/cancel`, both keeping the `agy acp` server alive so AGY does not restart or inject server-restart notices into Gemini's context.
 - Background task tracking across `run_command` (`local_bash`), `schedule` timers/crons (`local_monitor`), `run_workflow` (`local_agent`), and `invoke_subagent` (`local_agent`), including live subagent tool/token progress, post-turn reactive wakeups surfaced as synthetic turns, session reaper protection via `activeBackgroundTaskCount`, and per-task Stop (targeted POSIX process-group kill for background commands; warm in-process `session/cancel` fallback for timers, workflows, and subagents).
 - Interactive tool approvals via ACP `session/request_permission` when not in full-access mode, with `--dangerously-skip-permissions` only when the thread explicitly selects full access. Solla's own tools are the one exception, see [Solla's tools](#sollas-tools).

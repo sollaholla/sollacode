@@ -69,7 +69,15 @@ const dir = ${JSON.stringify(dir)};
 const mode = ${JSON.stringify(mode)};
 fs.appendFileSync(path.join(dir, 'args.jsonl'), JSON.stringify(process.argv.slice(2)) + '\\n');
 const spawnNumber = fs.readFileSync(path.join(dir, 'args.jsonl'), 'utf8').trim().split('\\n').length;
-const logRpc = (entry) => fs.appendFileSync(path.join(dir, 'rpc.jsonl'), JSON.stringify(entry) + '\\n');
+const logRpc = (entry) => fs.appendFileSync(path.join(dir, 'rpc.jsonl'), JSON.stringify({ ...entry, launch: spawnNumber }) + '\\n');
+const countExits = () => {
+  try { return fs.readFileSync(path.join(dir, 'exits.log'), 'utf8').trim().split('\\n').length; } catch { return 0; }
+};
+fs.appendFileSync(path.join(dir, 'launches.jsonl'), JSON.stringify({
+  skipsPermissions: process.argv.includes('--dangerously-skip-permissions'),
+  cwd: process.cwd(),
+  exitsBefore: countExits(),
+}) + '\\n');
 const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
 const update = (sessionId, upd) => send({ method: 'session/update', params: { sessionId, update: upd } });
 const spawnedChildren = [];
@@ -1013,6 +1021,49 @@ rl.on('line', (line) => {
             kind: 'execute',
             title: 'echo APPROVED',
           },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (mode === 'access-change-mid-turn') {
+      const command = (id, status) => ({
+        toolCallId: id,
+        name: 'run_command',
+        args: { CommandLine: 'make serve', toolSummary: 'Serve the site' },
+        status,
+        kind: 'execute',
+        title: 'make serve',
+      });
+      if (spawnNumber === 1 && state.turns === 1) {
+        // Prompt 1 stays open, with a command that is still running when the turn ends.
+        state.activePromptId = msg.id;
+        update(state.sessionId, { sessionUpdate: 'tool_call', ...command('call_serve', 'in_progress') });
+        return;
+      }
+      if (state.activePromptId !== null) {
+        send({ id: state.activePromptId, result: { stopReason: 'end_turn' } });
+        state.activePromptId = null;
+      }
+      update(state.sessionId, { sessionUpdate: 'tool_call', ...command('call_ask', 'pending') });
+      state.pendingPermissionCallback = () => {
+        update(state.sessionId, { sessionUpdate: 'tool_call_update', ...command('call_ask', 'completed') });
+        update(state.sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'ASKED_AND_DONE' },
+        });
+        send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      };
+      send({
+        id: 'perm-' + state.turns,
+        method: 'session/request_permission',
+        params: {
+          sessionId: state.sessionId,
+          toolCall: command('call_ask', 'pending'),
           options: [
             { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
             { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -3215,14 +3266,24 @@ const observe = Effect.fn("AntigravityTest.observe")(function* (
   };
 });
 
-async function readRpcLog(dir: string): Promise<Array<{ method: string; params?: unknown }>> {
-  const raw = await NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8");
+async function readJsonLines<T>(dir: string, name: string): Promise<Array<T>> {
+  const raw = await NodeFSP.readFile(NodePath.join(dir, name), "utf8");
   return raw
     .trim()
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as { method: string; params?: unknown });
+    .map((line) => JSON.parse(line) as T);
 }
+
+const readRpcLog = (dir: string) =>
+  readJsonLines<{ method: string; params?: unknown; launch: number }>(dir, "rpc.jsonl");
+
+/** Every `agy` process the adapter started, oldest first. */
+const readLaunches = (dir: string) =>
+  readJsonLines<{ skipsPermissions: boolean; cwd: string; exitsBefore: number }>(
+    dir,
+    "launches.jsonl",
+  );
 
 /** Everything an adapter says, with a way to wait for one particular event. */
 const follow = Effect.fn("AntigravityTest.follow")(function* (adapter: {
@@ -4160,6 +4221,316 @@ describe("Antigravity ACP adapter lifecycle", () => {
       expect(events.find((e) => e.type === "turn.completed")?.payload).toMatchObject({
         state: "failed",
       });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("Antigravity access mode and folder changes on an open chat", () => {
+  const STOPPED_BY_CHANGE = "Stopped because this chat's access mode or folder changed.";
+  const bothDirections = [
+    { from: "approval-required", to: "full-access" },
+    { from: "full-access", to: "approval-required" },
+  ] as const;
+
+  const setupChat = Effect.fn("AntigravityTest.setupChat")(function* (
+    mode: string,
+    options?: Parameters<typeof setup>[2],
+  ) {
+    const { adapter, dir } = yield* setup(mode, undefined, options);
+    const chat = yield* follow(adapter);
+    return {
+      adapter,
+      dir,
+      events: chat.events,
+      until: chat.until,
+      send: (input: string) => adapter.sendTurn({ threadId, input }),
+      finished: (turnId: TurnId) =>
+        chat.until((event) => event.type === "turn.completed" && event.turnId === turnId),
+      /** Waits for the turn to ask the person, then allows it. */
+      allowWhenAsked: (turnId: TurnId) =>
+        Effect.gen(function* () {
+          const asks = (event: ProviderRuntimeEvent) =>
+            event.type === "request.opened" && event.turnId === turnId;
+          yield* chat.until(asks);
+          const requestId = chat.events.find(asks)?.requestId;
+          yield* adapter.respondToRequest(
+            threadId,
+            ApprovalRequestId.make(requestId ?? "missing"),
+            "accept",
+          );
+        }),
+      asked: (turnId: TurnId) =>
+        chat.events.some((event) => event.type === "request.opened" && event.turnId === turnId),
+      startedTurns: () =>
+        chat.events.flatMap((event) => (event.type === "turn.started" ? [event.turnId] : [])),
+      recorded: adapter.listSessions().pipe(Effect.map((sessions) => sessions[0])),
+      launches: Effect.promise(() => readLaunches(dir)),
+      rpcs: Effect.promise(() => readRpcLog(dir)),
+    };
+  });
+
+  it.live("raising to Full access relaunches for the next turn and resumes the conversation", () =>
+    Effect.gen(function* () {
+      const chat = yield* setupChat("success");
+      const opened = yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      yield* chat.finished((yield* chat.send("one")).turnId);
+
+      const raised = yield* chat.adapter.startSession({ threadId, runtimeMode: "full-access" });
+      expect(raised.runtimeMode).toBe("full-access");
+      // Still the same session, not a replacement.
+      expect(raised.createdAt).toBe(opened.createdAt);
+      yield* chat.finished((yield* chat.send("two")).turnId);
+
+      expect(yield* chat.launches).toMatchObject([
+        { skipsPermissions: false, exitsBefore: 0 },
+        // The first process was gone before the second one started.
+        { skipsPermissions: true, exitsBefore: 1 },
+      ]);
+      const second = (yield* chat.rpcs).filter((rpc) => rpc.launch === 2);
+      expect(second.find((rpc) => rpc.method === "session/resume")?.params).toMatchObject({
+        sessionId: "native-conversation",
+      });
+      expect(second.some((rpc) => rpc.method === "session/new")).toBe(false);
+      expect((yield* chat.recorded)?.runtimeMode).toBe("full-access");
+      expect(chat.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each(["auto", "approval-required"] as const)(
+    "lowering from Full access to %s asks the person again from the next turn",
+    (lowered) =>
+      Effect.gen(function* () {
+        const chat = yield* setupChat("approval");
+        yield* chat.adapter.startSession({ threadId, runtimeMode: "full-access" });
+        const first = yield* chat.send("one");
+        yield* chat.finished(first.turnId);
+        expect(chat.asked(first.turnId)).toBe(false);
+
+        yield* chat.adapter.startSession({ threadId, runtimeMode: lowered });
+        const second = yield* chat.send("two");
+        yield* chat.allowWhenAsked(second.turnId);
+        yield* chat.finished(second.turnId);
+
+        expect(yield* chat.launches).toMatchObject([
+          { skipsPermissions: true },
+          { skipsPermissions: false, exitsBefore: 1 },
+        ]);
+        expect(
+          (yield* chat.rpcs).find((rpc) => rpc.launch === 2 && rpc.method === "session/resume")
+            ?.params,
+        ).toMatchObject({ sessionId: "native-conversation" });
+        expect((yield* chat.recorded)?.runtimeMode).toBe(lowered);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each(bothDirections)(
+    "a change from $from to $to during a turn a follow-up joined waits for the next turn",
+    ({ from, to }) =>
+      Effect.gen(function* () {
+        const chat = yield* setupChat("access-change-mid-turn");
+        yield* chat.adapter.startSession({ threadId, runtimeMode: from });
+        const running = yield* chat.send("serve the site");
+        yield* chat.until(
+          (event) =>
+            event.type === "item.updated" && event.payload.itemType === "command_execution",
+        );
+
+        const changed = yield* chat.adapter.startSession({ threadId, runtimeMode: to });
+        expect(changed).toMatchObject({ runtimeMode: to, status: "running" });
+        const joined = yield* chat.adapter.sendTurn({
+          threadId,
+          input: "and check it",
+          liveSteerTarget: { providerInstanceId: instanceId, activeTurnId: running.turnId },
+        });
+        expect(joined.turnId).toBe(running.turnId);
+        // The running turn keeps the access it started with, follow-up included.
+        if (from === "approval-required") yield* chat.allowWhenAsked(running.turnId);
+        yield* chat.finished(running.turnId);
+        expect(chat.asked(running.turnId)).toBe(from === "approval-required");
+        expect(yield* chat.launches).toHaveLength(1);
+        expect(
+          (yield* chat.rpcs)
+            .filter((rpc) => rpc.method === "session/set_config_option")
+            .map((rpc) => rpc.params)
+            .filter((params) => (params as { configId?: string }).configId === "mode"),
+        ).toEqual(from === "full-access" ? [expect.objectContaining({ value: "auto" })] : []);
+
+        // The command it left running had the old access, so it ends with the turn.
+        yield* chat.until((event) => event.type === "task.completed");
+        expect(chat.events.find((event) => event.type === "task.completed")?.payload).toMatchObject(
+          { status: "stopped", summary: STOPPED_BY_CHANGE },
+        );
+
+        const next = yield* chat.send("again");
+        if (to === "approval-required") yield* chat.allowWhenAsked(next.turnId);
+        yield* chat.finished(next.turnId);
+        expect(chat.asked(next.turnId)).toBe(to === "approval-required");
+        expect(yield* chat.launches).toMatchObject([
+          { skipsPermissions: from === "full-access" },
+          { skipsPermissions: to === "full-access", exitsBefore: 1 },
+        ]);
+        // No turn started by itself in between.
+        expect(chat.startedTurns()).toEqual([running.turnId, next.turnId]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each(bothDirections)(
+    "a change from $from to $to while a background command runs ends the command and says why",
+    ({ from, to }) =>
+      Effect.gen(function* () {
+        const chat = yield* setupChat("bg-command-wakeup");
+        yield* chat.adapter.startSession({ threadId, runtimeMode: from });
+        const first = yield* chat.send("test in the background");
+        yield* chat.finished(first.turnId);
+        expect((yield* chat.recorded)?.activeBackgroundTaskCount).toBe(1);
+
+        yield* chat.adapter.startSession({ threadId, runtimeMode: to });
+        yield* chat.until((event) => event.type === "task.completed");
+        expect(chat.events.find((event) => event.type === "task.completed")?.payload).toMatchObject(
+          { status: "stopped", summary: STOPPED_BY_CHANGE },
+        );
+        expect(yield* chat.recorded).toMatchObject({
+          runtimeMode: to,
+          activeBackgroundTaskCount: 0,
+        });
+        // The process is gone, so nothing is left to start a turn with the old access.
+        expect(
+          yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(chat.dir, "exits.log"), "utf8"),
+          ),
+        ).toBe("eof\n");
+
+        const second = yield* chat.send("go on");
+        yield* chat.finished(second.turnId);
+        expect(chat.startedTurns()).toEqual([first.turnId, second.turnId]);
+        expect(yield* chat.launches).toMatchObject([
+          { skipsPermissions: from === "full-access" },
+          { skipsPermissions: to === "full-access" },
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a change during a turn agy started by itself applies once that turn has finished", () =>
+    Effect.gen(function* () {
+      const chat = yield* setupChat("bg-command-wakeup");
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "full-access" });
+      const first = yield* chat.send("test in the background");
+      yield* chat.finished(first.turnId);
+      const isWakeup = (event: ProviderRuntimeEvent) =>
+        event.type === "turn.started" && event.turnId !== first.turnId;
+      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(chat.dir, "finish-bg"), ""));
+      yield* chat.until(isWakeup);
+      const wakeup = chat.events.find(isWakeup)?.turnId ?? TurnId.make("missing");
+
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "approval-required" });
+      yield* chat.finished(wakeup);
+      const completed = chat.events.find(
+        (event) => event.type === "turn.completed" && event.turnId === wakeup,
+      );
+      expect(completed?.payload).toMatchObject({ state: "completed" });
+
+      yield* chat.finished((yield* chat.send("go on")).turnId);
+      expect(yield* chat.launches).toMatchObject([
+        { skipsPermissions: true },
+        { skipsPermissions: false, exitsBefore: 1 },
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a sign-in retry inside a running turn keeps the access that turn started with", () =>
+    Effect.gen(function* () {
+      const chat = yield* setupChat("auth-401-reactive-wakeup", {
+        maxAuthRetryAttempts: 2,
+        authRetryDelayMs: () => 10,
+      });
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "approval-required" });
+      const first = yield* chat.send("test in the background");
+      yield* chat.finished(first.turnId);
+      const isWakeup = (event: ProviderRuntimeEvent) =>
+        event.type === "turn.started" && event.turnId !== first.turnId;
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(NodePath.join(chat.dir, "finish-reactive-401"), ""),
+      );
+      yield* chat.until(isWakeup);
+      const wakeup = chat.events.find(isWakeup)?.turnId ?? TurnId.make("missing");
+
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* chat.finished(wakeup);
+      expect(yield* chat.launches).toMatchObject([
+        { skipsPermissions: false },
+        { skipsPermissions: false },
+      ]);
+
+      yield* chat.finished((yield* chat.send("go on")).turnId);
+      expect((yield* chat.launches).map((launch) => launch.skipsPermissions)).toEqual([
+        false,
+        false,
+        true,
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("keeps the process when nothing changed, or changed back before the turn ended", () =>
+    Effect.gen(function* () {
+      const chat = yield* setupChat("scripted");
+      const script = (...steps: ReadonlyArray<{ text: string } | { end: number }>) =>
+        Effect.promise(() =>
+          NodeFSP.appendFile(
+            NodePath.join(chat.dir, "script.jsonl"),
+            steps.map((step) => `${JSON.stringify(step)}\n`).join(""),
+          ),
+        );
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      const first = yield* chat.send("one");
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      yield* script({ text: "First." }, { end: 1 });
+      yield* chat.finished(first.turnId);
+
+      const before = yield* chat.recorded;
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto", cwd: chat.dir });
+      expect(yield* chat.recorded).toEqual(before);
+      const second = yield* chat.send("two");
+      yield* script({ text: "Second." }, { end: 2 });
+      yield* chat.finished(second.turnId);
+
+      expect(yield* chat.launches).toHaveLength(1);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a changed folder relaunches there and resumes the conversation", () =>
+    Effect.gen(function* () {
+      const chat = yield* setupChat("success");
+      const folder = NodePath.join(chat.dir, "other-folder");
+      yield* Effect.promise(() => NodeFSP.mkdir(folder));
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      yield* chat.finished((yield* chat.send("one")).turnId);
+
+      const moved = yield* chat.adapter.startSession({
+        threadId,
+        runtimeMode: "auto",
+        cwd: folder,
+      });
+      expect(moved.cwd).toBe(folder);
+      yield* chat.finished((yield* chat.send("two")).turnId);
+
+      const launches = yield* chat.launches;
+      expect(launches).toHaveLength(2);
+      expect(launches[1]?.cwd).toBe(yield* Effect.promise(() => NodeFSP.realpath(folder)));
+      expect(
+        (yield* chat.rpcs).find((rpc) => rpc.launch === 2 && rpc.method === "session/resume")
+          ?.params,
+      ).toMatchObject({ sessionId: "native-conversation", cwd: folder });
+      expect(
+        yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(chat.dir, "prompt.txt"), "utf8"),
+        ),
+      ).toContain(`working directory is "${folder}"`);
+
+      // A request that names no folder leaves it alone.
+      yield* chat.adapter.startSession({ threadId, runtimeMode: "auto" });
+      expect((yield* chat.recorded)?.cwd).toBe(folder);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
