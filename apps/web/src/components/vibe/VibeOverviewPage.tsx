@@ -79,6 +79,7 @@ import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import { describeVibeWorkingCount, VibeWorkingCount } from "./VibeWorkingCount";
 import {
   useVibeConnectionRetry,
   VibeConnectionNotice,
@@ -431,13 +432,12 @@ function VibeProjectCard({
   const hasWork = active + waiting > 0;
   const workingId = useId();
   const [workingOpen, setWorkingOpen] = useState(false);
-  const workingText =
-    active === 0 ? "No items are working" : `${active} ${active === 1 ? "is" : "are"} working`;
-  const waitingText =
-    waiting === 0
-      ? "None are waiting to begin"
-      : `${waiting} ${waiting === 1 ? "is" : "are"} waiting to begin`;
-  const workingLabel = `${workingText}${active && waiting ? " while " : ". "}${waitingText}.`;
+  const workingLabel = describeVibeWorkingCount({
+    working: active,
+    waiting,
+    slotsInUse: activeAgents,
+    slotLimit: maxAgents,
+  });
   const scheduled = board?.counts.scheduled ?? 0;
   const routing = board?.counts.routing ?? 0;
   // Future and paused schedules are a subset of the server's queued rows.
@@ -614,15 +614,7 @@ function VibeProjectCard({
                 hasWork ? "text-sky-700 dark:text-sky-300" : "text-foreground",
               )}
             >
-              <span aria-hidden="true">
-                {active}
-                {waiting > 0 && (
-                  <>
-                    {" "}
-                    • <span className="text-yellow-800 dark:text-yellow-300">{waiting}</span>
-                  </>
-                )}
-              </span>
+              <VibeWorkingCount working={active} waiting={waiting} />
               <span className="sr-only">{workingLabel}</span>
             </div>
             <div aria-hidden="true" className="text-micro text-muted-foreground">

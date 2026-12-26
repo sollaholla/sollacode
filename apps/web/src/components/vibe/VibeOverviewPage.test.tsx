@@ -3052,6 +3052,7 @@ describe("VibeOverviewPage", () => {
         "0 • 2",
       ],
       ["Delta", { working: 1, waitingMerge: 2, queued: 3 }, "1 • 2"],
+      ["Epsilon", { working: 3, waitingResource: 1, waitingMerge: 1, reviewing: 1 }, "3 • 2"],
     ] as const;
     fixture.projects = cases.map(([title]) => ({
       title,
@@ -3091,10 +3092,17 @@ describe("VibeOverviewPage", () => {
         expect(tile.tabIndex).toBe(-1);
       }
       expect(tileFor("Gamma").querySelector(".sr-only")?.textContent).toBe(
-        "No items are working. 2 are waiting to begin.",
+        "0 working, 2 waiting, 2 total. Agent slots in use: 200 of 2.",
       );
       expect(tileFor("Alpha").querySelector(".sr-only")?.textContent).toBe(
-        "6 are working. None are waiting to begin.",
+        "6 working, 0 waiting, 6 total. Agent slots in use: 6 of 2.",
+      );
+      // Reviews and Needs you items hold slots too, and the tooltip matches the card's own agents line.
+      expect(tileFor("Epsilon").querySelector(".sr-only")?.textContent).toBe(
+        "3 working, 2 waiting, 5 total. Agent slots in use: 4 of 2.",
+      );
+      expect(tileFor("Epsilon").closest('[data-slot="vibe-project-card"]')?.textContent).toContain(
+        "4/ 2 agents",
       );
       if (page) {
         const { userEvent } = await import("vite-plus/test/browser");
@@ -3175,7 +3183,9 @@ describe("VibeOverviewPage", () => {
             await act(async () => userEvent.hover(beta));
             await settle();
             await vi.waitFor(() =>
-              expect(tooltip()?.textContent).toBe("5 are working while 1 is waiting to begin."),
+              expect(tooltip()?.textContent).toBe(
+                "5 working, 1 waiting, 6 total. Agent slots in use: 17 of 2.",
+              ),
             );
             if (import.meta.env.VITE_CAPTURE_WORKING === "1") {
               await page.screenshot({
@@ -3191,7 +3201,9 @@ describe("VibeOverviewPage", () => {
         const button = tileFor("Delta").closest("button")!;
         await act(async () => button.focus());
         await vi.waitFor(() =>
-          expect(tooltip()?.textContent).toBe("1 is working while 2 are waiting to begin."),
+          expect(tooltip()?.textContent).toBe(
+            "1 working, 2 waiting, 3 total. Agent slots in use: 1 of 2.",
+          ),
         );
         await act(async () => userEvent.keyboard("{Escape}"));
         await vi.waitFor(() => expect(tooltip()).toBeNull());

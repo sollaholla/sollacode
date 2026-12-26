@@ -12,7 +12,7 @@ On phones, each board reopens on the column you last chose, even after you close
 
 On the dashboard, **Queue** shows ready items on the left and items that need your attention in yellow on the right. For example, **5 • 2** means five are queued and two need you. When nothing is ready to start, Queue shows only how many items need your attention. Scheduled and routing items appear separately.
 
-The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **5 • 1** on the dashboard or **5/1** on the board means five active and one waiting for a resource or a merge, six in total. When nothing is waiting, you see a single count.
+The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **3 • 2** means three active and two waiting for a resource or a merge, five in total. When nothing is waiting, you see a single count. This is not a limit: hover over the count to see the total and how many agent slots are in use. Reviews, merges, and some items that need you use slots too, so that number can differ from the active count.
 
 ### Quick actions on a project
 

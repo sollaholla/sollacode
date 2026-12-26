@@ -270,7 +270,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
-import { vibeWorkingCount } from "./vibeWorkingCount";
+import { describeVibeWorkingCount, VibeWorkingCount } from "./VibeWorkingCount";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
@@ -3731,12 +3731,9 @@ export function VibeBoardPage({
         board={snapshot?.board}
       />
     ) : null;
-  const working = useMemo(() => {
-    let waiting = 0;
-    for (const item of columns.inProgress) {
-      if (item.status === "waiting-resource" || item.status === "waiting-merge") waiting++;
-    }
-    return vibeWorkingCount(columns.inProgress.length - waiting, waiting);
+  const inProgressCounts = useMemo(() => {
+    const { working, waitingResource, waitingMerge } = countVibeWorkingItems(columns.inProgress);
+    return { working, waiting: waitingResource + waitingMerge };
   }, [columns.inProgress]);
   const queuedItemIdSet = useMemo(
     () => new Set<string>(columns.queued.map((item) => item.itemId)),
@@ -4936,6 +4933,12 @@ export function VibeBoardPage({
     [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
   );
   const slotsFull = activeAgents >= effectiveCapacity;
+  // Slots cover the whole board, while the lane's own counts follow its filters.
+  const inProgressDescription = describeVibeWorkingCount({
+    ...inProgressCounts,
+    slotsInUse: activeAgents,
+    slotLimit: effectiveCapacity,
+  });
   // A stopped item counts its own slot. Starting it again reuses that slot, so the server
   // leaves it out of the count, and so must anything that offers to start that item.
   const slotsFullFor = (item: VibeItem) =>
@@ -6264,7 +6267,7 @@ export function VibeBoardPage({
           },
         ]
       : []),
-    { key: "in-progress", label: "In progress", count: working.total },
+    { key: "in-progress", label: "In progress", count: columns.inProgress.length },
     { key: "in-review", label: "In review", count: columns.inReview.length },
     { key: "done", label: "Staged", count: columns.done.length },
   ];
@@ -8192,7 +8195,7 @@ export function VibeBoardPage({
             >
               {mobileColumnTabs.map((tab) => {
                 const active = effectiveMobileColumn === tab.key;
-                const split = tab.key === "in-progress" && working.description;
+                const isInProgress = tab.key === "in-progress";
                 return (
                   <button
                     key={tab.key}
@@ -8201,8 +8204,8 @@ export function VibeBoardPage({
                     role="tab"
                     id={`${columnId}-tab-${tab.key}`}
                     aria-selected={active}
-                    aria-label={split ? `${tab.label}, ${split}` : undefined}
-                    title={split || undefined}
+                    aria-label={isInProgress ? `${tab.label}, ${inProgressDescription}` : undefined}
+                    title={isInProgress ? inProgressDescription : undefined}
                     aria-controls={`${columnId}-panel-${tab.key}`}
                     tabIndex={active ? 0 : -1}
                     onClick={() => selectMobileColumn(tab.key)}
@@ -8230,10 +8233,18 @@ export function VibeBoardPage({
                     <span
                       className={cn(
                         "tabular-nums text-caption",
-                        active ? "opacity-90" : "opacity-70",
+                        active ? "text-current/90" : "text-current/70",
                       )}
                     >
-                      {split ? working.label : tab.count}
+                      {isInProgress ? (
+                        <VibeWorkingCount
+                          {...inProgressCounts}
+                          // Yellow can't be read on the selected tab's gold.
+                          waitingClassName={active ? "text-inherit" : undefined}
+                        />
+                      ) : (
+                        tab.count
+                      )}
                     </span>
                   </button>
                 );
@@ -8737,21 +8748,17 @@ export function VibeBoardPage({
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             In progress
                           </span>
-                          <Tooltip disabled={!working.description}>
+                          <Tooltip>
                             <TooltipTrigger
                               render={<span />}
-                              tabIndex={working.description ? 0 : undefined}
+                              tabIndex={0}
                               data-slot="vibe-in-progress-count"
                               className="shrink-0 whitespace-nowrap rounded-full bg-muted/80 px-2 py-0.5 text-caption font-medium tabular-nums text-muted-foreground"
                             >
-                              <span aria-hidden={working.description ? true : undefined}>
-                                {working.label}
-                              </span>
-                              {working.description && (
-                                <span className="sr-only">{working.description}</span>
-                              )}
+                              <VibeWorkingCount {...inProgressCounts} />
+                              <span className="sr-only">{inProgressDescription}</span>
                             </TooltipTrigger>
-                            <TooltipPopup>{working.description}</TooltipPopup>
+                            <TooltipPopup>{inProgressDescription}</TooltipPopup>
                           </Tooltip>
                         </div>
                         <VibeLaneSearchButton className="max-md:ml-auto" />

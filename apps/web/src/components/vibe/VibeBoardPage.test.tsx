@@ -17439,16 +17439,23 @@ describe("VibeBoardPage", () => {
       document.body.append(container);
       const { render, unmount } = renderBoard(container);
       try {
-        for (const [active, waiting, label] of [
-          [6, 0, "6"],
-          [5, 1, "5/1"],
-          [0, 2, "0/2"],
-          [12, 10, "12/10"],
-          [1, 0, "1"],
+        for (const [active, waiting, reviewing, label] of [
+          [6, 0, 0, "6"],
+          [5, 1, 0, "5 • 1"],
+          [3, 2, 0, "3 • 2"],
+          [2, 2, 1, "2 • 2"],
+          [0, 2, 0, "0 • 2"],
+          [12, 10, 0, "12 • 10"],
+          [1, 0, 0, "1"],
         ] as const) {
           fixture.boardResult = AsyncResult.success(
             makeSnapshot({
+              usesWorktrees: true,
+              maxConcurrentAgents: 3,
               items: [
+                ...Array.from({ length: reviewing }, (_, i) =>
+                  makeItem("reviewing-" + i, "reviewing"),
+                ),
                 ...Array.from({ length: active }, (_, i) => makeItem("active-" + i, "working")),
                 ...Array.from({ length: waiting }, (_, i) =>
                   makeItem("waiting-" + i, i % 2 ? "waiting-merge" : "waiting-resource"),
@@ -17466,15 +17473,23 @@ describe("VibeBoardPage", () => {
           )!;
           expect(badge.firstElementChild?.textContent).toBe(label);
           expect(tab.lastElementChild?.textContent).toBe(label);
-          if (!waiting) {
-            expect(tab.hasAttribute("aria-label")).toBe(false);
-            continue;
-          }
-          const detail =
-            active + " active, " + waiting + " waiting, " + (active + waiting) + " total";
+          // Reviews hold slots too, so slot use can differ from the working count.
+          const detail = `${active} working, ${waiting} waiting, ${active + waiting} total. Agent slots in use: ${active + reviewing} of 3.`;
+          expect(badge.tabIndex).toBe(0);
           expect(tab.getAttribute("aria-label")).toBe("In progress, " + detail);
           expect(tab.title).toBe(detail);
-          expect(badge.textContent).toContain(detail);
+          expect(badge.querySelector(".sr-only")?.textContent).toBe(detail);
+          if (waiting) {
+            const waitingClass = (scope: HTMLElement) =>
+              scope.querySelector('[aria-hidden="true"] > span')?.className;
+            expect(waitingClass(badge)).toContain("text-yellow-800");
+            const tabs = [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
+            const queueTab = tabs.find((t) => t.textContent?.startsWith("Queue"))!;
+            await act(async () => tab.click());
+            expect(waitingClass(tab)).toBe("text-inherit");
+            await act(async () => queueTab.click());
+            expect(waitingClass(tab)).toContain("text-yellow-800");
+          }
           if (page && active === 12) {
             for (const width of [1280, 320]) {
               await act(async () => page.viewport(width, 760));
