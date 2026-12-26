@@ -125,6 +125,10 @@ export function VibeTicketPicker({
           placeholder="Filter tickets"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
+          onKeyDown={(event) => {
+            // The dialogs put this list in a form, which Enter would save.
+            if (event.key === "Enter") event.preventDefault();
+          }}
           className={VIBE_COMPACT_INPUT_CLASS}
           inputClassName={VIBE_COMPACT_INPUT_INNER_CLASS}
         />

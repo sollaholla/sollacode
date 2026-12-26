@@ -20,8 +20,10 @@ import "../../index.css";
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
   itemDetailAtom: { _tag: "vibe-item-detail" },
+  setMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  setMergeGroup: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   clearMergeGroup: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   mergeAnyway: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
@@ -82,16 +84,17 @@ vi.mock("../../state/vibe", () => ({
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "liftMergeAfter"
-      ? fixture.liftMergeAfter
-      : command._tag === "setContainedIn"
-        ? fixture.setContainedIn
-        : command._tag === "clearMergeGroup"
-          ? fixture.clearMergeGroup
-          : command._tag === "mergeAnyway"
-            ? fixture.mergeAnyway
-            : fixture.noopCommand,
+  useAtomCommand: (command: { _tag: string }) => {
+    const commands: Record<string, typeof fixture.noopCommand> = {
+      setMergeAfter: fixture.setMergeAfter,
+      liftMergeAfter: fixture.liftMergeAfter,
+      setContainedIn: fixture.setContainedIn,
+      setMergeGroup: fixture.setMergeGroup,
+      clearMergeGroup: fixture.clearMergeGroup,
+      mergeAnyway: fixture.mergeAnyway,
+    };
+    return commands[command._tag] ?? fixture.noopCommand;
+  },
 }));
 
 import { centerOf, createPointer, settle } from "../../../test/browserGeometry";
@@ -182,6 +185,64 @@ const GROUPED: VibeItem = {
     setAt: "2026-12-20T10:00:00.000Z",
   },
 };
+
+/** Enough tickets for the dialogs to offer the filter. The shared schema is the one chosen. */
+const TICKETS: ReadonlyArray<VibeItem> = [
+  SCHEMA,
+  ...["Ship the API", "Raise the prices", "Repair the build", "Sort the menu"].map(
+    (title, index): VibeItem => ({ ...SCHEMA, itemId: `more-${index}` as VibeItemId, title }),
+  ),
+  { ...SCHEMA, itemId: "export" as VibeItemId, title: "Export the numbers" },
+  { ...SCHEMA, itemId: "print" as VibeItemId, title: "Print a dashboard card" },
+];
+
+/** The dialogs with a ticket list, each opened on a ticket that already names the shared schema. */
+const PICKER_DIALOGS = [
+  {
+    name: "merge hold",
+    save: fixture.setMergeAfter,
+    saved: { itemId: HELD.itemId, condition: { kind: "items", itemIds: [SCHEMA.itemId] } },
+    hasReason: true,
+    render: (onClose: () => void) => (
+      <VibeMergeAfterDialog
+        environmentId={ENV_ID}
+        item={HELD}
+        items={[HELD, ...TICKETS]}
+        releaseApproval="manual"
+        onClose={onClose}
+      />
+    ),
+  },
+  {
+    name: "merge group",
+    save: fixture.setMergeGroup,
+    saved: { itemId: GROUPED.itemId, itemIds: [SCHEMA.itemId] },
+    hasReason: true,
+    render: (onClose: () => void) => (
+      <VibeMergeGroupDialog
+        environmentId={ENV_ID}
+        item={GROUPED}
+        items={[GROUPED, ...TICKETS]}
+        releaseApproval="manual"
+        onClose={onClose}
+      />
+    ),
+  },
+  {
+    name: "contained in",
+    save: fixture.setContainedIn,
+    saved: { itemId: CONTAINED.itemId, containedInItemId: SCHEMA.itemId },
+    hasReason: false,
+    render: (onClose: () => void) => (
+      <VibeContainedInDialog
+        environmentId={ENV_ID}
+        item={CONTAINED}
+        items={[CONTAINED, ...TICKETS]}
+        onClose={onClose}
+      />
+    ),
+  },
+];
 
 /** The details and the dialogs, wired together the way the board does it. */
 function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose: () => void }) {
@@ -519,6 +580,53 @@ describe("a merge hold in a ticket's details", () => {
       container.remove();
     }
   });
+
+  it.each(PICKER_DIALOGS.flatMap((dialog) => [1280, 320].map((width) => ({ ...dialog, width }))))(
+    "keeps the $name dialog open at $width px when Enter is pressed in the ticket filter",
+    async ({ width, save, saved, hasReason, render }) => {
+      await page.viewport(width, 760);
+      document.documentElement.classList.toggle("dark", width === 1280);
+      save.mockClear();
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const onClose = vi.fn();
+      try {
+        await act(async () => root.render(render(onClose)));
+        await settle(300);
+        const filter = page.getByRole("searchbox", { name: "Filter tickets" });
+        await act(async () => userEvent.fill(filter, "prices"));
+        await act(async () => userEvent.keyboard("{Enter}"));
+        await settle(100);
+        expect(save).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(filter.element());
+        await expect.element(filter).toHaveValue("prices");
+        expect(document.querySelector('[role="alert"]')!.textContent).toBe("");
+        expect(
+          [...document.querySelectorAll('[role="dialog"] label')].filter((label) =>
+            TICKETS.some((ticket) => label.textContent!.startsWith(ticket.title)),
+          ),
+        ).toHaveLength(1);
+
+        // The ticket chosen before is still the one that is saved, by Enter where there is a reason.
+        if (hasReason) {
+          await act(async () => userEvent.click(page.getByLabelText("Reason (optional)")));
+          await act(async () => userEvent.keyboard("{Enter}"));
+        } else {
+          await act(async () => userEvent.click(page.getByRole("button", { name: "Save" })));
+        }
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(save).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: expect.objectContaining(saved),
+        });
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 
   it.each([640, 430, 320])("lists held tickets of a release inside %ipx", async (width) => {
     await page.viewport(width, 760);
