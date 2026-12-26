@@ -144,16 +144,21 @@ export function makePreviewControlWebContentsLookup(deps: PreviewControlWebConte
     }
   });
 
-  const failWhenWebContentsUnavailable = Effect.fn("PreviewManager.failWhenWebContentsUnavailable")(
-    function* (tabId: string, webContentsId: number) {
-      const managed = (yield* Ref.get(attachedRef)).get(webContentsId);
-      if (!managed) {
-        return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
-      }
-      yield* Deferred.await(managed.unavailable);
+  /**
+   * The waiting side of `whileWebContentsAvailable`. Untraced because every
+   * action that succeeds interrupts it, which would log an interruption each time.
+   */
+  const failWhenWebContentsUnavailable = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number,
+  ) {
+    const managed = (yield* Ref.get(attachedRef)).get(webContentsId);
+    if (!managed) {
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
-    },
-  );
+    }
+    yield* Deferred.await(managed.unavailable);
+    return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
+  });
 
   const whileWebContentsAvailable = <A, E, R>(
     tabId: string,
