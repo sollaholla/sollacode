@@ -52,8 +52,9 @@ export type ProviderSessionModelSwitchMode = "in-session" | "unsupported";
 export type ProviderLiveSteeringMode = "native" | "unsupported";
 
 export interface ProviderAdapterCapabilities {
-  /** startSession returns the existing session whenever hasSession is true,
-   * including when requested runtime options differ. */
+  /** startSession keeps the existing session whenever hasSession is true: the
+   * same session with the same `createdAt`, taking on the requested access mode
+   * and folder for its next turn. */
   readonly reusesExistingSession?: boolean;
 
   /**

@@ -60,7 +60,7 @@ export function makeTurnRuntime(
   } = backgroundPolling;
 
   const { closeActiveAssistantSegment } = eventTranslation;
-  const { closeProcess, closeIdleProcessForRecycle } = processLifecycle;
+  const { closeProcess, closeIdleProcessForRecycle, closeOutdatedProcess } = processLifecycle;
 
   const recycleIfMarkedIdle = (context: SessionContext, proc: LiveProcess | undefined) =>
     proc &&
@@ -146,6 +146,7 @@ export function makeTurnRuntime(
         yield* maybeStopIdlePoller(proc);
         yield* recycleIfMarkedIdle(context, proc);
       }
+      yield* closeOutdatedProcess(context);
       return;
     }
 
@@ -173,6 +174,7 @@ export function makeTurnRuntime(
         yield* maybeStopIdlePoller(proc);
         yield* recycleIfMarkedIdle(context, proc);
       }
+      yield* closeOutdatedProcess(context);
       return;
     }
 
@@ -210,7 +212,10 @@ export function makeTurnRuntime(
         ...(turnUsage ? { turnUsage } : {}),
       },
     });
-    if (proc) {
+    // Last, after `turn.completed`: a turn agy started by itself settles inside
+    // the process's own scope, so closing the process ends this effect too.
+    yield* closeOutdatedProcess(context);
+    if (proc && !proc.closed) {
       if (countRunningBackgroundTasks(proc) > 0) {
         yield* ensureSessionPoller(context, proc);
       } else {

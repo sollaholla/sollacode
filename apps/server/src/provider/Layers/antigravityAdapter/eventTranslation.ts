@@ -201,7 +201,8 @@ export function makeEventTranslation(
         }).pipe(Effect.asVoid);
       };
 
-      if (context.session.runtimeMode === "full-access") {
+      // The process's own mode: a change made during this turn waits for the next one.
+      if (proc.config.runtimeMode === "full-access") {
         yield* replyWithDecision("acceptForSession");
         return;
       }

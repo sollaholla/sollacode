@@ -37,6 +37,8 @@ import {
   countRunningBackgroundTasks,
   hasLiveActiveTurn,
   isAdapterRequestError,
+  requestedLaunchConfig,
+  sameLaunchConfig,
   type ActiveTurn,
   type AntigravityAdapterContext,
   type LiveProcess,
@@ -150,13 +152,15 @@ export function makeProcessLifecycle(
       readonly deferAttach?: boolean | undefined;
     },
   ) {
+    // Two processes must never hold the same conversation at once.
+    if (context.outdatedProcessGone) yield* Deferred.await(context.outdatedProcessGone);
     const canCommit = () =>
       isContextLive(context) && (options?.shouldCommit ? options.shouldCommit() : true);
     if (!canCommit()) {
       return yield* error("run", "Antigravity session stopped during startup.");
     }
     const args = buildAntigravityAcpArgs({
-      skipPermissions: launchConfig.skipPermissions,
+      skipPermissions: launchConfig.runtimeMode === "full-access",
       redirectLogToStderr: platform !== "win32",
     });
     // Servers AGY starts inherit the chat's tag and managed scratch root.
@@ -739,9 +743,41 @@ export function makeProcessLifecycle(
     },
   );
 
+  /**
+   * Closes the process when the chat has asked for another access mode or folder
+   * since it started, so the next turn launches with the right options and
+   * resumes the conversation. A turn in progress keeps its process: call this
+   * again when it settles.
+   *
+   * Its background commands end with it. They were started with the old access,
+   * and `agy` opens a turn by itself when one finishes, which would still run
+   * with that access.
+   */
+  const closeOutdatedProcess = Effect.fn("AntigravityAdapter.closeOutdatedProcess")(function* (
+    context: SessionContext,
+  ) {
+    const proc = context.process;
+    if (
+      !proc ||
+      proc.closed ||
+      hasLiveActiveTurn(context, proc) ||
+      sameLaunchConfig(proc.config, requestedLaunchConfig(context, config.cwd))
+    ) {
+      return;
+    }
+    context.outdatedProcessGone = proc.closedDone;
+    stopAllRunningBackgroundTasks(
+      context,
+      proc,
+      "Stopped because this chat's access mode or folder changed.",
+    );
+    yield* closeProcess(context, proc, { graceful: true });
+  });
+
   return {
     closeProcess,
     closeIdleProcessForRecycle,
+    closeOutdatedProcess,
     spawnProcess,
     applySessionConfiguration,
     spawnConfiguredProcess,

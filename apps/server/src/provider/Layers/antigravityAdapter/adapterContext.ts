@@ -9,6 +9,7 @@ import {
   type ProviderRuntimeEvent,
   type ProviderRuntimeEventBase,
   type ProviderSession,
+  type RuntimeMode,
   type ThreadId,
   type ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
@@ -71,14 +72,31 @@ export interface AntigravityAdapterConfig {
   readonly onPollComplete?: () => void;
 }
 
-/** Process-level launch options fixed when spawning `agy acp --stdio`. */
+/**
+ * The access mode and folder one `agy acp --stdio` process was started with.
+ *
+ * `LiveProcess.config` is what the running agent really has; `SessionContext.session`
+ * is what the chat asks for. They differ only while a turn that began before the
+ * change is still running, so anything about that turn reads the process's copy.
+ */
 export interface ProcessLaunchConfig {
-  readonly skipPermissions: boolean;
+  readonly runtimeMode: RuntimeMode;
   readonly cwd: string;
 }
 
 export function sameLaunchConfig(a: ProcessLaunchConfig, b: ProcessLaunchConfig): boolean {
-  return a.skipPermissions === b.skipPermissions && a.cwd === b.cwd;
+  return a.runtimeMode === b.runtimeMode && a.cwd === b.cwd;
+}
+
+/** The launch options the chat asks for now, for the next process to start with. */
+export function requestedLaunchConfig(
+  context: SessionContext,
+  defaultCwd: string,
+): ProcessLaunchConfig {
+  return {
+    runtimeMode: context.session.runtimeMode,
+    cwd: context.session.cwd ?? defaultCwd,
+  };
 }
 
 export interface TrackedToolCall {
@@ -280,7 +298,7 @@ export interface LiveProcess {
 
 export interface SessionContext {
   session: ProviderSession;
-  readonly scratchDir?: string;
+  scratchDir?: string;
   readonly admissionLock: Semaphore.Semaphore;
   readonly pendingApprovals: Map<ApprovalRequestId, PendingApproval>;
   readonly pendingUserInputs: Map<ApprovalRequestId, PendingUserInput>;
@@ -290,6 +308,8 @@ export interface SessionContext {
   /** Processes still running ACP startup/configuration so `stopSession` or `interruptTurn` can abort them immediately. */
   readonly startingProcesses: Set<LiveProcess>;
   process?: LiveProcess | undefined;
+  /** Done once the last process closed for outdated launch options is gone; the next launch waits for it. */
+  outdatedProcessGone?: Deferred.Deferred<void> | undefined;
   active?: ActiveTurn | undefined;
   /** Cumulative tokens processed across completed prompts in this conversation. */
   settledTokens: number;
