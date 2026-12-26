@@ -30,6 +30,19 @@ describe("motionMark", () => {
     "Unchanged animations still flicker",
     '> "Please make the reload animation smoother"',
     "- **Reload:** the animation skips its last frame",
+    "Rework reload animations, everything else stays the same",
+    "Make reload animations smoother and everything else stays the same",
+    "The reload animation needs to be faster, everything else stays as it is.",
+    "New reload animation, the walk animation stays as it is",
+    "Leave the walk animation unchanged - fix only the reload animation",
+    "Do not touch the walk animation and fix reload animations",
+    "Everything but the reload animation stays the same",
+    "Keep the pose, retime reload animations, everything else unchanged",
+    "Keep the reload animation as it is but faster",
+    "The reload animation should not stay the same",
+    "Do not remove the reload animation; fix it",
+    "Do not break the reload animation when sprinting",
+    "Respect reduced motion in the menu animation",
   ])("is set by %s", (line) => {
     expect(mark("Sort the shelves.\n" + line)).toBe(line);
   });
@@ -56,11 +69,64 @@ describe("motionMark", () => {
     "No new animations",
     "No changes to the walk animation",
     "Preserve the walk animation",
+    "All other animations stay the same",
+    "Do not change these animations",
+    "Leave the walk animation alone; do not change it.",
+    "### No animation changes",
+    "Approved looks and animations stay as they are.",
+    "Walk animations and the player camera stay as they are",
+    "Do not touch the walk, idle or reload animations",
+    "Do not add, change or remove animations",
+    "Do not change the timing of the walk animation",
+    "Make sure the walk animation stays unchanged",
+    "The walk animation (approved) stays as it is",
+    "Out of scope — the walk animation",
+    "This ticket is not part of the animation work",
+    "Nothing about the animations changes",
     "For visible motion inspect the player camera",
     "Sort the shelves",
   ])("is not set by %s", (line) => {
     expect(mark("Sort the shelves.\n" + line)).toBeUndefined();
   });
+
+  // Requests of every shape next to protections of every shape, in both orders.
+  const requests = [
+    "Rework reload animations",
+    "Fix the reload animation",
+    "Overhaul weapon reload animations",
+    "Smoother reload animations",
+    "The reload animation needs to be faster",
+    "Reload animations look wrong",
+    "Combine the walk and idle animations",
+    "Rework walk, idle and reload animations",
+    "Give the player camera more weight",
+  ];
+  const protections = [
+    "everything else stays the same",
+    "all other animations remain untouched",
+    "the rest stays the same",
+    "the walk animation stays as it is",
+    "the lights stay as they are",
+    "the walk animation must not change",
+    "leave the walk animation unchanged",
+    "do not touch the walk animation",
+    "without touching the walk animation",
+    "no changes to the walk animation",
+    "the player camera is out of scope",
+  ];
+  it.each([", ", " and ", ". ", "; ", ": ", " - ", " — ", " but "])(
+    "is set by a request joined to a protection with %j",
+    (joint) => {
+      const lines = requests.flatMap((request) =>
+        protections.flatMap((protection) => [
+          request + joint + protection,
+          protection + joint + request,
+          `${request} (${protection})`,
+        ]),
+      );
+      expect(lines.filter((line) => mark(line) !== line)).toEqual([]);
+    },
+  );
 
   it.each([
     "## Leave alone\n- Walk animation\n\n- Player camera",
@@ -102,10 +168,10 @@ describe("motionMark", () => {
     expect(motionMark("Plan the reload animation", "Design work only.")).toBeUndefined();
   });
 
-  it("stays quick on one very long line", () => {
+  it("stays quick on very long lines", () => {
     const long = "Keep the walk animation in step with every shelf, and the ".repeat(4000);
-    expect(mark(long)).toBe(long.trim());
-    const padded = "Fix the animation" + " ".repeat(200_000) + "on reload";
-    expect(mark(padded)).toBe(padded);
+    const padded = "Fix the animation" + " ".repeat(200_000) + "on reload:";
+    const colons = ": ".repeat(50_000) + "fix the animation:";
+    for (const line of [long, padded, colons]) expect(mark(line)).toBe(line.trim());
   });
 });

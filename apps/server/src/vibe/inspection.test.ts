@@ -200,6 +200,21 @@ describe("builder inspection", () => {
       expect(accepted(run({ kind: "motion", motion })).records).toHaveLength(1);
     });
 
+    it("refuses a check without footage or a reason on a ticket that also protects something", () => {
+      const title = "Rework reload animations, everything else stays the same";
+      const state = inspectionFor({ ...item, title });
+      const criterion = "Keep the stock clear of the wrist while reloading.";
+      const row = {
+        expected: "The guard stays outside the wrist",
+        risk: "The guard intersects the glove",
+        steps: "Watch the guard through the full reload",
+        observed: "The guard clears the glove on both sides",
+        artifact: "pose.log:12",
+      };
+      expect(run(row, state, criterion)).toMatch(/player footage.*in noVisibleChange/s);
+      expect(inspectionStatus(state, "a", criteria, NO_OWNER_CARDS).motionMark?.line).toBe(title);
+    });
+
     it("still needs behavior evidence for an execution criterion", () => {
       expect(
         run({ kind: "static", noVisibleChange: reason }, undefined, undefined, "execution"),
