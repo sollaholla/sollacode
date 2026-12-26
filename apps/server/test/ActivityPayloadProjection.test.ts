@@ -382,6 +382,49 @@ describe("superseded tool.updated snapshot dedup", () => {
   });
 });
 
+describe("a Claude Read of a picture with a long path, from stored rows to the client's row", () => {
+  const path = `/Users/me/${"nested-folder/".repeat(14)}side.png`;
+  const image = { type: "image", mimeType: "image/png", attachmentId: "thread-1-side" };
+  // As stored: the call's input, its result, then completion, with the detail cut.
+  const stored = (["tool.updated", "tool.updated", "tool.completed"] as const).map(
+    (kind, index): OrchestrationThreadActivity => ({
+      ...makeActivity(`long-read-${index}`, "dynamic_tool_call", {}),
+      kind,
+      summary: "Tool call",
+      payload: {
+        itemType: "dynamic_tool_call",
+        title: "Tool call",
+        detail: `${`Read: ${JSON.stringify({ file_path: path })}`.slice(0, 177)}...`,
+        data: {
+          toolName: "Read",
+          input: { file_path: path },
+          ...(index > 0 ? { result: { type: "tool_result", content: [image] } } : {}),
+        },
+      },
+    }),
+  );
+
+  it.each([
+    [
+      "a loaded thread",
+      () =>
+        projectThreadDetailSnapshot({ snapshotSequence: 7, thread: makeThread(stored) }).thread
+          .activities,
+    ],
+    ["live updates", () => stored.map(projectActivityPayload)],
+  ])("shows one row with its stored picture for %s", (_name, project) => {
+    const entries = deriveWorkLogEntries(project());
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      toolTitle: "Read image",
+      readImagePath: path,
+      readImageAttachmentId: "thread-1-side",
+    });
+    expect(entries[0]?.detail).toBeUndefined();
+    expect(entries[0]?.changedFiles).toBeUndefined();
+  });
+});
+
 describe("context-window snapshot dedup", () => {
   function makeContextWindowActivity(
     id: string,
