@@ -1899,6 +1899,63 @@ describe("deriveWorkLogEntries", () => {
     expect(entry?.readImageInlineSrc).toBe(`data:image/png;base64,${base64}`);
   });
 
+  describe("a Claude Read of a picture whose path is too long for the row's detail", () => {
+    const path = `/Users/me/${"nested-folder/".repeat(14)}side.png`;
+    const invocation = `Read: ${JSON.stringify({ file_path: path })}`;
+    const detail = `${invocation.slice(0, 177)}...`;
+    const result = {
+      content: [{ type: "image", mimeType: "image/png", attachmentId: "thread-1-side" }],
+    };
+    // Claude reports a call three times: its input, its result, then completion.
+    const deriveCall = (payload: Record<string, unknown>, data: Record<string, unknown>) =>
+      deriveWorkLogEntries(
+        (["tool.updated", "tool.updated", "tool.completed"] as const).map((kind, index) =>
+          makeActivity({
+            id: `long-read-${index}`,
+            createdAt: `2026-12-26T00:00:0${index}.000Z`,
+            kind,
+            summary: "Tool call",
+            payload: { ...payload, detail, data: index === 0 ? data : { ...data, result } },
+          }),
+        ),
+      );
+
+    it.each([
+      {
+        shape: "projected by the server",
+        payload: { itemType: "image_view", title: "Read image" },
+        data: { kind: "read", path, files: [{ path }] },
+      },
+      {
+        shape: "as stored",
+        payload: { itemType: "dynamic_tool_call", title: "Tool call" },
+        data: { toolName: "Read", input: { file_path: path } },
+      },
+    ])("shows one image row, $shape", ({ payload, data }) => {
+      expect(detail).not.toContain("side.png");
+      const entries = deriveCall(payload, data);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        toolTitle: "Read image",
+        readImagePath: path,
+        readImageAttachmentId: "thread-1-side",
+        readImageSourceActivityId: "long-read-2",
+      });
+      expect(entries[0]?.detail).toBeUndefined();
+      expect(entries[0]?.changedFiles).toBeUndefined();
+    });
+
+    it.each(["Write", "Edit"])("leaves a %s of the same path a plain tool row", (toolName) => {
+      const [entry] = deriveCall(
+        { itemType: "dynamic_tool_call", title: "Tool call" },
+        { toolName, input: { file_path: path } },
+      );
+      expect(entry?.toolTitle).toBe("Tool call");
+      expect(entry?.readImagePath).toBeUndefined();
+      expect(entry?.readImageAttachmentId).toBeUndefined();
+    });
+  });
+
   it("shows the page a browser snapshot captured on its row", () => {
     const jpeg = "/9j/2Q==";
     const snapshotRow = (id: string, image: unknown) =>

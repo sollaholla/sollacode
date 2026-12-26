@@ -1,6 +1,6 @@
 # Images read by a provider
 
-When a provider reads a raster image, its work-log row can show an inline preview. Codex's **Image view**, Muse's “Read image file”, and Deep Code's `ReadImage` receipts show the image on web and desktop, including receipts already saved in the conversation. A shortened path label does not hide the preview: it uses the full recorded file path. Tap or click the preview to enlarge it, then close the enlarged view to return to the conversation.
+When a provider reads a raster image, its work-log row can show an inline preview. Claude's Read, Codex's **Image view**, Muse's “Read image file”, and Deep Code's `ReadImage` receipts show the image on web and desktop, including receipts already saved in the conversation. A shortened path label does not hide the preview: it uses the full recorded file path. Tap or click the preview to enlarge it, then close the enlarged view to return to the conversation.
 
 Collapsed image calls show a compact thumbnail row. When a group of previous tool calls is collapsed, its hidden images appear beneath the group’s disclosure button, so you can find them without expanding the log. The row stays one line high, shows at most six tiles, and adapts to the available width. **+X more** opens an **Images viewed** gallery with filenames and scrollable previews. Selecting a thumbnail in either place opens the usual enlarged image viewer.
 

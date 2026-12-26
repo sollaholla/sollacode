@@ -89,6 +89,60 @@ describe("projectActivityPayload for image previews", () => {
   });
 });
 
+describe("projectActivityPayload for a Claude Read of a picture with a long path", () => {
+  const path = `/Users/me/${"nested-folder/".repeat(14)}side.png`;
+  const invocation = `Read: ${JSON.stringify({ file_path: path })}`;
+  // The stored row keeps at most 180 characters of detail, which cuts this path.
+  const detail = `${invocation.slice(0, 177)}...`;
+  const image = { type: "image", mimeType: "image/png", attachmentId: "thread-1-side" };
+  const readActivity = (toolName: string): OrchestrationThreadActivity =>
+    ({
+      ...mcpActivity({}),
+      summary: "Tool call",
+      payload: {
+        itemType: "dynamic_tool_call",
+        title: "Tool call",
+        detail,
+        data: {
+          toolName,
+          input: { file_path: path },
+          result: { tool_use_id: "toolu_1", type: "tool_result", content: [image] },
+        },
+      },
+    }) as unknown as OrchestrationThreadActivity;
+
+  it("sends clients the full path and the stored picture", () => {
+    expect(detail).not.toContain("side.png");
+    const projected = projectActivityPayload(readActivity("Read"));
+    expect(projected.payload).toMatchObject({
+      itemType: "image_view",
+      title: "Read image",
+      data: { kind: "read", path, result: { content: [image] } },
+    });
+    const { data } = projected.payload as { data: Record<string, unknown> };
+    expect(data.fileChangeDiff).toBeUndefined();
+    expect(projectActivityPayload(projected).payload).toEqual(projected.payload);
+  });
+
+  it("lets a client open that exact file and no other", () => {
+    const activity = readActivity("Read");
+    for (const row of [activity, projectActivityPayload(activity)]) {
+      expect(activityAuthorizesExternalImagePath(row, path)).toBe(true);
+      expect(activityAuthorizesExternalImagePath(row, path.replace("side.png", "other.png"))).toBe(
+        false,
+      );
+    }
+  });
+
+  it.each(["Write", "Edit"])("does not turn a %s of the same path into an image row", (tool) => {
+    const activity = readActivity(tool);
+    const projected = projectActivityPayload(activity);
+    expect(projected.payload).toMatchObject({ itemType: "dynamic_tool_call", title: "Tool call" });
+    expect(readImageToolOutputPath(projected.payload)).toBeNull();
+    expect(activityAuthorizesExternalImagePath(activity, path)).toBe(false);
+  });
+});
+
 describe("projectActivityPayload for a read picture", () => {
   // A Claude Read of a picture, as stored once the host has saved the bytes.
   const readActivity = (content: unknown[]) =>

@@ -200,6 +200,34 @@ it.effect("snapshots path-only Read image rows from disk so previews survive fil
   }),
 );
 
+it.effect("does not copy the file of a Claude Read that has not returned its picture", () =>
+  Effect.gen(function* () {
+    const tempDir = yield* Effect.promise(() =>
+      NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "snapshot-claude-read-")),
+    );
+    const attachmentsDir = NodePath.join(tempDir, "attachments");
+    const imagePath = NodePath.join(tempDir, "side.png");
+    yield* Effect.promise(() =>
+      NodeFSP.writeFile(imagePath, new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
+    );
+
+    // The call may still be waiting for approval, or be declined.
+    const activity = {
+      summary: "Tool call",
+      payload: {
+        itemType: "dynamic_tool_call",
+        title: "Tool call",
+        data: { toolName: "Read", input: { file_path: imagePath } },
+      },
+    };
+    const stored = yield* storeSnapshotImages({ activity, threadId: "thread-1", attachmentsDir });
+    assert.strictEqual(stored, activity);
+    assert.deepEqual(yield* Effect.promise(() => NodeFSP.readdir(tempDir)), ["side.png"]);
+
+    yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
+  }),
+);
+
 it.effect(
   "snapshots relative paths via workspaceRoot and Codex imageGeneration items (disk and base64 fallback) using shared content IDs",
   () =>

@@ -121,7 +121,7 @@ Finite requests, durable subscriptions, and commands are separate APIs:
   the saved copy. History cursors follow the contiguous recent window, not older pinned rows.
   Unchanged thread references, sequences, and history windows skip persistence, including on
   scope disposal. Plans and checkpoints retain their server-provided state.
-- Thread cache format v3 rejects old versions and payloads above 4 Mi characters before JSON
+- Thread cache format v4 rejects old versions and payloads above 4 Mi characters before JSON
   decoding. Invalid records are evicted; a snapshot exceeding that size is not cached. The cache
   lives in IndexedDB. This invalidates client copies only, not the owning environment's durable
   conversation history.

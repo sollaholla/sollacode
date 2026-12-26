@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveToolActivityPresentation, normalizeToolActivityPayload } from "./toolActivity.ts";
+import {
+  claudeReadImagePath,
+  deriveToolActivityPresentation,
+  normalizeToolActivityPayload,
+} from "./toolActivity.ts";
 
 it("keeps command output beyond the activity preview for saved and live Antigravity steps", () => {
   const output = "line of output\n".repeat(50);
@@ -72,6 +76,45 @@ describe("OpenCode tool payloads", () => {
         data: { tool: "bash", state: { status: "running", input: { command: "run-tests" } } },
       }),
     ).toMatchObject({ status: "inProgress" });
+  });
+});
+
+describe("Claude image reads", () => {
+  const call = (toolName: string, file_path: unknown, itemType = "dynamic_tool_call") => ({
+    itemType,
+    title: "Tool call",
+    data: { toolName, input: { file_path } },
+  });
+
+  it("names a Read of a picture an image view and keeps its input", () => {
+    const normalized = normalizeToolActivityPayload(call("Read", " /Users/me/shots/side.PNG "));
+    expect(normalized).toEqual({
+      itemType: "image_view",
+      title: "Read image",
+      data: {
+        toolName: "Read",
+        input: { file_path: " /Users/me/shots/side.PNG " },
+        kind: "read",
+        path: "/Users/me/shots/side.PNG",
+      },
+    });
+    expect(normalizeToolActivityPayload(normalized)).toBe(normalized);
+  });
+
+  it.each([
+    ["a Write", call("Write", "/Users/me/side.png")],
+    ["an Edit", call("Edit", "/Users/me/side.png")],
+    ["a Write stored as a file change", call("Write", "/Users/me/side.png", "file_change")],
+    ["another server's Read", call("mcp__files__Read", "/Users/me/side.png")],
+    ["a Read of source", call("Read", "/Users/me/side.ts")],
+    ["a Read of an SVG", call("Read", "/Users/me/side.svg")],
+    ["a Read of a URL", call("Read", "https://example.com/side.png")],
+    ["a Read with no path yet", call("Read", undefined)],
+    ["a Read with a malformed path", call("Read", ["/Users/me/side.png"])],
+    ["a Read with no input", { itemType: "dynamic_tool_call", data: { toolName: "Read" } }],
+  ])("leaves %s as it was", (_name, payload) => {
+    expect(claudeReadImagePath(payload)).toBeNull();
+    expect(normalizeToolActivityPayload(payload)).toBe(payload);
   });
 });
 

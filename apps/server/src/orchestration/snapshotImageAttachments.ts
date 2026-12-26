@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 
 import { readImageToolOutputPath, toolResultImageAttachmentId } from "@t3tools/shared/filePreview";
 import { normalizeEmbeddedWindowsAbsolutePath } from "@t3tools/shared/path";
-import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
+import { claudeReadImagePath, normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
 import { createContentAttachmentId, writeContentAttachmentFile } from "../attachmentStore.ts";
 import {
   decodeBase64RasterImage,
@@ -215,6 +215,9 @@ export const storeSnapshotImages = Effect.fn("storeSnapshotImages")(function* <
   const rawData = asRecord(rawPayload?.data);
   if (!rawPayload || !rawData) return input.activity;
   if (toolResultImageAttachmentId(rawPayload) !== null) return input.activity;
+  // Claude returns the picture itself, stored above. Until it does, the call may
+  // not have run or been allowed, so its file is not ours to copy.
+  if (claudeReadImagePath(rawPayload) !== null) return input.activity;
 
   const normalizedPayload = asRecord(normalizeToolActivityPayload(rawPayload)) ?? rawPayload;
   const readPath = readImageToolOutputPath(normalizedPayload);

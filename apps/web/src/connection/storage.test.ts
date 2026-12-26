@@ -238,13 +238,13 @@ function installMemoryIndexedDb() {
 const threadCacheId = `thread:${cacheEnvironmentId}:${cacheThreadId}`;
 
 describe("web thread cache", () => {
-  it.effect("round-trips version 3 snapshots with the resume sequence", () =>
+  it.effect("round-trips version 4 snapshots with the resume sequence", () =>
     Effect.gen(function* () {
       const memory = installMemoryIndexedDb();
       yield* Effect.gen(function* () {
         const store = yield* EnvironmentCacheStore;
         yield* store.saveThread(cacheEnvironmentId, threadSnapshot);
-        expect(String(memory.values.get(threadCacheId))).toMatch(/^\{"schemaVersion":3,/);
+        expect(String(memory.values.get(threadCacheId))).toMatch(/^\{"schemaVersion":4,/);
         expect(yield* store.loadThread(cacheEnvironmentId, cacheThreadId)).toMatchObject(
           Option.some(threadSnapshot),
         );
@@ -253,10 +253,10 @@ describe("web thread cache", () => {
   );
 
   for (const [name, raw] of [
-    ["old version", '{"schemaVersion":2,"snapshot":' + " ".repeat(100_000)],
+    ["old version", '{"schemaVersion":3,"snapshot":' + " ".repeat(100_000)],
     [
       "oversized current version",
-      '{"schemaVersion":3,"snapshot":' + " ".repeat(THREAD_CACHE_MAX_CHARS),
+      '{"schemaVersion":4,"snapshot":' + " ".repeat(THREAD_CACHE_MAX_CHARS),
     ],
   ] as const) {
     it.effect(`evicts ${name} without parsing the JSON`, () =>
@@ -277,7 +277,7 @@ describe("web thread cache", () => {
   it.effect("evicts malformed current rows instead of decoding them on every open", () =>
     Effect.gen(function* () {
       const memory = installMemoryIndexedDb();
-      memory.values.set(threadCacheId, '{"schemaVersion":3,"snapshot":broken}');
+      memory.values.set(threadCacheId, '{"schemaVersion":4,"snapshot":broken}');
       yield* Effect.gen(function* () {
         const store = yield* EnvironmentCacheStore;
         expect(yield* store.loadThread(cacheEnvironmentId, cacheThreadId)).toEqual(Option.none());

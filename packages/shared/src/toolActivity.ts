@@ -1,5 +1,6 @@
 import type { ToolLifecycleItemType } from "@t3tools/contracts";
 import { isAntigravityToolName, normalizeAntigravityToolPayload } from "./antigravityTools.ts";
+import { isRasterImagePath } from "./filePreview.ts";
 import {
   previewComputerControlAction,
   previewComputerControlHeading,
@@ -19,12 +20,37 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * The picture a stored Claude `Read` call opened, or null for any other call.
+ * Reads the tool's own name and input: the row's detail is a display label,
+ * cut at 180 characters, so a long path does not survive in it.
+ */
+export function claudeReadImagePath(payload: unknown): string | null {
+  const record = asRecord(payload);
+  const data = asRecord(record?.data);
+  if (record?.itemType !== "dynamic_tool_call" || data?.toolName !== "Read") return null;
+  const path = asTrimmedString(asRecord(data.input)?.file_path);
+  return path !== undefined && isRasterImagePath(path) ? path : null;
+}
+
 /** Expose provider-specific command and output fields to the shared work-log presentation. */
 export function normalizeToolActivityPayload<T extends { readonly data?: unknown }>(payload: T) {
   // Antigravity rows an older build stored raw; rows stored since are
   // already in this shape, and normalizing them again changes nothing.
   if (isAntigravityToolName(asRecord(payload.data)?.name)) {
     return normalizeAntigravityToolPayload(payload);
+  }
+  // Claude looks at pictures with the tool it reads text with. Name the call an
+  // image view, as other providers do, while its input is still at hand: the
+  // projection sent to clients drops it.
+  const readImagePath = claudeReadImagePath(payload);
+  if (readImagePath !== null) {
+    return {
+      ...payload,
+      itemType: "image_view" as const,
+      title: "Read image",
+      data: { ...asRecord(payload.data), kind: "read", path: readImagePath },
+    };
   }
   return normalizeOpenCodeToolPayload(payload);
 }
