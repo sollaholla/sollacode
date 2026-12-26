@@ -1749,7 +1749,7 @@ function VibeItemCard({
       {hasTagRow || (item.requiredResources?.length ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
-          {goesFirst ? <VibePriorityAllocationBadge /> : null}
+          {goesFirst ? <VibePriorityAllocationBadge className={VIBE_CARD_TAG_PILL_CLASS} /> : null}
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
           {(item.requiredResources ?? []).map((entry) => (
             <span
