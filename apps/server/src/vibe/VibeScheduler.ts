@@ -867,7 +867,7 @@ export const make = Effect.gen(function* () {
   const rawEngine = yield* OrchestrationEngine.OrchestrationEngineService;
   const engine: Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch"> = {
     dispatch: (command) =>
-      rawEngine.dispatch(command).pipe(
+      Effect.andThen(markPollChanged, rawEngine.dispatch(command)).pipe(
         Effect.timeoutOrElse({
           duration: Duration.millis(VIBE_ENGINE_DISPATCH_TIMEOUT_MS),
           orElse: () =>
@@ -3776,7 +3776,6 @@ export const make = Effect.gen(function* () {
     }
     // The owner is using the new chat. Its workspace must not change under a running turn.
     if (vibeThreadHasActiveTurn(shell)) return false;
-    yield* markPollChanged;
     const moved = yield* engine
       .dispatch({
         type: "thread.meta.update",

@@ -35,7 +35,7 @@ The Vibe scheduler looks at every open item about every two seconds. Its polling
 - failed or was interrupted,
 - took 100 ms or longer,
 - carries a log line, because polls catch their own errors and only log them, or
-- changed something. `markPollChanged` sets `vibe.changed` on the step and on its pass, and board updates call it.
+- changed something. `markPollChanged` sets `vibe.changed` on the step and on its pass. Board updates and every command Vibe sends to a chat call it.
 
 `Vibe.git.*` spans are always written, so every Git process Vibe starts can be counted. The list also has three spans that callers outside Vibe share: `listSessions`, `runGitCommand` and `createTrace2Monitor`. A quiet pass leaves no trace, so a gap does not mean that the scheduler stopped: that is logged as `vibe.scheduler.stalled`. An OTLP collector still receives every span. A new span that opens on every pass belongs on the list.
 

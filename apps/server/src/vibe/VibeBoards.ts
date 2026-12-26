@@ -2773,7 +2773,17 @@ export const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const store = yield* VibeStore;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
-  const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
+  const engine = Option.map(
+    yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService),
+    (
+      service,
+    ): Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch" | "streamDomainEvents"> => ({
+      dispatch: (command) => Effect.andThen(markPollChanged, service.dispatch(command)),
+      get streamDomainEvents() {
+        return service.streamDomainEvents;
+      },
+    }),
+  );
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const databaseStorage = yield* Effect.serviceOption(DatabaseStorage);
   const providerService = yield* Effect.serviceOption(ProviderService);

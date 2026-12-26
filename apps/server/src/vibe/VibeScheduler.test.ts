@@ -22279,7 +22279,8 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           yield* TestClock.adjust(Duration.seconds(1));
           const replyMessageId = "user-reply-option-a";
           yield* recordHumanReply(threadId, replyMessageId, "Yes, ship with option A.");
-          yield* scheduler.drain;
+          const trace = yield* recordTraces(world);
+          yield* trace.traced(scheduler.drain);
           // The scheduler resolves the superseded card so it cannot hold the chat.
           const resolvedCmd = world.commands.find(
             (command) =>
@@ -22290,6 +22291,13 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
                 "user-question:chat-reply-1",
           );
           assert.ok(resolvedCmd, "expected stale question card to be resolved");
+          // Closing a card changes nothing on the item, but the pass is still written.
+          assert.sameMembers(
+            trace.records
+              .filter((record) => record.attributes[POLL_CHANGED_ATTRIBUTE] === true)
+              .map((record) => record.name),
+            ["VibeScheduler.stepItem", "VibeScheduler.drain"],
+          );
           yield* inspectBuilder(threadId);
 
           yield* settleTurn(world, {
@@ -37699,6 +37707,24 @@ describe("the trace log while a board is idle", () => {
         );
         const passes = trace.records.filter((record) => record.name === "VibeScheduler.drain");
         assert.lengthOf(passes, 1);
+      }),
+    ),
+  );
+
+  it.effect("still writes a quick step whose only act is a command the board sends", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const { itemId, workerThreadId } = yield* startRunningItem(world, "working");
+        const trace = yield* recordTraces(world);
+        const step = Effect.withSpan("VibeScheduler.stepItem");
+        yield* trace.traced(getItem(itemId).pipe(step));
+        assert.deepStrictEqual(trace.records, []);
+        yield* trace.traced(boards.clearThreadWorktreePath(workerThreadId).pipe(step));
+        assert.deepStrictEqual(
+          trace.records.map((record) => [record.name, record.attributes[POLL_CHANGED_ATTRIBUTE]]),
+          [["VibeScheduler.stepItem", true]],
+        );
       }),
     ),
   );

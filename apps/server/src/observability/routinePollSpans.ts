@@ -54,9 +54,10 @@ export const POLL_CHANGED_ATTRIBUTE = "vibe.changed";
 
 /**
  * Marks the scheduler step that is running, and its pass, as having changed
- * something. A step that acts without a board update calls it itself. Steps of
- * other items stay unmarked. Outside a scheduler pass it
- * marks at most the routine spans around the caller, and with no span nothing.
+ * something. Board updates and every command Vibe sends to a chat call it; a
+ * step that acts in any other way calls it itself. Steps of other items stay
+ * unmarked. Outside a scheduler pass it marks at most the routine spans around
+ * the caller, and with no span nothing.
  */
 export const markPollChanged: Effect.Effect<void> = Effect.currentSpan.pipe(
   Effect.map((current) => {
