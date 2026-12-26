@@ -68,6 +68,11 @@ it.layer(
       assert.deepStrictEqual(yield* order(now), [c, b, a]);
       assert.deepStrictEqual(yield* order("2026-12-25T13:00:00.000Z"), [d, c, b, a]);
 
+      // Among allocated tickets, one without a priority comes after a low one.
+      yield* store.saveItem({ ...(yield* read(c)), priority: "low" });
+      assert.deepStrictEqual(yield* order(now), [c, b, a]);
+      yield* store.saveItem({ ...(yield* read(c)), priority: "high" });
+
       // Turned off, it is an ordinary ticket again.
       yield* store.saveItem({ ...(yield* read(c)), priorityResourceAllocation: false });
       assert.notProperty(yield* read(c), "priorityResourceAllocation");

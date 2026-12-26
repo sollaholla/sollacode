@@ -806,6 +806,10 @@ const allocationRank = (table = "") =>
   ` OR (CASE WHEN json_valid(${table}schedule_json) THEN json_extract(${table}schedule_json, '$.priority') END) = 1` +
   " THEN 0 ELSE 1 END";
 
+/** `vibeAllocationPriorityRank` in SQL. */
+const allocationPriorityRank = (table = "") =>
+  `CASE WHEN ${table}priority IS NULL AND ${allocationRank(table)} = 0 THEN 4 ELSE ${priorityRank(table)} END`;
+
 const ITEM_COLUMNS = `
   repository_root AS "repositoryRoot",
   release_target_branch AS "releaseTargetBranch",
@@ -3121,7 +3125,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               ${sql.literal(allocationRank())},
               -- Work a restart cut short goes first, but only among ordinary tickets.
               CASE ${sql.literal(allocationRank())} WHEN 0 THEN 0 ELSE restart_cut_at IS NULL END,
-              ${sql.literal(priorityRank())},
+              ${sql.literal(allocationPriorityRank())},
               position,
               created_at,
               item_id
@@ -5740,7 +5744,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ORDER BY
           i.merge_priority DESC,
           ${sql.literal(allocationRank("i."))},
-          ${sql.literal(priorityRank("i."))},
+          ${sql.literal(allocationPriorityRank("i."))},
           COALESCE(l.granted_at, l.requested_at) ASC,
           l.seq ASC
       `.pipe(
@@ -6182,7 +6186,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ORDER BY
           i.merge_priority DESC,
           ${sql.literal(allocationRank("i."))},
-          CASE ${sql.literal(allocationRank("i."))} WHEN 0 THEN ${sql.literal(priorityRank("i."))} END,
+          CASE ${sql.literal(allocationRank("i."))} WHEN 0 THEN ${sql.literal(allocationPriorityRank("i."))} END,
           COALESCE(w.ready_at, w.requested_at) ASC,
           w.seq ASC
       `.pipe(

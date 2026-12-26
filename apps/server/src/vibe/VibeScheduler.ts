@@ -135,8 +135,8 @@ import {
   vibeItemHoldVetoed,
   compareVibeAllocationRank,
   vibeAllocationOutranks,
+  vibeAllocationPriorityRank,
   vibeAllocationRank,
-  vibeItemPriorityRank,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -464,8 +464,8 @@ export const priorityRunMergesFirst = (
     item.status === "merging" && item.releaseThreadId !== null
       ? 0
       : isPriorityMerge(item)
-        ? 1 + vibeItemPriorityRank(item.priority)
-        : 5;
+        ? 1 + vibeAllocationPriorityRank(vibeAllocationRank(item))
+        : 6;
   return items.toSorted((left, right) => rank(left) - rank(right));
 };
 
@@ -10201,7 +10201,7 @@ export const make = Effect.gen(function* () {
                   (hasVibePriorityAllocation(a)
                     ? 0
                     : Number(b.restartCutAt != null) - Number(a.restartCutAt != null)) ||
-                  vibeItemPriorityRank(a.priority) - vibeItemPriorityRank(b.priority),
+                  compareVibeAllocationRank(vibeAllocationRank(a), vibeAllocationRank(b)),
               )
               .slice(0, Math.max(0, freeSlots));
             yield* boards.syncQueuedSpaceWaits(

@@ -2869,15 +2869,20 @@ describe("priority resource allocation order", () => {
       rank(true, "low"),
       rank(true),
       rank(false, "low"),
+      rank(false),
+      rank(true, "medium"),
       rank(true, "high"),
       rank(true, "blocker"),
     ].toSorted(compareVibeAllocationRank);
     expect(line.map(({ allocated, priority }) => [allocated, priority])).toEqual([
       [true, "blocker"],
       [true, "high"],
-      [true, null],
+      [true, "medium"],
       [true, "low"],
+      [true, null],
       [false, "blocker"],
+      // Among ordinary tickets, no priority still counts as medium.
+      [false, null],
       [false, "low"],
     ]);
     const schedule = { kind: "interval" as const, everyMinutes: 60, priority: true };
@@ -2888,7 +2893,9 @@ describe("priority resource allocation order", () => {
     expect(vibeAllocationOutranks(rank(true, "low"), rank(false, "blocker"))).toBe(true);
     expect(vibeAllocationOutranks(rank(true, "high"), rank(true, "medium"))).toBe(true);
     expect(vibeAllocationOutranks(rank(true, "high"), rank(true, "high"))).toBe(false);
-    expect(vibeAllocationOutranks(rank(true), rank(true, "medium"))).toBe(false);
+    expect(vibeAllocationOutranks(rank(true, "low"), rank(true))).toBe(true);
+    expect(vibeAllocationOutranks(rank(true), rank(true, "low"))).toBe(false);
+    expect(vibeAllocationOutranks(rank(true), rank(true))).toBe(false);
     expect(vibeAllocationOutranks(rank(true, "low"), rank(true, "high"))).toBe(false);
     expect(vibeAllocationOutranks(rank(false, "blocker"), rank(false, "low"))).toBe(false);
   });

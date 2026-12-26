@@ -12138,7 +12138,7 @@ describe("VibeScheduler in a git project", () => {
         const later = "2026-06-01T11:00:00.000Z";
 
         assert.isUndefined(choose([]));
-        // Ticket priority decides first. No priority counts as medium.
+        // Ticket priority decides first. For ordinary tickets, no priority counts as medium.
         assert.strictEqual(
           choose([
             make("blocker", { priority: "blocker", startedAt: later }),
@@ -12190,7 +12190,13 @@ describe("VibeScheduler in a git project", () => {
         const flag = { priorityResourceAllocation: true };
         const allocatedLow = make("allocated-low", { ...flag, priority: "low" });
         assert.strictEqual(choose([allocatedLow, spare]), "spare");
-        assert.strictEqual(choose([allocatedLow]), "allocated-low");
+        assert.strictEqual(
+          choose([allocatedLow], [], { ...run, priority: "medium" }),
+          "allocated-low",
+        );
+        // Among allocated tickets, one without a priority ranks below a low one.
+        assert.isUndefined(choose([allocatedLow]));
+        assert.strictEqual(choose([make("unset", flag)], [], { ...run, priority: "low" }), "unset");
         // An allocated ticket of the same or a higher ticket priority is never paused.
         for (const priority of [null, "medium", "high", "blocker"] as const) {
           assert.isUndefined(choose([make("peer", { ...flag, priority })]), String(priority));
@@ -12459,6 +12465,7 @@ describe("VibeScheduler in a git project", () => {
       const items = [
         merge("ordinary-blocker", { priority: "blocker" }),
         merge("working", { status: "working", ...flag }),
+        merge("unset", flag),
         merge("low", { priority: "low", ...flag }),
         merge("high", { priority: "high", ...flag }),
         merge("releasing", { releaseThreadId: ThreadId.make("vibe-release:x") }),
@@ -12469,7 +12476,7 @@ describe("VibeScheduler in a git project", () => {
       ];
       assert.deepStrictEqual(
         priorityRunMergesFirst(items).map(({ itemId }) => String(itemId)),
-        ["releasing", "high", "scheduled", "low", "ordinary-blocker", "working"],
+        ["releasing", "high", "scheduled", "low", "unset", "ordinary-blocker", "working"],
       );
       const ordinary = items.slice(0, 2);
       assert.strictEqual(priorityRunMergesFirst(ordinary), ordinary);

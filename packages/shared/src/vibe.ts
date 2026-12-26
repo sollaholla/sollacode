@@ -1019,13 +1019,20 @@ export const vibeAllocationRank = (
   priority: item.priority ?? null,
 });
 
+/**
+ * `vibeItemPriorityRank`, except that among priority-allocated tickets one without a ticket
+ * priority comes last (4) instead of counting as medium.
+ */
+export const vibeAllocationPriorityRank = ({ allocated, priority }: VibeAllocationRank): number =>
+  allocated && priority === null ? 4 : vibeItemPriorityRank(priority);
+
 /** Sorts priority-allocated tickets ahead of ordinary ones, then by ticket priority. */
 export const compareVibeAllocationRank = (
   left: VibeAllocationRank,
   right: VibeAllocationRank,
 ): number =>
   Number(right.allocated) - Number(left.allocated) ||
-  vibeItemPriorityRank(left.priority) - vibeItemPriorityRank(right.priority);
+  vibeAllocationPriorityRank(left) - vibeAllocationPriorityRank(right);
 
 /**
  * Whether `incoming` may take what `holder` already has: only a priority-allocated ticket may,

@@ -728,7 +728,7 @@ A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself.
 
 **Who goes first**
 
-- A ticket with allocation goes ahead of every ticket without it, whatever their priorities. Several of them go by their own priority: Blocker, High, Medium, Low. A ticket without a priority counts as Medium.
+- A ticket with allocation goes ahead of every ticket without it, whatever their priorities. Several of them go by their own priority: Blocker, High, Medium, Low, and last the ones without a priority.
 - **Agent slots**: it takes the next free slot. If the board or the computer is full, Vibe pauses one running ticket to make room. Tickets without allocation are paused first, then ones with allocation and a lower priority, never one of equal or higher priority. Among those, the lowest priority goes first, **In progress** before **In review**, then the most recently started.
 - **Device resources**: it goes to the front of the line. If a resource is in use, Vibe pauses the fewest lower-ranked tickets that free enough of it, and hands it over once their programs have stopped. If pausing them would still not free enough, it pauses nothing and the ticket waits first in line.
 - **Merges**: it goes ahead of other waiting merges. A merge that already has the Release Agent finishes first.
