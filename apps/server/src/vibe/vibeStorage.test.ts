@@ -8,6 +8,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
 import {
@@ -21,6 +22,7 @@ import {
   isCheckoutOutOfSpace,
   makeCheckoutMeasure,
   makeWorktreeBudget,
+  POLLED_GIT_RETRY_MS,
   matchingWorktreesDir,
   presentWorktreesDirs,
   probeWorktreeRootUsable,
@@ -31,6 +33,8 @@ import {
   selectWorktreeDestination,
   type WorktreeRootProbeResult,
 } from "./vibeStorage.ts";
+
+import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 
 const GiB = 1024 ** 3;
 
@@ -876,6 +880,240 @@ describe("the size of a new checkout", () => {
         waited: false,
       });
       assert.strictEqual(listings, 1);
+    }),
+  );
+});
+
+describe("polling the size of a new checkout", () => {
+  let scratch: string;
+  let root: string;
+
+  const run = (cwd: string, ...args: ReadonlyArray<string>) => {
+    const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+    return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+  };
+  const git = (...args: ReadonlyArray<string>) => {
+    const result = run(root, ...args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commitFile = (name: string, bytes: number) => {
+    NodeFS.writeFileSync(NodePath.join(root, name), Buffer.alloc(bytes, name));
+    git("add", ".");
+    git("commit", "--quiet", "-m", name);
+  };
+  /** Files written a moment ago have no stamp, so age them instead of waiting. */
+  const settle = () => {
+    for (const name of ["packed-refs", "refs/replace"]) {
+      const path = NodePath.join(root, ".git", name);
+      if (NodeFS.existsSync(path)) NodeFS.utimesSync(path, 1_700_000_000, 1_700_000_000);
+    }
+  };
+
+  /** A budget that counts how often it asks Git what a name points at. */
+  const counted = () => {
+    const seen = { revParses: 0 };
+    const budget = makeWorktreeBudget(
+      {
+        run: (cwd, args) =>
+          Effect.sync(() => {
+            if (args[0] === "rev-parse") seen.revParses += 1;
+            return run(cwd, ...args);
+          }),
+      },
+      () => Effect.succeed(1),
+      () => Effect.succeed({ ready: true, bytes: null, waited: false }),
+    );
+    const checkout = (
+      branch = "main",
+      options: { readonly at?: string; readonly polling?: boolean; readonly strict?: boolean } = {},
+    ) =>
+      budget({
+        root: options.at ?? root,
+        directory: scratch,
+        branch,
+        reserve: 1,
+        polling: options.polling ?? true,
+        strict: options.strict ?? false,
+      }).pipe(Effect.map((pause) => (pause?.neededBytes ?? 0) - 1 - 256 * 1024 ** 2));
+    return { seen, checkout };
+  };
+
+  beforeEach(() => {
+    scratch = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-polled-size-test-")),
+    );
+    root = NodePath.join(scratch, "repo");
+    NodeFS.mkdirSync(root);
+    git("init", "--quiet", "--initial-branch=main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "work@example.com");
+    git("config", "commit.gpgsign", "false");
+    commitFile("a", 4096);
+  });
+
+  afterEach(() => {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it.effect("asks Git once while the branch stays put, and again once it moved", () =>
+    Effect.gen(function* () {
+      const { seen, checkout } = counted();
+      for (let poll = 0; poll < 20; poll++) assert.strictEqual(yield* checkout(), 4096);
+      assert.strictEqual(seen.revParses, 1);
+      commitFile("b", 3 * 4096);
+      for (let poll = 0; poll < 20; poll++) assert.strictEqual(yield* checkout(), 4 * 4096);
+      assert.strictEqual(seen.revParses, 2);
+      // Two branches do not share an answer.
+      git("branch", "older", "main~1");
+      assert.strictEqual(yield* checkout("older"), 4096);
+      assert.strictEqual(yield* checkout(), 4 * 4096);
+    }),
+  );
+
+  it.effect("notices a branch that Git packed, and one that moved after that", () =>
+    Effect.gen(function* () {
+      const { seen, checkout } = counted();
+      git("pack-refs", "--all");
+      assert.isFalse(NodeFS.existsSync(NodePath.join(root, ".git/refs/heads/main")));
+      // Just written, so it could still change unseen: every poll asks.
+      yield* checkout();
+      yield* checkout();
+      assert.strictEqual(seen.revParses, 2);
+      settle();
+      yield* checkout();
+      yield* checkout();
+      assert.strictEqual(seen.revParses, 3);
+      commitFile("b", 4096);
+      assert.strictEqual(yield* checkout(), 2 * 4096);
+      git("pack-refs", "--all");
+      git("update-ref", "refs/heads/main", "main~1");
+      git("pack-refs", "--all");
+      settle();
+      assert.strictEqual(yield* checkout(), 4096);
+    }),
+  );
+
+  it.effect("notices a tag that hides the branch, and its removal", () =>
+    Effect.gen(function* () {
+      const { checkout } = counted();
+      commitFile("b", 4096);
+      assert.strictEqual(yield* checkout(), 2 * 4096);
+      git("tag", "main", "main~1");
+      assert.strictEqual(yield* checkout(), 4096);
+      git("tag", "--delete", "main");
+      assert.strictEqual(yield* checkout(), 2 * 4096);
+    }),
+  );
+
+  it.effect("notices a replaced commit, which strict estimates ignore", () =>
+    Effect.gen(function* () {
+      const { checkout } = counted();
+      commitFile("b", 4096);
+      assert.strictEqual(yield* checkout(), 2 * 4096);
+      git("replace", "main", "main~1");
+      assert.strictEqual(yield* checkout(), 4096);
+      settle();
+      assert.strictEqual(yield* checkout(), 4096);
+    }),
+  );
+
+  it.effect("works from a linked worktree, whose branches live in the main repository", () =>
+    Effect.gen(function* () {
+      const linked = NodePath.join(scratch, "linked");
+      git("worktree", "add", "--quiet", "-b", "side", linked);
+      const { seen, checkout } = counted();
+      for (const branch of ["main", "side"]) {
+        yield* checkout(branch, { at: linked });
+        yield* checkout(branch, { at: linked });
+      }
+      assert.strictEqual(seen.revParses, 2);
+      commitFile("b", 4096);
+      assert.strictEqual(yield* checkout("main", { at: linked }), 2 * 4096);
+      assert.strictEqual(yield* checkout("side", { at: linked }), 4096);
+      assert.strictEqual(seen.revParses, 3);
+    }),
+  );
+
+  it.effect("always asks Git for a retry or a real checkout", () =>
+    Effect.gen(function* () {
+      const { seen, checkout } = counted();
+      yield* checkout();
+      yield* checkout("main", { polling: false });
+      yield* checkout("main", { polling: false });
+      assert.strictEqual(seen.revParses, 3);
+    }),
+  );
+
+  it.effect("waits a minute before it asks about a missing branch again, unless one appears", () =>
+    Effect.gen(function* () {
+      const { seen, checkout } = counted();
+      yield* checkout("gone", { strict: true });
+      yield* checkout("gone", { strict: true });
+      assert.strictEqual(seen.revParses, 1);
+      yield* TestClock.adjust(POLLED_GIT_RETRY_MS);
+      yield* checkout("gone", { strict: true });
+      assert.strictEqual(seen.revParses, 2);
+      git("branch", "gone");
+      yield* checkout("gone", { strict: true });
+      yield* checkout("gone", { strict: true });
+      assert.strictEqual(seen.revParses, 3);
+    }),
+  );
+
+  it.effect("has no stamp for anything but a plain ref in a repository it can read", () =>
+    Effect.gen(function* () {
+      const refused =
+        "|HEAD|@|@{-1}|main~1|main^|main@{1}|main:a|:/a|-x|a..b|a//b|/main|main/|../config|.hidden|a b|a\\b|a*";
+      for (const name of refused.split("|")) assert.isNull(yield* refStamp(root, name), name);
+      const commit = git("rev-parse", "main");
+      for (const name of ["main", "refs/heads/main", "vibe/fix-1a2b", commit])
+        assert.isNotNull(yield* refStamp(root, name), name);
+      // Git resolves these through another ref, or finds the repository in a folder above.
+      git("symbolic-ref", "refs/heads/alias", "refs/heads/main");
+      assert.isNull(yield* refStamp(root, "alias"));
+      const folder = NodePath.join(root, "folder");
+      NodeFS.mkdirSync(folder);
+      assert.isNull(yield* refStamp(folder, "main"));
+      NodeFS.mkdirSync(NodePath.join(folder, ".git"));
+      assert.isNull(yield* refStamp(folder, "main"));
+      const { seen, checkout } = counted();
+      yield* checkout("main~0");
+      yield* checkout("main~0");
+      assert.strictEqual(seen.revParses, 2);
+    }),
+  );
+
+  it.effect("does not keep an answer when the branch moved while Git ran", () =>
+    Effect.gen(function* () {
+      const answers = makeStampedAnswers<string>(() => Number.POSITIVE_INFINITY);
+      const ask = (during: Effect.Effect<void>) =>
+        answers(
+          "main",
+          refStamp(root, "main"),
+          Effect.sync(() => git("rev-parse", "main")).pipe(Effect.tap(() => during)),
+        );
+      const first = yield* ask(Effect.sync(() => commitFile("b", 4096)));
+      const second = yield* ask(Effect.void);
+      assert.notStrictEqual(second, first);
+      assert.strictEqual(second, git("rev-parse", "main"));
+    }),
+  );
+
+  it.effect("knows when a checkout is relinked or gone", () =>
+    Effect.gen(function* () {
+      const linked = NodePath.join(scratch, "linked");
+      git("worktree", "add", "--quiet", "-b", "side", linked);
+      const before = yield* checkoutLinkStamp(linked);
+      assert.isNotNull(before);
+      commitFile("b", 4096);
+      assert.strictEqual(yield* checkoutLinkStamp(linked), before);
+      NodeFS.writeFileSync(NodePath.join(linked, ".git"), `gitdir: ${root}/.git\n`);
+      const relinked = yield* checkoutLinkStamp(linked);
+      assert.isNotNull(relinked);
+      assert.notStrictEqual(relinked, before);
+      NodeFS.rmSync(linked, { recursive: true });
+      assert.isNull(yield* checkoutLinkStamp(linked));
     }),
   );
 });

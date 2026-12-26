@@ -439,6 +439,7 @@ import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { SUBMIT_WORK_DEFAULT_WAIT_SECONDS } from "../mcp/toolWaits.ts";
 import { expandHomePath } from "../pathExpansion.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
+import { markPollChanged } from "../observability/routinePollSpans.ts";
 import {
   isModelCompatibleImageMimeType,
   ModelImageConversionError,
@@ -4034,7 +4035,7 @@ export const make = Effect.gen(function* () {
 
   const withLock: VibeBoardsShape["withLock"] = (effect) => Semaphore.withPermits(lock, 1)(effect);
   const changed: VibeBoardsShape["changed"] = (projectId) =>
-    PubSub.publish(changes, projectId).pipe(Effect.asVoid);
+    Effect.andThen(markPollChanged, PubSub.publish(changes, projectId)).pipe(Effect.asVoid);
   const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
   const takeWake = Queue.take(wakeQueue);
 

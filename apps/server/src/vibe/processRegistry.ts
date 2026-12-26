@@ -32,6 +32,7 @@ import {
   type JobProcess,
 } from "./processHost.ts";
 import { restartCutMessage } from "./restartCut.ts";
+import { markPollChanged } from "../observability/routinePollSpans.ts";
 
 interface Session {
   launcher: string | null;
@@ -452,6 +453,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         (evidenceCount ? " Saved " + evidenceCount + " partial file(s) in Vibe storage." : "");
       const settled = live.length === 0;
       if (!row.stopping && !settled && row.notice !== null && snapshot === row.snapshot) continue;
+      yield* markPollChanged;
       yield* sql.withTransaction(
         Effect.gen(function* () {
           if (!row.retiring && row.notice !== note) {

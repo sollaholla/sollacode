@@ -198,6 +198,7 @@ import {
   parsePositiveIntEnv,
   worktreeReserveBytes,
 } from "./vibeStoragePolicy.ts";
+import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -245,6 +246,7 @@ import {
   type WorktreePause,
   makeCheckoutMeasure,
   makeWorktreeBudget,
+  POLLED_GIT_RETRY_MS,
   matchingWorktreesDir,
   resolveBackupWorktreesDir,
   selectProjectWorktreeDestination,
@@ -984,6 +986,28 @@ export const make = Effect.gen(function* () {
     destinationFreeBytes,
     makeCheckoutMeasure(boards.git, { onFirstMeasured: boards.wake }),
   );
+  const polledHeads = makeStampedAnswers<string | null>((head) =>
+    head === null ? POLLED_GIT_RETRY_MS : Number.POSITIVE_INFINITY,
+  );
+  /** `localBranchHead` for a poll: starts Git only once the branch has moved. */
+  const polledBranchHead = (root: string, branch: string) =>
+    polledHeads(
+      [root, branch].join("\0"),
+      refStamp(root, `refs/heads/${branch}`),
+      localBranchHead(boards.git, root, branch),
+    );
+  const polledCheckouts = makeStampedAnswers<boolean>((belongs) =>
+    belongs ? Number.POSITIVE_INFINITY : 0,
+  );
+  /** `isVibeWorktreeOfRepository` for a poll: starts Git only once either checkout was relinked. */
+  const polledWorktreeOfRepository = (root: string, worktree: string) =>
+    polledCheckouts(
+      [root, worktree].join("\0"),
+      Effect.zipWith(checkoutLinkStamp(root), checkoutLinkStamp(worktree), (ours, theirs) =>
+        ours === null || theirs === null ? null : `${ours}${theirs}`,
+      ),
+      isVibeWorktreeOfRepository(boards.git, root, worktree),
+    );
   const invalidStoragePolicy: WorktreePause = {
     kind: "config",
     message: "Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.",
@@ -7979,6 +8003,13 @@ export const make = Effect.gen(function* () {
           needsYou(member, kind, message, { ...options, waitsInGroup: group !== null }),
           member.itemId === item.itemId ? Effect.void : boards.admitGroupMerge(item.itemId),
         );
+      // While the Release Agent works, each pass only watches its chat. Anything that goes on
+      // to merge asks Git itself.
+      const belongsToRepository =
+        item.releaseThreadId && !item.releaseDecision && board.autoReleaseReview !== false
+          ? polledWorktreeOfRepository
+          : (root: string, worktree: string) =>
+              isVibeWorktreeOfRepository(boards.git, root, worktree);
       for (const member of members) {
         const sparse =
           member.itemId === item.itemId ? null : yield* restoreSparse(member, "restore");
@@ -7993,7 +8024,7 @@ export const make = Effect.gen(function* () {
         if (
           !member.worktreePath ||
           !targetBranch ||
-          !(yield* isVibeWorktreeOfRepository(boards.git, repositoryRoot, member.worktreePath).pipe(
+          !(yield* belongsToRepository(repositoryRoot, member.worktreePath).pipe(
             Effect.orElseSucceed(() => false),
           ))
         ) {
@@ -11235,7 +11266,7 @@ export const make = Effect.gen(function* () {
             if (yield* restoreSparse(item, "probe")) continue;
             if (item.worktreePath && item.branch && !(yield* pathExistsOnDisk(item.worktreePath))) {
               const root = item.repositoryRoot ?? workspaceRoot;
-              const tip = yield* localBranchHead(boards.git, root, item.branch).pipe(
+              const tip = yield* polledBranchHead(root, item.branch).pipe(
                 Effect.orElseSucceed(() => null),
               );
               const restorable = yield* probeDisk(

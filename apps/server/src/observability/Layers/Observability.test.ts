@@ -1,6 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { shouldPersistServerEffectSpan } from "./Observability.ts";
+import type { EffectTraceRecord } from "@t3tools/shared/observability";
+
+import { POLL_CHANGED_ATTRIBUTE, ROUTINE_POLL_SPANS } from "../routinePollSpans.ts";
+import { shouldPersistServerEffectSpan as shouldPersist } from "./Observability.ts";
+
+const shouldPersistServerEffectSpan = (
+  record: Pick<EffectTraceRecord, "durationMs" | "exit" | "name"> &
+    Partial<Pick<EffectTraceRecord, "attributes" | "events">>,
+) => shouldPersist({ attributes: {}, events: [], ...record });
 
 describe("server local trace filtering", () => {
   it("drops fast successful SQL spans while retaining slow and failed work", () => {
@@ -63,6 +71,44 @@ describe("server local trace filtering", () => {
         exit: { _tag: "Success" },
       }),
     );
+  });
+
+  it("drops a routine Vibe poll unless it failed, was slow, logged or changed something", () => {
+    const quiet = { name: "VibeScheduler.stepItem", durationMs: 14 } as const;
+    const success = { _tag: "Success" } as const;
+    const log = { name: "vibe.scheduler.drain-failed", timeUnixNano: "1", attributes: {} };
+    for (const name of ROUTINE_POLL_SPANS)
+      assert.isFalse(shouldPersistServerEffectSpan({ ...quiet, name, exit: success }), name);
+    for (const kept of [
+      { ...quiet, exit: { _tag: "Failure", cause: "database unavailable" } },
+      { ...quiet, exit: { _tag: "Interrupted", cause: "stopped" } },
+      { ...quiet, exit: success, durationMs: 100 },
+      // Polls catch their own errors and only log them.
+      { ...quiet, exit: success, events: [log] },
+      { ...quiet, exit: success, attributes: { [POLL_CHANGED_ATTRIBUTE]: true } },
+    ] as const)
+      assert.isTrue(shouldPersistServerEffectSpan(kept));
+    // A busy storage span logs routinely, so a log line does not keep it.
+    assert.isFalse(
+      shouldPersistServerEffectSpan({
+        name: "sql.transaction",
+        durationMs: 2,
+        exit: success,
+        events: [log],
+      }),
+    );
+  });
+
+  it("keeps quick one-off Vibe work and every Git process", () => {
+    for (const name of [
+      "VibeScheduler.landGroup",
+      "VibeBoards.approveDeploy",
+      "Vibe.git.rev-parse",
+    ])
+      assert.isTrue(
+        shouldPersistServerEffectSpan({ name, durationMs: 3, exit: { _tag: "Success" } }),
+        name,
+      );
   });
 
   it("retains startup and normal operational spans", () => {

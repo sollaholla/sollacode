@@ -14,6 +14,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ResourceAttribution from "../../resourceTelemetry/ResourceAttribution.ts";
 import { ServerLoggerLive } from "../../serverLogger.ts";
 import * as BrowserTraceCollector from "../BrowserTraceCollector.ts";
+import { POLL_CHANGED_ATTRIBUTE, ROUTINE_POLL_SPANS } from "../routinePollSpans.ts";
 
 const otlpSerializationLayer = OtlpSerialization.layerJson;
 
@@ -74,12 +75,20 @@ function isPerEventReactorSpan(name: string): boolean {
   return name.endsWith(".onEvent");
 }
 
+/**
+ * Whether a finished span is written to `server.trace.ndjson`. Failed,
+ * interrupted and slow spans always are. A routine poll is also written when it
+ * changed something, or when it carries a log line: polls catch their own errors
+ * and only log them, and span events are the one place logs are saved.
+ */
 export function shouldPersistServerEffectSpan(
-  record: Pick<EffectTraceRecord, "durationMs" | "exit" | "name">,
+  record: Pick<EffectTraceRecord, "attributes" | "durationMs" | "events" | "exit" | "name">,
 ): boolean {
+  if (record.exit._tag !== "Success" || record.durationMs >= 100) return true;
+  if (ROUTINE_POLL_SPANS.has(record.name)) {
+    return record.events.length > 0 || record.attributes[POLL_CHANGED_ATTRIBUTE] === true;
+  }
   return (
-    record.exit._tag !== "Success" ||
-    record.durationMs >= 100 ||
     record.name.startsWith("server.startup") ||
     !(HIGH_FREQUENCY_LOCAL_SPANS.has(record.name) || isPerEventReactorSpan(record.name))
   );

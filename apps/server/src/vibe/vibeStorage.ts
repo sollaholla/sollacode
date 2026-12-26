@@ -28,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import type { VibeGitRunner } from "./vibeGit.ts";
+import { makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 
 // All boards in the server share a managed worktrees root. Keep admission,
 // checkout and retirement in one lane even for aliases and nested mounts.
@@ -1044,6 +1045,9 @@ export function makeCheckoutMeasure(
   });
 }
 
+/** How long polls wait before they repeat a Git question that failed. */
+export const POLLED_GIT_RETRY_MS = 60_000;
+
 export function makeWorktreeBudget(
   git: Pick<VibeGitRunner, "run">,
   readFree = destinationFreeBytes,
@@ -1054,6 +1058,11 @@ export function makeWorktreeBudget(
   // An oversized tree or an unavailable object must not trigger another full
   // listing on each scheduler wake. Manual Retry always bypasses this delay.
   const failedUntil = new Map<string, number>();
+  // Polls ask Git for a branch's tree again only once its refs have moved, or
+  // after the same delay when Git could not answer.
+  const polledTree = makeStampedAnswers<string | null>((tree) =>
+    tree === null ? POLLED_GIT_RETRY_MS : Number.POSITIVE_INFINITY,
+  );
   const estimate = Effect.fn("Vibe.estimateCheckout")(function* (
     root: string,
     branch: string,
@@ -1063,14 +1072,18 @@ export function makeWorktreeBudget(
     const options = strict
       ? { timeoutMs: 30000, env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } }
       : undefined;
-    const rev = yield* git.run(
-      root,
-      ["rev-parse", "--verify", "--end-of-options", `${branch}^{tree}`],
-      options,
-    );
-    const tree = rev.stdout.trim();
-    if (rev.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree))
-      return { bytes: null, fromCache: true as const };
+    const readTree = git
+      .run(root, ["rev-parse", "--verify", "--end-of-options", `${branch}^{tree}`], options)
+      .pipe(
+        Effect.map((rev) => {
+          const tree = rev.stdout.trim();
+          return rev.exitCode === 0 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree) ? tree : null;
+        }),
+      );
+    const tree = yield* polling
+      ? polledTree([strict, root, branch].join("\0"), refStamp(root, branch), readTree)
+      : readTree;
+    if (tree === null) return { bytes: null, fromCache: true as const };
     const key = strict ? "strict:" + tree : tree;
     const cached = sizes.get(key);
     if (cached !== undefined) return { bytes: cached, fromCache: true as const };
@@ -1078,7 +1091,7 @@ export function makeWorktreeBudget(
       return { bytes: null, fromCache: true as const };
     const failed = Effect.gen(function* () {
       if (failedUntil.size >= 64) failedUntil.clear();
-      failedUntil.set(key, (yield* Clock.currentTimeMillis) + 60000);
+      failedUntil.set(key, (yield* Clock.currentTimeMillis) + POLLED_GIT_RETRY_MS);
       return { bytes: null, fromCache: false as const };
     });
     const listing = yield* git
