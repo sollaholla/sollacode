@@ -71,6 +71,7 @@ const introducesWork = pattern(`^(?:${link}|without)\\b`);
 /** The line's words, without quote marks, list markers or emphasis. */
 const plain = (line: string) =>
   line
+    .replace(/\s+/gu, " ")
     .replace(/^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ x]\]\s+)?/iu, "")
     .replace(/\*+|__/gu, "")
     .replace(/^["'“‘]+/u, "")

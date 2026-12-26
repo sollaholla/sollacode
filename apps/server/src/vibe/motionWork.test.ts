@@ -105,5 +105,7 @@ describe("motionMark", () => {
   it("stays quick on one very long line", () => {
     const long = "Keep the walk animation in step with every shelf, and the ".repeat(4000);
     expect(mark(long)).toBe(long.trim());
+    const padded = "Fix the animation" + " ".repeat(200_000) + "on reload";
+    expect(mark(padded)).toBe(padded);
   });
 });
