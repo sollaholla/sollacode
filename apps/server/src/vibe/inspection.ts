@@ -4,6 +4,13 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 import { VIBE_MAX_REVIEW_CHECKS, type VibeReviewEvidence } from "@t3tools/contracts";
+import {
+  conditionalMotion,
+  documentsOnly,
+  isMotionWork,
+  motionMark,
+  nonvisual,
+} from "./motionWork.ts";
 import { cardWaiverWording } from "./waiverWording.ts";
 
 const field = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(600));
@@ -29,13 +36,22 @@ export const Observation = Schema.Struct({
   control: Schema.optionalKey(field),
   retestOf: Schema.optionalKey(field),
   waiver: Schema.optionalKey(field),
+  // Last, so that a check without it keeps the token it was saved with.
+  noVisibleChange: Schema.optionalKey(
+    Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(300)).annotate({
+      description:
+        "Why nothing visible changes for this criterion. Replaces footage only where status shows a motionMark and the criterion itself names no visible motion. The Reviewer checks it against the diff.",
+    }),
+  ),
 });
 const normalizeObservation = Schema.decodeUnknownSync(Observation);
 const entry = Schema.Struct({ ...Observation.fields, revision: field, token: field });
 export const Inspection = Schema.Struct({
   round: Schema.Number,
   scope: field,
-  motionTask: Schema.optionalKey(Schema.Boolean),
+  // Worked out from the title and brief on every read, never trusted from storage.
+  // Unbounded here: a limit would make a saved row unreadable instead of short.
+  motionLine: Schema.optionalKey(Schema.String),
   records: Schema.Array(entry).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS * 3)),
   review: Schema.optionalKey(
     Schema.Struct({
@@ -84,11 +100,12 @@ const digest = (value: unknown) =>
 export function inspectionFor(item: Brief): Inspection {
   const scope = digest([3, item.title, item.description, item.scheduleRunCount ?? 0]);
   const prior = item.inspection;
-  if (prior?.scope === scope && prior.round === item.reviewRound) return prior;
-  const intro =
-    item.description.split(/^\s*(?:#+\s*)?acceptance(?: criteria)?\s*:?\s*$/imu, 1)[0] ?? "";
-  const motionTask = [item.title, ...intro.split(/\r?\n/u)].some(isMotionWork);
-  return { scope, round: item.reviewRound, motionTask, records: [], retries: 0 };
+  const { motionLine: _stored, ...state }: Inspection =
+    prior?.scope === scope && prior.round === item.reviewRound
+      ? prior
+      : { scope, round: item.reviewRound, records: [], retries: 0 };
+  const line = motionMark(item.title, item.description);
+  return line === undefined ? state : { ...state, motionLine: line.slice(0, 300) };
 }
 /**
  * Whether Solla may still send this round back to its Builder by itself. After
@@ -254,35 +271,30 @@ export function reconciled(
 
 const last = (state: Inspection, criterion: string) =>
   state.records.findLast((r) => r.criterion === criterion);
-const nonvisual =
-  /\b(?:design (?:work )?only|documentation only|nonvisual|non-visual|server.only|metadata only)\b/iu;
-const conditionalMotion =
-  /\b(?:if|for|when) (?:there is )?(?:visible motion|the change affects|visual changes)\b/iu;
-function isMotionWork(text: string) {
-  return (
-    !conditionalMotion.test(text) &&
-    !nonvisual.test(text) &&
-    /\b(?:animations?|animated|player camera|first.person (?:rig|hands)|weapon motion|moving (?:rig|prop)|wrist clipping)\b/iu.test(
-      text,
-    )
-  );
-}
-function requiresMotion(state: Inspection, text: string, brief: string) {
-  if (
-    /\b(?:design (?:work )?only|documentation only)\b/iu.test(brief) ||
-    conditionalMotion.test(text) ||
-    nonvisual.test(text)
-  )
-    return false;
-  return (
-    isMotionWork(text) ||
-    (state.motionTask &&
-      !/^(?:\[inspection\]\s*)?(?:document|write docs|update (?:the )?(?:docs|readme)|add (?:unit )?tests? for)\b/iu.test(
-        text,
-      ) &&
-      !/\b(?:database|persistence|serialization|telemetry|logging|server-side)\b/iu.test(text))
-  );
-}
+/** The criterion itself asks for visible motion, so only an owner waiver replaces footage. */
+const namesMotion = (text: string, brief: string) =>
+  !documentsOnly.test(brief) && isMotionWork(text);
+/** Only the ticket asks for visible motion. Footage is the default, a specific reason may replace it. */
+const inheritsMotion = (state: Inspection, text: string, brief: string) =>
+  state.motionLine !== undefined &&
+  !documentsOnly.test(brief) &&
+  !conditionalMotion.test(text) &&
+  !nonvisual.test(text) &&
+  !/^(?:\[inspection\]\s*)?(?:document|write docs|update (?:the )?(?:docs|readme)|add (?:unit )?tests? for)\b/iu.test(
+    text,
+  ) &&
+  !/\b(?:database|persistence|serialization|telemetry|logging|server-side)\b/iu.test(text);
+const hasFootage = ({ kind, motion }: typeof Observation.Type) =>
+  kind === "motion" &&
+  motion !== undefined &&
+  motion.displayedImage.startsWith("agent-image:") &&
+  motion.playerCameraClip.length >= 4 &&
+  !generic(motion.playerCameraClip) &&
+  /\d/u.test(motion.criticalFrames) &&
+  specific(motion.zoomedContacts) &&
+  specific(motion.rigsPosesLighting);
+const FOOTAGE_NEEDED =
+  "Inspect normal-speed player footage, frames and enlarged contacts across affected rigs, poses and lighting. Show a marked image with display_image and cite it.";
 
 /** Whether a quoted line of owner text waives this criterion outright. */
 export function waiverApplies(quote: string, brief: string, criterion: Criteria[number]) {
@@ -411,6 +423,7 @@ export function recordChecks(
     const prior = last(next, check.criterion);
     if (prior?.token === token) continue;
     const related = next.records.filter((r) => r.criterion === check.criterion);
+    const hadMotion = related.some((r) => r.kind === "motion");
     const failure = related.findLast((r) => r.status === "failed");
     // A pass that leaned on a card settles an earlier failure only while cited.
     const excused = !cited && citedCard(prior?.waiver) !== null;
@@ -454,22 +467,25 @@ export function recordChecks(
     } else if (check.status !== "blocked") {
       if (check.kind === "static" && criterion.required === "execution")
         return issue("Record a behavioral check for this execution criterion.");
-      if (
-        (check.kind === "motion" ||
-          related.some((r) => r.kind === "motion") ||
-          requiresMotion(state, criterion.text, brief)) &&
-        (check.kind !== "motion" ||
-          !check.motion ||
-          !check.motion.displayedImage.startsWith("agent-image:") ||
-          check.motion.playerCameraClip.length < 4 ||
-          generic(check.motion.playerCameraClip) ||
-          !/\d/u.test(check.motion.criticalFrames) ||
-          !specific(check.motion.zoomedContacts) ||
-          !specific(check.motion.rigsPosesLighting))
-      )
-        return issue(
-          "Inspect normal-speed player footage, frames and enlarged contacts across affected rigs, poses and lighting. Show a marked image with display_image and cite it.",
-        );
+      if (!hasFootage(check)) {
+        const inherits = inheritsMotion(state, criterion.text, brief);
+        if (hadMotion || namesMotion(criterion.text, brief))
+          return issue(
+            FOOTAGE_NEEDED +
+              (check.noVisibleChange
+                ? " noVisibleChange cannot replace footage here, because this check names visible motion or already has a motion record. Only an owner waiver can."
+                : ""),
+          );
+        if (check.kind === "motion" && !inherits) return issue(FOOTAGE_NEEDED);
+        if (inherits && (check.kind === "motion" || !specific(check.noVisibleChange ?? "")))
+          return issue(
+            "This ticket asks for visible motion: " +
+              JSON.stringify(state.motionLine) +
+              ". Either record kind motion: " +
+              FOOTAGE_NEEDED +
+              " Or, if nothing visible changes for this criterion, keep static or behavior evidence and say specifically why in noVisibleChange. The Reviewer checks that reason against the diff.",
+          );
+      }
     }
     if (check.status === "passed" || check.status === "failed") {
       if (
@@ -524,6 +540,8 @@ export function recordChecks(
     const allowedFor = active.findLast((w) => w.state === "part");
     const row = {
       ...check,
+      // A block or waiver replaces the motion record, but not the need for footage later.
+      ...(hadMotion ? { kind: "motion" as const } : {}),
       ...(check.status === "failed" && allowedFor ? { waiver: "card:" + allowedFor.card } : {}),
       revision,
       token,
@@ -534,6 +552,8 @@ export function recordChecks(
     return "Shorten observations and use artifact references. The inspection exceeds 512 KiB.";
   return next;
 }
+const MOTION_OPTIONS =
+  "This line makes player footage the default for every check. Record kind motion with footage. If nothing visible changes for a criterion that names no visible motion itself, record static or behavior evidence with a specific reason in noVisibleChange. The Reviewer checks that reason against the diff.";
 /** `cards` is required so a waiver the owner took back can never hold a hand-in open. */
 export function inspectionStatus(
   state: Inspection,
@@ -559,9 +579,34 @@ export function inspectionStatus(
         missing.push(c.id + " waiver no longer holds");
     }
   }
-  return { revision, missing, blocked, ready: missing.length === 0 };
+  return {
+    revision,
+    missing,
+    blocked,
+    ready: missing.length === 0,
+    ...(state.motionLine === undefined
+      ? {}
+      : { motionMark: { line: state.motionLine, options: MOTION_OPTIONS } }),
+  };
+}
+/**
+ * The Builder's reasons for passing a check without footage, for the Reviewer's
+ * prompt. Shown before the first observation, so it leaves out the evidence and
+ * summary that the prompt keeps back. Empty when no check relies on a reason.
+ */
+export function noVisibleChangeClaims(state: Inspection) {
+  const claims = [...new Set(state.records.map((r) => r.criterion))].flatMap((criterion) => {
+    const row = last(state, criterion);
+    return row?.status === "passed" && row.kind !== "motion" && row.noVisibleChange
+      ? ["- " + criterion + ": " + JSON.stringify(row.noVisibleChange)]
+      : [];
+  });
+  return claims.length === 0
+    ? ""
+    : "\nThe Builder passed these checks without motion footage, claiming that nothing visible changes. The claims are unverified. Save your own initial observation first. Then check each reason against the diff, and fail that criterion if something visible does change:\n" +
+        claims.join("\n");
 }
 export const inspectionGuide =
-  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and immediately display_image representative before/after here. Include motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage} with returned messageId. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. Explain inapplicable checks with static proof. For waived quote full owner directive naming check or ID in waiver, or cite the owner's answered card from status as waiver card:<id>. If it waives only part, check the rest and record passed citing it. Mark blockers blocked. Leave owner checks to owner. Submit once with inspectionRevision from status.";
+  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and display_image representative before/after here. Include motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage} with returned messageId. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. If nothing visible changes, say why in noVisibleChange. For waived quote full owner directive naming check or ID in waiver, or cite the owner's answered card from status as waiver card:<id>. If it waives only part, check the rest and record passed citing it. Mark blockers blocked. Leave owner checks to owner. Submit once with inspectionRevision from status.";
 export const independentGuide =
   "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Make this your first inspection call, since status is refused until it is saved. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Describe the new behavior or explain with fresh evidence why the original observation met the expectation. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";

@@ -14,6 +14,7 @@ import {
   independentGuide,
   inspectionFor,
   inspectionStatus,
+  noVisibleChangeClaims,
   recordChecks,
   reconciled,
 } from "./inspection.ts";
@@ -25,6 +26,8 @@ const item = {
   reviewRound: 0,
 };
 const empty = inspectionFor(item);
+// The digest that version 3 of the scope gives the saved row's title and brief.
+const SAVED_SCOPE = "92a55aa3446df461bf117c1a";
 const criteria = [
   { id: "C1", text: item.description, required: "execution" },
   { id: "C2", text: "Confirm the translation", required: "owner" },
@@ -136,6 +139,171 @@ describe("builder inspection", () => {
         ),
       ).records,
     ).toHaveLength(1);
+  });
+  describe("a reason in place of footage", () => {
+    const line = "- Fix the reload animation";
+    const marked = {
+      ...item,
+      description: "Restore the selected language\n" + line,
+    };
+    const reason = "The diff only edits the language table and its tests";
+    const run = (
+      changes: Partial<typeof Observation.Type> = {},
+      state = inspectionFor(marked),
+      text = item.description,
+      required = "standard",
+    ) =>
+      recordChecks(
+        state,
+        { action: "record", revision: "a", checks: [{ ...check, ...changes }] },
+        "a",
+        [{ id: "C1", text, required }],
+        marked.description,
+        NO_OWNER_CARDS,
+      );
+    const motion = {
+      playerCameraClip: "player.mp4 at 1x",
+      criticalFrames: "32, 34 and 42",
+      zoomedContacts: "At frame 34 the menu covers the wrist",
+      rigsPosesLighting: "Both rigs reaching under bright and dim light",
+      displayedImage: "agent-image:menu",
+    };
+
+    it.each(["behavior", "static"] as const)(
+      "accepts %s evidence when only the ticket asks for motion",
+      (kind) => {
+        const state = accepted(run({ kind, noVisibleChange: reason }));
+        expect(state.records[0]).toMatchObject({ kind, noVisibleChange: reason });
+        expect(run({ kind, noVisibleChange: reason }, state)).toBe(state);
+      },
+    );
+
+    it.each([undefined, "n/a", "not applicable", "All unit tests passed", "No change"])(
+      "refuses the reason %s and names both ways forward",
+      (noVisibleChange) => {
+        const refusal = run(noVisibleChange === undefined ? {} : { noVisibleChange });
+        expect(refusal).toContain(JSON.stringify(line));
+        expect(refusal).toMatch(
+          /player footage.*display_image.*specifically why in noVisibleChange/s,
+        );
+      },
+    );
+
+    it("names both ways forward when footage on such a check is incomplete", () => {
+      const poor = { ...motion, criticalFrames: "the usual ones" };
+      expect(run({ kind: "motion", motion: poor, noVisibleChange: reason })).toMatch(
+        /player footage.*in noVisibleChange/s,
+      );
+      expect(run({ kind: "motion", motion: poor }, empty)).toMatch(/player footage/);
+      expect(accepted(run({ kind: "motion", motion })).records).toHaveLength(1);
+    });
+
+    it("still needs behavior evidence for an execution criterion", () => {
+      expect(
+        run({ kind: "static", noVisibleChange: reason }, undefined, undefined, "execution"),
+      ).toMatch(/behavioral check/);
+    });
+
+    it("never replaces footage for a criterion that names visible motion", () => {
+      const text = "The menu animation keeps the selected language";
+      expect(run({}, undefined, text)).not.toContain("noVisibleChange");
+      for (const state of [inspectionFor(marked), empty]) {
+        expect(run({ noVisibleChange: reason }, state, text)).toMatch(
+          /player footage.*cannot replace footage.*Only an owner waiver/s,
+        );
+      }
+    });
+
+    it.each(["passed", "failed"] as const)(
+      "never replaces footage after a %s motion record, even past a block",
+      (status) => {
+        const observed =
+          status === "passed" ? check.observed : "English replaces French after reopening";
+        const filmed = accepted(run({ kind: "motion", motion, status, observed }));
+        const blocked = accepted(
+          run({ status: "blocked", observed: "The capture device is offline" }, filmed),
+        );
+        const resumed = decodeInspection(JSON.parse(JSON.stringify(blocked)));
+        for (const state of [filmed, resumed]) {
+          expect(run({ kind: "static", noVisibleChange: reason }, state)).toMatch(
+            /cannot replace footage/,
+          );
+        }
+      },
+    );
+
+    it("names the marking line in status only on tickets that have one", () => {
+      const status = inspectionStatus(inspectionFor(marked), "a", criteria, NO_OWNER_CARDS);
+      expect(status.motionMark?.line).toBe(line);
+      expect(status.motionMark?.options).toMatch(/kind motion.*noVisibleChange/s);
+      expect(inspectionStatus(empty, "a", criteria, NO_OWNER_CARDS)).not.toHaveProperty(
+        "motionMark",
+      );
+    });
+
+    it("keeps a very long marking line short", () => {
+      const long = inspectionFor({ ...item, title: line + " again".repeat(200) });
+      expect(long.motionLine).toHaveLength(300);
+      expect(decodeInspection(JSON.parse(JSON.stringify(long)))).toEqual(long);
+    });
+
+    it("tells the Reviewer each reason in use, and none of the evidence behind it", () => {
+      const claims = noVisibleChangeClaims(accepted(run({ noVisibleChange: reason })));
+      expect(claims).toContain("- C1: " + JSON.stringify(reason));
+      expect(claims).toMatch(
+        /unverified.*own initial observation first.*against the diff.*fail that criterion/s,
+      );
+      expect(claims).not.toContain(check.observed);
+      expect(noVisibleChangeClaims(accepted(record(empty, "a")))).toBe("");
+      const blocked = accepted(
+        record(empty, "a", {
+          status: "blocked",
+          observed: "The capture device is offline",
+          noVisibleChange: reason,
+        }),
+      );
+      expect(noVisibleChangeClaims(blocked)).toBe("");
+    });
+  });
+  it("corrects a wrong mark on a saved row and keeps its checks, retries and revision", () => {
+    // As an earlier version saved it, with the mark set by a line that only protects something.
+    const brief = {
+      ...item,
+      description: "Restore the selected language.\nLeave the walk animation unchanged.",
+    };
+    const token = "0123456789abcdef01234567";
+    const saved = Schema.decodeUnknownSync(Schema.fromJsonString(Inspection))(
+      `{"scope":"SCOPE","round":0,"motionTask":true,"records":[${JSON.stringify({
+        ...check,
+        revision: "a",
+        token,
+      })}],"retries":1,"started":{"revision":"a","at":"2026-12-01T00:00:00.000Z"}}`.replace(
+        "SCOPE",
+        SAVED_SCOPE,
+      ),
+    );
+    const state = inspectionFor({ ...brief, inspection: saved });
+    expect(state).toEqual({
+      scope: SAVED_SCOPE,
+      round: 0,
+      records: [{ ...check, revision: "a", token }],
+      retries: 1,
+      started: { revision: "a", at: "2026-12-01T00:00:00.000Z" },
+    });
+    expect(contentRevision(state, "tree")).toBe(contentRevision(saved, "tree"));
+    expect(inspectionStatus(state, "a", criteria, NO_OWNER_CARDS)).toEqual({
+      revision: "a",
+      missing: [],
+      blocked: [],
+      ready: true,
+    });
+    // A stored line is never trusted either, whichever way it is wrong.
+    expect(
+      inspectionFor({ ...brief, inspection: { ...saved, motionLine: "Old line" } }),
+    ).not.toHaveProperty("motionLine");
+    const task = { ...item, title: "Fix the reload animation" };
+    const { motionLine: _line, ...unmarked } = inspectionFor(task);
+    expect(inspectionFor({ ...task, inspection: unmarked }).motionLine).toBe(task.title);
   });
   it("persists matching proof across handoff and rejects stale results", () => {
     const rev = contentRevision(empty, "tree");

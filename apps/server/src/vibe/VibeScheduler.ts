@@ -6,6 +6,7 @@ import {
   mayReturnToBuilder,
   inspectionGuide,
   independentGuide,
+  noVisibleChangeClaims,
 } from "./inspection.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
@@ -4045,7 +4046,9 @@ export const make = Effect.gen(function* () {
 
   const reviewInstructions = (item: VibeItemRecord, review: VibeReviewRecord) =>
     evidencePrompt(item, review) +
-    (item.inspection && !review.fastMode ? "\n" + independentGuide : "");
+    (item.inspection && !review.fastMode
+      ? "\n" + independentGuide + noVisibleChangeClaims(item.inspection)
+      : "");
 
   const resumeInspection = Effect.fn("VibeScheduler.resumeInspection")(function* (
     item: VibeItemRecord,

@@ -959,6 +959,8 @@ const inspectionRepairReview = Effect.fn("test.inspectionRepairReview")(function
   return yield* handInAndOpenReview(world, itemId);
 });
 
+/** What the test Builder says when only its ticket, not the check, asks for visible motion. */
+const NOTHING_VISIBLE = "The diff only edits how the settings page loads its data";
 const inspectBuilder = Effect.fn("test.inspectBuilder")(function* (threadId: ThreadId) {
   const boards = yield* VibeBoards;
   const item = Option.getOrThrow(yield* (yield* VibeStore).getItemByWorkerThread(threadId));
@@ -981,6 +983,7 @@ const inspectBuilder = Effect.fn("test.inspectBuilder")(function* (threadId: Thr
       steps: "Open and reload the settings page",
       observed: "The heading remained after reload",
       artifact: "settings.test.ts:12",
+      ...(raw.includes('"motionMark"') ? { noVisibleChange: NOTHING_VISIBLE } : {}),
     }));
   if (checks.length)
     yield* boards.reportProgress({
@@ -2881,6 +2884,27 @@ describe("VibeScheduler in a folder project", () => {
       assert.isNull(held.submittedAt);
       assert.include(lastTurnStart(world).message.text, "C1 missing");
       assert.strictEqual(held.inspection?.retries, 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("shows the reviewer each reason given in place of motion footage, unverified", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world, "Smooth the panel animation");
+      const status = yield* boards.reportProgress({
+        threadId: item.workerThreadId!,
+        text: "Read inspection state",
+        inspection: { action: "status" },
+      });
+      assert.include(status, '"motionMark":{"line":"Smooth the panel animation"');
+      yield* handInAndOpenReview(world, item.itemId);
+      const prompt = lastTurnStart(world).message.text;
+      assert.include(prompt, `- C1: "${NOTHING_VISIBLE}"`);
+      assert.include(prompt, "check each reason against the diff");
+      // The rest of the Builder's account still waits for the first observation.
+      assert.notInclude(prompt, "Built and verified.");
+      assert.notInclude(prompt, "The heading remained after reload");
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
