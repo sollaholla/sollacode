@@ -2180,6 +2180,55 @@ describe("MessagesTimeline", () => {
     }
   });
 
+  it("draws the stored copy of a Claude Read whose path was too long for the row", () => {
+    assetUrlStateCalls.length = 0;
+    // The server's projection of the call; see ActivityPayloadProjection.test.ts.
+    const path = `/Users/me/${"nested-folder/".repeat(14)}side.png`;
+    const [entry] = deriveWorkLogEntries([
+      {
+        id: EventId.make("long-read"),
+        createdAt: MESSAGE_CREATED_AT,
+        kind: "tool.completed",
+        summary: "Tool call",
+        tone: "tool",
+        turnId: null,
+        payload: {
+          itemType: "image_view",
+          title: "Read image",
+          detail: `Read: {"file_path":"${path}`.slice(0, 177) + "...",
+          data: {
+            kind: "read",
+            path,
+            result: {
+              content: [{ type: "image", mimeType: "image/png", attachmentId: "thread-1-side" }],
+            },
+          },
+        },
+      },
+    ]);
+    const markup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        timelineEntries={[
+          { id: "entry-long-read", kind: "work", createdAt: MESSAGE_CREATED_AT, entry: entry! },
+        ]}
+        workspaceRoot="/workspace"
+      />,
+    );
+
+    expect(markup).toContain("Read image");
+    expect(markup).toContain('aria-label="Open image: side.png"');
+    expect(markup).toContain("data-work-log-images");
+    expect(markup).not.toContain("file_path");
+    // Only the stored copy is asked for, so a deleted or outside file does not matter.
+    expect(assetUrlStateCalls).toContainEqual(
+      expect.objectContaining({ _tag: "attachment", attachmentId: "thread-1-side" }),
+    );
+    expect(assetUrlStateCalls).not.toContainEqual(
+      expect.objectContaining({ _tag: "workspace-file" }),
+    );
+  });
+
   it("shows nothing when neither the file nor a stored copy can be shown", () => {
     assetUrlState.current = { _tag: "Failure", notFound: true };
     try {
