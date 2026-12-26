@@ -40,6 +40,11 @@ resuming with the new grant, and the session must acknowledge the requested appr
 An unexpected host exit makes the session inactive and recoverable instead of retaining a
 cached ready state. Restarting uses the saved session cursor.
 
+Changing an open chat's working folder keeps the host and its session. The next `turn/start`
+carries the new folder in `workspaceRoots`, which replaces the session's folder from then on.
+`session/resume` has no folder parameter, so the saved cursor records where the session runs.
+A message that joins a running turn never moves it.
+
 ## Capabilities
 
 | Capability            | Supported | Note                                                                  |

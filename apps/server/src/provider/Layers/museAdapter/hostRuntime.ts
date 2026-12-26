@@ -66,6 +66,8 @@ export const BORROWED_CURSOR_METHODS = new Set(["session/statusChanged", "sessio
 export interface SessionContext {
   session: ProviderSession;
   readonly sessionId: string;
+  /** Folder the native session runs in. The next `turn/start` moves it when `session.cwd` differs. */
+  workspaceRoot: string;
   effort: string | undefined;
   activeTurnId: TurnId | null;
   /** Turn ids this adapter interrupted, so their terminal is not a failure. */
