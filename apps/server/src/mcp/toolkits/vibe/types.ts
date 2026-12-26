@@ -661,7 +661,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:
-      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue. Every kind also takes priority?: true makes each run go first when it is due, ahead of all queued work; if every slot is busy, Vibe pauses the lowest-priority, newest active item that is safe to pause and resumes it later. It changes who goes first, not the review or release rules, and is separate from the item's own priority. Set it only when the owner asks. update_item replaces the whole schedule, so send priority: true again to keep it. Omit for ordinary queue items: auto-dequeue starts them. enabled: false holds the item as Schedule paused, so set it only when the owner asks for a pause.",
+      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue. Every kind also takes priority?: true gives each run priority resource allocation from when it is due until it finishes: it goes ahead of ordinary work for agent slots, device resources and merges, and if they are busy, Vibe pauses the lowest-priority, newest active item that is safe to pause and resumes it later. It changes who goes first, not the review or release rules, and is separate from the item's own priority. Set it only when the owner asks. update_item replaces the whole schedule, so send priority: true again to keep it. Omit for ordinary queue items: auto-dequeue starts them. enabled: false holds the item as Schedule paused, so set it only when the owner asks for a pause.",
   }),
   fromTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
     description: "For rename_tag: existing custom tag name to rename.",
@@ -761,6 +761,10 @@ export const VibeBoardToolInput = Schema.Struct({
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
       "Fast (expedited) build and review: the Builder skips test runs and visual checks and delivers a direct one-shot change, and the Reviewer grades it statically on every normal discipline. For update_board: the board default, true or false (null leaves it unchanged). For create_item or update_item: true or false to override the board for that item, or null to inherit the board default. Only set this when the owner asks for it.",
+  }),
+  priorityResourceAllocation: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For create_item or update_item: true gives the ticket permanent priority resource allocation, false turns it off (null leaves it unchanged). Until it finishes, the ticket takes agent slots, device resources and merge steps ahead of every ordinary ticket, and Vibe may pause a lower ticket that is safe to pause to make room. Several such tickets go by ticket priority. A schedule with priority: true grants the same by itself. Only set this when the owner asks for it; Vibe worker chats cannot.",
   }),
   fastRelease: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
@@ -872,7 +876,10 @@ export const VibeBoardToolRow = Schema.Struct({
     "priority",
     "tags",
     "position",
+    "priorityResourceAllocation",
   ]),
+  /** A priority schedule gives the open item priority resource allocation. */
+  prioritySchedule: Schema.optionalKey(Schema.Boolean),
   /** What holds an open item, in one short line. Absent when nothing does. */
   waitingOn: Schema.optionalKey(Schema.String),
 });

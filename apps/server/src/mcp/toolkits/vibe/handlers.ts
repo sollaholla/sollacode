@@ -29,7 +29,7 @@ import {
   vibeHostResourceEffectiveMode,
 } from "@t3tools/shared/vibe";
 import { formatVibeDeviceHardwareSummary } from "../../../vibe/hostHardware.ts";
-import { isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
+import { hasVibePriorityAllocation, isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -658,6 +658,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     input.advisorModel === undefined &&
     input.reviewerModel === undefined &&
     input.fastMode === undefined &&
+    input.priorityResourceAllocation === undefined &&
     input.schedule === undefined;
   if (
     isVibeWorkerThreadId(threadId) &&
@@ -783,7 +784,11 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             : "standard";
       return {
         action: input.action,
-        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews, fastMode=${fastChoice}).`,
+        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews, fastMode=${fastChoice}${
+          hasVibePriorityAllocation(itemDetail.item)
+            ? `, priorityResourceAllocation=${itemDetail.item.priorityResourceAllocation ? "on" : "on from its priority schedule"}`
+            : ""
+        }).`,
         item: itemDetail.item,
         itemDetail,
       };
@@ -838,6 +843,13 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           threadId,
           detail:
             "Vibe worker chats cannot set schedule.priority. File the follow-up without it; the owner decides which schedules go first.",
+        });
+      }
+      if (input.priorityResourceAllocation && isVibeWorkerThreadId(threadId)) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "Vibe worker chats cannot set priorityResourceAllocation. File the follow-up without it; the owner decides which tickets go first.",
         });
       }
       let builderModelSelection: ModelSelection | null | undefined;
@@ -897,6 +909,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
             ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+            ...(input.priorityResourceAllocation != null
+              ? { priorityResourceAllocation: input.priorityResourceAllocation }
+              : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },
@@ -995,6 +1010,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
             ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+            ...(input.priorityResourceAllocation != null
+              ? { priorityResourceAllocation: input.priorityResourceAllocation }
+              : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },

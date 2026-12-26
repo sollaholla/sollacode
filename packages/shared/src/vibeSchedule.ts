@@ -627,21 +627,34 @@ export function isVibeItemHeldBySchedule(
 }
 
 /**
- * True when a queued item is a priority-scheduled run that is due and has not started.
- * A run already under way that returned to the queue is ordinary queued work, so an
- * owner who sends it back is not overruled on the next pass.
+ * True when a ticket has priority resource allocation: the owner's own flag, or a priority
+ * schedule, which grants it automatically. It says nothing about whether the ticket may
+ * start yet; `isVibePriorityAllocationEligible` does.
  */
-export function isVibePriorityRunDue(
-  item: Pick<VibeItem, "status" | "startedAt" | "workerThreadId" | "schedule" | "nextRunAt">,
+export function hasVibePriorityAllocation(
+  item: Pick<VibeItem, "priorityResourceAllocation" | "schedule">,
+): boolean {
+  return item.priorityResourceAllocation === true || isVibeSchedulePriority(item.schedule);
+}
+
+/**
+ * True when a ticket's priority resource allocation is in force: it has it, and no future or
+ * paused schedule still holds back its first start. Once started it stays in force through
+ * restarts, requeues, waits, reviews and its merge, until it finishes or loses it.
+ */
+export function isVibePriorityAllocationEligible(
+  item: Pick<
+    VibeItem,
+    | "priorityResourceAllocation"
+    | "status"
+    | "startedAt"
+    | "workerThreadId"
+    | "schedule"
+    | "nextRunAt"
+  >,
   nowMs: number,
 ): boolean {
-  return (
-    item.status === "queued" &&
-    item.startedAt === null &&
-    item.workerThreadId === null &&
-    isVibeSchedulePriority(item.schedule) &&
-    !isVibeItemHeldBySchedule(item, nowMs)
-  );
+  return hasVibePriorityAllocation(item) && !isVibeItemHeldBySchedule(item, nowMs);
 }
 
 /** Validates and canonicalizes a `VibeItemSchedule` before persisting. */

@@ -55,6 +55,7 @@ import {
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeItemCreateInput,
+  type VibeItemUpdateInput,
   type VibeTag,
   type VibeDeployDrain,
   type VibeRestartImpactEntry,
@@ -152,7 +153,7 @@ import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_PARKED_QUESTION_QUIET_MS } from "./reviewerOpenQuestion.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
-  choosePriorityRunSwap,
+  listPriorityPauseOrder,
   makeInitialReleaseRecord,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_SCHEDULER_STALL_MS,
@@ -181,6 +182,7 @@ import {
   VibeSchedulerLive,
   make as makeScheduler,
   VIBE_POLL_INTERVAL_MS,
+  priorityRunMergesFirst,
 } from "./VibeScheduler.ts";
 import {
   markProcessShuttingDown,
@@ -1998,7 +2000,13 @@ describe("interrupted reviewer", () => {
         yield* (yield* VibeScheduler).drain;
         assert.strictEqual((yield* getItem(urgent.itemId)).status, "working");
         return Effect.gen(function* () {
-          yield* (yield* VibeBoards).startItem(itemId, { replaceItemId: urgent.itemId });
+          // The run would take the slot back, so it has to finish first.
+          yield* (yield* VibeStore).saveItem({
+            ...(yield* getItem(urgent.itemId)),
+            status: "done",
+            completedAt: DateTime.formatIso(yield* DateTime.now),
+          });
+          yield* (yield* VibeScheduler).drain;
         });
       }),
     "an interruption that needs Retry": (
@@ -5360,17 +5368,13 @@ describe("Vibe after a restart", () => {
       const next = store.nextQueuedItemId(projectId, now);
       assert.strictEqual(yield* next, item.itemId);
 
-      // On a full board only a due priority-scheduled run can start, so it is found first.
+      // Only a ticket with priority resource allocation comes before it.
       const hold = yield* getItem(urgent.itemId);
       yield* store.saveItem({
         ...hold,
         schedule: { kind: "interval", everyMinutes: 60, priority: true },
       });
-      assert.strictEqual(yield* next, item.itemId);
-      assert.strictEqual(
-        yield* store.nextQueuedItemId(projectId, now, undefined, true),
-        urgent.itemId,
-      );
+      assert.strictEqual(yield* next, urgent.itemId);
 
       // A merge hold still comes before it.
       yield* store.saveItem({ ...hold, mergePriority: true });
@@ -11996,7 +12000,7 @@ describe("VibeScheduler in a git project", () => {
       );
     });
 
-    it.effect("waits for a busy device first, and pauses a ticket only once it has it", () => {
+    it.effect("takes over a busy device from the ticket that holds it", () => {
       const world = newWorld();
       return withRepository(
         world,
@@ -12022,21 +12026,24 @@ describe("VibeScheduler in a git project", () => {
           yield* scheduler.drain;
           yield* TestClock.adjust(Duration.minutes(1));
           const plain = yield* startItem(world, "Plain item");
+          const { workerThreadId } = yield* getItem(renders.itemId);
           const urgent = yield* queuePriorityRun("Urgent render", { requiredResources: gpu });
 
+          // It needs the device and a slot, and pausing the one ticket gives it both.
           yield* comesDue;
-          assert.strictEqual(yield* statusOf(urgent.itemId), "waiting-resource");
-          assert.strictEqual(yield* statusOf(renders.itemId), "working");
-          assert.strictEqual(yield* statusOf(plain.itemId), "working");
-          assert.deepStrictEqual(interrupted(world), []);
-
-          // The device frees up while both slots stay busy.
-          yield* store.deleteItemResourceLeases(renders.itemId);
-          yield* scheduler.drain;
           assert.strictEqual(yield* statusOf(urgent.itemId), "working");
-          assert.strictEqual(yield* statusOf(plain.itemId), "queued");
-          assert.deepStrictEqual(interrupted(world), [plain.workerThreadId]);
+          assert.strictEqual(yield* statusOf(renders.itemId), "queued");
+          assert.strictEqual(yield* statusOf(plain.itemId), "working");
+          assert.deepStrictEqual(interrupted(world), [workerThreadId]);
           assert.lengthOf(yield* store.listItemResourceLeases(urgent.itemId), 1);
+          assert.isTrue(
+            (yield* noteTexts(renders.itemId)).some(
+              (text) =>
+                text.startsWith("Paused") &&
+                text.includes('"Urgent render"') &&
+                text.includes('"GPU"'),
+            ),
+          );
         }),
       );
     });
@@ -12110,14 +12117,24 @@ describe("VibeScheduler in a git project", () => {
           workspaceKind: "worktree",
           startedAt: "2026-06-01T10:00:00.000Z",
         };
-        const run = { ...base, itemId: VibeItemId.make("run"), status: "queued" as const };
+        const run = {
+          ...base,
+          itemId: VibeItemId.make("run"),
+          status: "queued" as const,
+          priorityResourceAllocation: true,
+        };
         const make = (id: string, patch: Partial<VibeItemRecord> = {}): VibeItemRecord => ({
           ...base,
           itemId: VibeItemId.make(id),
           ...patch,
         });
-        const choose = (items: ReadonlyArray<VibeItemRecord>, busy: ReadonlyArray<string> = []) =>
-          choosePriorityRunSwap(run, items, new Set(busy.map((id) => VibeItemId.make(id))))?.itemId;
+        const choose = (
+          items: ReadonlyArray<VibeItemRecord>,
+          busy: ReadonlyArray<string> = [],
+          ticket: VibeItemRecord = run,
+        ) =>
+          listPriorityPauseOrder(ticket, items, new Set(busy.map((id) => VibeItemId.make(id))))[0]
+            ?.itemId;
         const later = "2026-06-01T11:00:00.000Z";
 
         assert.isUndefined(choose([]));
@@ -12151,13 +12168,11 @@ describe("VibeScheduler in a git project", () => {
           { releaseApprovedAt: later },
           { releaseThreadId: ThreadId.make("vibe-release:x") },
           { releaseDecision: "changes-requested" },
-          { schedule: { kind: "interval", everyMinutes: 60, priority: true } },
           {
             status: "reviewing",
             reviewAcknowledgment: {} as NonNullable<VibeItemRecord["reviewAcknowledgment"]>,
           },
           { workspaceKind: "folder" },
-          { projectId: ProjectId.make("another-project") },
         ];
         for (const patch of protectedItems) {
           const item = make("protected", { priority: "low", ...patch });
@@ -12170,8 +12185,295 @@ describe("VibeScheduler in a git project", () => {
           choose([make("plain", { schedule: { kind: "interval", everyMinutes: 60 } })]),
           "plain",
         );
+
+        // Ordinary tickets go before allocated ones, whatever their ticket priority.
+        const flag = { priorityResourceAllocation: true };
+        const allocatedLow = make("allocated-low", { ...flag, priority: "low" });
+        assert.strictEqual(choose([allocatedLow, spare]), "spare");
+        assert.strictEqual(choose([allocatedLow]), "allocated-low");
+        // An allocated ticket of the same or a higher ticket priority is never paused.
+        for (const priority of [null, "medium", "high", "blocker"] as const) {
+          assert.isUndefined(choose([make("peer", { ...flag, priority })]), String(priority));
+        }
+        const prioritySchedule = {
+          schedule: { kind: "interval" as const, everyMinutes: 60, priority: true },
+        };
+        assert.isUndefined(choose([make("scheduled", prioritySchedule)]));
+        assert.strictEqual(
+          choose([make("scheduled", prioritySchedule)], [], { ...run, priority: "high" }),
+          "scheduled",
+        );
+        // Ticket priority alone gives no right to pause anything.
+        const ordinary = {
+          ...run,
+          priority: "blocker" as const,
+          priorityResourceAllocation: false,
+        };
+        assert.isUndefined(choose([make("low", { priority: "low" })], [], ordinary));
       }).pipe(Effect.provide(makeLayer(newWorld()))),
     );
+  });
+
+  describe("priority resource allocation", () => {
+    const statusOf = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
+    const noteTexts = (itemId: VibeItemId) =>
+      Effect.gen(function* () {
+        const notes = yield* (yield* VibeStore).listItemNotes(itemId, 50);
+        return notes.map((note) => note.text);
+      });
+    const interrupted = (world: World) =>
+      world.commands.flatMap((command) =>
+        command.type === "thread.turn.interrupt" ? [command.threadId] : [],
+      );
+    const queueAllocated = (title: string, extra: Partial<VibeItemCreateInput> = {}) =>
+      Effect.gen(function* () {
+        return yield* (yield* VibeBoards).createItem({
+          projectId,
+          title,
+          description: "",
+          priorityResourceAllocation: true,
+          ...extra,
+        });
+      });
+    const drain = Effect.gen(function* () {
+      yield* (yield* VibeScheduler).drain;
+    });
+
+    it.effect("takes a slot on a full board, by ticket priority, and never from an equal", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const ordinary = yield* startItem(world, "Ordinary blocker");
+          yield* boards.updateItem({ itemId: ordinary.itemId, priority: "blocker" });
+
+          const low = yield* queueAllocated("Allocated low", { priority: "low" });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(low.itemId), "working");
+          assert.strictEqual(yield* statusOf(ordinary.itemId), "queued");
+          assert.isTrue(
+            (yield* noteTexts(low.itemId)).some(
+              (text) =>
+                text.startsWith("Priority allocation") && text.includes('"Ordinary blocker"'),
+            ),
+          );
+
+          // Three come in together. The highest goes first, from a strictly lower one.
+          const medium = yield* queueAllocated("Allocated medium", { priority: "medium" });
+          const high = yield* queueAllocated("Allocated high", { priority: "high" });
+          const equal = yield* queueAllocated("Also high", { priority: "high" });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(high.itemId), "working");
+          assert.strictEqual(yield* statusOf(low.itemId), "queued");
+          const pauses = interrupted(world).length;
+          assert.strictEqual(pauses, 2);
+
+          // Equal tickets never take turns, however often the board is looked at.
+          yield* drain;
+          yield* drain;
+          assert.strictEqual(yield* statusOf(high.itemId), "working");
+          assert.strictEqual(yield* statusOf(equal.itemId), "queued");
+          assert.lengthOf(interrupted(world), pauses);
+
+          const finishing = [high, equal, medium, low, ordinary];
+          for (const [index, { itemId }] of finishing.entries()) {
+            assert.strictEqual(yield* statusOf(itemId), "working", finishing[index]?.title);
+            yield* boards.store.saveItem({ ...(yield* getItem(itemId)), status: "done" });
+            yield* drain;
+          }
+          assert.lengthOf(interrupted(world), pauses);
+        }),
+      );
+    });
+
+    it.effect("keeps its place after it started, and gives it up when turned off", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const ticket = yield* startItem(world, "Ticket");
+          const other = yield* queueItem("Other");
+          yield* boards.updateItem({ itemId: ticket.itemId, priorityResourceAllocation: true });
+
+          // Sent back to the end of the queue, it still goes ahead of the other ticket.
+          yield* boards.moveItem({ itemId: ticket.itemId, beforeItemId: null });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(ticket.itemId), "working");
+          assert.strictEqual(yield* statusOf(other.itemId), "queued");
+
+          // Stopped for the owner, it takes the slot back on Retry.
+          yield* boards.store.saveItem({
+            ...(yield* getItem(ticket.itemId)),
+            status: "needs-you",
+            attention: { kind: "stopped", message: "Stopped.", at: ticket.createdAt },
+          });
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(other.itemId), "working");
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+          yield* boards.retryItem(ticket.itemId, "end");
+          yield* drain;
+          assert.strictEqual(yield* statusOf(ticket.itemId), "working");
+          assert.strictEqual(yield* statusOf(other.itemId), "queued");
+
+          yield* boards.updateItem({ itemId: ticket.itemId, priorityResourceAllocation: false });
+          assert.isUndefined((yield* getItem(ticket.itemId)).priorityResourceAllocation);
+          yield* boards.moveItem({ itemId: ticket.itemId, beforeItemId: null });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(other.itemId), "working");
+          assert.strictEqual(yield* statusOf(ticket.itemId), "queued");
+          const notes = yield* noteTexts(ticket.itemId);
+          assert.isTrue(notes.some((text) => text.startsWith("Priority resource allocation → on")));
+          assert.isTrue(
+            notes.some((text) => text.startsWith("Priority resource allocation → off")),
+          );
+
+          // Turned on while it waits, it takes the slot without another trigger.
+          yield* boards.updateItem({ itemId: ticket.itemId, priorityResourceAllocation: true });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(ticket.itemId), "working");
+        }),
+      );
+    });
+
+    it.effect("a started priority-scheduled ticket keeps its authority", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduled = yield* boards.createItem({
+            projectId,
+            title: "Nightly audit",
+            description: "",
+            schedule: { kind: "interval", everyMinutes: 60, priority: true },
+          });
+          const other = yield* queueItem("Other");
+          // Not due yet, so the ordinary ticket has the slot to itself.
+          yield* drain;
+          assert.strictEqual(yield* statusOf(scheduled.itemId), "queued");
+          assert.strictEqual(yield* statusOf(other.itemId), "working");
+
+          // Its first run was cut short. It resumes without waiting for the next hour.
+          yield* boards.store.saveItem({
+            ...(yield* getItem(scheduled.itemId)),
+            startedAt: scheduled.createdAt,
+          });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(scheduled.itemId), "working");
+          assert.strictEqual(yield* statusOf(other.itemId), "queued");
+
+          // A paused schedule that never started stays put, even with its own flag on.
+          const held = yield* queueAllocated("Paused schedule", {
+            priority: "blocker",
+            schedule: { kind: "interval", everyMinutes: 60, enabled: false },
+          });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(held.itemId), "queued");
+          assert.strictEqual(yield* statusOf(scheduled.itemId), "working");
+        }),
+      );
+    });
+
+    it.effect(
+      "wakes the scheduler when the switch or an allocated ticket's priority changes",
+      () => {
+        const world = newWorld();
+        return withRepository(
+          world,
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* startItem(world, "Running");
+            const { itemId } = yield* queueItem("Waiting");
+            const woken = Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(
+                boards.takeWake.pipe(Effect.timeoutOption(Duration.millis(10))),
+              );
+              yield* TestClock.adjust(Duration.millis(20));
+              return Option.isSome(yield* Fiber.join(fiber));
+            });
+            const wakesOn = (update: Omit<VibeItemUpdateInput, "itemId">) =>
+              Effect.gen(function* () {
+                yield* woken;
+                yield* boards.updateItem({ itemId, ...update });
+                return yield* woken;
+              });
+            assert.isFalse(yield* wakesOn({ priority: "low" }));
+            assert.isTrue(yield* wakesOn({ priorityResourceAllocation: true }));
+            assert.isFalse(yield* wakesOn({ priorityResourceAllocation: true }));
+            assert.isTrue(yield* wakesOn({ priority: "high" }));
+            assert.isTrue(yield* wakesOn({ priorityResourceAllocation: false }));
+          }),
+        );
+      },
+    );
+
+    it.effect("takes a slot back when the merge it waited for has landed", () => {
+      const world = newWorld();
+      return withRepository(
+        world,
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const ticket = yield* startItem(world, "Needs the other change");
+          const threadId = ticket.workerThreadId!;
+          yield* boards.updateItem({ itemId: ticket.itemId, priorityResourceAllocation: true });
+          const target = yield* queueItem("Other change");
+          yield* boards.requestMergeWait({ threadId, targetItemId: target.itemId });
+          yield* settleTurn(world, {
+            threadId,
+            messageId: ticket.promptMessageId!,
+            state: "completed",
+          });
+          yield* drain;
+          assert.strictEqual(yield* statusOf(ticket.itemId), "waiting-merge");
+          assert.strictEqual(yield* statusOf(target.itemId), "working");
+
+          const routine = yield* queueItem("Routine");
+          yield* boards.store.saveItem({
+            ...(yield* getItem(target.itemId)),
+            status: "done",
+            mergedCommit: "abc1234",
+            completedAt: DateTime.formatIso(yield* DateTime.now),
+          });
+          yield* drain;
+          // The slot went to other work before the wait was settled, so that work steps aside.
+          yield* boards.reconcileMergeWaits(projectId);
+          yield* drain;
+          assert.strictEqual(yield* statusOf(ticket.itemId), "working");
+          assert.strictEqual(yield* statusOf(routine.itemId), "queued");
+        }),
+      );
+    });
+
+    it("steps allocated merges by ticket priority, after one that has the Release Agent", () => {
+      const merge = (id: string, patch: Partial<VibeItemRecord>) =>
+        ({
+          itemId: VibeItemId.make(id),
+          status: "merging",
+          releaseThreadId: null,
+          ...patch,
+        }) as VibeItemRecord;
+      const flag = { priorityResourceAllocation: true };
+      const items = [
+        merge("ordinary-blocker", { priority: "blocker" }),
+        merge("working", { status: "working", ...flag }),
+        merge("low", { priority: "low", ...flag }),
+        merge("high", { priority: "high", ...flag }),
+        merge("releasing", { releaseThreadId: ThreadId.make("vibe-release:x") }),
+        merge("scheduled", {
+          priority: "high",
+          schedule: { kind: "interval", everyMinutes: 60, priority: true },
+        }),
+      ];
+      assert.deepStrictEqual(
+        priorityRunMergesFirst(items).map(({ itemId }) => String(itemId)),
+        ["releasing", "high", "scheduled", "low", "ordinary-blocker", "working"],
+      );
+      const ordinary = items.slice(0, 2);
+      assert.strictEqual(priorityRunMergesFirst(ordinary), ordinary);
+    });
   });
 
   it.effect("leaves the agent count alone when the item cannot start in an added slot", () => {
@@ -37279,6 +37581,60 @@ describe("Vibe project lookups in a scheduler pass", () => {
           items.filter((item) => item.status === "working"),
           1,
         );
+      }),
+    ),
+  );
+
+  it.effect("takes a slot from another board when only the computer is full", () =>
+    withProjects(["busy"], (world, [busy]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId: busy!.id, maxConcurrentAgents: 32 });
+        const seed = yield* boards.createItem({
+          projectId: busy!.id,
+          title: "Seed",
+          description: "",
+        });
+        yield* scheduler.drain; // claim + chat
+        yield* scheduler.drain; // first prompt
+        const template = yield* getItem(seed.itemId);
+        yield* store.saveItem({ ...template, status: "done" });
+        yield* fillEverySlot(template, busy!.id);
+        const chat = world.shells.get(template.workerThreadId!)!;
+        for (const { workerThreadId } of yield* store.listProjectItemsByStatus(busy!.id, [
+          "working",
+        ]))
+          world.shells.set(workerThreadId!, { ...chat, id: workerThreadId! });
+        const ordinary = yield* boards.createItem({
+          projectId,
+          title: "Ordinary",
+          description: "",
+        });
+        const urgent = yield* boards.createItem({
+          projectId,
+          title: "Urgent",
+          description: "",
+          priorityResourceAllocation: true,
+        });
+        const status = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
+        const pausedOnBusy = Effect.map(
+          store.listProjectItemsByStatus(busy!.id, ["queued"]),
+          (items) => items.length,
+        );
+
+        // Work on a Manual board could not start again by itself, so it is left alone.
+        yield* boards.updateBoard({ projectId: busy!.id, autoDequeue: false });
+        yield* scheduler.drain;
+        assert.strictEqual(yield* status(urgent.itemId), "queued");
+        assert.strictEqual(yield* pausedOnBusy, 0);
+
+        yield* boards.updateBoard({ projectId: busy!.id, autoDequeue: true });
+        yield* scheduler.drain;
+        assert.strictEqual(yield* status(urgent.itemId), "working");
+        assert.strictEqual(yield* status(ordinary.itemId), "queued");
+        assert.strictEqual(yield* pausedOnBusy, 1);
       }),
     ),
   );

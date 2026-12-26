@@ -501,6 +501,7 @@ const ItemDbRow = Schema.Struct({
   advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   fastMode: Schema.NullOr(Schema.Number),
+  priorityResourceAllocation: Schema.Number,
   schedule: Schema.NullOr(Schema.fromJsonString(VibeItemSchedule)),
   schedulePaused: Schema.Number,
   nextRunAt: Schema.NullOr(IsoDateTime),
@@ -738,6 +739,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     advisorModelSelection: row.advisorModelSelection,
     reviewerModelSelection: row.reviewerModelSelection,
     fastMode: row.fastMode === null ? null : row.fastMode !== 0,
+    ...(row.priorityResourceAllocation !== 0 ? { priorityResourceAllocation: true } : {}),
     schedule: row.schedule,
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
@@ -791,13 +793,17 @@ const mapStoreError = (operation: string) => (cause: unknown) =>
     ? toPersistenceDecodeError(`${operation}:decode`)(cause)
     : toPersistenceSqlError(`${operation}:query`)(cause);
 
+/** `vibeItemPriorityRank` in SQL. */
+const priorityRank = (table = "") =>
+  `CASE ${table}priority WHEN 'blocker' THEN 0 WHEN 'high' THEN 1 WHEN 'low' THEN 3 ELSE 2 END`;
+
 /**
- * 0 for a priority-scheduled run that has not started (`isVibePriorityRunDue`), else 1.
+ * 0 for a ticket with priority resource allocation (`hasVibePriorityAllocation`), else 1.
  * Queries that sort by it already leave out paused schedules and runs that are not due.
  */
-const PRIORITY_RUN_RANK =
-  "CASE WHEN started_at IS NULL AND worker_thread_id IS NULL" +
-  " AND (CASE WHEN json_valid(schedule_json) THEN json_extract(schedule_json, '$.priority') END) = 1" +
+const allocationRank = (table = "") =>
+  `CASE WHEN ${table}priority_resource_allocation = 1` +
+  ` OR (CASE WHEN json_valid(${table}schedule_json) THEN json_extract(${table}schedule_json, '$.priority') END) = 1` +
   " THEN 0 ELSE 1 END";
 
 const ITEM_COLUMNS = `
@@ -874,6 +880,7 @@ const ITEM_COLUMNS = `
   advisor_model_selection_json AS "advisorModelSelection",
   reviewer_model_selection_json AS "reviewerModelSelection",
   fast_mode AS "fastMode",
+  priority_resource_allocation AS "priorityResourceAllocation",
   schedule_json AS "schedule",
   schedule_paused AS "schedulePaused",
   next_run_at AS "nextRunAt",
@@ -1904,6 +1911,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         advisorModelSelectionJson: encodeModel(item.advisorModelSelection ?? null),
         reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
         fastMode: item.fastMode == null ? null : item.fastMode ? 1 : 0,
+        priorityResourceAllocation: item.priorityResourceAllocation === true ? 1 : 0,
         scheduleJson: item.schedule ? JSON.stringify(item.schedule) : null,
         schedulePaused: item.schedule != null && item.schedule.enabled === false ? 1 : 0,
         nextRunAt: item.nextRunAt ?? null,
@@ -1935,7 +1943,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json, required_resources_json,
             builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
-            fast_mode, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
+            fast_mode, priority_resource_allocation, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
             worker_activity_state, last_worker_activity_at, consecutive_interrupt_count,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
@@ -1959,7 +1967,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releaseConflictFilesJson},
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson}, ${values.requiredResourcesJson},
             ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
-            ${values.fastMode}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
+            ${values.fastMode}, ${values.priorityResourceAllocation}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
             ${values.workerActivityState}, ${values.lastWorkerActivityAt}, ${values.consecutiveInterruptCount},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
@@ -2044,6 +2052,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             advisor_model_selection_json = ${values.advisorModelSelectionJson},
             reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
             fast_mode = ${values.fastMode},
+            priority_resource_allocation = ${values.priorityResourceAllocation},
             schedule_json = ${values.scheduleJson},
             schedule_paused = ${values.schedulePaused},
             next_run_at = ${values.nextRunAt},
@@ -3059,15 +3068,21 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
         ),
       listProjectsWithWaitingItems: () =>
-        sql<{ readonly projectId: string }>`
-        SELECT DISTINCT project_id AS "projectId"
+        sql<{ readonly projectId: string; readonly allocationRank: number }>`
+        SELECT project_id AS "projectId", MIN(${sql.literal(allocationRank())}) AS "allocationRank"
         FROM vibe_items
         WHERE status IN ('queued', 'waiting-resource', 'waiting-merge')
+        GROUP BY project_id
       `.pipe(
-          Effect.map((rows) => rows.map((row) => ProjectId.make(row.projectId))),
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              projectId: ProjectId.make(row.projectId),
+              allocated: row.allocationRank === 0,
+            })),
+          ),
           Effect.mapError(mapStoreError("VibeStore.listProjectsWithWaitingItems")),
         ),
-      nextQueuedItemId: (projectId, nowIso, skip, boardFull) =>
+      nextQueuedItemId: (projectId, nowIso, skip) =>
         sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"
         FROM (
@@ -3083,12 +3098,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
               )
             ORDER BY
-              CASE priority
-                WHEN 'blocker' THEN 0
-                WHEN 'high' THEN 1
-                WHEN 'low' THEN 3
-                ELSE 2
-              END,
+              ${sql.literal(priorityRank())},
               position,
               created_at,
               item_id
@@ -3108,17 +3118,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
               )
             ORDER BY
-              ${sql.literal(
-                boardFull
-                  ? `${PRIORITY_RUN_RANK}, restart_cut_at IS NULL`
-                  : `restart_cut_at IS NULL, ${PRIORITY_RUN_RANK}`,
-              )},
-              CASE priority
-                WHEN 'blocker' THEN 0
-                WHEN 'high' THEN 1
-                WHEN 'low' THEN 3
-                ELSE 2
-              END,
+              ${sql.literal(allocationRank())},
+              -- Work a restart cut short goes first, but only among ordinary tickets.
+              CASE ${sql.literal(allocationRank())} WHEN 0 THEN 0 ELSE restart_cut_at IS NULL END,
+              ${sql.literal(priorityRank())},
               position,
               created_at,
               item_id
@@ -5736,12 +5739,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND i.status = 'waiting-resource'
         ORDER BY
           i.merge_priority DESC,
-          CASE i.priority
-            WHEN 'blocker' THEN 0
-            WHEN 'high' THEN 1
-            WHEN 'low' THEN 3
-            ELSE 2
-          END ASC,
+          ${sql.literal(allocationRank("i."))},
+          ${sql.literal(priorityRank("i."))},
           COALESCE(l.granted_at, l.requested_at) ASC,
           l.seq ASC
       `.pipe(
@@ -6180,7 +6179,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         WHERE w.project_id = ${projectId}
           AND w.state = 'ready'
           AND i.status = 'waiting-merge'
-        ORDER BY i.merge_priority DESC, COALESCE(w.ready_at, w.requested_at) ASC, w.seq ASC
+        ORDER BY
+          i.merge_priority DESC,
+          ${sql.literal(allocationRank("i."))},
+          CASE ${sql.literal(allocationRank("i."))} WHEN 0 THEN ${sql.literal(priorityRank("i."))} END,
+          COALESCE(w.ready_at, w.requested_at) ASC,
+          w.seq ASC
       `.pipe(
           Effect.map(
             (rows): ReadonlyArray<VibeMergeWaitRow> =>

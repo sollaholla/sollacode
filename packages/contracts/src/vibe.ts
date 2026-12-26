@@ -337,6 +337,8 @@ export const VibeItemResourceWait = Schema.Struct({
   amount: Schema.optionalKey(NonNegativeInt),
   unit: Schema.optionalKey(VibeResourceUnit),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
+  /** The ticket has priority resource allocation. Omitted when it does not. */
+  priorityAllocated: Schema.optionalKey(Schema.Boolean),
   requestedAt: IsoDateTime,
   grantedAt: Schema.NullOr(IsoDateTime),
 });
@@ -616,6 +618,8 @@ export const VibeResourceLeaseEntry = Schema.Struct({
   amount: Schema.optionalKey(NonNegativeInt),
   unit: Schema.optionalKey(VibeResourceUnit),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
+  /** The ticket has priority resource allocation. Omitted when it does not. */
+  priorityAllocated: Schema.optionalKey(Schema.Boolean),
   projectId: ProjectId,
   projectName: Schema.optionalKey(Schema.String),
   releaseId: Schema.optionalKey(VibeReleaseId),
@@ -1325,6 +1329,12 @@ export const VibeItem = Schema.Struct({
   reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Per-ticket fast (expedited) build and review override; `null` or omitted inherits `VibeBoard.fastMode`. */
   fastMode: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  /**
+   * The owner gave this ticket permanent priority resource allocation: it takes agent slots,
+   * device resources and merge steps ahead of ordinary tickets until it finishes. Omitted when
+   * off. A priority schedule grants the same without it (see `hasVibePriorityAllocation`).
+   */
+  priorityResourceAllocation: Schema.optionalKey(Schema.Boolean),
   /** Optional one-time or recurring schedule controlling when this item triggers. */
   schedule: Schema.optionalKey(Schema.NullOr(VibeItemSchedule)),
   /** Next scheduled UTC ISO run time (`null` when unscheduled, paused, or one-time already started). */
@@ -2273,6 +2283,7 @@ export const VibeItemCreateInput = Schema.Struct({
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  priorityResourceAllocation: Schema.optional(Schema.Boolean),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
   requiredResources: Schema.optional(
     Schema.Array(VibeRequiredResourceInput).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
@@ -2298,6 +2309,7 @@ export const VibeItemUpdateInput = Schema.Struct({
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  priorityResourceAllocation: Schema.optional(Schema.Boolean),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
   requiredResources: Schema.optional(
     Schema.Array(VibeRequiredResourceInput).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),

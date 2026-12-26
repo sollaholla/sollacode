@@ -2545,6 +2545,37 @@ it.effect("vibe_board takes fast modes and priority schedules, but not from work
       schedule: nightly,
     });
     assert.lengthOf(itemCreates, 4);
+
+    // The ticket's own flag has the same power, so the same rule applies.
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Release audit",
+      priorityResourceAllocation: true,
+    });
+    assert.strictEqual(itemCreates[4]?.priorityResourceAllocation, true);
+    for (const on of [true, false]) {
+      yield* callAs("regular-chat-1", {
+        action: "update_item",
+        itemId: fakeItem.itemId,
+        priorityResourceAllocation: on,
+      });
+      assert.deepStrictEqual(itemUpdates.at(-1), {
+        itemId: fakeItem.itemId,
+        priorityResourceAllocation: on,
+      });
+    }
+    const refusedAllocation = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      priorityResourceAllocation: true,
+    }).pipe(Effect.flip);
+    assert.include(refusedAllocation.detail, "cannot set priorityResourceAllocation");
+    yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      priorityResourceAllocation: false,
+    });
+    assert.lengthOf(itemCreates, 6);
   }),
 );
 

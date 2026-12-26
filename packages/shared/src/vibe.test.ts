@@ -16,6 +16,9 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  compareVibeAllocationRank,
+  vibeAllocationOutranks,
+  vibeAllocationRank,
   countVibeRunningItems,
   deriveVibeItemTags,
   vibeCheckLabel,
@@ -2853,5 +2856,40 @@ describe("merges held on purpose", () => {
     expect(stopped(formatVibeMergeStopped(chat, "main"), chat)).toBe(true);
     expect(stopped("You cancelled the merge into main. Nothing landed.")).toBe(true);
     expect(stopped("The merge conflicted.")).toBe(false);
+  });
+});
+
+describe("priority resource allocation order", () => {
+  const rank = (allocated: boolean, priority: VibeItem["priority"] = null) =>
+    vibeAllocationRank({ priorityResourceAllocation: allocated, priority });
+
+  it("puts allocated tickets first, then sorts by ticket priority", () => {
+    const line = [
+      rank(false, "blocker"),
+      rank(true, "low"),
+      rank(true),
+      rank(false, "low"),
+      rank(true, "high"),
+      rank(true, "blocker"),
+    ].toSorted(compareVibeAllocationRank);
+    expect(line.map(({ allocated, priority }) => [allocated, priority])).toEqual([
+      [true, "blocker"],
+      [true, "high"],
+      [true, null],
+      [true, "low"],
+      [false, "blocker"],
+      [false, "low"],
+    ]);
+    const schedule = { kind: "interval" as const, everyMinutes: 60, priority: true };
+    expect(vibeAllocationRank({ schedule })).toEqual({ allocated: true, priority: null });
+  });
+
+  it("lets a ticket take over only from one it strictly outranks", () => {
+    expect(vibeAllocationOutranks(rank(true, "low"), rank(false, "blocker"))).toBe(true);
+    expect(vibeAllocationOutranks(rank(true, "high"), rank(true, "medium"))).toBe(true);
+    expect(vibeAllocationOutranks(rank(true, "high"), rank(true, "high"))).toBe(false);
+    expect(vibeAllocationOutranks(rank(true), rank(true, "medium"))).toBe(false);
+    expect(vibeAllocationOutranks(rank(true, "low"), rank(true, "high"))).toBe(false);
+    expect(vibeAllocationOutranks(rank(false, "blocker"), rank(false, "low"))).toBe(false);
   });
 });

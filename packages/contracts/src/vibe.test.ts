@@ -975,6 +975,22 @@ describe("Vibe fast (expedited) modes", () => {
     expect(() => decodeFastItem({ ...baseItem, fastMode: "yes" })).toThrow();
   });
 
+  it("carries priority resource allocation, and treats older items as without it", () => {
+    expect(decodeFastItem(baseItem).priorityResourceAllocation).toBeUndefined();
+    const item = decodeFastItem({ ...baseItem, priorityResourceAllocation: true });
+    expect(item.priorityResourceAllocation).toBe(true);
+    expect(() => decodeFastItem({ ...baseItem, priorityResourceAllocation: "yes" })).toThrow();
+    const brief = { projectId: "proj-acme", title: "Rename a label", description: "" };
+    expect(decodeFastItemCreate(brief).priorityResourceAllocation).toBeUndefined();
+    expect(
+      decodeFastItemCreate({ ...brief, priorityResourceAllocation: true })
+        .priorityResourceAllocation,
+    ).toBe(true);
+    const update = { itemId: "item-fast-1", priorityResourceAllocation: false };
+    expect(decodeFastItemUpdate(update).priorityResourceAllocation).toBe(false);
+    expect(() => decodeFastItemUpdate({ ...update, priorityResourceAllocation: null })).toThrow();
+  });
+
   it("accepts the settings on board and item inputs, with null resetting an item", () => {
     const board = decodeFastBoardUpdate({
       projectId: "proj-acme",

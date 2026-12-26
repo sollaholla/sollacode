@@ -62,7 +62,11 @@ import {
 } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
 
-import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "./vibeSchedule.ts";
+import {
+  hasVibePriorityAllocation,
+  isVibeItemHeldBySchedule,
+  isVibeItemSchedulePaused,
+} from "./vibeSchedule.ts";
 
 /**
  * Use only canonical IDs and schema labels in public review notes. Clients cannot
@@ -1000,6 +1004,38 @@ export function vibeItemPriorityRank(priority: VibeItemPriority | null | undefin
       return 2;
   }
 }
+
+/** What decides a ticket's place in line for slots, device resources and merges. */
+export interface VibeAllocationRank {
+  /** Has priority resource allocation, by its own flag or a priority schedule. */
+  readonly allocated: boolean;
+  readonly priority: VibeItemPriority | null;
+}
+
+export const vibeAllocationRank = (
+  item: Pick<VibeItem, "priorityResourceAllocation" | "schedule" | "priority">,
+): VibeAllocationRank => ({
+  allocated: hasVibePriorityAllocation(item),
+  priority: item.priority ?? null,
+});
+
+/** Sorts priority-allocated tickets ahead of ordinary ones, then by ticket priority. */
+export const compareVibeAllocationRank = (
+  left: VibeAllocationRank,
+  right: VibeAllocationRank,
+): number =>
+  Number(right.allocated) - Number(left.allocated) ||
+  vibeItemPriorityRank(left.priority) - vibeItemPriorityRank(right.priority);
+
+/**
+ * Whether `incoming` may take what `holder` already has: only a priority-allocated ticket may,
+ * from an ordinary ticket or from a priority-allocated one of strictly lower ticket priority.
+ * Equal tickets never outrank each other, so they cannot take turns pausing one another.
+ */
+export const vibeAllocationOutranks = (
+  incoming: VibeAllocationRank,
+  holder: VibeAllocationRank,
+): boolean => incoming.allocated && compareVibeAllocationRank(incoming, holder) < 0;
 
 /** Formats a reservation amount and unit for tickets, badges, and queue rows. */
 export function formatVibeResourceAmount(amount: number, unit: VibeResourceUnit): string {

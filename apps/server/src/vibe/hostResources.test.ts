@@ -44,7 +44,7 @@ import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { currentSession, ownedCommand, type JobProcess } from "./processHost.ts";
-import { serverHeldLeases } from "./hostResources.ts";
+import { planDeviceHandover, serverHeldLeases } from "./hostResources.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { clearCancelledVibeDeploy, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
@@ -3813,6 +3813,296 @@ describe("Turning device resources on and off", () => {
         assert.equal(yield* status(held), "working");
       }),
   );
+
+  /** Marks a ticket so it goes first, as the owner's switch does. */
+  const allocate = (
+    device: Device,
+    item: { readonly itemId: VibeItemId },
+    priority: "low" | "high" | "blocker" | null = null,
+  ) =>
+    device.boards.updateItem({ itemId: item.itemId, priorityResourceAllocation: true, priority });
+  const interrupts = (world: HarnessWorld) =>
+    world.commands.filter((command) => command.type === "thread.turn.interrupt").length;
+  const notesOf = (device: Device, item: { readonly itemId: VibeItemId }) =>
+    device.store
+      .listItemNotes(item.itemId, 50)
+      .pipe(Effect.map((notes) => notes.map((note) => note.text)));
+
+  onDevice(
+    "hands a busy device to an allocated ticket only once the paused holder's job has exited",
+    ["Editor"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        yield* boards.updateBoard({
+          projectId: projectB,
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        const holder = yield* device.add(projectA, "Builds the level");
+        yield* drain;
+        const thread = yield* device.thread(holder);
+        yield* store.processes!.start(thread, dirs.rootA);
+        yield* store.processes!.finishLaunch(thread);
+        ownedCommand({ command: "editor", args: [], shell: false }, { SOLLA_THREAD_ID: thread });
+        const token = currentSession(thread)!;
+        world.liveProcesses.set(token, [
+          { pid: 7101, group: 7101, session: 7101, started: "500", executable: "editor" },
+        ]);
+        world.stubbornTokens.add(token);
+        const asked = yield* callResourceLease(thread, { action: "request", resource: "Editor" });
+        assert.equal(asked.result.status, "granted");
+
+        const urgent = yield* device.add(projectB, "Urgent build", needs(["Editor", 1]));
+        yield* allocate(device, urgent);
+        const routine = yield* device.add(projectB, "Routine work");
+        yield* drain;
+        yield* drain;
+
+        // Paused once, but its job still runs, so the device stays counted as in use.
+        assert.equal(yield* status(holder), "queued");
+        assert.equal(interrupts(world), 1);
+        assert.isTrue(world.stopCalls.includes(token));
+        assert.deepEqual(yield* device.leases(holder), ["Editor 1 held"]);
+        assert.deepEqual(yield* device.leases(urgent), ["Editor 1 waiting"]);
+        assert.equal(yield* device.used("Editor"), 1);
+        // The slot it is about to need is not given away in the meantime.
+        assert.equal(yield* status(urgent), "waiting-resource");
+        assert.equal(yield* status(routine), "queued");
+
+        world.stubbornTokens.delete(token);
+        world.liveProcesses.delete(token);
+        yield* store.processes!.sweep;
+        yield* drain;
+        assert.equal(yield* status(urgent), "working");
+        assert.deepEqual(yield* device.leases(urgent), ["Editor 1 held"]);
+        assert.equal(yield* status(routine), "queued");
+        assert.isTrue(
+          (yield* notesOf(device, holder)).some(
+            (text) =>
+              text.startsWith("Paused") &&
+              text.includes('"Urgent build"') &&
+              text.includes('"Editor"'),
+          ),
+        );
+        assert.isTrue(
+          (yield* notesOf(device, urgent)).some(
+            (text) => text.startsWith("Priority allocation") && text.includes('"Builds the level"'),
+          ),
+        );
+
+        // The paused ticket goes on in its own chat, and is told that the device is gone.
+        assert.equal(yield* status(holder), "working");
+        assert.equal(yield* device.thread(holder), thread);
+        const last = world.commands.findLast(
+          (command) => command.type === "thread.turn.start" && command.threadId === thread,
+        );
+        assert.ok(last?.type === "thread.turn.start");
+        assert.include(last.message.text, 'You no longer hold "Editor"');
+        assert.isEmpty(yield* device.leases(holder));
+      }),
+  );
+
+  onDevice(
+    "pauses only as many holders as an allocated ticket needs, ordinary ones first",
+    ["CPU", "Memory"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { drain, status } = device;
+        const small = yield* device.add(projectA, "Small", needs(["CPU", 20]));
+        const large = yield* device.add(projectB, "Large", needs(["CPU", 60]));
+        const other = yield* device.add(projectB, "Other device", needs(["Memory", 60]));
+        yield* device.boards.updateItem({ itemId: small.itemId, priority: "low" });
+        yield* device.boards.updateItem({ itemId: other.itemId, priority: "low" });
+        yield* drain;
+        const urgent = yield* device.add(projectA, "Urgent", needs(["CPU", 60]));
+        yield* allocate(device, urgent, "low");
+        yield* drain;
+        assert.equal(yield* status(urgent), "working");
+        assert.equal(yield* status(large), "waiting-resource");
+        assert.equal(yield* status(small), "working");
+        assert.equal(yield* status(other), "working");
+        assert.equal(interrupts(world), 1);
+
+        // Only a higher ticket priority takes the device from another allocated ticket.
+        const equal = yield* device.add(projectA, "Equal", needs(["CPU", 70]));
+        yield* allocate(device, equal, "low");
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(urgent), "working");
+        assert.equal(yield* status(equal), "waiting-resource");
+        assert.equal(yield* status(small), "working");
+        assert.equal(interrupts(world), 1);
+        yield* device.boards.updateItem({ itemId: equal.itemId, priority: "high" });
+        yield* drain;
+        assert.equal(yield* status(equal), "working");
+        assert.equal(yield* status(urgent), "waiting-resource");
+        assert.equal(yield* status(small), "working");
+        assert.equal(interrupts(world), 2);
+      }),
+  );
+
+  onDevice(
+    "pauses nobody when that could not free enough, and keeps the allocated ticket first in line",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        // Its release already touched this one, so it may not be paused.
+        const fixed = yield* device.add(projectA, "Cannot pause", needs(["CPU", 50]));
+        const pausable = yield* device.add(projectB, "Could pause", needs(["CPU", 30]));
+        yield* drain;
+        yield* store.saveItem({
+          ...(yield* device.row(fixed)),
+          releaseThreadId: ThreadId.make("vibe-release:kept"),
+        });
+        const blocker = yield* device.add(projectA, "Ordinary blocker", needs(["CPU", 60]));
+        yield* boards.updateItem({ itemId: blocker.itemId, priority: "blocker" });
+        yield* drain;
+        const low = yield* device.add(projectB, "Allocated low", needs(["CPU", 60]));
+        yield* allocate(device, low, "low");
+        yield* drain;
+        const high = yield* device.add(projectA, "Allocated high", needs(["CPU", 60]));
+        yield* allocate(device, high, "high");
+        yield* drain;
+        yield* drain;
+        assert.equal(interrupts(world), 0);
+        assert.equal(yield* status(pausable), "working");
+        const line = (yield* boards.snapshot(projectA)).hostResources![0]!.queue;
+        assert.deepEqual(
+          line.map((entry) => [entry.itemTitle, entry.priorityAllocated ?? false]),
+          [
+            ["Allocated high", true],
+            ["Allocated low", true],
+            ["Ordinary blocker", false],
+          ],
+        );
+        const cards = (yield* boards.snapshot(projectA)).items;
+        assert.isTrue(
+          cards.find((item) => item.itemId === high.itemId)?.resourceWait?.priorityAllocated,
+        );
+
+        // Small requests that would fit may not keep the first in line waiting for ever.
+        const tiny = yield* device.add(projectB, "Tiny", needs(["CPU", 5]));
+        yield* drain;
+        assert.equal(yield* status(tiny), "waiting-resource");
+
+        // Switching it off gives up the place at once, without waiting for the scheduler.
+        yield* boards.updateItem({ itemId: high.itemId, priorityResourceAllocation: false });
+        const after = (yield* boards.snapshot(projectA)).hostResources![0]!.queue;
+        assert.deepEqual(
+          after.map((entry) => entry.itemTitle),
+          ["Allocated low", "Ordinary blocker", "Allocated high", "Tiny"],
+        );
+        yield* boards.updateItem({ itemId: low.itemId, priorityResourceAllocation: false });
+        assert.deepEqual(yield* device.leases(tiny), ["CPU 5 granted"]);
+      }),
+  );
+
+  onDevice(
+    "leaves a deployment's reservation alone, and pauses nobody it would not help",
+    ["CPU"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const holder = yield* device.add(projectB, "Compile", needs(["CPU", 30]));
+        yield* drain;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          deployPrompt: "Install the release",
+          deployRequiredResources: needs(["CPU", 50]),
+        });
+        yield* boards.deployRelease({
+          projectId: projectA,
+          workspaceRoot: NodeFS.realpathSync(dirs.rootA),
+        });
+        yield* drain;
+        const reserved = yield* store.listDeployReservations();
+        assert.equal(reserved[0]?.state, "held");
+
+        const urgent = yield* device.add(projectB, "Urgent", needs(["CPU", 60]));
+        yield* allocate(device, urgent, "blocker");
+        yield* drain;
+        assert.equal(yield* status(urgent), "waiting-resource");
+        assert.equal(yield* status(holder), "working");
+        assert.equal(interrupts(world), 0);
+        assert.deepEqual(yield* store.listDeployReservations(), reserved);
+
+        // What the deployment leaves over is enough for a smaller need.
+        const modest = yield* device.add(projectB, "Modest", needs(["CPU", 40]));
+        yield* boards.updateItem({ itemId: urgent.itemId, priorityResourceAllocation: false });
+        yield* allocate(device, modest, "blocker");
+        yield* drain;
+        assert.equal(yield* status(modest), "working");
+        assert.equal(yield* status(holder), "waiting-resource");
+        assert.deepEqual(yield* store.listDeployReservations(), reserved);
+      }),
+  );
+
+  onDevice(
+    "takes back a device nobody uses yet before it pauses anyone",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const first = yield* device.add(projectA, "First", needs(["CPU", 60]));
+        yield* drain;
+        const second = yield* device.add(projectB, "Second", needs(["CPU", 50]));
+        const running = yield* device.add(projectB, "Running", needs(["CPU", 30]));
+        yield* drain;
+        assert.equal(yield* status(second), "waiting-resource");
+        // Granted while its board has no free slot, so it has not started.
+        yield* boards.updateBoard({
+          projectId: projectB,
+          maxConcurrentAgents: NonNegativeInt.make(1),
+        });
+        yield* store.saveItem({ ...(yield* device.row(first)), status: "done" });
+        yield* drain;
+        assert.deepEqual(yield* device.leases(second), ["CPU 50 granted"]);
+
+        const urgent = yield* device.add(projectA, "Urgent", needs(["CPU", 60]));
+        yield* allocate(device, urgent);
+        yield* drain;
+        assert.equal(yield* status(urgent), "working");
+        assert.equal(yield* status(running), "working");
+        assert.deepEqual(yield* device.leases(second), ["CPU 50 waiting"]);
+        assert.equal(interrupts(world), 0);
+        assert.isTrue(
+          (yield* notesOf(device, second)).some((text) => text.includes('"Urgent" goes first')),
+        );
+      }),
+  );
+
+  it("plans the fewest pauses, and none when they would not be enough", () => {
+    const id = (value: string) => value as VibeItemId;
+    const need = (resourceKey: string, amount: number) => ({
+      resourceKey,
+      resourceName: VibeHostResourceName.make(resourceKey),
+      amount,
+    });
+    const uses = (itemId: string, amounts: Record<string, number>) => ({
+      itemId: id(itemId),
+      amounts: new Map(Object.entries(amounts)),
+    });
+    const left = new Map([
+      ["cpu", 10],
+      ["gpu", 0],
+    ]);
+    const low = uses("low", { cpu: 30 });
+    const both = uses("both", { cpu: 40, gpu: 50 });
+    const high = uses("high", { cpu: 50 });
+    const plan = (needsNow: ReadonlyArray<ReturnType<typeof need>>) =>
+      planDeviceHandover(needsNow, left, [low, both, high])?.map(String) ?? null;
+    assert.deepEqual(plan([need("cpu", 10)]), []);
+    assert.deepEqual(plan([need("cpu", 40)]), ["low"]);
+    // One that frees enough alone, rather than two.
+    assert.deepEqual(plan([need("cpu", 50)]), ["both"]);
+    assert.deepEqual(plan([need("cpu", 80)]), ["low", "both"]);
+    // Everything it needs has to fit together.
+    assert.deepEqual(plan([need("cpu", 40), need("gpu", 40)]), ["both"]);
+    assert.isNull(plan([need("cpu", 40), need("gpu", 60)]));
+    // Nothing can be freed on a resource that a deployment is waiting for.
+    assert.isNull(plan([need("memory", 1)]));
+  });
 });
 
 describe("Memory for Solla's typecheck at hand-in", () => {

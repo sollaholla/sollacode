@@ -15,7 +15,11 @@ import {
   vibeActivationBlocker,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
-import { isVibeItemHeldBySchedule, isVibeItemSchedulePaused } from "@t3tools/shared/vibeSchedule";
+import {
+  isVibeItemHeldBySchedule,
+  isVibeItemSchedulePaused,
+  isVibeSchedulePriority,
+} from "@t3tools/shared/vibeSchedule";
 
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import type { VibeBoardSettings, VibeBoardToolBoard, VibeBoardToolRow } from "./types.ts";
@@ -200,6 +204,10 @@ function boardRow(
     ...(item.priority ? { priority: item.priority } : {}),
     ...(item.tags?.length ? { tags: item.tags } : {}),
     position: item.position,
+    ...(item.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
+    ...(item.status !== "done" && isVibeSchedulePriority(item.schedule)
+      ? { prioritySchedule: true }
+      : {}),
     ...(waitingOn ? { waitingOn } : {}),
   };
 }

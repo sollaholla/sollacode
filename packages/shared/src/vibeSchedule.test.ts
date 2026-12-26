@@ -5,8 +5,9 @@ import {
   computeInitialVibeNextRunAt,
   computeNextVibeRunAt,
   countAdditionalElapsedVibeRuns,
+  hasVibePriorityAllocation,
   isVibeItemHeldBySchedule,
-  isVibePriorityRunDue,
+  isVibePriorityAllocationEligible,
   isVibeScheduleEnabled,
   isVibeSchedulePriority,
   isVibeScheduleRecurring,
@@ -308,7 +309,15 @@ describe("vibeSchedule next-run calculations", () => {
     ).toBe(false);
   });
 
-  it("treats only a due, enabled, never-started priority schedule as a priority run", () => {
+  it("grants priority allocation by the ticket's own flag or a priority schedule", () => {
+    const schedule = { kind: "interval" as const, everyMinutes: 60 };
+    expect(hasVibePriorityAllocation({})).toBe(false);
+    expect(hasVibePriorityAllocation({ priorityResourceAllocation: false, schedule })).toBe(false);
+    expect(hasVibePriorityAllocation({ priorityResourceAllocation: true })).toBe(true);
+    expect(hasVibePriorityAllocation({ schedule: { ...schedule, priority: true } })).toBe(true);
+  });
+
+  it("holds priority allocation back until a schedule is due, and then for good", () => {
     const nowMs = Date.parse("2026-12-15T10:00:00.000Z");
     const due = {
       status: "queued" as const,
@@ -317,19 +326,22 @@ describe("vibeSchedule next-run calculations", () => {
       schedule: { kind: "interval" as const, everyMinutes: 60, priority: true },
       nextRunAt: iso("2026-12-15T10:00:00.000Z"),
     };
-    expect(isVibePriorityRunDue(due, nowMs)).toBe(true);
-    expect(isVibePriorityRunDue(due, nowMs - 1)).toBe(false);
-    // Nothing holds it back, so it may start: a one-time run whose trigger was already used.
-    expect(isVibePriorityRunDue({ ...due, nextRunAt: null }, nowMs)).toBe(true);
-    expect(isVibePriorityRunDue({ ...due, status: "working" }, nowMs)).toBe(false);
-    expect(
-      isVibePriorityRunDue({ ...due, startedAt: iso("2026-12-15T09:00:00.000Z") }, nowMs),
-    ).toBe(false);
-    expect(
-      isVibePriorityRunDue({ ...due, schedule: { ...due.schedule, priority: false } }, nowMs),
-    ).toBe(false);
-    expect(
-      isVibePriorityRunDue({ ...due, schedule: { ...due.schedule, enabled: false } }, nowMs),
-    ).toBe(false);
+    const eligible = (patch: Partial<Parameters<typeof isVibePriorityAllocationEligible>[0]>) =>
+      isVibePriorityAllocationEligible({ ...due, ...patch }, nowMs);
+    const later = iso("2026-12-15T11:00:00.000Z");
+    const startedAt = iso("2026-12-15T09:00:00.000Z");
+    expect(eligible({})).toBe(true);
+    expect(eligible({ nextRunAt: later })).toBe(false);
+    expect(eligible({ schedule: { ...due.schedule, enabled: false } })).toBe(false);
+    // The ticket's own flag does not start a future or paused schedule early either.
+    expect(eligible({ nextRunAt: later, priorityResourceAllocation: true })).toBe(false);
+    // Once started, the next trigger no longer matters, whatever the ticket is doing.
+    expect(eligible({ nextRunAt: later, startedAt })).toBe(true);
+    for (const status of ["working", "reviewing", "waiting-resource", "merging"] as const) {
+      expect(eligible({ nextRunAt: later, startedAt, status })).toBe(true);
+    }
+    const plain = { schedule: null, nextRunAt: null };
+    expect(eligible(plain)).toBe(false);
+    expect(eligible({ ...plain, priorityResourceAllocation: true })).toBe(true);
   });
 });

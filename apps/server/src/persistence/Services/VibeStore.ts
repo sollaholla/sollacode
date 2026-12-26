@@ -666,22 +666,22 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   /**
    * Projects with an item that a free slot could start or resume: queued, or
-   * waiting for a device resource or another item's merge.
+   * waiting for a device resource or another item's merge. `allocated` when one of them has
+   * priority resource allocation.
    */
   readonly listProjectsWithWaitingItems: () => Effect.Effect<
-    ReadonlyArray<ProjectId>,
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly allocated: boolean }>,
     ProjectionRepositoryError
   >;
   /**
-   * Holds go first, then due priority-scheduled runs, then ticket priority and position.
+   * Holds go first, then tickets with priority resource allocation, then work a restart cut
+   * short, each by ticket priority and position.
    * `skip` never hides a merge-priority item: a hold keeps holding the board.
    */
   readonly nextQueuedItemId: (
     projectId: ProjectId,
     nowIso: string,
     skip?: ReadonlySet<VibeItemId>,
-    /** Every slot is taken, so only a due priority-scheduled run could start: put it first. */
-    boardFull?: boolean,
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
   /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
   readonly listDueScheduledItems: (
@@ -1622,7 +1622,10 @@ export interface VibeStoreShape {
   readonly deleteMergeWait: (
     itemId: VibeItemId,
   ) => Effect.Effect<Option.Option<VibeMergeWaitRow>, ProjectionRepositoryError>;
-  /** Unblocked merge waiters on this board ordered by priority to claim free concurrency slots. */
+  /**
+   * Unblocked merge waiters on this board, in the order they claim free concurrency slots:
+   * tickets with priority resource allocation by ticket priority, then the rest as they became ready.
+   */
   readonly listReadyMergeWaiters: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;

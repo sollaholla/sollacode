@@ -133,7 +133,6 @@ import {
   type VibeItemHoldDecisionInput,
   type VibeItemHoldDecisionResult,
   type VibeItemCreateInput,
-  type VibeItemPriority,
   type VibeItemSchedule,
   type DurableJobInput,
   type DurableJobSnapshot,
@@ -346,7 +345,6 @@ import {
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
   vibeCanResume,
-  vibeItemPriorityRank,
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
@@ -367,14 +365,18 @@ import {
   vibeHostResourceBudgetCap,
   vibeHostResourceEffectiveMode,
   vibeHostResourceKey,
+  compareVibeAllocationRank,
+  vibeAllocationOutranks,
+  vibeAllocationRank,
 } from "@t3tools/shared/vibe";
 import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import {
   computeInitialVibeNextRunAt,
   computeNextVibeRunAt,
   countAdditionalElapsedVibeRuns,
+  hasVibePriorityAllocation,
   isVibeItemSchedulePaused,
-  isVibePriorityRunDue,
+  isVibePriorityAllocationEligible,
   isVibeScheduleEnabled,
   isVibeSchedulePriority,
   isVibeScheduleRecurring,
@@ -1274,6 +1276,11 @@ export interface VibeBoardsShape {
     { readonly returned: VibeItemRecord; readonly threadIds: ReadonlyArray<ThreadId> },
     ProjectionRepositoryError
   >;
+  /**
+   * Waits for the jobs of paused items to exit, then hands on the devices they held. A job
+   * that will not stop keeps its device until the background sweep sees it end.
+   */
+  readonly settlePausedLeases: (itemIds: ReadonlyArray<VibeItemId>) => Effect.Effect<void>;
   /** Stops the chats of an item that gave up its slot; a failed stop is only logged. */
   readonly stopSwappedChats: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<void>;
   /** Owner decision on a deploy-recovery board hold; `actor` names who decided, for the notes. */
@@ -1743,6 +1750,7 @@ export function toVibeItem(
     advisorModelSelection: record.advisorModelSelection ?? null,
     reviewerModelSelection: record.reviewerModelSelection ?? null,
     fastMode: record.fastMode ?? null,
+    ...(record.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
     ...(hasScheduleMetadata
       ? {
           schedule: record.schedule ?? null,
@@ -2396,6 +2404,21 @@ export const vibeFastModeChangeNote = (
   return `Fast mode → ${choice}${timing}`;
 };
 
+/** The Activity note for a change to a ticket's own flag, or `null` when it did not change. */
+export const priorityAllocationChangeNote = (
+  before: Pick<VibeItemRecord, "priorityResourceAllocation">,
+  after: Pick<VibeItemRecord, "priorityResourceAllocation" | "schedule">,
+): string | null => {
+  const on = after.priorityResourceAllocation === true;
+  if (on === (before.priorityResourceAllocation === true)) return null;
+  if (on) {
+    return "Priority resource allocation → on: goes ahead of ordinary tickets for agent slots, device resources and merges until it is done.";
+  }
+  return isVibeSchedulePriority(after.schedule)
+    ? "Priority resource allocation → off, but its priority schedule still grants it."
+    : "Priority resource allocation → off: takes its ordinary place in line.";
+};
+
 const sameNullableModelSelection = (
   left: ModelSelection | null,
   right: ModelSelection | null,
@@ -2639,12 +2662,17 @@ const landedVibeItem = (
   updatedAt: now,
 });
 
-/** Why `replaceItem` cannot give up its agent slot to `item`, or `null`. */
+/** Why an owner cannot swap `replaceItem` out for `item`, or `null`. */
 const swapTargetRefusal = (item: VibeItemRecord, replaceItem: VibeItemRecord): string | null => {
   if (replaceItem.itemId === item.itemId) return "Choose a different active item to swap out.";
   if (replaceItem.projectId !== item.projectId) {
     return "Can only swap with an active item on the same board.";
   }
+  return pauseRefusal(replaceItem);
+};
+
+/** Why an active item cannot go back to the queue to free what it holds, or `null`. */
+const pauseRefusal = (replaceItem: VibeItemRecord): string | null => {
   if (replaceItem.status !== "working" && replaceItem.status !== "reviewing") {
     return "Only in-progress or in-review items can be swapped back to the queue.";
   }
@@ -2659,25 +2687,27 @@ const swapTargetRefusal = (item: VibeItemRecord, replaceItem: VibeItemRecord): s
 };
 
 /**
- * The active item to pause so a due priority-scheduled run can start on a full board, or
- * `null` when nothing may be paused. Lowest ticket priority goes first, then building
- * before in review, then the most recently started, so nearly finished work is kept.
+ * The active items a ticket with priority resource allocation may pause, best choice first.
+ * Ordinary items go before other allocated ones, then lowest ticket priority, building
+ * before in review, and the most recently started, so nearly finished work is kept. An item
+ * the ticket does not outrank is never listed, so equal tickets cannot take turns.
  *
- * Stricter than an owner's own swap: it also leaves alone other priority-scheduled
- * tickets, any item its release already touched, a reviewer edit the owner accepted, and
- * folder items, whose half-done edits the next ticket would inherit. `busy` items are in
- * the middle of a scheduler step.
+ * Stricter than an owner's own swap: it also leaves alone any item its release already
+ * touched, a reviewer edit the owner accepted, and folder items, whose half-done edits the
+ * next ticket would inherit. `busy` items are in the middle of a scheduler step. The caller
+ * passes only items whose boards can start them again.
  */
-export const choosePriorityRunSwap = (
+export const listPriorityPauseOrder = (
   run: VibeItemRecord,
   active: ReadonlyArray<VibeItemRecord>,
   busy: ReadonlySet<VibeItemId>,
-): VibeItemRecord | null =>
+): ReadonlyArray<VibeItemRecord> =>
   active
     .filter(
       (item) =>
-        swapTargetRefusal(run, item) === null &&
-        !isVibeSchedulePriority(item.schedule) &&
+        item.itemId !== run.itemId &&
+        pauseRefusal(item) === null &&
+        vibeAllocationOutranks(vibeAllocationRank(run), vibeAllocationRank(item)) &&
         item.mergeResolution == null &&
         item.releaseThreadId === null &&
         item.releaseDecision === null &&
@@ -2687,23 +2717,29 @@ export const choosePriorityRunSwap = (
     )
     .toSorted(
       (left, right) =>
-        vibeItemPriorityRank(right.priority) - vibeItemPriorityRank(left.priority) ||
+        compareVibeAllocationRank(vibeAllocationRank(right), vibeAllocationRank(left)) ||
         Number(left.status === "reviewing") - Number(right.status === "reviewing") ||
         (right.startedAt ?? "").localeCompare(left.startedAt ?? "") ||
         left.itemId.localeCompare(right.itemId),
-    )[0] ?? null;
+    );
 
 /**
  * Where a queued item goes to sit ahead of the ordinary work in `queue` (sorted, without
- * the item itself) but behind holds and due priority-scheduled runs. `null` when no
- * ordinary work is queued.
+ * the item itself) but behind holds and tickets with priority resource allocation. `null`
+ * when no such work is queued. A `paused` item was already running, so it also goes ahead
+ * of the allocated tickets it ranks level with or above.
  */
 const aheadOfOrdinaryWork = (
   queue: ReadonlyArray<VibeItemRecord>,
   nowMs: number,
+  paused?: VibeItemRecord,
 ): { readonly before: VibeItemRecord; readonly position: number } | null => {
   const index = queue.findIndex(
-    (item) => !item.mergePriority && !isVibePriorityRunDue(item, nowMs),
+    (item) =>
+      !item.mergePriority &&
+      (!isVibePriorityAllocationEligible(item, nowMs) ||
+        (paused !== undefined &&
+          compareVibeAllocationRank(vibeAllocationRank(paused), vibeAllocationRank(item)) <= 0)),
   );
   const before = queue[index];
   const first = queue[0];
@@ -5296,8 +5332,8 @@ export const make = Effect.gen(function* () {
           const itemTitles = new Map<VibeItemId, string>([
             [reconciled.item.itemId, reconciled.item.title],
           ]);
-          const itemPriorities = new Map<VibeItemId, VibeItemPriority | null>([
-            [reconciled.item.itemId, reconciled.item.priority ?? null],
+          const itemRanks = new Map([
+            [reconciled.item.itemId, vibeAllocationRank(reconciled.item)],
           ]);
           for (const lease of allLeases) {
             if (!itemTitles.has(lease.itemId)) {
@@ -5308,7 +5344,7 @@ export const make = Effect.gen(function* () {
               );
               if (other) {
                 itemTitles.set(other.itemId, other.title);
-                itemPriorities.set(other.itemId, other.priority ?? null);
+                itemRanks.set(other.itemId, vibeAllocationRank(other));
               }
             }
           }
@@ -5321,7 +5357,7 @@ export const make = Effect.gen(function* () {
             boards: allBoards,
             leases: allLeases,
             itemTitles,
-            itemPriorities,
+            itemRanks,
             projectNames: new Map(),
           });
           const overBudgetNotes = view.boardResources
@@ -7238,9 +7274,7 @@ export const make = Effect.gen(function* () {
         const itemTitles = new Map<VibeItemId, string>(
           items.map((item) => [item.itemId, item.title]),
         );
-        const itemPriorities = new Map<VibeItemId, VibeItemPriority | null>(
-          items.map((item) => [item.itemId, item.priority ?? null]),
-        );
+        const itemRanks = new Map(items.map((item) => [item.itemId, vibeAllocationRank(item)]));
         const projectIdsToName = new Set<ProjectId>([
           projectId,
           ...allBoards.map((entry) => entry.projectId),
@@ -7262,7 +7296,7 @@ export const make = Effect.gen(function* () {
             );
             if (other) {
               itemTitles.set(other.itemId, other.title);
-              itemPriorities.set(other.itemId, other.priority ?? null);
+              itemRanks.set(other.itemId, vibeAllocationRank(other));
             }
           }
         }
@@ -7273,7 +7307,7 @@ export const make = Effect.gen(function* () {
           boards: allBoards,
           leases: allLeases,
           itemTitles,
-          itemPriorities,
+          itemRanks,
           projectNames,
         });
         itemWaits = view.itemWaits;
@@ -9002,7 +9036,11 @@ export const make = Effect.gen(function* () {
       Partial<
         Pick<
           VibeItemRecord,
-          "builderModelSelection" | "advisorModelSelection" | "reviewerModelSelection" | "fastMode"
+          | "builderModelSelection"
+          | "advisorModelSelection"
+          | "reviewerModelSelection"
+          | "fastMode"
+          | "priorityResourceAllocation"
         >
       >,
   ): VibeItemRecord => ({
@@ -9182,6 +9220,7 @@ export const make = Effect.gen(function* () {
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
           ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+          ...(input.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
           schedule: normalizedSchedule,
           nextRunAt: initialNextRunAt,
           lastTriggeredAt: null,
@@ -9358,6 +9397,9 @@ export const make = Effect.gen(function* () {
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
           ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+          ...(input.priorityResourceAllocation !== undefined
+            ? { priorityResourceAllocation: input.priorityResourceAllocation }
+            : {}),
           ...(schedulePatch !== undefined ? schedulePatch : {}),
           attachments: nextAttachments,
           updatedAt: now,
@@ -9599,6 +9641,11 @@ export const make = Effect.gen(function* () {
           });
         }
 
+        const allocationNote = priorityAllocationChangeNote(item, next);
+        if (allocationNote !== null) {
+          yield* addNote({ item: next, kind: "system", text: allocationNote });
+        }
+
         const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
         if (attachmentsChanged && vibeItemHoldsAgentSlot(item.status)) {
           let targetThreadId: ThreadId | null = null;
@@ -9656,15 +9703,20 @@ export const make = Effect.gen(function* () {
             now,
           });
         }
-        return { next, roleModelsChanged, resourceChanges };
+        const [before, after] = [vibeAllocationRank(item), vibeAllocationRank(next)];
+        const allocationChanged =
+          (before.allocated || after.allocated) && compareVibeAllocationRank(before, after) !== 0;
+        return { next, roleModelsChanged, resourceChanges, allocationChanged };
       }),
     ).pipe(
-      Effect.tap(({ next, roleModelsChanged, resourceChanges }) =>
+      Effect.tap(({ next, roleModelsChanged, resourceChanges, allocationChanged }) =>
         Effect.gen(function* () {
+          // The ticket's new place in line decides who gets the next device and slot.
+          if (allocationChanged) yield* reconcileResourceLeases();
           if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
             yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
           }
-          if (roleModelsChanged || input.schedule !== undefined) {
+          if (roleModelsChanged || allocationChanged || input.schedule !== undefined) {
             yield* finishChange(next.projectId);
           } else if (!resourceChanges.changedProjects.has(next.projectId)) {
             yield* changed(next.projectId);
@@ -13525,6 +13577,13 @@ export const make = Effect.gen(function* () {
       position === undefined
         ? yield* store.listProjectItemsByStatus(item.projectId, ["queued"])
         : [];
+    const held = (yield* store.listItemResourceLeases(item.itemId)).filter(
+      (lease) => lease.state === "held",
+    );
+    // Its saved reservations are made again when it restarts; the rest it has to ask for.
+    const lost = held
+      .filter((lease) => lease.origin === "on-demand")
+      .map((lease) => `"${lease.resourceName}"`);
     const returned: VibeItemRecord = {
       ...item,
       ...CLEARED_REVIEW_FIELDS,
@@ -13535,7 +13594,7 @@ export const make = Effect.gen(function* () {
       status: "queued",
       position:
         position ??
-        aheadOfOrdinaryWork(queue, Date.parse(now))?.position ??
+        aheadOfOrdinaryWork(queue, Date.parse(now), item)?.position ??
         (queue.at(-1)?.position ?? 0) + 1,
       attention: null,
       reviewRoundLimit: limitWithoutCancelledRound(item, reviewCancelled),
@@ -13545,11 +13604,32 @@ export const make = Effect.gen(function* () {
           item.status === "reviewing"
             ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
             : "Returned to the queue while in progress. Pick up right where you left off.";
+        const devices =
+          lost.length > 0
+            ? `You no longer hold ${lost.join(", ")}. Request it again with \`vibe_resource_lease\` before you go on using it.`
+            : null;
         const priorSteering = extractQueuedSteeringSection(item.resumeNote);
-        return priorSteering ? `${base}\n\n${priorSteering}` : base;
+        return [base, devices, priorSteering].filter(Boolean).join("\n\n");
       })(),
       updatedAt: now,
     };
+    // Ties each device to the chat's running job before the save tells that job to stop, so
+    // nobody else gets the device until the job has really exited.
+    for (const lease of held) {
+      if (lease.processToken !== null) continue;
+      const session = Option.getOrNull(
+        yield* store.findActiveProcessSession(lease.threadId, item.itemId),
+      );
+      if (session === null) continue;
+      yield* store.updateResourceLease({
+        leaseId: lease.leaseId,
+        state: "held",
+        processToken: session.token,
+        holderEpoch: lease.holderEpoch ?? store.runtimeEpoch,
+        processObserved: lease.processObserved,
+        grantedAt: lease.grantedAt ?? now,
+      });
+    }
     yield* store.saveItem(returned);
     return { returned, threadIds };
   });
@@ -14700,9 +14780,7 @@ export const make = Effect.gen(function* () {
                 if (Option.isSome(ctx)) projectNames.set(pid, ctx.value.title);
               }
               const itemTitles = new Map<VibeItemId, string>([[item.itemId, item.title]]);
-              const itemPriorities = new Map<VibeItemId, VibeItemPriority | null>([
-                [item.itemId, item.priority ?? null],
-              ]);
+              const itemRanks = new Map([[item.itemId, vibeAllocationRank(item)]]);
               for (const lease of leases) {
                 if (!itemTitles.has(lease.itemId)) {
                   const other = Option.getOrNull(
@@ -14712,7 +14790,7 @@ export const make = Effect.gen(function* () {
                   );
                   if (other) {
                     itemTitles.set(other.itemId, other.title);
-                    itemPriorities.set(other.itemId, other.priority ?? null);
+                    itemRanks.set(other.itemId, vibeAllocationRank(other));
                   }
                 }
               }
@@ -14725,7 +14803,7 @@ export const make = Effect.gen(function* () {
                 boards,
                 leases,
                 itemTitles,
-                itemPriorities,
+                itemRanks,
                 projectNames,
               });
               return view.itemWaits.get(item.itemId) ?? null;
@@ -21054,7 +21132,7 @@ export const make = Effect.gen(function* () {
               : 0;
 
             const priorityFront = (item: VibeItemRecord) =>
-              isVibeSchedulePriority(schedule)
+              hasVibePriorityAllocation(item)
                 ? store.listProjectItemsByStatus(item.projectId, ["queued"]).pipe(
                     Effect.map((queue) =>
                       aheadOfOrdinaryWork(
@@ -21088,7 +21166,9 @@ export const make = Effect.gen(function* () {
                 item: updated,
                 noteText: [
                   ...(movedTo !== null
-                    ? ["Priority schedule triggered: moved to the front of the queue."]
+                    ? [
+                        `${isVibeSchedulePriority(schedule) ? "Priority schedule triggered" : "Schedule triggered for a ticket with priority resource allocation"}: moved to the front of the queue.`,
+                      ]
                     : []),
                   ...(extraMissed === 1
                     ? ["Coalesced an overlapping scheduled trigger while item was already queued."]
@@ -21524,6 +21604,10 @@ export const make = Effect.gen(function* () {
     reconcileSchedules,
     reconcileAutoDequeue,
     returnSwappedItem,
+    settlePausedLeases: (itemIds) =>
+      Effect.forEach(itemIds, sweepStoppingLeaseProcesses, { discard: true }).pipe(
+        Effect.andThen(reconcileResourceLeases()),
+      ),
     stopSwappedChats,
     requestMergeWait,
     clearWorkerMergeWait,

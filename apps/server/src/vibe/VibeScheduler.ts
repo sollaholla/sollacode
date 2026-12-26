@@ -28,6 +28,7 @@ import {
   VIBE_MERGE_RESOLUTION_MAX_FILES,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
+  IsoDateTime,
   VibeItemId,
   VibeNoteId,
   type VibeMergeResolution,
@@ -115,7 +116,7 @@ import {
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
   isVibeItemSchedulePaused,
-  isVibePriorityRunDue,
+  hasVibePriorityAllocation,
   isVibeSchedulePriority,
 } from "@t3tools/shared/vibeSchedule";
 import {
@@ -132,6 +133,9 @@ import {
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldVetoed,
+  compareVibeAllocationRank,
+  vibeAllocationOutranks,
+  vibeAllocationRank,
   vibeItemPriorityRank,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
@@ -214,6 +218,10 @@ import {
   loadEffectiveDeviceResources,
   acquireItemRequiredResourcesTx,
   pendingResourceWaitThreadId,
+  planDeviceHandover,
+  readPriorityDeviceLine,
+  reconcileHostResourceLeasesTx,
+  type DeviceUse,
 } from "./hostResources.ts";
 import {
   buildMergeWaitResumeNote,
@@ -259,6 +267,7 @@ import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import type {
   VibeItemRecord,
   VibeMergeGroupCandidate,
+  VibeMergeWaitRow,
   VibePromptTurn,
   VibeDeployReservation,
   VibeReleaseRecord,
@@ -267,7 +276,7 @@ import type {
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
-  choosePriorityRunSwap,
+  listPriorityPauseOrder,
   CLEARED_RELEASE_AUDIT_FIELDS,
   clearCancelledVibeDeploy,
   releaseLabel,
@@ -439,19 +448,24 @@ type VibeMergeWaitReason =
   | "no-project-context";
 
 /**
- * Step order for active items. When a priority-scheduled run is merging, it goes before
- * the other merges, so it is next for the merge lock and the shared Release Agent chat.
- * Merges that already have a release chat still go before it: one of them may finish and
- * hand that chat over in this same pass. Without such a run the order is unchanged.
+ * Step order for active items. Merging tickets with priority resource allocation go before
+ * the other merges, by ticket priority, so they are next for the merge lock and the shared
+ * Release Agent chat. Merges that already have a release chat still go before them: one may
+ * finish and hand that chat over in this same pass. Without such a ticket the order is
+ * unchanged.
  */
 export const priorityRunMergesFirst = (
   items: ReadonlyArray<VibeItemRecord>,
 ): ReadonlyArray<VibeItemRecord> => {
   const isPriorityMerge = (item: VibeItemRecord) =>
-    item.status === "merging" && isVibeSchedulePriority(item.schedule);
+    item.status === "merging" && hasVibePriorityAllocation(item);
   if (!items.some(isPriorityMerge)) return items;
   const rank = (item: VibeItemRecord) =>
-    item.status === "merging" && item.releaseThreadId !== null ? 0 : isPriorityMerge(item) ? 1 : 2;
+    item.status === "merging" && item.releaseThreadId !== null
+      ? 0
+      : isPriorityMerge(item)
+        ? 1 + vibeItemPriorityRank(item.priority)
+        : 5;
   return items.toSorted((left, right) => rank(left) - rank(right));
 };
 
@@ -10071,12 +10085,10 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const PRIORITY_RUN_STARTED = "Priority schedule: started ahead of the queue.";
-
   /**
-   * Starts queued items while their boards, and the host, have room. Boards take turns. A
-   * due priority-scheduled run goes first, and on a full board it may take the slot of the
-   * item `choosePriorityRunSwap` picks.
+   * Starts waiting items while their boards, and the host, have room. Tickets with priority
+   * resource allocation go first and may take the slot or devices of work they outrank
+   * (`listPriorityPauseOrder`). Then boards take turns.
    */
   const claim = Effect.fnUntraced(function* (resolved: VibeResolvedDirectories) {
     if (isProcessShuttingDown()) return;
@@ -10085,7 +10097,9 @@ export const make = Effect.gen(function* () {
     const holdingProjects = new Set(holders.map((item) => item.projectId));
     // `null` when it cannot be read: every running board may then have work.
     const waitingProjects = yield* store.listProjectsWithWaitingItems().pipe(
-      Effect.map((projectIds) => new Set(projectIds)),
+      Effect.map(
+        (projects) => new Map(projects.map(({ projectId, allocated }) => [projectId, allocated])),
+      ),
       Effect.orElseSucceed(() => null),
     );
     const liveProjects = new Map<string, boolean>();
@@ -10178,14 +10192,15 @@ export const make = Effect.gen(function* () {
               VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - occupiedProjects.length,
             );
             const { blockerId } = yield* boards.activationGate(projectId);
-            const nowMs = Date.parse(nowText);
             // Same order as `VibeStore.nextQueuedItemId`: `startable` is already in queue order.
             const next = startable
               .filter((item) => blockerId === null || item.itemId === blockerId)
               .toSorted(
                 (a, b) =>
-                  Number(b.restartCutAt != null) - Number(a.restartCutAt != null) ||
-                  Number(isVibePriorityRunDue(b, nowMs)) - Number(isVibePriorityRunDue(a, nowMs)) ||
+                  Number(hasVibePriorityAllocation(b)) - Number(hasVibePriorityAllocation(a)) ||
+                  (hasVibePriorityAllocation(a)
+                    ? 0
+                    : Number(b.restartCutAt != null) - Number(a.restartCutAt != null)) ||
                   vibeItemPriorityRank(a.priority) - vibeItemPriorityRank(b.priority),
               )
               .slice(0, Math.max(0, freeSlots));
@@ -10301,26 +10316,108 @@ export const make = Effect.gen(function* () {
           readonly item: VibeItemRecord;
           readonly noteText: string;
         }> = [];
-        /** Items that gave up their slot in this pass to a priority-scheduled run. */
+        /** Items that gave up their slot in this pass to a ticket with priority allocation. */
         const displaced: typeof started = [];
+        /** Notes about devices, for items that neither started nor stopped. */
+        const deviceNotes: typeof started = [];
         const slotsTaken = () => active.length + started.length - displaced.length;
         const running = runningItems(active).length;
-        /** The item a priority-scheduled run may replace on a full board, or `null`. */
-        const swapFor = (run: VibeItemRecord) =>
+        const memoryHeld = () =>
+          holdForMemory || (memoryShort && running + started.length > displaced.length);
+        const resourceWaitChangedProjects = new Set<ProjectId>();
+        const deviceResources = yield* loadEffectiveDeviceResources(store);
+        let claimedNewWorktrees = 0;
+        const leaseNote = (now: string) => (target: VibeItemRecord, text: string) =>
+          store.insertNote({
+            noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+            itemId: target.itemId,
+            kind: "system",
+            text,
+            createdAt: IsoDateTime.make(now),
+          });
+
+        const capacityOf = (board: VibeStoredBoard) =>
+          liveProjects.get(board.projectId) ? Math.max(1, board.maxConcurrentAgents) : 1;
+        const occupiedOn = (projectId: ProjectId) => reservedByProject.get(projectId) ?? 0;
+        /**
+         * Tickets with priority allocation that need a slot within seconds: their last turn is
+         * winding down, or the job that holds their device is stopping. A free slot is kept for
+         * each, so nothing starts there only to be paused again.
+         */
+        const awaited = new Map<VibeItemId, VibeItemRecord>();
+        const keptFrom = (item: VibeItemRecord | null, projectId?: ProjectId) =>
+          [...awaited.values()].filter(
+            (other) =>
+              other.itemId !== item?.itemId &&
+              (projectId === undefined || other.projectId === projectId) &&
+              !(
+                item !== null &&
+                vibeAllocationOutranks(vibeAllocationRank(item), vibeAllocationRank(other))
+              ),
+          ).length;
+        const boardHasRoom = (board: VibeStoredBoard, item: VibeItemRecord | null) =>
+          occupiedOn(board.projectId) + keptFrom(item, board.projectId) < capacityOf(board);
+        const hostHasRoom = (item: VibeItemRecord | null) =>
+          slotsTaken() + keptFrom(item) < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL;
+
+        const boardById = new Map(candidates.map((board) => [board.projectId, board]));
+        /**
+         * Whether the scheduler may pause work on a board, because it can also start it again
+         * by itself. Tickets in a plain folder share its files, so pausing one halfway would
+         * hand its unfinished edits to the next.
+         */
+        const mayPauseOn = (projectId: ProjectId) =>
           Effect.gen(function* () {
-            // Tickets in a plain folder share its files, so pausing one halfway would hand
-            // its unfinished edits to the next.
-            if (liveProjects.get(run.projectId) !== true) return null;
-            const running = yield* store.listProjectItemsByStatus(run.projectId, [
-              "working",
-              "reviewing",
-            ]);
+            const board = boardById.get(projectId);
+            if (
+              board === undefined ||
+              board.autoDequeue === false ||
+              liveProjects.get(projectId) !== true ||
+              usageLimitedBoards.has(projectId)
+            )
+              return false;
+            const gate = yield* boards.activationGate(projectId);
+            return gate.blockerId === null && !gate.pendingInterrupts;
+          });
+        /** The active items on `projectIds` that `run` may pause, best choice first. */
+        const pausableFor = (run: VibeItemRecord, projectIds: Iterable<ProjectId>) =>
+          Effect.gen(function* () {
+            const items: Array<VibeItemRecord> = [];
+            for (const projectId of projectIds) {
+              if (!(yield* mayPauseOn(projectId))) continue;
+              items.push(
+                ...(yield* store.listProjectItemsByStatus(projectId, ["working", "reviewing"])),
+              );
+            }
             // An item started in this very pass has no chat to stop yet.
             const busy = new Set<VibeItemId>([
               ...(yield* Ref.get(inFlightItems)),
               ...started.map(({ item }) => item.itemId),
             ]);
-            return choosePriorityRunSwap(run, running, busy);
+            return listPriorityPauseOrder(run, items, busy);
+          });
+        /** The item `run` may replace when there is no free slot for it, or `null`. */
+        const swapFor = (run: VibeItemRecord, board: VibeStoredBoard) =>
+          Effect.gen(function* () {
+            if (!(yield* mayPauseOn(board.projectId))) return null;
+            // A full board needs one of its own slots; a full host can give up any.
+            const projectIds = boardHasRoom(board, run) ? boardById.keys() : [board.projectId];
+            return (yield* pausableFor(run, projectIds))[0] ?? null;
+          });
+
+        const priorityKind = (item: VibeItemRecord) =>
+          isVibeSchedulePriority(item.schedule) ? "priority-scheduled" : "priority-allocated";
+        const priorityLabel = (item: VibeItemRecord) =>
+          isVibeSchedulePriority(item.schedule) ? "Priority schedule" : "Priority allocation";
+        type Swap = Effect.Success<ReturnType<typeof boards.returnSwappedItem>>;
+        /** Counts a paused item out of its slot. It stays queued for the rest of this pass. */
+        const finishPause = (swap: Swap, noteText: string) =>
+          Effect.gen(function* () {
+            const { returned } = swap;
+            displaced.push({ item: returned, noteText });
+            reservedByProject.set(returned.projectId, occupiedOn(returned.projectId) - 1);
+            waitingForSpace.add(returned.itemId);
+            yield* boards.stopSwappedChats(swap.threadIds);
           });
         /** Saves a started item and, in the same transaction, returns `swapOut` to the queue. */
         const saveStart = (item: VibeItemRecord, swapOut: VibeItemRecord | null, now: string) =>
@@ -10330,14 +10427,10 @@ export const make = Effect.gen(function* () {
             return yield* boards.returnSwappedItem({
               item: swapOut,
               now,
-              reviewReason: "Interrupted so a priority-scheduled ticket could start in its slot.",
+              reviewReason: `Interrupted so a ${priorityKind(item)} ticket could start in its slot.`,
             });
           });
-        const finishStart = (
-          item: VibeItemRecord,
-          noteText: string,
-          swap: Effect.Success<ReturnType<typeof saveStart>>,
-        ) =>
+        const finishStart = (item: VibeItemRecord, noteText: string, swap: Swap | null) =>
           Effect.gen(function* () {
             started.push({
               item,
@@ -10346,51 +10439,453 @@ export const make = Effect.gen(function* () {
                   ? noteText
                   : `${noteText} Every slot was busy, so "${swap.returned.title}" was paused and went back to the queue.`,
             });
-            if (swap === null) {
-              reservedByProject.set(
-                item.projectId,
-                (reservedByProject.get(item.projectId) ?? 0) + 1,
-              );
-              return;
-            }
-            displaced.push({
-              item: swap.returned,
-              noteText: `Paused and returned to the front of the queue: priority-scheduled ticket "${item.title}" needed its slot. It resumes when a slot opens.`,
-            });
-            yield* boards.stopSwappedChats(swap.threadIds);
+            awaited.delete(item.itemId);
+            reservedByProject.set(item.projectId, occupiedOn(item.projectId) + 1);
+            if (swap === null) return;
+            yield* finishPause(
+              swap,
+              `Paused and returned to the front of the queue: ${priorityKind(item)} ticket "${item.title}" needed its slot. It resumes when a slot opens.`,
+            );
           });
-        const resourceWaitChangedProjects = new Set<ProjectId>();
-        const deviceResources = yield* loadEffectiveDeviceResources(store);
-        let claimedNewWorktrees = 0;
+
+        /**
+         * A waiting item that is next in line. `start` puts it to work, in the slot of
+         * `swapOut` when one is given, and is `null` while its last turn is still winding down,
+         * so we never dispatch over a live turn or bind stale pre-wait process snapshots.
+         */
+        type ClaimError = VibeError | ProjectionRepositoryError;
+        interface Lead {
+          readonly item: VibeItemRecord;
+          readonly start:
+            | ((swapOut: VibeItemRecord | null) => Effect.Effect<void, ClaimError>)
+            | null;
+        }
+        const turnWindingDown = (waiting: VibeItemRecord) =>
+          Effect.gen(function* () {
+            if (waiting.workerThreadId === null) return false;
+            const shell = Option.getOrNull(yield* getShell(waiting.workerThreadId));
+            return shell !== null && vibeThreadHasActiveTurn(shell);
+          });
+        /** An item whose host resource lease was granted. */
+        const grantedLead = (itemId: VibeItemId) =>
+          Effect.gen(function* () {
+            const waiting = Option.getOrNull(yield* store.getItem(itemId));
+            if (waiting === null || waiting.status !== "waiting-resource") return null;
+            const itemLeases = yield* store.listItemResourceLeases(waiting.itemId);
+            if (itemLeases.some((entry) => entry.state === "waiting")) return null;
+            const grantedLeases = itemLeases.filter((entry) => entry.state === "granted");
+            if (grantedLeases.length === 0) return null;
+            if (yield* turnWindingDown(waiting)) return { item: waiting, start: null };
+            const start = (swapOut: VibeItemRecord | null) =>
+              Effect.gen(function* () {
+                const now = yield* nowIso;
+                const { summary, granted, off } = describeGrantedLeases(
+                  itemLeases,
+                  deviceResources,
+                );
+                const isPreStartWait =
+                  waiting.workerThreadId === null || waiting.workspaceKind === null;
+                const resumed: VibeItemRecord = {
+                  ...waiting,
+                  status: "working",
+                  ...(isPreStartWait ? { startedAt: waiting.startedAt ?? now } : {}),
+                  attention: null,
+                  promptMessageId: null,
+                  promptText: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  resumeNote: isPreStartWait
+                    ? extractQueuedSteeringSection(waiting.resumeNote)
+                    : [
+                        ...(granted
+                          ? [
+                              `Device resource lease granted for "${granted}". You now hold the lease. Proceed with the work that needed "${granted}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                            ]
+                          : []),
+                        ...(off
+                          ? [
+                              `The owner turned off "${off}" in device settings, so it has no limit right now. Proceed with the work that needed "${off}" without waiting for it.`,
+                            ]
+                          : []),
+                      ].join(" "),
+                  updatedAt: now,
+                };
+                const swap = yield* store.withTransaction(
+                  Effect.gen(function* () {
+                    const swap = yield* saveStart(resumed, swapOut, now);
+                    for (const grantedLease of grantedLeases) {
+                      yield* store.updateResourceLease({
+                        leaseId: grantedLease.leaseId,
+                        state: "held",
+                        processToken: null,
+                        holderEpoch: store.runtimeEpoch,
+                        processObserved: false,
+                        grantedAt: grantedLease.grantedAt ?? now,
+                      });
+                    }
+                    return swap;
+                  }),
+                );
+                for (const b of allBoards) resourceWaitChangedProjects.add(b.projectId);
+                yield* finishStart(
+                  resumed,
+                  isPreStartWait ? `${summary} Starting work.` : `${summary} Resuming work.`,
+                  swap,
+                );
+              });
+            return { item: waiting, start };
+          });
+        /** An item whose merge dependency landed, or was cleared or removed. */
+        const mergeLead = (readyWaiter: VibeMergeWaitRow) =>
+          Effect.gen(function* () {
+            const waiting = Option.getOrNull(yield* store.getItem(readyWaiter.itemId));
+            if (waiting === null || waiting.status !== "waiting-merge") return null;
+            if (yield* turnWindingDown(waiting)) return { item: waiting, start: null };
+            const start = (swapOut: VibeItemRecord | null) =>
+              Effect.gen(function* () {
+                const now = yield* nowIso;
+                const resumed: VibeItemRecord = {
+                  ...waiting,
+                  status: "working",
+                  attention: null,
+                  promptMessageId: null,
+                  promptText: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  resumeNote: buildMergeWaitResumeNote(readyWaiter, waiting),
+                  updatedAt: now,
+                };
+                const swap = yield* store.withTransaction(
+                  Effect.gen(function* () {
+                    yield* store.deleteMergeWait(waiting.itemId);
+                    return yield* saveStart(resumed, swapOut, now);
+                  }),
+                );
+                yield* finishStart(resumed, buildMergeWaitResumeSystemNote(readyWaiter), swap);
+              });
+            return { item: waiting, start };
+          });
+
+        const needsFreshWorktree = (next: VibeItemRecord) =>
+          liveProjects.get(next.projectId) === true &&
+          next.workspaceKind !== "folder" &&
+          next.worktreePath === null;
+        const mustWaitForSpace = (next: VibeItemRecord) => {
+          const { projectId } = next;
+          return (
+            waitingForSpace.has(next.itemId) ||
+            (needsFreshWorktree(next) &&
+              ((spaceBlockedBoards.has(projectId) &&
+                // A setting only the owner can fix goes to Needs you, one item at a time.
+                (spaceBlockedBoards.get(projectId)?.kind !== "config" || slotsTaken() > 0)) ||
+                // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
+                // per drain pass so its real disk footprint is measured before claiming more.
+                (tightDiskBoards.has(projectId) && claimedNewWorktrees >= 1)))
+          );
+        };
+        /** Starts a queued item, or parks it when a device it needs is busy. */
+        const startQueued = (
+          next: VibeItemRecord,
+          swapOut: VibeItemRecord | null,
+          pickedUp: string | null,
+        ) =>
+          Effect.gen(function* () {
+            const now = yield* nowIso;
+            const fresh = needsFreshWorktree(next);
+            // Handing in gave these back, and a review runs without them.
+            const needsDevices =
+              (next.requiredResources?.length ?? 0) > 0 && !vibeReviewIsNext(next);
+            const item = startQueuedItem(next, now);
+            const { devices, swap } = yield* store.withTransaction(
+              Effect.gen(function* () {
+                const devices = needsDevices
+                  ? yield* acquireItemRequiredResourcesTx({
+                      store,
+                      item: next,
+                      readLeaseTurn: boards.readLeaseTurn,
+                      threadId: next.workerThreadId ?? pendingResourceWaitThreadId(next.itemId),
+                      now,
+                      addSystemNote: leaseNote(now),
+                    })
+                  : null;
+                return {
+                  devices,
+                  swap: devices?.status === "waiting" ? null : yield* saveStart(item, swapOut, now),
+                };
+              }),
+            );
+            for (const pid of devices?.changedProjects ?? []) resourceWaitChangedProjects.add(pid);
+            // Waiting leaves the slot free, so routine queued tasks can start.
+            if (devices?.status === "waiting") return;
+            yield* finishStart(
+              item,
+              pickedUp ??
+                (devices?.status === "acquired"
+                  ? `Picked up from the queue with device resource(s): ${devices.resources
+                      .map((entry) =>
+                        entry.unit === "percent"
+                          ? `${entry.resource} (${entry.amount}%)`
+                          : `${entry.resource} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
+                      )
+                      .join(", ")}.`
+                  : "Picked up from the queue."),
+              swap,
+            );
+            if (fresh) claimedNewWorktrees += 1;
+          });
+
+        /**
+         * Frees devices for waiting tickets with priority allocation: takes back grants nobody
+         * uses yet, then pauses the fewest lower-ranked holders. When even that would not be
+         * enough it pauses nothing, and the ticket keeps its place at the head of the line.
+         */
+        const freeDevices = Effect.gen(function* () {
+          const line = yield* readPriorityDeviceLine(store);
+          if (line === null) return;
+          const left = new Map(line.left);
+          const paused = new Set<VibeItemId>();
+          for (const { item: run, needs } of line.waiters) {
+            const board = boardById.get(run.projectId);
+            if (board === undefined || usageLimitedBoards.has(run.projectId)) continue;
+            const gate = yield* boards.activationGate(run.projectId);
+            if (
+              gate.pendingInterrupts ||
+              (gate.blockerId !== null && gate.blockerId !== run.itemId)
+            )
+              continue;
+            const rank = vibeAllocationRank(run);
+            for (const stopping of line.stopping) {
+              const waitsForIt = needs.some(({ resourceKey }) => stopping.amounts.has(resourceKey));
+              const item = waitsForIt
+                ? Option.getOrNull(yield* store.getItem(stopping.itemId))
+                : null;
+              // Started again now, it would take its device straight back.
+              if (item && !vibeAllocationOutranks(vibeAllocationRank(item), rank))
+                waitingForSpace.add(item.itemId);
+            }
+
+            const takeBack: Array<DeviceUse> = [];
+            for (const use of line.granted) {
+              if (paused.has(use.itemId)) continue;
+              const item = Option.getOrNull(yield* store.getItem(use.itemId));
+              if (item && vibeAllocationOutranks(rank, vibeAllocationRank(item)))
+                takeBack.push(use);
+            }
+            const holders = new Map(line.holders.map((use) => [use.itemId, use]));
+            const pausable = (yield* mayPauseOn(run.projectId))
+              ? (yield* pausableFor(run, boardById.keys())).filter(
+                  (item) => !paused.has(item.itemId),
+                )
+              : [];
+            const plan = planDeviceHandover(needs, left, [
+              ...takeBack,
+              ...pausable.flatMap((item) => holders.get(item.itemId) ?? []),
+            ]);
+            // Freeing a device is no use to a ticket that could not get a slot to use it.
+            const canGetSlot = boardHasRoom(board, run)
+              ? hostHasRoom(run) || pausable.length > 0
+              : pausable.some(({ projectId }) => projectId === run.projectId);
+            const handover = plan === null || (plan.length > 0 && !canGetSlot) ? null : plan;
+            const freed = handover ?? [];
+            for (const use of [...takeBack, ...line.holders]) {
+              if (!freed.includes(use.itemId)) continue;
+              for (const [key, amount] of use.amounts)
+                if (left.has(key)) left.set(key, (left.get(key) ?? 0) + amount);
+            }
+            // Whatever it gets, or still waits for, is no longer there for the next in line.
+            for (const { resourceKey, amount } of needs) {
+              if (handover === null) left.delete(resourceKey);
+              else if (left.has(resourceKey))
+                left.set(resourceKey, (left.get(resourceKey) ?? 0) - amount);
+            }
+            if (handover === null) continue;
+            awaited.set(run.itemId, run);
+            if (freed.length === 0) continue;
+
+            const now = yield* nowIso;
+            const names = needs.map(({ resourceName }) => `"${resourceName}"`).join(", ");
+            const swaps = yield* store.withTransaction(
+              Effect.gen(function* () {
+                const swaps: Array<Swap> = [];
+                for (const itemId of freed) {
+                  const holder = pausable.find((entry) => entry.itemId === itemId);
+                  if (holder) {
+                    swaps.push(
+                      yield* boards.returnSwappedItem({
+                        item: holder,
+                        now,
+                        reviewReason: `Interrupted so a ${priorityKind(run)} ticket could use ${names}.`,
+                      }),
+                    );
+                    continue;
+                  }
+                  for (const lease of yield* store.listItemResourceLeases(itemId)) {
+                    if (lease.state !== "granted") continue;
+                    yield* store.updateResourceLease({
+                      leaseId: lease.leaseId,
+                      state: "waiting",
+                      processToken: null,
+                      holderEpoch: null,
+                      processObserved: false,
+                      grantedAt: null,
+                    });
+                  }
+                  const item = Option.getOrNull(yield* store.getItem(itemId));
+                  if (item)
+                    deviceNotes.push({
+                      item,
+                      noteText: `Still waiting for its device resource(s): ${priorityKind(run)} ticket "${run.title}" goes first for ${names}.`,
+                    });
+                }
+                // Hands the ticket whatever is free already. The rest follows when the paused
+                // chats' jobs have exited.
+                yield* reconcileHostResourceLeasesTx({
+                  store,
+                  now,
+                  addSystemNote: leaseNote(now),
+                  readLeaseTurn: boards.readLeaseTurn,
+                });
+                return swaps;
+              }),
+            );
+            for (const itemId of freed) paused.add(itemId);
+            for (const b of allBoards) resourceWaitChangedProjects.add(b.projectId);
+            for (const swap of swaps) {
+              yield* finishPause(
+                swap,
+                `Paused and returned to the front of the queue: ${priorityKind(run)} ticket "${run.title}" needed ${names}. It resumes when a slot and its device resource(s) are free.`,
+              );
+            }
+            if (swaps.length > 0) {
+              const titles = swaps.map(({ returned }) => `"${returned.title}"`).join(", ");
+              deviceNotes.push({
+                item: run,
+                noteText: `${priorityLabel(run)}: paused ${titles} to free ${names}. Work starts once their jobs have stopped.`,
+              });
+            }
+          }
+        });
+
+        // First, tickets with priority allocation, across all boards by ticket priority. When
+        // no slot is free, one may take the slot of an item it outranks. A hold, a paused or
+        // Manual board and a computer short of memory still come before them.
+        const tried = new Set<VibeItemId>();
+        /** The best allocated ticket on a board that is ready to go, or `null`. */
+        const allocatedLead = (board: VibeStoredBoard) =>
+          Effect.gen(function* () {
+            const { projectId } = board;
+            if (usageLimitedBoards.has(projectId)) return null;
+            const gate = yield* boards.activationGate(projectId);
+            if (gate.pendingInterrupts || gate.blockerId !== null) return null;
+            let best: Lead | null = null;
+            const offer = (lead: Lead | null) => {
+              if (lead === null) return;
+              if (lead.start === null) awaited.set(lead.item.itemId, lead.item);
+              else if (
+                best === null ||
+                compareVibeAllocationRank(
+                  vibeAllocationRank(lead.item),
+                  vibeAllocationRank(best.item),
+                ) < 0
+              )
+                best = lead;
+            };
+            const isUntried = (itemId: VibeItemId) =>
+              store
+                .getItem(itemId)
+                .pipe(
+                  Effect.map(
+                    (item) =>
+                      !tried.has(itemId) &&
+                      Option.isSome(item) &&
+                      hasVibePriorityAllocation(item.value),
+                  ),
+                );
+            for (const { itemId } of yield* store.listGrantedResourceWaiters(projectId)) {
+              if (yield* isUntried(itemId)) offer(yield* grantedLead(itemId));
+            }
+            for (const waiter of yield* store.listReadyMergeWaiters(projectId)) {
+              if (yield* isUntried(waiter.itemId)) offer(yield* mergeLead(waiter));
+            }
+            if (board.autoDequeue !== false) {
+              const skip = new Set([
+                ...waitingForSpace,
+                ...tried,
+                ...(yield* Ref.get(inFlightItems)),
+              ]);
+              let next: VibeItemRecord | null = null;
+              do {
+                const nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, skip);
+                next = nextId === null ? null : Option.getOrNull(yield* store.getItem(nextId));
+                if (next) skip.add(next.itemId);
+              } while (
+                next !== null &&
+                hasVibePriorityAllocation(next) &&
+                (next.status !== "queued" || isVibeContained(next) || mustWaitForSpace(next))
+              );
+              if (next !== null && hasVibePriorityAllocation(next)) {
+                const queued = next;
+                offer({
+                  item: queued,
+                  start: (swapOut) =>
+                    startQueued(
+                      queued,
+                      swapOut,
+                      `${priorityLabel(queued)}: started ahead of the queue.`,
+                    ),
+                });
+              }
+            }
+            return best as Lead | null;
+          });
+        const allocatedBoards = candidates.filter(
+          (board) => waitingProjects === null || waitingProjects.get(board.projectId) === true,
+        );
+        if (allocatedBoards.length > 0 && !memoryHeld()) yield* freeDevices;
+        while (allocatedBoards.length > 0 && !memoryHeld()) {
+          let best: { readonly board: VibeStoredBoard; readonly lead: Lead } | null = null;
+          for (const board of allocatedBoards) {
+            const lead = yield* allocatedLead(board);
+            if (lead === null) continue;
+            const order =
+              best === null
+                ? -1
+                : compareVibeAllocationRank(
+                    vibeAllocationRank(lead.item),
+                    vibeAllocationRank(best.lead.item),
+                  ) || occupiedOn(board.projectId) - occupiedOn(best.board.projectId);
+            if (order < 0) best = { board, lead };
+          }
+          if (best === null) break;
+          const { board, lead } = best;
+          const hasRoom = boardHasRoom(board, lead.item) && hostHasRoom(lead.item);
+          const swapOut = hasRoom ? null : yield* swapFor(lead.item, board);
+          tried.add(lead.item.itemId);
+          // Without an item to pause it keeps its place at the front and nothing changes.
+          if (lead.start === null || (!hasRoom && swapOut === null)) continue;
+          yield* lead.start(swapOut);
+          if (!started.some(({ item }) => item.itemId === lead.item.itemId)) {
+            // It waits for a device now, which can go to it like to any other waiter. One that
+            // was free enough after all comes back as granted.
+            yield* freeDevices;
+            tried.delete(lead.item.itemId);
+          }
+        }
+
+        // Then everything else, in the slots that are left. Boards take turns.
         let progressed = true;
         while (progressed) {
           progressed = false;
           for (const board of candidates) {
-            if (usageLimitedBoards.has(board.projectId)) continue;
-            const capacity = liveProjects.get(board.projectId)
-              ? Math.max(1, board.maxConcurrentAgents)
-              : 1;
-            const occupied = reservedByProject.get(board.projectId) ?? 0;
-            const full = occupied >= capacity || slotsTaken() >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL;
+            const { projectId } = board;
+            if (usageLimitedBoards.has(projectId)) continue;
+            if (
+              occupiedOn(projectId) >= capacityOf(board) ||
+              slotsTaken() >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL
+            )
+              continue;
             const manualBoard = board.autoDequeue === false;
-            if (full && manualBoard) continue;
-            const claimNow = yield* nowIso;
-            const queuedNextId = manualBoard
-              ? null
-              : yield* store.nextQueuedItemId(board.projectId, claimNow, waitingForSpace, full);
-            const queuedNext =
-              queuedNextId === null ? null : Option.getOrNull(yield* store.getItem(queuedNextId));
-            const memoryHeld =
-              holdForMemory || (memoryShort && running + started.length > displaced.length);
-            const priorityRunDue =
-              queuedNext !== null &&
-              isVibePriorityRunDue(queuedNext, Date.parse(claimNow)) &&
-              !memoryHeld &&
-              !(yield* Ref.get(inFlightItems)).has(queuedNext.itemId);
-            // Only priority-scheduled runs may start on a full board, by pausing another item.
-            const allGrantedWaiters = yield* store.listGrantedResourceWaiters(board.projectId);
-            if (full && !priorityRunDue && allGrantedWaiters.length === 0) continue;
-            const gate = yield* boards.activationGate(board.projectId);
+            const gate = yield* boards.activationGate(projectId);
             // A blocker waiting on a host resource still holds the board, but its
             // own granted lease must be able to resume it.
             const blockerAwaitsResource = gate.blockerStatus === "waiting-resource";
@@ -10400,189 +10895,74 @@ export const make = Effect.gen(function* () {
             ) {
               continue;
             }
-            // A due priority-scheduled run takes the slot ahead of everything but a hold.
-            const goesFirst = priorityRunDue && gate.blockerId === null;
-            // Items whose host resource lease was granted take the next free slot ahead of queued items.
-            const grantedWaiters = goesFirst
-              ? []
-              : gate.blockerId === null
-                ? allGrantedWaiters
-                : blockerAwaitsResource
-                  ? allGrantedWaiters.filter((waiter) => waiter.itemId === gate.blockerId)
-                  : [];
-            let claimedGrantedWaiter = false;
-            let windingDownGrantedWaiters = 0;
-            for (const grantedWaiter of grantedWaiters) {
-              const waiting = Option.getOrNull(yield* store.getItem(grantedWaiter.itemId));
-              if (waiting === null || waiting.status !== "waiting-resource") continue;
-              const itemLeases = yield* store.listItemResourceLeases(waiting.itemId);
-              if (itemLeases.some((entry) => entry.state === "waiting")) continue;
-              const grantedLeases = itemLeases.filter((entry) => entry.state === "granted");
-              if (grantedLeases.length === 0) continue;
-              // Wait for turn 1 to finish winding down before resuming the waiter so we never
-              // dispatch over a live turn or bind stale pre-wait process snapshots.
-              const shell =
-                waiting.workerThreadId !== null
-                  ? Option.getOrNull(yield* getShell(waiting.workerThreadId))
-                  : null;
-              if (shell !== null && vibeThreadHasActiveTurn(shell)) {
-                windingDownGrantedWaiters += 1;
-                continue;
-              }
-              const now = yield* nowIso;
-              const { summary, granted, off } = describeGrantedLeases(itemLeases, deviceResources);
-              const isPreStartWait =
-                waiting.workerThreadId === null || waiting.workspaceKind === null;
-              // A priority-scheduled run that had to wait for a device before its first start
-              // still may not wait for a slot as well.
-              const swapOut =
-                full && waiting.startedAt === null && isVibeSchedulePriority(waiting.schedule)
-                  ? yield* swapFor(waiting)
-                  : null;
-              if (full && swapOut === null) continue;
-              const resumed: VibeItemRecord = {
-                ...waiting,
-                status: "working",
-                ...(isPreStartWait ? { startedAt: waiting.startedAt ?? now } : {}),
-                attention: null,
-                promptMessageId: null,
-                promptText: null,
-                promptDispatchedAt: null,
-                promptAttempts: 0,
-                resumeNote: isPreStartWait
-                  ? extractQueuedSteeringSection(waiting.resumeNote)
-                  : [
-                      ...(granted
-                        ? [
-                            `Device resource lease granted for "${granted}". You now hold the lease. Proceed with the work that needed "${granted}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
-                          ]
-                        : []),
-                      ...(off
-                        ? [
-                            `The owner turned off "${off}" in device settings, so it has no limit right now. Proceed with the work that needed "${off}" without waiting for it.`,
-                          ]
-                        : []),
-                    ].join(" "),
-                updatedAt: now,
-              };
-              const swap = yield* store.withTransaction(
-                Effect.gen(function* () {
-                  const swap = yield* saveStart(resumed, swapOut, now);
-                  for (const grantedLease of grantedLeases) {
-                    yield* store.updateResourceLease({
-                      leaseId: grantedLease.leaseId,
-                      state: "held",
-                      processToken: null,
-                      holderEpoch: store.runtimeEpoch,
-                      processObserved: false,
-                      grantedAt: grantedLease.grantedAt ?? now,
-                    });
+            // Nothing is kept from an item that holds its board.
+            const hasRoom = (item: VibeItemRecord | null) =>
+              gate.blockerId !== null || (boardHasRoom(board, item) && hostHasRoom(item));
+            const claimLead = (leads: Iterable<Effect.Effect<Lead | null, ClaimError>>) =>
+              Effect.gen(function* () {
+                let windingDown = 0;
+                for (const read of leads) {
+                  const lead = yield* read;
+                  if (lead === null) continue;
+                  if (lead.start === null) {
+                    if (!awaited.has(lead.item.itemId)) windingDown += 1;
+                    continue;
                   }
-                  return swap;
-                }),
-              );
-              for (const b of allBoards) resourceWaitChangedProjects.add(b.projectId);
-              yield* finishStart(
-                resumed,
-                isPreStartWait ? `${summary} Starting work.` : `${summary} Resuming work.`,
-                swap,
-              );
-              progressed = true;
-              claimedGrantedWaiter = true;
-              break;
-            }
-            if (claimedGrantedWaiter || blockerAwaitsResource || (full && !goesFirst)) continue;
-            // Items whose merge dependency landed (or was cleared/removed) take the next free slot ahead of queued items.
-            const readyMergeWaiters =
-              gate.blockerId === null && !goesFirst
-                ? yield* store.listReadyMergeWaiters(board.projectId)
-                : [];
-            let claimedMergeWaiter = false;
-            let windingDownMergeWaiters = 0;
-            for (const readyWaiter of readyMergeWaiters) {
-              const waiting = Option.getOrNull(yield* store.getItem(readyWaiter.itemId));
-              if (waiting === null || waiting.status !== "waiting-merge") continue;
-              const shell =
-                waiting.workerThreadId !== null
-                  ? Option.getOrNull(yield* getShell(waiting.workerThreadId))
-                  : null;
-              if (shell !== null && vibeThreadHasActiveTurn(shell)) {
-                windingDownMergeWaiters += 1;
-                continue;
-              }
-              const now = yield* nowIso;
-              const resumed: VibeItemRecord = {
-                ...waiting,
-                status: "working",
-                attention: null,
-                promptMessageId: null,
-                promptText: null,
-                promptDispatchedAt: null,
-                promptAttempts: 0,
-                resumeNote: buildMergeWaitResumeNote(readyWaiter, waiting),
-                updatedAt: now,
-              };
-              yield* store.withTransaction(
-                Effect.gen(function* () {
-                  yield* store.deleteMergeWait(waiting.itemId);
-                  yield* store.saveItem(resumed);
-                }),
-              );
-              started.push({
-                item: resumed,
-                noteText: buildMergeWaitResumeSystemNote(readyWaiter),
+                  if (!hasRoom(lead.item)) continue;
+                  yield* lead.start(null);
+                  return { claimed: true, windingDown };
+                }
+                return { claimed: false, windingDown };
               });
-              reservedByProject.set(board.projectId, occupied + 1);
+            // Items whose host resource lease was granted take the next free slot ahead of queued items.
+            const granted = yield* claimLead(
+              (yield* store.listGrantedResourceWaiters(projectId))
+                .filter(({ itemId }) =>
+                  gate.blockerId === null
+                    ? true
+                    : blockerAwaitsResource && itemId === gate.blockerId,
+                )
+                .map(({ itemId }) => grantedLead(itemId)),
+            );
+            if (granted.claimed) progressed = true;
+            if (granted.claimed || blockerAwaitsResource) continue;
+            // Items whose merge dependency landed (or was cleared/removed) take the next free slot ahead of queued items.
+            const merged = yield* claimLead(
+              gate.blockerId === null
+                ? (yield* store.listReadyMergeWaiters(projectId)).map(mergeLead)
+                : [],
+            );
+            if (merged.claimed) {
               progressed = true;
-              claimedMergeWaiter = true;
-              break;
+              continue;
             }
-            if (claimedMergeWaiter) continue;
             // Reserve free slots for granted resource waiters and ready merge waiters still finishing
             // turn 1 so regular queued items cannot steal their priority slot.
             if (
-              !goesFirst &&
-              occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity
+              occupiedOn(projectId) + granted.windingDown + merged.windingDown >=
+              capacityOf(board)
             )
               continue;
-            if (memoryHeld) continue;
+            if (memoryHeld()) continue;
             // On a manual board only items the owner already started may go on by themselves.
-            const manualRetries = manualBoard
-              ? [...spaceRetries]
-                  .filter(([, retry]) => retry.manual && retry.projectId === board.projectId)
-                  .map(([itemId]) => itemId)
-              : null;
-            const nextId = manualRetries
-              ? (manualRetries.find(
-                  (itemId) =>
+            const nextId = manualBoard
+              ? ([...spaceRetries].find(
+                  ([itemId, retry]) =>
+                    retry.manual &&
+                    retry.projectId === projectId &&
                     !waitingForSpace.has(itemId) &&
                     (gate.blockerId === null || gate.blockerId === itemId),
-                ) ?? null)
-              : (gate.blockerId ?? queuedNextId);
+                )?.[0] ?? null)
+              : (gate.blockerId ??
+                (yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace)));
             if (nextId === null) continue;
-            const next =
-              nextId === queuedNext?.itemId
-                ? queuedNext
-                : Option.getOrNull(yield* store.getItem(nextId));
+            const next = Option.getOrNull(yield* store.getItem(nextId));
             if (next === null || next.status !== "queued" || isVibeContained(next)) continue;
             // Pausing can requeue an item while its merge step is still landing. Let that
             // step finish first; it wakes the scheduler when it does.
             if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;
-            const needsFreshWorktree =
-              liveProjects.get(board.projectId) === true &&
-              next.workspaceKind !== "folder" &&
-              next.worktreePath === null;
-            const boardPause = spaceBlockedBoards.get(board.projectId);
-            const mustWait =
-              waitingForSpace.has(nextId) ||
-              (needsFreshWorktree &&
-                ((spaceBlockedBoards.has(board.projectId) &&
-                  // A setting only the owner can fix goes to Needs you, one item at a time.
-                  (boardPause?.kind !== "config" || slotsTaken() > 0)) ||
-                  // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
-                  // per drain pass so its real disk footprint is measured before claiming more.
-                  (tightDiskBoards.has(board.projectId) && claimedNewWorktrees >= 1)));
-            if (mustWait) {
+            if (!hasRoom(next)) continue;
+            if (mustWaitForSpace(next)) {
               // A hold keeps holding the board. Otherwise look for work that needs no room.
               if (
                 nextId !== gate.blockerId &&
@@ -10594,77 +10974,11 @@ export const make = Effect.gen(function* () {
               }
               continue;
             }
-            // Last read before anything is written: without an item to pause, the run keeps
-            // its place at the front and nothing changes.
-            const swapOut = full ? yield* swapFor(next) : null;
-            if (full && swapOut === null) continue;
-            const now = yield* nowIso;
-            // Handing in gave these back, and a review runs without them.
-            if ((next.requiredResources?.length ?? 0) > 0 && !vibeReviewIsNext(next)) {
-              const resourceOutcome = yield* store.withTransaction(
-                Effect.gen(function* () {
-                  const outcome = yield* acquireItemRequiredResourcesTx({
-                    store,
-                    item: next,
-                    readLeaseTurn: boards.readLeaseTurn,
-                    threadId: next.workerThreadId ?? pendingResourceWaitThreadId(next.itemId),
-                    now,
-                    addSystemNote: (target, text) =>
-                      store.insertNote({
-                        noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
-                        itemId: target.itemId,
-                        kind: "system",
-                        text,
-                        createdAt: now,
-                      }),
-                  });
-                  if (outcome.status === "waiting") {
-                    return { outcome, item: null as VibeItemRecord | null, swap: null };
-                  }
-                  const startedItem = startQueuedItem(next, now);
-                  const swap = yield* saveStart(startedItem, swapOut, now);
-                  return { outcome, item: startedItem, swap };
-                }),
-              );
-              for (const pid of resourceOutcome.outcome.changedProjects) {
-                resourceWaitChangedProjects.add(pid);
-              }
-              if (resourceOutcome.outcome.status === "waiting" || resourceOutcome.item === null) {
-                // Waiting frees the board worker slot immediately so routine queued tasks can start.
-                progressed = true;
-                continue;
-              }
-              yield* finishStart(
-                resourceOutcome.item,
-                goesFirst
-                  ? PRIORITY_RUN_STARTED
-                  : resourceOutcome.outcome.status === "acquired"
-                    ? `Picked up from the queue with device resource(s): ${resourceOutcome.outcome.resources
-                        .map((entry) =>
-                          entry.unit === "percent"
-                            ? `${entry.resource} (${entry.amount}%)`
-                            : `${entry.resource} (${entry.amount} ${entry.amount === 1 ? "slot" : "slots"})`,
-                        )
-                        .join(", ")}.`
-                    : "Picked up from the queue.",
-                resourceOutcome.swap,
-              );
-              if (needsFreshWorktree) claimedNewWorktrees += 1;
-              progressed = true;
-              continue;
-            }
-            const item = startQueuedItem(next, now);
-            const swap = yield* store.withTransaction(saveStart(item, swapOut, now));
-            yield* finishStart(
-              item,
-              goesFirst ? PRIORITY_RUN_STARTED : "Picked up from the queue.",
-              swap,
-            );
-            if (needsFreshWorktree) claimedNewWorktrees += 1;
+            yield* startQueued(next, null, null);
             progressed = true;
           }
         }
-        return { started, displaced, resourceWaitChangedProjects };
+        return { started, displaced, deviceNotes, resourceWaitChangedProjects };
       }),
     );
     const notifiedProjects = new Set<ProjectId>();
@@ -10674,13 +10988,15 @@ export const make = Effect.gen(function* () {
       yield* boards.changed(item.projectId);
       yield* note(item, noteText);
     }
-    for (const { item, noteText } of claimed.displaced) {
+    for (const { item, noteText } of [...claimed.displaced, ...claimed.deviceNotes]) {
       notifiedProjects.add(item.projectId);
       yield* boards.changed(item.projectId);
       yield* note(item, noteText);
     }
-    // Frees the devices the paused items held. It takes the board lock itself.
-    if (claimed.displaced.length > 0) yield* boards.reconcileResourceLeases();
+    // Hands on the devices the paused items held. It takes the board lock itself.
+    if (claimed.displaced.length > 0) {
+      yield* boards.settlePausedLeases(claimed.displaced.map(({ item }) => item.itemId));
+    }
     for (const pid of claimed.resourceWaitChangedProjects) {
       if (!notifiedProjects.has(pid)) {
         yield* boards.changed(pid);
