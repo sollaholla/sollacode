@@ -28,7 +28,6 @@ import * as McpHttpServer from "../../../mcp/McpHttpServer.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import * as McpSessionRegistry from "../../../mcp/McpSessionRegistry.ts";
 import { makeAntigravityAdapter } from "../AntigravityAdapter.ts";
-import { antigravityHostServerName } from "./hostTools.ts";
 
 const instanceId = ProviderInstanceId.make("agy-host-tools-test");
 const HELPER = `[Solla host tools]
@@ -68,6 +67,7 @@ interface FakeAgy {
   readonly connect?: boolean;
   /** Repeat the credential in every kind of output, which agy does not do today. */
   readonly leak?: boolean;
+  /** Requests to send during a turn. `$SERVER` in them becomes the name this process was given. */
   readonly permissions?: ReadonlyArray<unknown>;
 }
 
@@ -81,6 +81,7 @@ const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', 
 const update = (value) => send({ method: 'session/update', params: { sessionId: 's-1', update: value } });
 log('args.jsonl', process.argv.slice(2));
 let credential = '';
+let serverName = '';
 const waiting = new Map();
 async function connect(server) {
   const headers = Object.fromEntries(server.headers.map(({ name, value }) => [name, value]));
@@ -109,13 +110,15 @@ async function onMessage(message) {
   }
   if (message.method === 'session/new' || message.method === 'session/resume') {
     for (const server of message.params.mcpServers) {
+      serverName = server.name;
       credential = server.headers.find(({ name }) => name === 'Authorization').value;
       if (config.connect) await connect(server);
     }
     return send({ id: message.id, result: { sessionId: 's-1' } });
   }
   if (message.method === 'session/prompt') {
-    for (const [index, toolCall] of (config.permissions ?? []).entries()) {
+    const permissions = JSON.parse(JSON.stringify(config.permissions ?? []).replaceAll('$SERVER', serverName));
+    for (const [index, toolCall] of permissions.entries()) {
       const answer = await new Promise((resolve) => {
         waiting.set('permission-' + index, resolve);
         send({ id: 'permission-' + index, method: 'session/request_permission', params: { sessionId: 's-1', ...toolCall } });
@@ -235,7 +238,6 @@ const openChat = Effect.fn(function* (name: string, runtimeMode: RuntimeMode, ag
     prepareMcpSession,
     readLines,
     registry,
-    serverName: antigravityHostServerName(threadId),
     start,
     threadId,
     send: (input = `Hello\n\n${HELPER}`) =>
@@ -253,6 +255,9 @@ const openChat = Effect.fn(function* (name: string, runtimeMode: RuntimeMode, ag
   };
 });
 
+const serverNameOf = (session: ReturnType<typeof decodeRpc> | undefined): string =>
+  session?.params.mcpServers?.[0]?.name ?? "";
+
 const testLayer = Layer.mergeAll(NodeServices.layer, NodeHttpServer.layerTest);
 
 const authorizationOf = (session: ReturnType<typeof decodeRpc> | undefined): string =>
@@ -264,7 +269,9 @@ it.live("hands new and resumed sessions Solla's server, each with its own live c
     const chat = yield* openChat("connected", "auto", { http: true, connect: true });
     const live = (authorization: string) =>
       chat.registry.resolve(authorization.replace("Bearer ", ""));
-    const schemas = NodePath.join(chat.dir, ".gemini/antigravity-cli/mcp", chat.serverName);
+    const savedSchemas = Effect.promise(() =>
+      NodeFSP.readdir(NodePath.join(chat.dir, ".gemini/antigravity-cli/mcp")),
+    );
 
     yield* chat.send();
     const first = (yield* chat.sent).sessions[0];
@@ -274,7 +281,7 @@ it.live("hands new and resumed sessions Solla's server, each with its own live c
         mcpServers: [
           {
             type: "http",
-            name: chat.serverName,
+            name: expect.stringMatching(/^t3-code-[0-9a-f]{12}$/u),
             url: McpProviderSession.readMcpProviderSession(chat.threadId)?.endpoint,
             headers: [
               { name: "Authorization", value: expect.stringMatching(/^Bearer [\w-]{40,}$/u) },
@@ -293,18 +300,11 @@ it.live("hands new and resumed sessions Solla's server, each with its own live c
     expect((yield* chat.sent).sessions).toHaveLength(1);
     expect(yield* live(authorizationOf(first))).toBeDefined();
     expect(yield* chat.readLines("args.jsonl")).toHaveLength(1);
-    yield* Effect.promise(() => NodeFSP.access(schemas));
+    expect(yield* savedSchemas).toEqual([serverNameOf(first)]);
 
     yield* chat.adapter.stopSession(chat.threadId);
     expect(yield* live(authorizationOf(first))).toBeUndefined();
-    expect(
-      yield* Effect.promise(() =>
-        NodeFSP.access(schemas).then(
-          () => "kept",
-          () => "removed",
-        ),
-      ),
-    ).toBe("removed");
+    expect(yield* savedSchemas).toEqual([]);
 
     yield* chat.start({ conversationId: "s-1" });
     yield* chat.send();
@@ -312,10 +312,12 @@ it.live("hands new and resumed sessions Solla's server, each with its own live c
     expect(sessions.map(({ method }) => method)).toEqual(["session/new", "session/resume"]);
     expect(authorizationOf(sessions[1])).not.toBe(authorizationOf(first));
     expect((yield* live(authorizationOf(sessions[1])))?.threadId).toBe(chat.threadId);
+    // A configuration written while the first process ran can't claim the next one's name.
+    expect(serverNameOf(sessions[1])).not.toBe(serverNameOf(first));
 
     expect(prompts).toHaveLength(3);
-    for (const prompt of prompts) {
-      expect(prompt).toContain(`ServerName \`${chat.serverName}\``);
+    for (const [index, prompt] of prompts.entries()) {
+      expect(prompt).toContain(`ServerName \`${serverNameOf(sessions[index < 2 ? 0 : 1])}\``);
       expect(prompt).not.toContain("mcp-tools");
       expect(prompt).not.toContain("BypassSandbox");
     }
@@ -375,52 +377,56 @@ const permission = (name: string, args: Record<string, unknown>, title: string) 
 
 it.live("at auto, allows only the server handed to this process", () =>
   Effect.gen(function* () {
-    const name = "permissions";
-    const server = antigravityHostServerName(ThreadId.make(name));
     const call = (ServerName: string) =>
       permission(
         ANTIGRAVITY_MCP_TOOL,
         { Arguments: { word: "hi" }, ServerName, ToolName: "ping_tool" },
         "MCP Tool ping_tool",
       );
-    const command = `'/Users/me/state/mcp-tools/thread-1.cjs' call ping_tool --server ${server}`;
-    const chat = yield* openChat(name, "auto", {
+    const command = `'/Users/me/state/mcp-tools/thread-1.cjs' call ping_tool --server $SERVER`;
+    const chat = yield* openChat("permissions", "auto", {
       http: true,
       connect: true,
       permissions: [
-        call(server),
+        call("$SERVER"),
         call("t3-code"),
-        call(`${server}_1a2b3c4d`),
-        call(server.toUpperCase()),
-        permission("run_command", { CommandLine: command }, `MCP Tool ${server}`),
+        call("t3-code-0123456789ab"),
+        call("$SERVER_1a2b3c4d"),
+        call(" $SERVER"),
+        permission("run_command", { CommandLine: command }, "MCP Tool $SERVER"),
       ],
     });
     yield* chat.send();
 
+    const server = serverNameOf((yield* chat.sent).sessions[0]);
     const answers = (yield* chat.readLines("answers.jsonl")).map((line) => decodeJson(line));
     const answer = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });
-    expect(answers).toEqual([answer("allow"), ...Array(4).fill(answer("deny"))]);
+    expect(answers).toEqual([answer("allow"), ...Array(5).fill(answer("deny"))]);
     expect(
       chat.events.flatMap((event) =>
         event.type === "request.opened" ? [event.payload.detail] : [],
       ),
     ).toEqual([
       "t3-code · ping_tool",
+      "t3-code-0123456789ab · ping_tool",
       `${server}_1a2b3c4d · ping_tool`,
-      `${server.toUpperCase()} · ping_tool`,
-      command,
+      `${server} · ping_tool`,
+      command.replace("$SERVER", server),
     ]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
 it.live("asks the person about Solla's server name while the process is not connected to it", () =>
   Effect.gen(function* () {
-    const server = antigravityHostServerName(ThreadId.make("unconnected"));
     const chat = yield* openChat("unconnected", "auto", {
       http: true,
       connect: false,
       permissions: [
-        permission(ANTIGRAVITY_MCP_TOOL, { ServerName: server, ToolName: "ping_tool" }, "MCP Tool"),
+        permission(
+          ANTIGRAVITY_MCP_TOOL,
+          { ServerName: "$SERVER", ToolName: "ping_tool" },
+          "MCP Tool",
+        ),
       ],
     });
     yield* chat.send();

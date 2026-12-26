@@ -457,6 +457,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
           ...credential.config,
           ...(shellBridgeInstructions ? { shellBridgeInstructions } : {}),
         });
+        // After the new session is readable, so a process that starts meanwhile can't miss both.
+        if (credential.config.capabilities) {
+          yield* McpSessionRegistry.setActiveMcpChatCapabilities(
+            threadId,
+            credential.config.capabilities,
+          );
+        }
       } else {
         // The registry is only absent when /mcp never came up. Silence here
         // read downstream as "this thread has no host tools" and providers

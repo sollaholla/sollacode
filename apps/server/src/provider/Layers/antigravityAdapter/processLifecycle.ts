@@ -524,7 +524,12 @@ export function makeProcessLifecycle(
         clientInfo: { name: "solla-code", version: "0.0.0" },
       });
       const mcpServers = antigravitySupportsHttpMcp(initialized)
-        ? yield* openNativeHostTools(proc, config.instanceId)
+        ? yield* openNativeHostTools(proc, {
+            instanceId: config.instanceId,
+            fileSystem,
+            path,
+            home: agyHome,
+          })
         : [];
       const existingConversation = conversationId(context.session.resumeCursor);
       const sessionResult =

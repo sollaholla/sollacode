@@ -31,6 +31,11 @@ export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
+  /**
+   * For a credential that acts for the chat itself but outlives the chat's own, such as one held by
+   * a running provider process. Its capabilities change with the chat's, see `setChatCapabilities`.
+   */
+  readonly followsChat?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -49,6 +54,14 @@ export interface McpSessionRegistryShape {
    */
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly touchProviderSession: (providerSessionId: string) => Effect.Effect<void>;
+  /**
+   * Gives every `followsChat` credential of a thread the capabilities the chat has now, so a right
+   * the chat lost is gone from a process that is still running.
+   */
+  readonly setChatCapabilities: (
+    threadId: ThreadId,
+    capabilities: ReadonlySet<McpInvocationContext.McpCapability>,
+  ) => Effect.Effect<void>;
   /** Records that the holder of this credential was given its tool list. */
   readonly noteToolsListed: (providerSessionId: string) => Effect.Effect<void>;
   /**
@@ -71,6 +84,7 @@ interface CredentialRecord {
   readonly scope: McpInvocationContext.McpInvocationScope;
   readonly lastAliveAt: number;
   readonly listedTools: boolean;
+  readonly followsChat: boolean;
 }
 
 interface RegistryState {
@@ -159,7 +173,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(pruneDead(records, issuedAt));
-        next.set(tokenHash, { tokenHash, scope, lastAliveAt: issuedAt, listedTools: false });
+        next.set(tokenHash, {
+          tokenHash,
+          scope,
+          lastAliveAt: issuedAt,
+          listedTools: false,
+          followsChat: request.followsChat === true,
+        });
         return { records: next };
       });
       return {
@@ -232,6 +252,16 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         });
       },
     ),
+    setChatCapabilities: (threadId, capabilities) =>
+      SynchronizedRef.update(state, ({ records }) => {
+        const next = new Map(records);
+        for (const [tokenHash, record] of records) {
+          if (!record.followsChat || record.scope.threadId !== threadId) continue;
+          const scope = { ...record.scope, capabilities: new Set(capabilities) };
+          next.set(tokenHash, { ...record, scope });
+        }
+        return { records: next };
+      }),
     noteToolsListed: (providerSessionId) =>
       SynchronizedRef.update(state, (current) => {
         for (const [tokenHash, record] of current.records) {
@@ -311,6 +341,15 @@ export const revokeActiveMcpProviderSession = (providerSessionId: string): Effec
 export const touchActiveMcpProviderSession = (providerSessionId: string): Effect.Effect<void> =>
   activeMcpSessionRegistry
     ? activeMcpSessionRegistry.touchProviderSession(providerSessionId)
+    : Effect.void;
+
+/** See `McpSessionRegistryShape.setChatCapabilities`. */
+export const setActiveMcpChatCapabilities = (
+  threadId: ThreadId,
+  capabilities: ReadonlySet<McpInvocationContext.McpCapability>,
+): Effect.Effect<void> =>
+  activeMcpSessionRegistry
+    ? activeMcpSessionRegistry.setChatCapabilities(threadId, capabilities)
     : Effect.void;
 
 /** See `McpSessionRegistryShape.hasListedTools`. */

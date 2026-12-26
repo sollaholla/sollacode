@@ -224,6 +224,37 @@ it.effect("preserves granted standard MCP capabilities on Vibe reviewer and advi
   }),
 );
 
+it.effect("moves a running process to the chat's current rights, and no other credential", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const providerInstanceId = ProviderInstanceId.make("antigravity");
+    const issue = (threadId: ThreadId, followsChat: boolean) =>
+      registry
+        .issue({
+          threadId,
+          providerInstanceId,
+          capabilities: new Set(["history", "app-update"]),
+          followsChat,
+        })
+        .pipe(
+          Effect.map(({ config }) =>
+            registry
+              .resolve(config.authorizationHeader.replace(/^Bearer\s+/, ""))
+              .pipe(Effect.map((scope) => [...(scope?.capabilities ?? [])])),
+          ),
+        );
+    const threadId = ThreadId.make("thread-rights");
+    const process = yield* issue(threadId, true);
+    const terminal = yield* issue(threadId, false);
+    const otherChat = yield* issue(ThreadId.make("thread-rights-other"), true);
+
+    yield* registry.setChatCapabilities(threadId, new Set(["history", "contacts"]));
+    expect(yield* process).toEqual(["history", "contacts"]);
+    expect(yield* terminal).toEqual(["history", "app-update"]);
+    expect(yield* otherChat).toEqual(["history", "app-update"]);
+  }),
+);
+
 it.effect("remembers which credential was given its tool list, until it ends", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry(() => 1_000);

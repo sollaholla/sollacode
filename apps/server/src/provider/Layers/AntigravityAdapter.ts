@@ -31,7 +31,6 @@ import {
 } from "./antigravityAdapter/adapterContext.ts";
 import { makeBackgroundPolling } from "./antigravityAdapter/backgroundPolling.ts";
 import { makeEventTranslation } from "./antigravityAdapter/eventTranslation.ts";
-import { antigravityHostServerFolder } from "./antigravityAdapter/hostTools.ts";
 import { makeProcessLifecycle } from "./antigravityAdapter/processLifecycle.ts";
 import { makeTurnRuntime } from "./antigravityAdapter/turnRuntime.ts";
 
@@ -51,9 +50,6 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
   const {
     spawner,
     platform,
-    fileSystem,
-    path,
-    agyHome,
     scope,
     events,
     sessions,
@@ -772,16 +768,6 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     }
     for (const starting of Array.from(context.startingProcesses)) {
       yield* closeProcess(context, starting, { graceful: false });
-    }
-    // AGY leaves the tool schemas of this chat's server behind; the next start writes them again.
-    // A session that already restarted is using them.
-    if (agyHome && !sessions.has(threadId)) {
-      yield* fileSystem
-        .remove(antigravityHostServerFolder(path, { home: agyHome, threadId }), {
-          recursive: true,
-          force: true,
-        })
-        .pipe(Effect.ignore);
     }
     emit({
       ...base(threadId),

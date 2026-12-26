@@ -5073,6 +5073,21 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.isTrue(reviewer?.has("vibe"));
       assert.isFalse(advisor?.has("vibe"));
       assert.isTrue(release?.has("vibe"));
+
+      // A provider process that keeps running across a session start keeps only the chat's rights.
+      const runningThreadId = asThreadId("thread-running-capabilities");
+      const running = yield* registry.issue({
+        threadId: runningThreadId,
+        providerInstanceId: codexInstanceId,
+        capabilities: new Set(["collaboration", "agent-builder", "app-update"]),
+        followsChat: true,
+      });
+      const current = yield* capabilitiesOf(runningThreadId);
+      const kept = yield* registry.resolve(
+        running.config.authorizationHeader.replace(/^Bearer\s+/, ""),
+      );
+      assert.deepEqual(kept?.capabilities, current);
+      assert.isFalse(kept?.capabilities.has("agent-builder"));
     }).pipe(
       Effect.provide(
         McpSessionRegistry.layer.pipe(

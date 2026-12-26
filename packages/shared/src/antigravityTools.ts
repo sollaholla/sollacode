@@ -72,8 +72,8 @@ export function parseAntigravityToolOutput(raw: string): AntigravityToolOutput {
 export const ANTIGRAVITY_MCP_TOOL = "call_mcp_tool";
 
 /**
- * The name Solla's server has in one chat's AGY session: `t3-code-` and twelve
- * hex digits. For showing a row only. A name of this shape proves nothing, so
+ * The name Solla's server has in one AGY process: `t3-code-` and twelve hex
+ * digits. For showing a row only. A name of this shape proves nothing, so
  * approvals compare the exact name that was handed to the process.
  */
 const SOLLA_SERVER_NAME = /^t3-code-[0-9a-f]{12}$/;

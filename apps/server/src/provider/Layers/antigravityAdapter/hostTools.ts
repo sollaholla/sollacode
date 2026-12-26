@@ -11,8 +11,9 @@
  */
 import * as NodeCrypto from "node:crypto";
 
-import type { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 
@@ -30,44 +31,42 @@ export interface NativeHostTools {
 }
 
 /**
- * The name of Solla's server in one chat. A plain `t3-code` would lose to a
- * server of that name in the person's or project's own configuration: `agy`
- * keeps theirs and renames ours. It also keeps tool schemas in one folder per
- * name, so chats must not share one.
+ * A name for Solla's server in one process. `agy` tells servers apart by name only: when the
+ * person's or project's own configuration has the same name, `agy` keeps theirs and renames ours.
+ * The name is also all a permission request carries. So it is random and new for each process, and
+ * no configuration `agy` read at its start can hold it, not even one the agent wrote itself.
  */
-export function antigravityHostServerName(threadId: ThreadId): string {
-  const digest = NodeCrypto.createHash("sha256").update(threadId).digest("hex");
-  return `t3-code-${digest.slice(0, 12)}`;
-}
+const makeServerName = Effect.sync(() => `t3-code-${NodeCrypto.randomBytes(6).toString("hex")}`);
 
-/** Where `agy` writes the tool schemas of that server. */
-export function antigravityHostServerFolder(
+/** Where `agy` writes the tool schemas of a server. */
+const antigravityServerFolder = (
   path: Path.Path,
-  input: { readonly home: string; readonly threadId: ThreadId },
-): string {
-  return path.join(
-    input.home,
-    ".gemini",
-    "antigravity-cli",
-    "mcp",
-    antigravityHostServerName(input.threadId),
-  );
-}
+  input: { readonly home: string; readonly serverName: string },
+): string => path.join(input.home, ".gemini", "antigravity-cli", "mcp", input.serverName);
 
 /**
  * The `mcpServers` value for this process, or an empty list for a session
  * without Solla's tools. The process gets a credential of its own that ends
- * with it, so replacing the chat's credential mid-turn can't cut it off.
+ * with it, so replacing the chat's credential mid-turn can't cut it off. Its
+ * rights stay those of the chat.
  */
 export const openNativeHostTools = Effect.fn("AntigravityAdapter.openNativeHostTools")(function* (
   proc: LiveProcess,
-  providerInstanceId: ProviderInstanceId,
+  host: {
+    readonly instanceId: ProviderInstanceId;
+    readonly fileSystem: FileSystem.FileSystem;
+    readonly path: Path.Path;
+    readonly home: string | undefined;
+  },
 ) {
-  const session = McpProviderSession.readMcpProviderSession(proc.threadId);
+  const { threadId } = proc;
+  const session = McpProviderSession.readMcpProviderSession(threadId);
   if (!session) return [];
+  const serverName = yield* makeServerName;
   const issued = yield* McpSessionRegistry.issueActiveMcpCredential({
-    threadId: proc.threadId,
-    providerInstanceId,
+    threadId,
+    providerInstanceId: host.instanceId,
+    followsChat: true,
     ...(session.capabilities ? { capabilities: session.capabilities } : {}),
   }).pipe(
     Effect.tap((credential) =>
@@ -81,9 +80,19 @@ export const openNativeHostTools = Effect.fn("AntigravityAdapter.openNativeHostT
     Effect.uninterruptible,
   );
   if (!issued) return [];
+  // The chat's rights may have changed while the credential was being made.
+  const current = McpProviderSession.readMcpProviderSession(threadId)?.capabilities;
+  if (current) yield* McpSessionRegistry.setActiveMcpChatCapabilities(threadId, current);
+  if (host.home) {
+    // `agy` leaves these behind, and no other process uses this name.
+    const folder = antigravityServerFolder(host.path, { home: host.home, serverName });
+    yield* Scope.addFinalizer(
+      proc.scope,
+      host.fileSystem.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore),
+    );
+  }
   const { authorizationHeader, endpoint, providerSessionId } = issued.config;
   const token = authorizationHeader.replace(/^Bearer /u, "");
-  const serverName = antigravityHostServerName(proc.threadId);
   proc.hostTools = {
     serverName,
     providerSessionId,
@@ -123,7 +132,7 @@ export const connectedHostServer = (proc: LiveProcess): Effect.Effect<string | u
 const HOST_TOOLS_CLOSE = "[/Solla host tools]";
 
 const nativeHostToolsText = (serverName: string) => `[Solla host tools]
-This thread's Solla tools (named t3-code in Solla's other instructions) are connected as the MCP server \`${serverName}\`. Check a tool's schema, then call it with \`call_mcp_tool\` and ServerName \`${serverName}\`. This replaces the shell client and its \`list\`, \`describe\` and \`call\` commands. Tool permissions and approvals still apply.
+This thread's Solla tools (named t3-code in Solla's other instructions) are connected as the MCP server \`${serverName}\`. Check a tool's schema, then call it with \`call_mcp_tool\` and ServerName \`${serverName}\`. Server names from earlier in this conversation no longer work. This replaces the shell client and its \`list\`, \`describe\` and \`call\` commands. Tool permissions and approvals still apply.
 ${HOST_TOOLS_CLOSE}`;
 
 const SANDBOX_NOTE =
