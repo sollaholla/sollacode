@@ -223,3 +223,24 @@ it.effect("preserves granted standard MCP capabilities on Vibe reviewer and advi
     );
   }),
 );
+
+it.effect("remembers which credential was given its tool list, until it ends", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const threadId = ThreadId.make("thread-tools-listed");
+    const issue = registry
+      .issue({ threadId, providerInstanceId: ProviderInstanceId.make("antigravity") })
+      .pipe(Effect.map(({ config }) => config.providerSessionId));
+    const connected = yield* issue;
+    const other = yield* issue;
+
+    yield* registry.noteToolsListed(connected);
+    yield* registry.touch(threadId);
+    expect(yield* registry.hasListedTools(connected)).toBe(true);
+    expect(yield* registry.hasListedTools(other)).toBe(false);
+
+    yield* registry.revokeProviderSession(connected);
+    yield* registry.noteToolsListed(connected);
+    expect(yield* registry.hasListedTools(connected)).toBe(false);
+  }),
+);

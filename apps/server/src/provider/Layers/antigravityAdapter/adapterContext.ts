@@ -51,6 +51,7 @@ import {
 import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import { resolveAntigravityHome } from "../../antigravityAccountAuth.ts";
 import type { AntigravityTranscriptCursor } from "../../antigravityLiveOutput.ts";
+import { routeHostTools, type NativeHostTools } from "./hostTools.ts";
 
 export interface AntigravityAdapterConfig {
   readonly instanceId: ProviderInstanceId;
@@ -205,7 +206,10 @@ export interface ActiveTurn {
 }
 
 export interface LiveProcess {
+  readonly threadId: ThreadId;
   readonly config: ProcessLaunchConfig;
+  /** Solla's own MCP server as handed to this process. Unset when it only has the shell client. */
+  hostTools: NativeHostTools | undefined;
   readonly scope: Scope.Closeable;
   readonly pid: number | undefined;
   readonly stdinQueue: Queue.Queue<string, Cause.Done>;
@@ -591,6 +595,7 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
     );
   });
 
+  /** Sends a prompt, with its host-tools text rewritten for how `target` reaches Solla's tools. */
   const enqueuePrompt = Effect.fn("AntigravityAdapter.enqueuePrompt")(function* (
     target: LiveProcess,
     promptBlocks: ReadonlyArray<Record<string, unknown>>,
@@ -598,6 +603,8 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
     if (!target.sessionId) {
       return yield* error("session/prompt", "Antigravity ACP session has no sessionId.");
     }
+    // Kept out of the stored prompt: a retry may go to a process that connected differently.
+    const prompt = yield* routeHostTools(target, promptBlocks);
     const rpcId = ++target.nextRpcId;
     const deferred = yield* Deferred.make<unknown, ProviderAdapterRequestError>();
     target.pendingRpc.set(rpcId, { method: "session/prompt", deferred });
@@ -607,7 +614,7 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
       method: "session/prompt",
       params: {
         sessionId: target.sessionId,
-        prompt: promptBlocks,
+        prompt,
       },
     });
     if (!offered) {

@@ -56,15 +56,21 @@ everyone else's:
 | `edit_file`, `write_file`                 | **Edit file** / **Write file**, filename first with `+N -M` and expandable diff      |
 | `grep_search`, `find_by_name`, `list_dir` | **Search files** / **Find files** / **List folder**                                  |
 | `manage_task`                             | **Check**, **Stop** or **List background tasks**                                     |
+| `call_mcp_tool`                           | The server and tool, such as **github · list_issues**                                |
 
 A command's output is shown without Antigravity's report lines (`Created At`, `Command exited with
 code 0.`, `Command output:`), and a command that exits with a non-zero code is marked failed.
 
-Antigravity reaches Solla's own tools (the browser, other chats, artifacts) by running a small
-helper from its shell. A command that makes one such call appears as the tool that was called, for
-example **t3-code · preview_open**, with the tool's reply, and browser actions get the same headings
-as with other providers. That holds when the call follows a `cd` into the project, and when
-Antigravity pipes the reply through a filter, in which case the row shows what the filter printed.
-A script that does several things, or makes several calls, stays a **Run command** row.
+Antigravity connects to Solla's own tools (the browser, other chats, artifacts) directly. A call
+appears as the tool that was called, for example **t3-code · preview_open**, with the tool's reply,
+and browser actions get the same headings as with other providers. Antigravity doesn't ask for
+permission to call one of these tools. Solla still asks before a consequential action, such as
+sending a message.
+
+If your version of Antigravity can't connect, or the connection fails, it runs a small helper from
+its shell instead, and may then ask for permission to run it. A command that makes one such call
+gets the same row. That holds when the call follows a `cd` into the project, and when Antigravity
+pipes the reply through a filter, in which case the row shows what the filter printed. A script that
+does several things, or makes several calls, stays a **Run command** row.
 
 Rows recorded before 0.1.922 are cleaned up the same way when a current client draws them.

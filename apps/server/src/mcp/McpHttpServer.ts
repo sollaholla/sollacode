@@ -446,6 +446,30 @@ function extractRequestedToolCalls(payload: unknown): Map<string, string> {
   return calls;
 }
 
+function requestsToolList(payload: unknown): boolean {
+  const entries = Array.isArray(payload) ? payload : [payload];
+  return entries.some((entry) => isRecord(entry) && entry.method === "tools/list");
+}
+
+/** Whether a `/mcp` response carries a tool list, and not an error in its place. */
+function carriesToolList(response: HttpServerResponse.HttpServerResponse): boolean {
+  if (response.status !== 200 || response.body._tag !== "Uint8Array") return false;
+  const text = new TextDecoder().decode(response.body.body);
+  const messages = response.body.contentType.includes("text/event-stream")
+    ? text.split(/\r?\n/u).flatMap((line) => (line.startsWith("data:") ? [line.slice(5)] : []))
+    : [text];
+  return messages.some((message) => {
+    try {
+      const payload = JSON.parse(message) as unknown;
+      return (Array.isArray(payload) ? payload : [payload]).some(
+        (entry) => isRecord(entry) && isRecord(entry.result) && Array.isArray(entry.result.tools),
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 function parseToolResultBody(result: Record<string, unknown>): Record<string, unknown> | null {
   if (isRecord(result.structuredContent)) return result.structuredContent;
   if (Array.isArray(result.content)) {
@@ -675,6 +699,7 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
         // Read before the call runs: by the time it answers, the chat may be on its next request.
         const requestId = getLiveSharedTurn(invocation.threadId)?.turnId ?? null;
         let toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined;
+        let toolListRequested = false;
         if (request.method === "POST") {
           const declaredLength = request.headers["content-length"];
           if (declaredLength !== undefined) {
@@ -706,6 +731,7 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
               return mcpMalformedJsonResponse;
             }
             toolCallsById = extractMcpToolCalls(parsedResult.success);
+            toolListRequested = requestsToolList(parsedResult.success);
             requestedToolCalls = extractRequestedToolCalls(parsedResult.success);
             for (const [callId, toolName] of requestedToolCalls) {
               publishSharedThreadObservation(invocation.threadId, {
@@ -731,6 +757,11 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
               requestedToolCalls,
               requestId,
             ),
+          ),
+          Effect.tap((response) =>
+            toolListRequested && carriesToolList(response)
+              ? registry.noteToolsListed(resolved.providerSessionId)
+              : Effect.void,
           ),
         );
       }),

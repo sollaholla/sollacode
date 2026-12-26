@@ -220,6 +220,39 @@ describe("normalizeAntigravityToolPayload", () => {
     });
   });
 
+  it("names an MCP call by its server and tool, with Solla's own server under its usual name", () => {
+    const call = (ServerName: string, output = '{"entries":[]}') =>
+      normalizeAntigravityToolPayload({
+        data: {
+          name: "call_mcp_tool",
+          arguments: { ServerName, ToolName: "thread_history_query", Arguments: { pageSize: 5 } },
+          output: `${REPORT}${output}`,
+        },
+      });
+    const row = (server: string) => ({
+      itemType: "mcp_tool_call",
+      title: `${server} · thread_history_query`,
+      detail: '{\n  "entries": []\n}',
+      data: { item: { server, tool: "thread_history_query", arguments: { pageSize: 5 } } },
+    });
+    const solla = call("t3-code-0123456789ab");
+    expect(solla).toMatchObject(row("t3-code"));
+    expect(normalizeAntigravityToolPayload(solla)).toEqual(solla);
+    // Anyone's server can have a similar name, so it is shown as it is.
+    for (const other of ["github", "t3-code", "t3-code-0123456789ab_1a2b3c4d", "t3-code-other"]) {
+      expect(call(other)).toMatchObject(row(other));
+    }
+    expect(call("github", "3 issues")).toMatchObject({ detail: "3 issues" });
+  });
+
+  it("shows an MCP call whose arguments it cannot read", () => {
+    for (const args of [undefined, "text", {}, { ServerName: 1, ToolName: "x" }]) {
+      expect(
+        normalizeAntigravityToolPayload({ data: { name: "call_mcp_tool", arguments: args } }),
+      ).toMatchObject({ itemType: "mcp_tool_call", title: "MCP tool" });
+    }
+  });
+
   it("keeps a piped Solla tool call's output as the filter wrote it", () => {
     expect(
       normalizeAntigravityToolPayload({

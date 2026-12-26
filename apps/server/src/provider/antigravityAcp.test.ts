@@ -4,10 +4,12 @@ import {
   ANTIGRAVITY_AUTH_RETRY_MAX_ATTEMPTS,
   ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE,
   acpUsageTotalTokens,
+  allowOnceForAntigravityMcpServer,
   antigravityAcpModeForTurn,
   antigravityAcpTurnUsage,
   antigravityAuthExhaustedMessage,
   antigravityAuthRetryDelayMs,
+  antigravitySupportsHttpMcp,
   buildAntigravityAcpArgs,
   buildAntigravityElicitationContent,
   ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
@@ -221,6 +223,36 @@ describe("antigravityAcp helpers", () => {
     expect(selectAntigravityPermissionOptionId(req.options, "acceptForSession")).toBe("allow");
     expect(selectAntigravityPermissionOptionId(req.options, "decline")).toBe("deny");
     expect(selectAntigravityPermissionOptionId(req.options, "cancel")).toBeUndefined();
+  });
+
+  it("reads HTTP MCP support only from a plain true", () => {
+    const reply = (http: unknown) => ({ agentCapabilities: { mcpCapabilities: { http } } });
+    expect(antigravitySupportsHttpMcp(reply(true))).toBe(true);
+    for (const other of [reply(false), reply("true"), { agentCapabilities: {} }, null, "text"]) {
+      expect(antigravitySupportsHttpMcp(other)).toBe(false);
+    }
+  });
+
+  it("allows a tool once, and only on exactly the given server", () => {
+    const once = { optionId: "allow", name: "Allow", kind: "allow_once" };
+    const always = { optionId: "allow-all", name: "Always allow", kind: "allow_always" };
+    const args = { ServerName: "t3-code-0123456789ab", ToolName: "ping_tool", Arguments: {} };
+    const ask = (toolCall: Record<string, unknown>, options: ReadonlyArray<unknown> = [once]) =>
+      allowOnceForAntigravityMcpServer(
+        { sessionId: "s-1", toolCall: { name: "call_mcp_tool", ...toolCall }, options },
+        "t3-code-0123456789ab",
+      );
+    expect(ask({ args, rawInput: args }, [always, once])).toBe("allow");
+    expect(ask({ rawInput: args, _meta: { antigravity: {} } })).toBe("allow");
+
+    expect(ask({ args }, [always])).toBeUndefined();
+    expect(ask({ args }, [])).toBeUndefined();
+    expect(ask({})).toBeUndefined();
+    expect(ask({ args, name: "run_command" })).toBeUndefined();
+    expect(ask({ args, rawInput: { ...args, ServerName: "other" } })).toBeUndefined();
+    for (const ServerName of ["t3-code", "t3-code-0123456789ab ", "T3-CODE-0123456789AB", 1]) {
+      expect(ask({ args: { ...args, ServerName }, title: args.ServerName })).toBeUndefined();
+    }
   });
 
   it("preserves ACP diff content blocks on edit tool calls", () => {

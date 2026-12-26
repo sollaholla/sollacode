@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import type { ProviderAdapterRequestError } from "../../Errors.ts";
 import {
+  antigravitySupportsHttpMcp,
   buildAntigravityAcpArgs,
   findAcpConfigOption,
   isAntigravityNativeLogLine,
@@ -47,6 +48,7 @@ import {
 } from "./adapterContext.ts";
 import type { BackgroundPolling } from "./backgroundPolling.ts";
 import type { EventTranslation } from "./eventTranslation.ts";
+import { openNativeHostTools, redactHostToolsCredential } from "./hostTools.ts";
 
 export interface ProcessLifecycleDeps {
   readonly settleTurn: (
@@ -208,7 +210,9 @@ export function makeProcessLifecycle(
 
     const pidNumber = Number(handle.pid);
     const proc: LiveProcess = {
+      threadId: context.session.threadId,
       config: launchConfig,
+      hostTools: undefined,
       scope: procScope,
       pid: Number.isSafeInteger(pidNumber) && pidNumber > 0 ? pidNumber : undefined,
       stdinQueue,
@@ -333,11 +337,13 @@ export function makeProcessLifecycle(
       const consumeStdout = handle.stdout.pipe(
         Stream.decodeText(),
         Stream.splitLines,
+        Stream.map((line) => redactHostToolsCredential(proc, line)),
         Stream.runForEach(handleLine),
       );
       const consumeStderr = handle.stderr.pipe(
         Stream.decodeText(),
         Stream.splitLines,
+        Stream.map((line) => redactHostToolsCredential(proc, line)),
         Stream.runForEach((chunk) =>
           /Run: attempt \d+ failed \(RESOURCE_EXHAUSTED \(code 429\)/.test(chunk)
             ? Effect.fail(
@@ -508,7 +514,7 @@ export function makeProcessLifecycle(
 
     // Handshake: initialize -> session/resume (when cursor exists) else session/new.
     const handshake = Effect.gen(function* () {
-      yield* sendRpcRequest(proc, "initialize", {
+      const initialized = yield* sendRpcRequest(proc, "initialize", {
         protocolVersion: 1,
         clientCapabilities: {
           elicitation: {
@@ -517,17 +523,20 @@ export function makeProcessLifecycle(
         },
         clientInfo: { name: "solla-code", version: "0.0.0" },
       });
+      const mcpServers = antigravitySupportsHttpMcp(initialized)
+        ? yield* openNativeHostTools(proc, config.instanceId)
+        : [];
       const existingConversation = conversationId(context.session.resumeCursor);
       const sessionResult =
         existingConversation !== undefined
           ? yield* sendRpcRequest(proc, "session/resume", {
               sessionId: existingConversation,
               cwd: launchConfig.cwd,
-              mcpServers: [],
+              mcpServers,
             })
           : yield* sendRpcRequest(proc, "session/new", {
               cwd: launchConfig.cwd,
-              mcpServers: [],
+              mcpServers,
             });
       applySessionMetadata(proc, sessionResult);
       const resolvedSessionId = proc.sessionId ?? existingConversation;

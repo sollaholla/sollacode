@@ -68,9 +68,19 @@ export function parseAntigravityToolOutput(raw: string): AntigravityToolOutput {
   return { text: rest.trimEnd(), exitCode, truncated: preamble !== null };
 }
 
+/** The tool AGY calls every connected MCP server through. */
+export const ANTIGRAVITY_MCP_TOOL = "call_mcp_tool";
+
 /**
- * A call to one of Solla's own tools. AGY has no MCP connection to Solla, so
- * it reaches those tools by running a small helper script from its shell:
+ * The name Solla's server has in one chat's AGY session: `t3-code-` and twelve
+ * hex digits. For showing a row only. A name of this shape proves nothing, so
+ * approvals compare the exact name that was handed to the process.
+ */
+const SOLLA_SERVER_NAME = /^t3-code-[0-9a-f]{12}$/;
+
+/**
+ * A call to one of Solla's own tools made without a connection. When AGY could
+ * not connect to Solla it runs a small helper script from its shell:
  * `… '<userdata>/mcp-tools/thread-<id>.cjs' call <tool> '<json>'`. Left as a
  * command, every such call is a long line of quoted paths; this reads the
  * tool's name and arguments back out so the row can say what was called.
@@ -233,19 +243,21 @@ export function readSollaToolResult(output: string): {
   for (const block of content) {
     const text = asRecord(block)?.text;
     if (typeof text !== "string") continue;
-    const inner = parseJson(text);
-    texts.push(
-      inner !== undefined && inner !== null && typeof inner === "object"
-        ? JSON.stringify(inner, null, 2)
-        : typeof inner === "string"
-          ? inner
-          : text,
-    );
+    texts.push(readableReply(text));
   }
   return {
     text: texts.length > 0 ? texts.join("\n\n") : output,
     isError: asRecord(parsed)?.isError === true,
   };
+}
+
+/** A tool's reply text, indented when it is JSON. */
+function readableReply(text: string): string {
+  const inner = parseJson(text);
+  if (typeof inner === "string") return inner;
+  return inner !== undefined && inner !== null && typeof inner === "object"
+    ? JSON.stringify(inner, null, 2)
+    : text;
 }
 
 function parseJson(value: string): unknown {
@@ -265,7 +277,8 @@ type AntigravityToolKind =
   | { readonly kind: "change"; readonly title: string }
   | { readonly kind: "search"; readonly title: string; readonly queryKeys: ReadonlyArray<string> }
   | { readonly kind: "task" }
-  | { readonly kind: "subagents" };
+  | { readonly kind: "subagents" }
+  | { readonly kind: "mcp" };
 
 const ANTIGRAVITY_TOOLS: Readonly<Record<string, AntigravityToolKind>> = {
   run_command: { kind: "command" },
@@ -278,6 +291,7 @@ const ANTIGRAVITY_TOOLS: Readonly<Record<string, AntigravityToolKind>> = {
   list_dir: { kind: "search", title: "List folder", queryKeys: ["DirectoryPath"] },
   manage_task: { kind: "task" },
   manage_subagents: { kind: "subagents" },
+  [ANTIGRAVITY_MCP_TOOL]: { kind: "mcp" },
 };
 
 /** Whether a tool call is one of AGY's, by the name it was recorded under. */
@@ -321,8 +335,8 @@ export interface AntigravityToolFields {
 /**
  * Rewrite one AGY tool payload into the shape the work log reads: a command
  * with its command line and clean output, a file read or change with its
- * path, a search with its query, a Solla tool call by its name. Anything that
- * is not an AGY tool call is returned as it came.
+ * path, a search with its query, an MCP or Solla tool call by its name.
+ * Anything that is not an AGY tool call is returned as it came.
  */
 export function normalizeAntigravityToolPayload<T extends { readonly data?: unknown }>(
   payload: T,
@@ -340,7 +354,12 @@ export function normalizeAntigravityToolPayload<T extends { readonly data?: unkn
     sollaTool && !sollaTool.filtered && output && !output.truncated && data.item === undefined
       ? readSollaToolResult(output.text)
       : undefined;
-  const text = (sollaResult?.text ?? output?.text)?.slice(0, ANTIGRAVITY_TOOL_OUTPUT_MAX_CHARS);
+  const reply =
+    sollaResult?.text ??
+    (tool.kind === "mcp" && output && !output.truncated
+      ? readableReply(output.text)
+      : output?.text);
+  const text = reply?.slice(0, ANTIGRAVITY_TOOL_OUTPUT_MAX_CHARS);
   const fields = (
     title: string,
     extra: Record<string, unknown>,
@@ -410,6 +429,23 @@ export function normalizeAntigravityToolPayload<T extends { readonly data?: unkn
       return fields(taskTitle(asTrimmedString(args?.Action)), {});
     case "subagents":
       return fields("Subagents", {});
+    case "mcp": {
+      const serverName = asTrimmedString(args?.ServerName);
+      const toolName = asTrimmedString(args?.ToolName);
+      if (!serverName || !toolName) return fields("MCP tool", {}, { itemType: "mcp_tool_call" });
+      const server = SOLLA_SERVER_NAME.test(serverName) ? "t3-code" : serverName;
+      return fields(
+        `${server} · ${toolName}`,
+        {
+          item: {
+            server,
+            tool: toolName,
+            ...(args?.Arguments !== undefined ? { arguments: args.Arguments } : {}),
+          },
+        },
+        { itemType: "mcp_tool_call" },
+      );
+    }
   }
 }
 

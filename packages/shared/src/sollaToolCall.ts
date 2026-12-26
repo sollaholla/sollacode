@@ -7,8 +7,8 @@
  * Providers name these calls by transport, not by what happened:
  * - Claude: `data.toolName` = `mcp__t3-code__workspace_consult`, `data.input` = args
  * - Codex: title `t3-code · workspace_consult`, `data.item` = `{server, tool, arguments}`
- * - Antigravity: title `t3-code · workspace_consult`, args inside the
- *   `… call workspace_consult '{…}'` command line it runs
+ * - Antigravity: as Codex when connected; otherwise the same title, with args
+ *   inside the `… call workspace_consult '{…}'` command line it runs
  * - Grok and other ACP agents: title `mcp__t3-code__workspace_consult: {…}`
  *
  * Only exact Solla tool names count, read from structured fields: a shell

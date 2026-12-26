@@ -9,9 +9,9 @@
  *   bridge): it is raised to cover the wait. Where that would also let a hung
  *   tool run longer, the connection names its usual limit in a header and
  *   Solla's endpoint ends such a call itself.
- * - The limit is fixed (Cursor, Muse, older OpenCode): the connection names it
- *   in a header and a longer wait is shortened, so the call answers "still
- *   running" in time.
+ * - The limit is fixed or unknown (Cursor, Antigravity, Muse, older OpenCode):
+ *   the connection names it in a header and a longer wait is shortened, so the
+ *   call answers "still running" in time.
  *
  * Every number and both headers live here. Where each limit comes from is in
  * docs/architecture/providers.md.
@@ -46,6 +46,8 @@ export const MAX_TOOL_CALL_TIMEOUT_MS = VERIFICATION_MAX_WAIT_SECONDS * 1_000 + 
 
 /** Cursor drops a tool call after this long, and offers no setting for it. */
 export const CURSOR_TOOL_CALL_LIMIT_MS = 60_000;
+/** Antigravity has a limit it doesn't document and we haven't measured, so this is the usual one. */
+export const ANTIGRAVITY_TOOL_CALL_LIMIT_MS = DEFAULT_CALL_TIMEOUT_MS;
 /** Muse moves a tool call to the background after this long. */
 export const MUSE_TOOL_CALL_LIMIT_MS = 240_000;
 /** OpenCode's shell tool ends a command after this long, and the shell bridge with it. */

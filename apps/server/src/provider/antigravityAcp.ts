@@ -27,6 +27,7 @@ import type {
 import { ANTIGRAVITY_QUOTA_WARNINGS } from "@t3tools/shared/agentMode";
 import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import {
+  ANTIGRAVITY_MCP_TOOL,
   ANTIGRAVITY_TOOL_OUTPUT_MAX_CHARS,
   normalizeAntigravityToolPayload,
   type AntigravityToolFields,
@@ -576,6 +577,44 @@ export function antigravityAcpTurnUsage(
   };
 }
 
+/** Whether `initialize` says this `agy` can connect to an HTTP MCP server a client hands it. */
+export function antigravitySupportsHttpMcp(initializeResult: unknown): boolean {
+  const capabilities = asRecord(asRecord(initializeResult)?.agentCapabilities);
+  return asRecord(capabilities?.mcpCapabilities)?.http === true;
+}
+
+/** `server · tool` for an MCP call. AGY's own title names the tool and leaves out the server. */
+function antigravityMcpCallLabel(
+  name: unknown,
+  args: Record<string, unknown> | undefined,
+): string | undefined {
+  if (name !== ANTIGRAVITY_MCP_TOOL) return undefined;
+  const server = asTrimmedString(args?.ServerName);
+  const tool = asTrimmedString(args?.ToolName);
+  return server && tool ? `${server} · ${tool}` : undefined;
+}
+
+/**
+ * The one-time allow option of a permission request, when the request is for a tool on exactly
+ * `serverName`. Undefined means the person decides: another tool, another server however similar
+ * its name, inputs that disagree, or a request without a one-time option. Standing permission is
+ * never given, since AGY could keep it by name. The shape was recorded from agy 1.6.4.
+ */
+export function allowOnceForAntigravityMcpServer(
+  rawParams: unknown,
+  serverName: string,
+): string | undefined {
+  const params = asRecord(rawParams);
+  const toolCall = asRecord(params?.toolCall);
+  if (toolCall?.name !== ANTIGRAVITY_MCP_TOOL) return undefined;
+  const inputs = [toolCall.args, toolCall.rawInput].filter((input) => input !== undefined);
+  if (inputs.length === 0) return undefined;
+  if (!inputs.every((input) => asRecord(input)?.ServerName === serverName)) return undefined;
+  return parseAntigravityPermissionRequest(rawParams).options.find(
+    (option) => option.kind === "allow_once",
+  )?.optionId;
+}
+
 /** Parses `session/request_permission` params from `agy acp`. */
 export function parseAntigravityPermissionRequest(rawParams: unknown): {
   readonly requestType: Extract<
@@ -604,6 +643,7 @@ export function parseAntigravityPermissionRequest(rawParams: unknown): {
   const args = asRecord(toolCall?.args) ?? asRecord(toolCall?.rawInput);
   const detail =
     asTrimmedString(args?.CommandLine) ??
+    antigravityMcpCallLabel(toolCall?.name, args) ??
     asTrimmedString(toolCall?.title) ??
     asTrimmedString(toolCall?.name) ??
     "Approve tool call";

@@ -12,6 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import {
   ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
+  allowOnceForAntigravityMcpServer,
   buildAntigravityElicitationContent,
   classifyAntigravityAssistantChunk,
   normalizeAntigravityAcpToolCall,
@@ -51,6 +52,7 @@ import {
 } from "./adapterContext.ts";
 import type { UserInputReply } from "../../Services/ProviderAdapter.ts";
 import type { BackgroundPolling } from "./backgroundPolling.ts";
+import { connectedHostServer } from "./hostTools.ts";
 
 export interface EventTranslationDeps {
   readonly openReactiveTurn: (
@@ -203,6 +205,21 @@ export function makeEventTranslation(
 
       if (context.session.runtimeMode === "full-access") {
         yield* replyWithDecision("acceptForSession");
+        return;
+      }
+
+      // Solla's own tools carry their own approvals, so AGY's extra question is answered here.
+      const hostServer = yield* connectedHostServer(proc);
+      const hostToolOption =
+        hostServer === undefined
+          ? undefined
+          : allowOnceForAntigravityMcpServer(rawParams, hostServer);
+      if (hostToolOption !== undefined) {
+        yield* sendJsonLine(proc, {
+          jsonrpc: "2.0",
+          id: rpcId,
+          result: { outcome: { outcome: "selected", optionId: hostToolOption } },
+        });
         return;
       }
 

@@ -49,6 +49,13 @@ export interface McpSessionRegistryShape {
    */
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly touchProviderSession: (providerSessionId: string) => Effect.Effect<void>;
+  /** Records that the holder of this credential was given its tool list. */
+  readonly noteToolsListed: (providerSessionId: string) => Effect.Effect<void>;
+  /**
+   * Whether the holder of this credential has been given its tool list. That is the proof that a
+   * provider's own MCP client connected, for a provider that doesn't report a failed connection.
+   */
+  readonly hasListedTools: (providerSessionId: string) => Effect.Effect<boolean>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
@@ -63,6 +70,7 @@ interface CredentialRecord {
   readonly tokenHash: string;
   readonly scope: McpInvocationContext.McpInvocationScope;
   readonly lastAliveAt: number;
+  readonly listedTools: boolean;
 }
 
 interface RegistryState {
@@ -151,7 +159,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(pruneDead(records, issuedAt));
-        next.set(tokenHash, { tokenHash, scope, lastAliveAt: issuedAt });
+        next.set(tokenHash, { tokenHash, scope, lastAliveAt: issuedAt, listedTools: false });
         return { records: next };
       });
       return {
@@ -224,6 +232,25 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         });
       },
     ),
+    noteToolsListed: (providerSessionId) =>
+      SynchronizedRef.update(state, (current) => {
+        for (const [tokenHash, record] of current.records) {
+          if (record.scope.providerSessionId !== providerSessionId) continue;
+          if (record.listedTools) return current;
+          return {
+            records: new Map(current.records).set(tokenHash, { ...record, listedTools: true }),
+          };
+        }
+        return current;
+      }),
+    hasListedTools: (providerSessionId) =>
+      SynchronizedRef.get(state).pipe(
+        Effect.map(({ records }) =>
+          Array.from(records.values()).some(
+            (record) => record.scope.providerSessionId === providerSessionId && record.listedTools,
+          ),
+        ),
+      ),
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => record.scope.providerSessionId === providerSessionId);
@@ -285,6 +312,14 @@ export const touchActiveMcpProviderSession = (providerSessionId: string): Effect
   activeMcpSessionRegistry
     ? activeMcpSessionRegistry.touchProviderSession(providerSessionId)
     : Effect.void;
+
+/** See `McpSessionRegistryShape.hasListedTools`. */
+export const activeMcpProviderSessionListedTools = (
+  providerSessionId: string,
+): Effect.Effect<boolean> =>
+  activeMcpSessionRegistry
+    ? activeMcpSessionRegistry.hasListedTools(providerSessionId)
+    : Effect.succeed(false);
 
 /**
  * Refreshes the liveness of a thread's MCP credential. Called on every provider
