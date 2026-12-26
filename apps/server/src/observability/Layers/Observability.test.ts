@@ -116,6 +116,20 @@ describe("server local trace filtering", () => {
     "observeTaskEvent",
     "decideRuntimeStateCommand",
     "ensureAssistantTextBlock",
+    "VcsStatusBroadcaster.refreshRemoteStatus",
+    "VcsStatusBroadcaster.updateCachedRemoteStatus",
+    "GitWorkflowService.detectGitRepositoryForStatus",
+    "VcsDriverRegistry.detect",
+    "VcsProjectConfig.resolveKind",
+    "VcsProjectConfig.findConfigPath",
+    "invalidateRemoteStatus",
+    "remoteStatus",
+    "readRemoteStatus",
+    "lookupStatusPr",
+    "statusDetailsRemote",
+    "computeAheadCountAgainstBase",
+    "resolveBaseBranchForNoUpstream",
+    "shell.isExecutableFile",
   ];
 
   it.each(OTHER_ROUTINE_SPANS)("drops %s unless it failed, was slow or logged", (name) => {
@@ -141,6 +155,11 @@ describe("server local trace filtering", () => {
       "PortDiscovery.probeCommonPorts",
       "terminal.applySubprocessInspect",
       "SpawnedChatNotices.evaluate",
+      "VcsStatusBroadcaster.publishRemoteStatus",
+      "VcsDriverRegistry.detectResolvedKind",
+      "VcsProjectConfig.readConfiguredKind",
+      "resolveBranchHeadContext",
+      "shell.resolveCommandPath",
     ])
       assert.isTrue(
         shouldPersistServerEffectSpan({ name, durationMs: 3, exit: { _tag: "Success" } }),
@@ -153,6 +172,13 @@ describe("server local trace filtering", () => {
       "VibeScheduler.landGroup",
       "VibeBoards.approveDeploy",
       "Vibe.git.rev-parse",
+      "GitVcsDriver.readConfigValue",
+      "GitVcsDriver.statusDetailsRemote.tracking",
+      "GitVcsDriver.resolveBaseBranchForNoUpstream.config",
+      "GitVcsDriver.computeAheadCountAgainstBase",
+      "GitManager.isUnpublishedBranch",
+      "VcsProcess.run",
+      "processRunner.runProcessCore",
     ])
       assert.isTrue(
         shouldPersistServerEffectSpan({ name, durationMs: 3, exit: { _tag: "Success" } }),

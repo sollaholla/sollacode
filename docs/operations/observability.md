@@ -30,24 +30,27 @@ Completed spans are written as NDJSON records to `serverTracePath` (`~/.solla-co
 
 Spans that fire per streamed message, per projected event, or once a second per running turn (the list is `HIGH_FREQUENCY_LOCAL_SPANS` in `apps/server/src/observability/Layers/Observability.ts`, which also covers `sql.execute`) are written only when they fail or take 100 ms or longer. They were about 88% of the file, which cut the rotated window to minutes; they still reach an OTLP collector when one is configured.
 
-Routine polls run whether or not there is anything to do. The Vibe scheduler looks at every open item about every two seconds, other timers check preview tabs, local servers and terminals, and some handlers see every chat event. Their spans (the list is `ROUTINE_POLL_SPANS` in `apps/server/src/observability/routinePollSpans.ts`) were more than half of the file, so one is written only when it:
+Routine polls run whether or not there is anything to do. The Vibe scheduler looks at every open item about every two seconds, other timers check preview tabs, local servers, terminals and the Git status of each watched folder, and some handlers see every chat event. Their spans (the list is `ROUTINE_POLL_SPANS` in `apps/server/src/observability/routinePollSpans.ts`) were more than half of the file, so one is written only when it:
 
 - failed or was interrupted,
 - took 100 ms or longer,
 - carries a log line, because polls catch their own errors and only log them, or
 - changed something, for a Vibe poll. `markPollChanged` sets `vibe.changed` on the step and on its pass. Board updates and every command Vibe sends to a chat call it.
 
-`Vibe.git.*` spans are always written, so every Git process Vibe starts can be counted. The list also has three spans that callers outside Vibe share: `listSessions`, `runGitCommand` and `createTrace2Monitor`. A quiet pass leaves no trace, so a gap does not mean that the scheduler stopped: that is logged as `vibe.scheduler.stalled`.
+The spans around one Git process are always written, so every process that starts can be counted: `Vibe.git.*` for Vibe, and elsewhere every span with a `git.operation` attribute, such as `GitVcsDriver.*`, plus `VcsProcess.run`. The list also has three spans that callers outside Vibe share: `listSessions`, `runGitCommand` and `createTrace2Monitor`. A quiet pass leaves no trace, so a gap does not mean that the scheduler stopped: that is logged as `vibe.scheduler.stalled`.
 
 The other polls show what they did through spans that are always written:
 
-| Poll                                    | Span when it acts                                                                                                                                              |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PreviewManager.lapseIdleControl`       | `PreviewManager.lapseDueControl`                                                                                                                               |
-| `PreviewControlRelease.check`           | `PreviewManager.releaseAgentControl`                                                                                                                           |
-| `PortDiscovery.pollTick`                | `PortDiscovery.broadcast` when the list changed, `PortDiscovery.readDetails` for a new process, `PortDiscovery.probeCommonPorts` when the process probe failed |
-| `terminal.pollSubprocessActivity`       | `terminal.applySubprocessInspect` for each terminal inspected                                                                                                  |
-| `SpawnedChatNotices.touched`, `.handle` | `SpawnedChatNotices.evaluate`                                                                                                                                  |
+| Poll                                       | Span when it acts                                                                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PreviewManager.lapseIdleControl`          | `PreviewManager.lapseDueControl`                                                                                                                               |
+| `PreviewControlRelease.check`              | `PreviewManager.releaseAgentControl`                                                                                                                           |
+| `PortDiscovery.pollTick`                   | `PortDiscovery.broadcast` when the list changed, `PortDiscovery.readDetails` for a new process, `PortDiscovery.probeCommonPorts` when the process probe failed |
+| `terminal.pollSubprocessActivity`          | `terminal.applySubprocessInspect` for each terminal inspected                                                                                                  |
+| `SpawnedChatNotices.touched`, `.handle`    | `SpawnedChatNotices.evaluate`                                                                                                                                  |
+| `VcsStatusBroadcaster.refreshRemoteStatus` | `VcsStatusBroadcaster.publishRemoteStatus` when the status changed, `resolveBranchHeadContext` for a pull request lookup                                       |
+| `VcsDriverRegistry.detect`                 | `VcsDriverRegistry.detectResolvedKind` when the folder is checked with Git again                                                                               |
+| `shell.isExecutableFile`                   | `shell.resolveCommandPath`, which fails when the program is not found                                                                                          |
 
 `observeTaskEvent` and `decideRuntimeStateCommand` have no such span, because the events they handle are saved in the database. An OTLP collector still receives every span. A new span that opens on every pass belongs on the list once its own actions can be seen some other way.
 

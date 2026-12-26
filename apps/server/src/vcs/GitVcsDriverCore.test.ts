@@ -21,6 +21,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { GitCommandError } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerConfig } from "../config.ts";
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 import { makeGitVcsDriverCore, splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 
@@ -1215,6 +1216,68 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
           hasUpstream: true,
         });
       }),
+    );
+
+    it.effect(
+      "the trace log gets every git process of a quiet status poll, and a failed fetch",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+          const pathService = yield* Path.Path;
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* git(remote, ["init", "--bare"]);
+          yield* git(cwd, ["remote", "add", "origin", remote]);
+          yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+          yield* git(cwd, ["remote", "set-head", "origin", initialBranch]);
+          yield* git(cwd, ["checkout", "-b", "feature/traced"]);
+          yield* git(cwd, ["push", "-u", "origin", "feature/traced"]);
+          const { driver, commands } = yield* makeRecordingDriver();
+          const { records, traced } = yield* recordServerTrace;
+          const poll = traced(driver.statusDetailsRemote(cwd));
+          const wrappers = () =>
+            records.filter((record) =>
+              [
+                "statusDetailsRemote",
+                "computeAheadCountAgainstBase",
+                "resolveBaseBranchForNoUpstream",
+              ].includes(record.name),
+            );
+
+          yield* poll;
+          // Past the upstream refresh interval, so the next poll fetches again.
+          yield* TestClock.adjust("16 seconds");
+          commands.length = 0;
+          records.length = 0;
+          yield* poll;
+          assert.isAbove(commands.length, 3);
+          assert.lengthOf(
+            records.filter((record) => "git.operation" in record.attributes),
+            commands.length,
+          );
+          assert.include(
+            records.map((record) => record.name),
+            "GitVcsDriver.computeAheadCountAgainstBase",
+          );
+          assert.deepStrictEqual(wrappers(), []);
+
+          yield* git(cwd, ["remote", "set-url", "origin", pathService.join(remote, "missing")]);
+          yield* TestClock.adjust("16 seconds");
+          // The failed fetch, then a poll that finds that failure in the cache.
+          for (const fetches of [1, 0]) {
+            commands.length = 0;
+            records.length = 0;
+            yield* poll;
+            assert.lengthOf(
+              commands.filter((args) => args[0] === "fetch"),
+              fetches,
+            );
+            assert.deepStrictEqual(
+              wrappers().map((record) => [record.name, record.events.length]),
+              [["statusDetailsRemote", 1]],
+            );
+          }
+        }),
     );
 
     it.effect("reads the same remote status in one process as step by step", () =>

@@ -282,7 +282,10 @@ export const make = Effect.gen(function* () {
             _tag: "remoteUpdated",
             remote,
           },
-        });
+        }).pipe(
+          // Its own span, so the trace log shows a changed status. The poll around it is routine.
+          Effect.withSpan("VcsStatusBroadcaster.publishRemoteStatus"),
+        );
       }
 
       return remote;

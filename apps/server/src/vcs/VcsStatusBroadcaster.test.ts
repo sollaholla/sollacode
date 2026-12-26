@@ -26,6 +26,7 @@ import { GitManagerError } from "@t3tools/contracts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
@@ -636,6 +637,55 @@ describe("VcsStatusBroadcaster", () => {
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.provide(Layer.merge(makeTestLayer(state), TestClock.layer())));
   });
+
+  it.effect(
+    "the trace log gets a changed remote status, not the polls that find nothing new",
+    () => {
+      const state = {
+        currentLocalStatus: baseLocalStatus,
+        currentRemoteStatus: baseRemoteStatus,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+      };
+
+      return Effect.gen(function* () {
+        const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        const { records, traced } = yield* recordServerTrace;
+        const firstLoad = yield* Deferred.make<void>();
+        yield* traced(
+          Stream.runForEach(
+            broadcaster.streamStatus(
+              { cwd: "/repo" },
+              { automaticRemoteRefreshInterval: Effect.succeed(Duration.minutes(1)) },
+            ),
+            (event) =>
+              event._tag === "remoteUpdated" ? Deferred.succeed(firstLoad, undefined) : Effect.void,
+          ),
+        ).pipe(Effect.forkScoped);
+        // Polls once more, then names every remote status span logged so far.
+        const poll = TestClock.adjust(Duration.minutes(1)).pipe(
+          Effect.map(() =>
+            records.map((record) => record.name).filter((name) => name.includes("RemoteStatus")),
+          ),
+        );
+        const published = "VcsStatusBroadcaster.publishRemoteStatus";
+
+        yield* Deferred.await(firstLoad);
+        // From the first load. Its span ends just after its event arrives.
+        assert.deepStrictEqual(yield* poll, [published]);
+        assert.equal(state.remoteStatusCalls, 2);
+
+        state.currentRemoteStatus = { ...baseRemoteStatus, behindCount: 1 };
+        assert.deepStrictEqual(yield* poll, [published, published]);
+        assert.equal(state.remoteStatusCalls, 3);
+
+        assert.deepStrictEqual(yield* poll, [published, published]);
+        assert.equal(state.remoteStatusCalls, 4);
+      }).pipe(Effect.provide(Layer.merge(makeTestLayer(state), TestClock.layer())));
+    },
+  );
 
   it("rests longer after a refresh that ran slowly", () => {
     const interval = Duration.seconds(30);

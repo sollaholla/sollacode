@@ -14,8 +14,9 @@ const SCHEDULER_PASS_SPAN = "VibeScheduler.drain";
  * Before adding one, check how it shows that it acted, because a quick pass
  * that acts is dropped too unless `markPollChanged` marks it, a span of its
  * own covers the action, or the action is saved elsewhere. Those spans stay off
- * the list, as does `Vibe.git.*`, so every Git process that really starts is
- * still written.
+ * the list. So do the spans around one process, so every Git process that really
+ * starts is still written: `Vibe.git.*`, `VcsProcess.run`, and every span with a
+ * `git.operation` attribute, such as `GitVcsDriver.*`.
  */
 export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   SCHEDULER_PASS_SPAN,
@@ -77,6 +78,26 @@ export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "observeTaskEvent",
   "decideRuntimeStateCommand",
   "ensureAssistantTextBlock",
+  // Git status, about every 30 seconds for each watched folder. A changed status
+  // is written as `VcsStatusBroadcaster.publishRemoteStatus`, each Git process
+  // under its own name, a pull request lookup as `resolveBranchHeadContext`, and
+  // a new repository check as `VcsDriverRegistry.detectResolvedKind`.
+  "VcsStatusBroadcaster.refreshRemoteStatus",
+  "VcsStatusBroadcaster.updateCachedRemoteStatus",
+  "GitWorkflowService.detectGitRepositoryForStatus",
+  "VcsDriverRegistry.detect",
+  "VcsProjectConfig.resolveKind",
+  "VcsProjectConfig.findConfigPath",
+  "invalidateRemoteStatus",
+  "remoteStatus",
+  "readRemoteStatus",
+  "lookupStatusPr",
+  "statusDetailsRemote",
+  "computeAheadCountAgainstBase",
+  "resolveBaseBranchForNoUpstream",
+  // Once per folder on PATH while looking for a program. The search itself is
+  // `shell.resolveCommandPath`, which fails when it finds nothing.
+  "shell.isExecutableFile",
 ]);
 
 /** Set on a routine span whose pass did something, so the trace file keeps it. */
