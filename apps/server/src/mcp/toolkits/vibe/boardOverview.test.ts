@@ -246,6 +246,34 @@ describe("the pages of a get_board reply", () => {
     assert.include(reply.detail, "get_item_detail");
   });
 
+  it("shows which tickets go first, and why", () => {
+    const schedule = { kind: "interval", everyMinutes: 60, priority: true } as const;
+    const reply = read(
+      snapshotOf([
+        item("own", { priorityResourceAllocation: true }),
+        item("scheduled", { position: 1, schedule }),
+        item("ordinary", { position: 2, priority: "blocker" }),
+        finished(1, { schedule }),
+      ]),
+    );
+    const encoded = JSON.parse(sent(reply)) as {
+      readonly board: { readonly items: ReadonlyArray<Record<string, unknown>> };
+    };
+    assert.deepStrictEqual(
+      encoded.board.items.map((row) => [
+        row.itemId,
+        row.priorityResourceAllocation,
+        row.prioritySchedule,
+      ]),
+      [
+        ["own", true, undefined],
+        ["scheduled", undefined, true],
+        ["ordinary", undefined, undefined],
+        ["done-1", undefined, undefined],
+      ],
+    );
+  });
+
   it("reaches every item once by following nextOffset", () => {
     const { seen, pages } = readAll(board);
     assert.strictEqual(pages, 2);

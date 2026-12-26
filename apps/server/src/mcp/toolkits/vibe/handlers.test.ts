@@ -2392,6 +2392,14 @@ it.effect(
         Effect.provide(layer),
       );
       assert.strictEqual(detail.itemDetail?.item.schedule?.enabled, false);
+      assert.notInclude(detail.detail, "priorityResourceAllocation");
+
+      currentItem = { ...currentItem, priorityResourceAllocation: true };
+      const allocated = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+        Effect.provide(layer),
+      );
+      assert.isTrue(allocated.itemDetail?.item.priorityResourceAllocation);
+      assert.include(allocated.detail, "priorityResourceAllocation=on");
 
       const cleared = yield* handleVibeBoard({
         action: "update_item",

@@ -696,7 +696,7 @@ Give an absolute executable path followed by individual arguments. Review the co
 
 ## When the computer is low on memory
 
-Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: items cut short by a restart and then retried first, then tickets with [priority resource allocation](#priority-resource-allocation), then higher priority, then queue order. The other cards are waiting their turn.
+Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: tickets with [priority resource allocation](#priority-resource-allocation) first, then items cut short by a restart and then retried, then higher priority, then queue order. The other cards are waiting their turn.
 
 Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. A card in **Needs you** does not count as running. An item you start by hand starts anyway.
 
@@ -739,7 +739,7 @@ A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself.
 
 - Pause a ticket that is merging, holds the board, is part of a release or works directly in the project folder, or take a resource from a deploy.
 - Pause anything while the ticket could not start anyway: the board is paused, held or out of usage, or the computer is short of memory.
-- Pause a ticket when **Auto** dequeue is off. It then only moves to the front of the queue.
+- Pause a ticket on a board with **Auto** dequeue off, or in a project without Git. It then only moves to the front of the queue.
 - Change reviews, grades or manual release approval.
 
 **To let other work go ahead again**, turn the switch off. Moving the ticket back to **Queue** is not enough, because it starts again as soon as it can. A priority schedule has its own **Priority** switch.
