@@ -334,6 +334,27 @@ export function VibeBulkBar({
             </MenuRadioGroup>,
           )}
           {menu(
+            "Allocation",
+            <MenuRadioGroup
+              aria-label="Priority resource allocation"
+              value={
+                sharedValue(selectedItems, (item) =>
+                  item.priorityResourceAllocation === true ? "on" : "off",
+                ) ?? ""
+              }
+              onValueChange={(value: string) =>
+                void bulk.run({ kind: "priority-allocation", on: value === "on" })
+              }
+            >
+              <MenuRadioItem value="on" closeOnClick>
+                Goes first
+              </MenuRadioItem>
+              <MenuRadioItem value="off" closeOnClick>
+                Ordinary place in line
+              </MenuRadioItem>
+            </MenuRadioGroup>,
+          )}
+          {menu(
             "Schedule",
             <>
               <MenuItem

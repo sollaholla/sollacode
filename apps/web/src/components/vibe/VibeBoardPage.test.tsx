@@ -2706,6 +2706,110 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("marks tickets that go first, once each, and not when they are finished", async () => {
+    const schedule = {
+      kind: "once",
+      timezone: "UTC",
+      runAt: "2026-12-11T09:00:00.000Z",
+      enabled: true,
+      priority: true,
+    } as const;
+    const goesFirst = { priorityResourceAllocation: true };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [
+          { ...makeItem("own", "queued"), ...goesFirst },
+          { ...makeItem("working", "working"), ...goesFirst },
+          { ...makeItem("both", "queued"), ...goesFirst, schedule, nextRunAt: schedule.runAt },
+          { ...makeItem("scheduled", "queued"), schedule, nextRunAt: schedule.runAt },
+          { ...makeItem("early", "working"), schedule },
+          { ...makeItem("ordinary", "queued"), priority: "blocker" },
+          { ...makeItem("finished", "done"), ...goesFirst },
+        ],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    // The ticket a chip belongs to: the closest element around it that also has a title.
+    const ticketOf = (chip: Element) => {
+      for (let node: Element | null = chip; node; node = node.parentElement) {
+        const title = /Item (own|early|working|both|scheduled|ordinary|finished)/.exec(
+          node.textContent ?? "",
+        );
+        if (title) return title[1];
+      }
+      return undefined;
+    };
+    const chips = (slot: string) =>
+      Array.from(container.querySelectorAll(`[data-slot="${slot}"]`))
+        .map(ticketOf)
+        .toSorted();
+    try {
+      await render();
+      expect(chips("vibe-priority-allocation-badge")).toEqual(["early", "own", "working"]);
+      expect(chips("vibe-schedule-priority-badge")).toEqual(["both", "scheduled"]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("creates a ticket with priority resource allocation from the Manual form", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(
+        (el) => el.textContent?.trim() === label,
+      );
+      expect(button, label).toBeTruthy();
+      await act(async () => button!.click());
+    };
+    const addTicket = async (title: string) => {
+      const input = document.querySelector<HTMLInputElement>("#vibe-new-title")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          title,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("Add to queue");
+    };
+    const control = () =>
+      document.querySelector<HTMLElement>(
+        '[data-slot="vibe-priority-allocation-field"] [role="switch"]',
+      )!;
+    const created = () =>
+      fixture.createItem.mock.calls.map(
+        ([args]) =>
+          (args as { readonly input: { readonly priorityResourceAllocation?: boolean } }).input
+            .priorityResourceAllocation,
+      );
+    try {
+      await render();
+      await click("New item");
+      await click("Manual");
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      await act(async () => control().click());
+      await addTicket("Fix the release build");
+      expect(created()).toEqual([true]);
+      if (!document.querySelector("#vibe-new-title")) {
+        await click("New item");
+        await click("Manual");
+      }
+      // The next ticket starts as an ordinary one.
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      await addTicket("Tidy the notes");
+      expect(created()).toEqual([true, undefined]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("shows what a waiting item needs, each parked worktree's size, and the project's worktree settings", async () => {
     const waiting = {
       ...makeItem("waiting", "queued"),
@@ -18898,6 +19002,17 @@ describe("VibeBoardPage", () => {
         fixture.updateItem.mockClear();
         await ui.pick("Fast mode", "Fast");
         expect(inputs(fixture.updateItem)[2]).toEqual({ itemId: "q2", fastMode: true });
+
+        fixture.updateItem.mockClear();
+        await ui.pick("Allocation", "Goes first");
+        expect(inputs(fixture.updateItem)).toEqual(
+          ["q0", "q1", "q2"].map((itemId) => ({ itemId, priorityResourceAllocation: true })),
+        );
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            title: "Priority resource allocation turned on for 3 tickets",
+          }),
+        );
       } finally {
         await ui.close();
       }

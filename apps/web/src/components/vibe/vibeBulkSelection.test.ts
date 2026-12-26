@@ -125,6 +125,19 @@ describe("vibeBulkUpdate", () => {
     });
   });
 
+  it("turns priority resource allocation on and off, and skips tickets already set that way", () => {
+    const on = { kind: "priority-allocation", on: true } as const;
+    const allocated = ticket({ priorityResourceAllocation: true });
+    expect(vibeBulkUpdate(on, ticket(), null)).toEqual({
+      patch: { priorityResourceAllocation: true },
+    });
+    expect(vibeBulkUpdate(on, allocated, null)).toEqual({ patch: null });
+    expect(vibeBulkUpdate({ ...on, on: false }, allocated, null)).toEqual({
+      patch: { priorityResourceAllocation: false },
+    });
+    expect(vibeBulkUpdate({ ...on, on: false }, ticket(), null)).toEqual({ patch: null });
+  });
+
   it("adds and removes tags while keeping each ticket's own", () => {
     const item = ticket({ tags: [tag("ui"), tag("Docs"), tag("legacy")] });
     expect(

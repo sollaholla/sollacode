@@ -29,6 +29,7 @@ export type VibeBulkAction =
       readonly remove: ReadonlyArray<VibeTag>;
     }
   | { readonly kind: "fast-mode"; readonly fastMode: boolean | null }
+  | { readonly kind: "priority-allocation"; readonly on: boolean }
   | { readonly kind: "set-schedule"; readonly schedule: VibeItemSchedule }
   | { readonly kind: "pause-schedule" }
   | { readonly kind: "resume-schedule" }
@@ -139,6 +140,13 @@ export function vibeBulkUpdate(
     case "fast-mode":
       return {
         patch: (item.fastMode ?? null) === action.fastMode ? null : { fastMode: action.fastMode },
+      };
+    case "priority-allocation":
+      return {
+        patch:
+          (item.priorityResourceAllocation === true) === action.on
+            ? null
+            : { priorityResourceAllocation: action.on },
       };
     case "tags": {
       const current = item.tags ?? [];
@@ -286,6 +294,8 @@ export function vibeBulkDoneLabel(action: VibeBulkAction, count: number): string
       return `Tags updated on ${tickets}`;
     case "fast-mode":
       return `Fast mode set on ${tickets}`;
+    case "priority-allocation":
+      return `Priority resource allocation turned ${action.on ? "on" : "off"} for ${tickets}`;
     case "set-schedule":
       return `Schedule set on ${tickets}`;
     case "pause-schedule":

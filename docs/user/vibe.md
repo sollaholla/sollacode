@@ -236,8 +236,8 @@ The checklist button at the left of the **Queue**, **Needs you** and **Staged** 
 
 The bar under the header changes all selected tickets together:
 
-- **Queue**: move to the top or bottom, priority, type, tags, Fast mode, schedule, reset and delete.
-- **Needs you**: requeue, priority, type, tags, Fast mode, schedule and delete.
+- **Queue**: move to the top or bottom, priority, type, tags, Fast mode, allocation, schedule, reset and delete.
+- **Needs you**: requeue, priority, type, tags, Fast mode, allocation, schedule and delete.
 - **Staged**: priority, type, tags and delete.
 
 Under **Tags…**, a dash marks a tag only some of the tickets have. It stays that way unless you select it. **Reset…** and **Delete…** list the tickets and ask first. A label such as **Requeue 2 of 3** means the action fits only two of the selected tickets, and the third is left as it is. A ticket whose merge is running, or that holds a failed deploy, can't be deleted here.
@@ -696,7 +696,7 @@ Give an absolute executable path followed by individual arguments. Review the co
 
 ## When the computer is low on memory
 
-Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: items cut short by a restart and then retried first, then due [priority schedules](#scheduled-and-recurring-tickets), then higher priority, then queue order. The other cards are waiting their turn.
+Vibe starts no new queued work while its computer is short of memory, because one more build or test run could make the whole computer swap and every chat on it stall. Only the cards next in line for a free agent slot say so: items cut short by a restart and then retried first, then tickets with [priority resource allocation](#priority-resource-allocation), then higher priority, then queue order. The other cards are waiting their turn.
 
 Work starts automatically once enough memory is free. Work that is already running is never stopped, and one item can always run. A card in **Needs you** does not count as running. An item you start by hand starts anyway.
 
@@ -718,18 +718,45 @@ A running job can still use up the memory by itself. If a board has a **Memory**
 
 The board itself stays readable on a struggling computer. If a fresh copy takes a moment, Vibe first shows the last one it had and replaces it when the new one is ready. The number of kept worktrees is counted in the background, so it can appear or change slightly later than the rest of the board.
 
+## Priority resource allocation
+
+Turn on **Priority resource allocation** for a ticket that should never wait behind ordinary work. It goes first for agent slots, device resources and merges, from its first start until it is done. Restarts, requeues, waits and review rounds do not change that.
+
+**Turn it on** in **New Vibe request → Manual**, in a ticket's details, or for several tickets at once with **Allocation** in the bulk bar of **Queue** and **Needs you**. Through `vibe_board`, pass `priorityResourceAllocation: true` to `create_item` or `update_item`. A change applies at once. The card shows a **Goes first** chip, and so do the ticket's rows in the **Device pool** lists. Vibe Builder chats cannot turn it on for the follow-up tickets they file.
+
+A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself. The card then keeps its **Priority** chip, and the ticket's details say **On by schedule**.
+
+**Who goes first**
+
+- A ticket with allocation goes ahead of every ticket without it, whatever their priorities. Several of them go by their own priority: Blocker, High, Medium, Low. A ticket without a priority counts as Medium.
+- **Agent slots**: it takes the next free slot. If the board or the computer is full, Vibe pauses one running ticket to make room. Tickets without allocation are paused first, then ones with allocation and a lower priority, never one of equal or higher priority. Among those, the lowest priority goes first, **In progress** before **In review**, then the most recently started.
+- **Device resources**: it goes to the front of the line. If a resource is in use, Vibe pauses the fewest lower-ranked tickets that free enough of it, and hands it over once their programs have stopped. If pausing them would still not free enough, it pauses nothing and the ticket waits first in line.
+- **Merges**: it goes ahead of other waiting merges. A merge that already has the Release Agent finishes first.
+
+**A paused ticket loses nothing.** It keeps its chat, worktree and review history, returns to the front of the queue and resumes when there is room. Both tickets get a note that says why.
+
+**What it never does**
+
+- Pause a ticket that is merging, holds the board, is part of a release or works directly in the project folder, or take a resource from a deploy.
+- Pause anything while the ticket could not start anyway: the board is paused, held or out of usage, or the computer is short of memory.
+- Pause a ticket when **Auto** dequeue is off. It then only moves to the front of the queue.
+- Change reviews, grades or manual release approval.
+
+**To let other work go ahead again**, turn the switch off. Moving the ticket back to **Queue** is not enough, because it starts again as soon as it can. A priority schedule has its own **Priority** switch.
+
 ## Host resource leases
 
 When several Vibe items need an exclusive or bounded heavy resource on the same computer—such as a single game-engine editor slot that cannot run two instances at once—configure named **Host resources** for the project so waiting builders do not tie up board concurrency slots doing nothing.
 
 Host resources are **opt-in per project**. Boards that do not configure any host resources behave identically to before, with no extra UI strip, worker prompt text, or lease overhead.
 
-**Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `game-engine`) and a capacity (`1` for exclusive access, or up to `32` simultaneous holders). Leases are enforced **host-wide** in strict FIFO request order across every board on that computer that opts into the same resource name (using the strictest configured capacity if two projects share a name). You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
+**Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `game-engine`) and a capacity (`1` for exclusive access, or up to `32` simultaneous holders). Leases are enforced **host-wide** across every board on that computer that opts into the same resource name (using the strictest configured capacity if two projects share a name). You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
 
 **Worker MCP tool (`vibe_resource_lease`).** Once host resources are configured on a board, builders can call the narrow `vibe_resource_lease` MCP tool—supporting only three actions: `request`, `release`, and `status`. It provides no shell access and rejects any resource name outside the board's owner-configured list (and prompt instructions remain omitted on boards without configured resources). If you turned a resource off, builders can still release it, and a request for it is granted right away because it has no limit.
 
 - **Immediate grant**: When capacity is available and nobody is waiting ahead in the queue, `request` grants the lease immediately and binds it to the worker's tracked process session.
 - **Waiting state (`Waiting on <resource> (position N)`)**: When the resource is busy, `request` places the item in the host-wide FIFO queue and transitions it to **Waiting on `<resource>` (position N)**. While waiting, the item **does not count against the board's concurrency limit**, so unrelated queued items (including blockers) can start immediately in the freed slot. The worker ends its turn with `AGENT_STOP` and waits quietly without triggering a `no-submit` pause.
+- **Who is next**: Tickets with [priority resource allocation](#priority-resource-allocation) are ahead of all others, whatever their priority. After that, higher priority goes first, then the earlier request.
 - **Priority pickup on grant**: When the lease is granted, the item takes the **next free concurrency slot ahead of queued items** and Vibe automatically resumes its worker chat with confirmation that it now holds the lease.
 
 **Board visibility & revocation.** Whenever a board configures host resources, a compact **Host resources** strip appears above the columns showing each resource's usage (`holders/capacity`), current holder(s), and FIFO queue (`#1`, `#2`, …). Select **Revoke** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to release that lease immediately and promote the next waiter in line.
@@ -892,13 +919,8 @@ You can defer a Vibe ticket to start at a future date and time or configure a re
 
 - **Future gating & manual controls**: Tickets scheduled in the future (or with a paused schedule) are visually distinguished in **Queue** with a dashed tint and next-run/recurrence badge, and are held out of automatic dequeue while unscheduled queued items behind them continue normally. You can **Start now** to run a scheduled ticket ahead of schedule, **Pause** / **Resume** its schedule, reschedule it, or **Clear** the schedule at any time.
 - **Anti-flood non-duplication**: Scheduled and recurring tickets always stay a single item in place rather than spawning stacked copies. When a recurring ticket finishes a run, it stays visible in **Staged** (and is protected from bulk **Clear finished** / `clear_done` while active) until its next trigger arrives, when the server re-arms the same ticket in place. If a scheduled trigger fires while the ticket is already queued, in progress, in review, waiting, or in **Needs you**, Solla coalesces/skips the overlapping trigger and advances `nextRunAt` to the next future occurrence.
-- **Priority schedules**: Turn on **Priority** under the schedule, or pass `priority: true` in the schedule through `vibe_board`, for work that should not wait its turn. It is off by default, and separate from the ticket's own Low to Blocker priority. The card and the item details show a **Priority** chip next to the schedule.
-  - When a run is due, the ticket moves to the front of the queue and takes the next free slot, ahead of tickets with a higher ticket priority.
-  - If every slot is busy, Vibe pauses one running ticket to make room: the one with the lowest ticket priority, **In progress** before **In review**, then the most recently started. That ticket keeps its chat, worktree and review history, returns to the front of the queue and resumes when a slot opens. Queued tickets with a higher ticket priority can still go before it. Both tickets get a note.
-  - Vibe never pauses a ticket that is merging, holds the board, is part of a release, or is another running priority schedule. If nothing can be paused, the run waits at the front of the queue.
-  - It pauses nothing while the run could not start anyway: when the board is paused, held or out of usage, the computer is short of memory, or a device the ticket needs is busy.
-  - On a board with **Auto** dequeue off, or a project without Git, the run moves to the front of the queue but never pauses another ticket.
-  - The run keeps its slot through review, and its merge goes before other waiting merges. A merge that already has the Release Agent finishes first. Review grades and manual release approval apply as usual.
+- **Priority schedules**: Turn on **Priority** under the schedule, or pass `priority: true` in the schedule through `vibe_board`, for work that should not wait its turn. Once a run is due, the ticket has [priority resource allocation](#priority-resource-allocation) until it is done. It is off by default, and separate from the ticket's own Low to Blocker priority. The card and the item details show a **Priority** chip next to the schedule.
+  - Until a run is due, or while its schedule is paused, the ticket waits like any other scheduled ticket and goes ahead of nothing.
   - A recurring ticket stays a priority schedule for every run until you turn it off. Turning **Priority** on or off does not change the next run time. Vibe Builder chats cannot set it on the follow-up tickets they file.
 - **Restart & downtime catch-up without bursts**: Schedule configuration and `nextRunAt` are persisted in SQLite and survive server restarts, respecting board **Paused** and **Manual dequeue** states. After server downtime, machine sleep, or resuming a paused board, missed triggers coalesce to at most one due run and advance cleanly to the next future slot without burst-firing a backlog.
 

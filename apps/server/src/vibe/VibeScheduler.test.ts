@@ -1983,7 +1983,7 @@ describe("interrupted reviewer", () => {
           yield* (yield* VibeBoards).startItem(itemId, { replaceItemId: other.itemId });
         });
       }),
-    "a priority-scheduled ticket taking its slot": (_world: World, itemId: VibeItemId) =>
+    "a priority-scheduled ticket taking its slot": (_world: World, _itemId: VibeItemId) =>
       Effect.gen(function* () {
         const boards = yield* VibeBoards;
         const urgent = yield* boards.createItem({

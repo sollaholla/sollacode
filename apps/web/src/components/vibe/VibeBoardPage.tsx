@@ -371,6 +371,11 @@ import {
   useVibeBoardFastMode,
 } from "./VibeFastMode";
 import {
+  VibePriorityAllocationBadge,
+  VibePriorityAllocationField,
+  showsVibePriorityAllocationBadge,
+} from "./VibePriorityAllocation";
+import {
   resolveVibeItemFastMode,
   vibeFastModeOverrideOf,
   type VibeFastModeChoice,
@@ -1416,8 +1421,17 @@ function VibeItemCard({
   // Done items run no more rounds, so a later board default says nothing about them.
   const fastMode = item.status === "done" ? { ...resolvedFastMode, fast: false } : resolvedFastMode;
   const hasOpenQuestion = (item.openQuestions?.length ?? 0) > 0;
+  const goesFirst = showsVibePriorityAllocationBadge(
+    item,
+    scheduleInfo.isPriority && scheduleInfo.badgeLabel !== null,
+  );
   const hasTagRow = Boolean(
-    item.priority || item.itemType || tags.length > 0 || fastMode.fast || hasOpenQuestion,
+    item.priority ||
+    item.itemType ||
+    tags.length > 0 ||
+    fastMode.fast ||
+    goesFirst ||
+    hasOpenQuestion,
   );
   const hasMetadataRow = Boolean(
     item.reviewRound > 0 ||
@@ -1735,6 +1749,7 @@ function VibeItemCard({
       {hasTagRow || (item.requiredResources?.length ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
+          {goesFirst ? <VibePriorityAllocationBadge /> : null}
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
           {(item.requiredResources ?? []).map((entry) => (
             <span
@@ -3533,6 +3548,7 @@ export function VibeBoardPage({
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
   const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
   const newFastModeLabelId = useId();
+  const [newPriorityAllocation, setNewPriorityAllocation] = useState(false);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
   const [newRequiredResources, setNewRequiredResources] = useState<
     ReadonlyArray<VibeResourceEstimate>
@@ -4891,6 +4907,7 @@ export function VibeBoardPage({
           ...(newItemType !== null ? { itemType: newItemType } : {}),
           ...(newPriority !== null ? { priority: newPriority } : {}),
           ...(newFastMode !== "inherit" ? { fastMode: vibeFastModeOverrideOf(newFastMode) } : {}),
+          ...(newPriorityAllocation ? { priorityResourceAllocation: true } : {}),
           ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
           ...(newRequiredResources.length > 0
             ? { requiredResources: [...newRequiredResources] }
@@ -4910,6 +4927,7 @@ export function VibeBoardPage({
       setNewItemType(null);
       setNewPriority(null);
       setNewFastMode("inherit");
+      setNewPriorityAllocation(false);
       setNewTags([]);
       setNewRequiredResources([]);
       setNewScheduleOpen(false);
@@ -11178,6 +11196,13 @@ export function VibeBoardPage({
                     labelId={newFastModeLabelId}
                   />
                 </div>
+
+                <VibePriorityAllocationField
+                  checked={newPriorityAllocation}
+                  onChange={setNewPriorityAllocation}
+                  scheduled={newScheduleDraft.mode !== "none" && newScheduleDraft.priority}
+                  disabled={creating}
+                />
 
                 {(board?.hostResources?.length ?? 0) > 0 ? (
                   <VibeRequiredResourcesSelector

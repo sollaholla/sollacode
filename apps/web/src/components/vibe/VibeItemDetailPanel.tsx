@@ -71,6 +71,7 @@ import {
   isVibeWaitingForMergeGroup,
   vibeWaitsToMerge,
 } from "@t3tools/shared/vibe";
+import { isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -174,6 +175,11 @@ import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflow
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import { VibeFastModeBadge, VibeItemFastModeSection } from "./VibeFastMode";
+import {
+  VibeItemPriorityAllocationSection,
+  VibePriorityAllocationBadge,
+  showsVibePriorityAllocationBadge,
+} from "./VibePriorityAllocation";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import {
   VIBE_COMPACT_INPUT_CLASS,
@@ -3558,6 +3564,9 @@ export function VibeItemDetailPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {showsVibePriorityAllocationBadge(item, isVibeSchedulePriority(item.schedule)) ? (
+                <VibePriorityAllocationBadge />
+              ) : null}
               {item.priority ? (
                 <span
                   className={cn(
@@ -3667,6 +3676,16 @@ export function VibeItemDetailPanel({
             item={item}
             disabled={saving}
           />
+
+          {/* A finished ticket has nothing left to go first for, unless its schedule runs it again. */}
+          {item.status !== "done" || item.nextRunAt != null ? (
+            <VibeItemPriorityAllocationSection
+              key={`${item.itemId}-priority-allocation`}
+              environmentId={environmentId}
+              item={item}
+              disabled={saving}
+            />
+          ) : null}
 
           {(hostResources?.length ?? 0) > 0 ||
           (item.requiredResources?.length ?? 0) > 0 ||

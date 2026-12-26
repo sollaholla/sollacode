@@ -142,6 +142,61 @@ describe("VibeHostResources", () => {
     }
   });
 
+  it("marks the holders and waiters that go first", async () => {
+    const root = createRoot(container);
+    const lease = (id: string, state: "held" | "waiting", priorityAllocated?: boolean) => ({
+      leaseId: VibeResourceLeaseId.make(`lease-${id}`),
+      resource: VibeHostResourceName.make("CPU"),
+      state,
+      origin: "on-demand" as const,
+      projectId,
+      projectName: "Acme Studio",
+      itemId: VibeItemId.make(id),
+      itemTitle: id,
+      threadId: ThreadId.make(`vibe-item:${id}`),
+      position: state === "held" ? null : NonNegativeInt.make(1),
+      requestedAt: IsoDateTime.make("2026-12-14T12:00:00.000Z"),
+      grantedAt: null,
+      ...(priorityAllocated ? { priorityAllocated } : {}),
+    });
+    try {
+      await act(async () =>
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            resources={[
+              {
+                name: VibeHostResourceName.make("CPU"),
+                capacity: NonNegativeInt.make(2),
+                kind: "preset",
+                presetId: "cpu",
+                holders: [lease("first-holder", "held", true), lease("plain-holder", "held")],
+                queue: [lease("first-waiter", "waiting", true), lease("plain-waiter", "waiting")],
+              },
+            ]}
+          />,
+        ),
+      );
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-host-resource-CPU"]')!
+          .click(),
+      );
+      const rows = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="vibe-host-resource-popover-CPU"] li'),
+      );
+      expect(rows).toHaveLength(4);
+      expect(
+        rows.map((row) =>
+          Boolean(row.querySelector('[data-slot="vibe-priority-allocation-badge"]')),
+        ),
+      ).toEqual([true, false, true, false]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("formats waiting-on-resource labels consistently", () => {
     expect(
       formatVibeResourceWaitLabel({

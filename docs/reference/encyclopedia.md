@@ -615,7 +615,11 @@ An opt-in board setting (`preInstallDrainMinutes`, 0–120, default 0) that hold
 
 #### Priority schedule
 
-A Vibe schedule with `priority: true`. Its due runs, `isVibePriorityRunDue` in [vibeSchedule.ts](../../packages/shared/src/vibeSchedule.ts), sort ahead of every queued item except a board hold, and on a full board the scheduler's `claim` may pause the running item that `choosePriorityRunSwap` in [VibeBoards.ts](../../apps/server/src/vibe/VibeBoards.ts) picks. It is separate from an item's `priority`, which orders ordinary work, and from `mergePriority`, which holds the whole board. See [vibe.md](../user/vibe.md#scheduled-and-recurring-tickets).
+A Vibe schedule with `priority: true`. It grants the ticket priority resource allocation (below) from the moment a run is due until it finishes. While the run is in the future, or the schedule is paused, `isVibeItemHeldBySchedule` in [vibeSchedule.ts](../../packages/shared/src/vibeSchedule.ts) holds the ticket back like any other. See [vibe.md](../user/vibe.md#scheduled-and-recurring-tickets).
+
+#### Priority resource allocation
+
+A lasting claim on the front of the line for one Vibe ticket: agent slots, device resource leases and merge steps. A ticket has it through its own flag, `VibeItem.priorityResourceAllocation`, or a priority schedule (`hasVibePriorityAllocation` in [vibeSchedule.ts](../../packages/shared/src/vibeSchedule.ts)). `isVibePriorityAllocationEligible` adds that no schedule still holds back its start. `compareVibeAllocationRank` in [vibe.ts](../../packages/shared/src/vibe.ts) orders tickets by allocation first, then ticket priority, and `vibeAllocationOutranks` says which running ticket may be paused for which. The scheduler's `claim` in [VibeScheduler.ts](../../apps/server/src/vibe/VibeScheduler.ts) starts allocated tickets first and pauses the first safe ticket from `listPriorityPauseOrder` in [VibeBoards.ts](../../apps/server/src/vibe/VibeBoards.ts) when no slot is free. `planDeviceHandover` in [hostResources.ts](../../apps/server/src/vibe/hostResources.ts) picks the smallest set of holders to pause for a device. It is separate from an item's `priority`, which orders tickets of the same kind, and from `mergePriority`, which holds the whole board. See [vibe.md](../user/vibe.md#priority-resource-allocation).
 
 #### Fast mode
 

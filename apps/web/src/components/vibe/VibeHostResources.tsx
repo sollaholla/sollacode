@@ -49,6 +49,7 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { usePendingActionGuard } from "./usePendingActionGuard";
+import { VibePriorityAllocationBadge } from "./VibePriorityAllocation";
 import {
   VIBE_COMPACT_INPUT_CLASS,
   VIBE_COMPACT_INPUT_INNER_CLASS,
@@ -493,6 +494,9 @@ export function VibeHostResourcesStrip({
                                   <span className="text-micro font-medium text-sky-800 dark:text-sky-200">
                                     {holder.state === "granted" ? "Granted" : "In use"}
                                   </span>
+                                  {holder.priorityAllocated ? (
+                                    <VibePriorityAllocationBadge />
+                                  ) : null}
                                   <PriorityBadge priority={holder.priority} />
                                   <LeaseOriginBadge origin={holder.origin} />
                                   {projectTag ? (
@@ -522,7 +526,7 @@ export function VibeHostResourcesStrip({
                     )}
                   </div>
 
-                  {/* Deployments first, then tickets by priority */}
+                  {/* Deployments first, then allocated tickets, then the others, each by priority */}
                   <div
                     data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
                     className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
@@ -582,6 +586,9 @@ export function VibeHostResourcesStrip({
                                         waiter.unit ?? (isPercentage ? "percent" : "count"),
                                       )}
                                     </span>
+                                    {waiter.priorityAllocated ? (
+                                      <VibePriorityAllocationBadge />
+                                    ) : null}
                                     <PriorityBadge priority={waiter.priority} />
                                     <LeaseOriginBadge origin={waiter.origin} />
                                     {projectTag ? (
@@ -1159,8 +1166,9 @@ export function VibeHostResourcesSettingsSection({
           </div>
           <p className={VIBE_FIELD_HELPER_CLASS}>
             Shared across all projects on this device. Percentage resources (CPU, GPU, Memory by
-            default) cap total reservations at 90%; count resources obey configured slots. Queued
-            waiters run in priority order (blocker, high, medium, low).
+            default) cap total reservations at 90%; count resources obey configured slots. In the
+            queue, tickets with priority resource allocation go first, then by priority (blocker,
+            high, medium, low).
           </p>
         </div>
       </div>

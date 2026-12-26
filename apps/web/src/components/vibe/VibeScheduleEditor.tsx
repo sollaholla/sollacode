@@ -451,8 +451,8 @@ export function VibeScheduleEditor({
               id={`${idPrefix}-priority-hint`}
               className="text-micro leading-snug text-muted-foreground"
             >
-              Goes first when due. If every slot is busy, Vibe pauses the lowest-priority, newest
-              ticket and resumes it later.
+              Goes first when due, for agent slots, device resources and merges. If they are busy,
+              Vibe pauses lower-ranked work and resumes it later.
             </p>
           </div>
           <Switch
