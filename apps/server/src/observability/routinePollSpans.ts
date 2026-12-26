@@ -42,8 +42,9 @@ export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "VibeProcess.hasLiveProcesses",
   "checkVibeRepository",
   "resolveVibeDirectory",
+  // Shared with callers outside Vibe. The last two sit inside every Git
+  // command's own span, which is written.
   "listSessions",
-  // Inside every Git command's own span, which is written.
   "runGitCommand",
   "createTrace2Monitor",
 ]);
@@ -53,7 +54,8 @@ export const POLL_CHANGED_ATTRIBUTE = "vibe.changed";
 
 /**
  * Marks the scheduler step that is running, and its pass, as having changed
- * something. Steps of other items stay unmarked. Outside a scheduler pass it
+ * something. A step that acts without a board update calls it itself. Steps of
+ * other items stay unmarked. Outside a scheduler pass it
  * marks at most the routine spans around the caller, and with no span nothing.
  */
 export const markPollChanged: Effect.Effect<void> = Effect.currentSpan.pipe(

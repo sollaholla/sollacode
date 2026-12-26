@@ -37,7 +37,7 @@ The Vibe scheduler looks at every open item about every two seconds. Its polling
 - carries a log line, because polls catch their own errors and only log them, or
 - changed something. `markPollChanged` sets `vibe.changed` on the step and on its pass, and board updates call it.
 
-`Vibe.git.*` spans are always written, so every Git process Vibe starts can be counted. A quiet pass leaves no trace, so a gap does not mean that the scheduler stopped: that is logged as `vibe.scheduler.stalled`. An OTLP collector still receives every span. A new span that opens on every pass belongs on the list.
+`Vibe.git.*` spans are always written, so every Git process Vibe starts can be counted. The list also has three spans that callers outside Vibe share: `listSessions`, `runGitCommand` and `createTrace2Monitor`. A quiet pass leaves no trace, so a gap does not mean that the scheduler stopped: that is logged as `vibe.scheduler.stalled`. An OTLP collector still receives every span. A new span that opens on every pass belongs on the list.
 
 The desktop app's main process writes its own `desktop.trace.ndjson` beside that file. Its two routine polls, the local environment read and the admin-prompt check, are written only when they fail, take a second or longer, or carry a log event (`shouldPersistDesktopEffectSpan` in `apps/desktop/src/app/DesktopObservability.ts`). They were about 70% of the file. Blocking startup reads (`desktop.ipc.invokeSync`) are always written.
 

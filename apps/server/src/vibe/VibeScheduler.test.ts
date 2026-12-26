@@ -22117,12 +22117,19 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.drain;
         assert.deepEqual(cardCommands(world, review.reviewerThreadId), []);
         yield* TestClock.adjust(Duration.seconds(1));
-        yield* scheduler.drain;
+        const trace = yield* recordTraces(world);
+        yield* trace.traced(scheduler.drain);
         assert.deepEqual(cardCommands(world, review.reviewerThreadId), [
           "user-input.requested user-question:kept:native-8",
           "interrupt",
           "user-input.resolved native-8",
         ]);
+        assert.include(
+          trace.records
+            .filter((record) => record.attributes[POLL_CHANGED_ATTRIBUTE] === true)
+            .map((record) => record.name),
+          "vibe.keepProviderQuestion",
+        );
       }).pipe(Effect.provide(makeLayer(world)));
     });
 
@@ -37449,49 +37456,49 @@ describe("Vibe project lookups in a scheduler pass", () => {
   }
 });
 
-describe("the trace log while a board is idle", () => {
-  /**
-   * Records what `server.trace.ndjson` would get: the production filter, log
-   * lines as span events, and a span for every Git process, as the real driver
-   * writes one.
-   */
-  const recordTraces = Effect.fn("test.recordTraces")(function* (world: World) {
-    const records: Array<EffectTraceRecord> = [];
-    const gitRuns: Array<ReadonlyArray<string>> = [];
-    const tracer = yield* Effect.scoped(
-      makeLocalFileTracer({
+/**
+ * Records what `server.trace.ndjson` would get: the production filter, log
+ * lines as span events, and a span for every Git process, as the real driver
+ * writes one.
+ */
+const recordTraces = Effect.fn("test.recordTraces")(function* (world: World) {
+  const records: Array<EffectTraceRecord> = [];
+  const gitRuns: Array<ReadonlyArray<string>> = [];
+  const tracer = yield* Effect.scoped(
+    makeLocalFileTracer({
+      filePath: "unused",
+      maxBytes: 1,
+      maxFiles: 1,
+      batchWindowMs: 1,
+      sink: {
         filePath: "unused",
-        maxBytes: 1,
-        maxFiles: 1,
-        batchWindowMs: 1,
-        sink: {
-          filePath: "unused",
-          push: (record) => {
-            if (record.type === "effect-span") records.push(record);
-          },
-          flush: Effect.void,
-          close: () => Effect.void,
+        push: (record) => {
+          if (record.type === "effect-span") records.push(record);
         },
-        shouldPersist: shouldPersistServerEffectSpan,
-      }),
+        flush: Effect.void,
+        close: () => Effect.void,
+      },
+      shouldPersist: shouldPersistServerEffectSpan,
+    }),
+  );
+  world.onGitExecute = ({ args }) =>
+    Effect.sync(() => {
+      gitRuns.push(args);
+    }).pipe(
+      Effect.withSpan("createTrace2Monitor"),
+      Effect.withSpan("runGitCommand"),
+      Effect.withSpan(`Vibe.git.${args[0]}`),
     );
-    world.onGitExecute = ({ args }) =>
-      Effect.sync(() => {
-        gitRuns.push(args);
-      }).pipe(
-        Effect.withSpan("createTrace2Monitor"),
-        Effect.withSpan("runGitCommand"),
-        Effect.withSpan(`Vibe.git.${args[0]}`),
-      );
-    const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([Logger.tracerLogger])));
-    const reset = () => {
-      records.length = 0;
-      gitRuns.length = 0;
-    };
-    return { records, gitRuns, traced, reset };
-  });
+  const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([Logger.tracerLogger])));
+  const reset = () => {
+    records.length = 0;
+    gitRuns.length = 0;
+  };
+  return { records, gitRuns, traced, reset };
+});
 
+describe("the trace log while a board is idle", () => {
   /** Drains `passes` times at the scheduler's own pace. */
   const poll = (passes: number) =>
     Effect.gen(function* () {

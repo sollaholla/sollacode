@@ -28,6 +28,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { VibeReviewRecord, VibeStoreShape } from "../persistence/Services/VibeStore.ts";
 import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
 import { isQuestionCard } from "./ownerDecisions.ts";
+import { markPollChanged } from "../observability/routinePollSpans.ts";
 
 /**
  * How long a turn must report no work before its provider's card counts as all
@@ -125,6 +126,7 @@ export const keepProviderQuestion = Effect.fn("vibe.keepProviderQuestion")(funct
       },
       createdAt,
     });
+  yield* markPollChanged;
   for (const card of moved)
     yield* append(
       `vibe-keep-question:${card.requestId}`,

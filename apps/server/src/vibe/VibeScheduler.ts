@@ -201,6 +201,7 @@ import {
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
+import { markPollChanged } from "../observability/routinePollSpans.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
 import { HostMemoryProbe, makeHostMemoryShort } from "./hostMemory.ts";
@@ -3775,6 +3776,7 @@ export const make = Effect.gen(function* () {
     }
     // The owner is using the new chat. Its workspace must not change under a running turn.
     if (vibeThreadHasActiveTurn(shell)) return false;
+    yield* markPollChanged;
     const moved = yield* engine
       .dispatch({
         type: "thread.meta.update",
