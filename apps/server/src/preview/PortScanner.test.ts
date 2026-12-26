@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import { expect } from "vite-plus/test";
 
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "./PortScanner.ts";
 const TestProcessRunner = Layer.succeed(ProcessRunner.ProcessRunner, {
@@ -143,6 +144,23 @@ effectIt("does not swallow process probe defects", () =>
       expect(Cause.hasDies(exit.cause)).toBe(true);
       expect(Cause.squash(exit.cause)).toBe(defect);
     }
+  }),
+);
+
+effectIt("the trace log keeps a poll that swallowed a scan failure", () =>
+  Effect.gen(function* () {
+    const { records, traced } = yield* recordServerTrace;
+    yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) => scanner.retain).pipe(
+      Effect.scoped,
+      Effect.provide(makeProbeFailureLayer(() => Effect.die(new Error("probe defect")))),
+      traced,
+    );
+    const polls = records.filter((record) => record.name === "PortDiscovery.pollTick");
+    expect(polls).toHaveLength(1);
+    expect(polls[0]?.exit._tag).toBe("Success");
+    expect(polls[0]?.events.map((event) => event.name)).toEqual([
+      expect.stringContaining("preview port scan failed"),
+    ]);
   }),
 );
 

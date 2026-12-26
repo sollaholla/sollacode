@@ -59,8 +59,7 @@ import {
   type VibeDeployDrain,
   type VibeRestartImpactEntry,
 } from "@t3tools/contracts";
-import { makeLocalFileTracer, type EffectTraceRecord } from "@t3tools/shared/observability";
-import { shouldPersistServerEffectSpan } from "../observability/Layers/Observability.ts";
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 import { POLL_CHANGED_ATTRIBUTE } from "../observability/routinePollSpans.ts";
 import { VibeConnectedComputers } from "./connectedDeploys.ts";
 import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
@@ -37470,25 +37469,8 @@ describe("Vibe project lookups in a scheduler pass", () => {
  * writes one.
  */
 const recordTraces = Effect.fn("test.recordTraces")(function* (world: World) {
-  const records: Array<EffectTraceRecord> = [];
+  const { records, traced } = yield* recordServerTrace;
   const gitRuns: Array<ReadonlyArray<string>> = [];
-  const tracer = yield* Effect.scoped(
-    makeLocalFileTracer({
-      filePath: "unused",
-      maxBytes: 1,
-      maxFiles: 1,
-      batchWindowMs: 1,
-      sink: {
-        filePath: "unused",
-        push: (record) => {
-          if (record.type === "effect-span") records.push(record);
-        },
-        flush: Effect.void,
-        close: () => Effect.void,
-      },
-      shouldPersist: shouldPersistServerEffectSpan,
-    }),
-  );
   world.onGitExecute = ({ args }) =>
     Effect.sync(() => {
       gitRuns.push(args);
@@ -37497,8 +37479,6 @@ const recordTraces = Effect.fn("test.recordTraces")(function* (world: World) {
       Effect.withSpan("runGitCommand"),
       Effect.withSpan(`Vibe.git.${args[0]}`),
     );
-  const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([Logger.tracerLogger])));
   const reset = () => {
     records.length = 0;
     gitRuns.length = 0;

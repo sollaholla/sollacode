@@ -14,6 +14,7 @@ import { PreviewSessionStoreLive } from "../persistence/Layers/PreviewSessions.t
 import { PreviewSessionStore } from "../persistence/Services/PreviewSessions.ts";
 import { ProjectionThreadRepositoryLive } from "../persistence/Layers/ProjectionThreads.ts";
 import { ProjectionThreadRepository } from "../persistence/Services/ProjectionThreads.ts";
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 import * as Manager from "./Manager.ts";
 import { findOrphanedCredentialRequests } from "./CredentialRequests.ts";
 import { makeSweep, protectedPreviewTabIds, layer as expiryLayer } from "./Expiry.ts";
@@ -482,6 +483,20 @@ describe("explicit tab control and expiry", () => {
           "agent",
         );
       }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("the trace log gets a control lapse, not the ticks that find nothing", () =>
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const { records, traced } = yield* recordServerTrace;
+      const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+      yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true });
+      expect(yield* traced(manager.lapseIdleControl())).toEqual([]);
+      expect(records).toEqual([]);
+      yield* TestClock.adjust("30 minutes");
+      expect(yield* traced(manager.lapseIdleControl())).toEqual([tab.tabId]);
+      expect(records.map((record) => record.name)).toEqual(["PreviewManager.lapseDueControl"]);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("an agent tab nobody touches closes on the ordinary schedule", () =>

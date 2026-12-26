@@ -99,6 +99,55 @@ describe("server local trace filtering", () => {
     );
   });
 
+  // Written out, so a name that falls off the list fails here.
+  const OTHER_ROUTINE_SPANS = [
+    "PreviewManager.lapseIdleControl",
+    "PreviewManager.list",
+    "PreviewControlRelease.check",
+    "PreviewControlRelease.controllerWorking",
+    "PreviewControlRelease.anyAgentWorking",
+    "PortDiscovery.pollTick",
+    "PortDiscovery.scanAndCommit",
+    "PortDiscovery.scan",
+    "PortDiscovery.withDetails",
+    "terminal.pollSubprocessActivity",
+    "SpawnedChatNotices.touched",
+    "SpawnedChatNotices.handle",
+    "observeTaskEvent",
+    "decideRuntimeStateCommand",
+    "ensureAssistantTextBlock",
+  ];
+
+  it.each(OTHER_ROUTINE_SPANS)("drops %s unless it failed, was slow or logged", (name) => {
+    const success = { _tag: "Success" } as const;
+    const log = { name: "preview port scan failed", timeUnixNano: "1", attributes: {} };
+    const quiet = { name, durationMs: 99, exit: success };
+    assert.isFalse(shouldPersistServerEffectSpan(quiet));
+    for (const [why, kept] of Object.entries({
+      failed: { ...quiet, exit: { _tag: "Failure", cause: "database unavailable" } },
+      interrupted: { ...quiet, exit: { _tag: "Interrupted", cause: "stopped" } },
+      slow: { ...quiet, durationMs: 100 },
+      logged: { ...quiet, events: [log] },
+    } as const))
+      assert.isTrue(shouldPersistServerEffectSpan(kept), why);
+  });
+
+  it("keeps the spans that show a routine poll acted", () => {
+    for (const name of [
+      "PreviewManager.lapseDueControl",
+      "PreviewManager.releaseAgentControl",
+      "PortDiscovery.broadcast",
+      "PortDiscovery.readDetails",
+      "PortDiscovery.probeCommonPorts",
+      "terminal.applySubprocessInspect",
+      "SpawnedChatNotices.evaluate",
+    ])
+      assert.isTrue(
+        shouldPersistServerEffectSpan({ name, durationMs: 3, exit: { _tag: "Success" } }),
+        name,
+      );
+  });
+
   it("keeps quick one-off Vibe work and every Git process", () => {
     for (const name of [
       "VibeScheduler.landGroup",

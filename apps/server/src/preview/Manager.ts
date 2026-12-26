@@ -706,6 +706,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       }
     }
     if (!anyDue) return [];
+    // Its own span: the trace log leaves out the tick around it.
     return yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
       Effect.gen(function* () {
         const now = yield* currentIsoTimestamp;
@@ -735,7 +736,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         }
         return [changed, { sessions, revision }] as const;
       }),
-    );
+    ).pipe(Effect.withSpan("PreviewManager.lapseDueControl"));
   });
 
   const releaseAgentControl: PreviewManager["Service"]["releaseAgentControl"] = Effect.fn(

@@ -6,11 +6,16 @@ import type * as Tracer from "effect/Tracer";
 const SCHEDULER_PASS_SPAN = "VibeScheduler.drain";
 
 /**
- * Spans the Vibe scheduler opens on every pass, about every two seconds and
- * mostly once per open item, whether or not there is anything to do. Exact
- * names only: a prefix would also hide one-off work such as a deploy or a
- * landing. `Vibe.git.*` is left out on purpose, so every Git process that
- * really starts is still written.
+ * Spans opened by routine work whether or not there is anything to do: the
+ * Vibe scheduler's passes, the other timers, and handlers that see every chat
+ * event. Exact names only: a prefix would also hide one-off work such as a
+ * deploy or a landing.
+ *
+ * Before adding one, check how it shows that it acted, because a quick pass
+ * that acts is dropped too unless `markPollChanged` marks it, a span of its
+ * own covers the action, or the action is saved elsewhere. Those spans stay off
+ * the list, as does `Vibe.git.*`, so every Git process that really starts is
+ * still written.
  */
 export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   SCHEDULER_PASS_SPAN,
@@ -47,6 +52,31 @@ export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "listSessions",
   "runGitCommand",
   "createTrace2Monitor",
+  // Preview tabs, every one or two seconds. Control that changes is written as
+  // `PreviewManager.lapseDueControl` or `PreviewManager.releaseAgentControl`.
+  "PreviewManager.lapseIdleControl",
+  "PreviewManager.list",
+  "PreviewControlRelease.check",
+  "PreviewControlRelease.controllerWorking",
+  "PreviewControlRelease.anyAgentWorking",
+  // Local servers, every three seconds. A changed list is written as
+  // `PortDiscovery.broadcast`, a new process as `PortDiscovery.readDetails`,
+  // and a failed probe as `PortDiscovery.probeCommonPorts`.
+  "PortDiscovery.pollTick",
+  "PortDiscovery.scanAndCommit",
+  "PortDiscovery.scan",
+  "PortDiscovery.withDetails",
+  // Open terminals. Each one inspected is `terminal.applySubprocessInspect`.
+  "terminal.pollSubprocessActivity",
+  // Once per chat event. A started chat that is looked at is written as
+  // `SpawnedChatNotices.evaluate`.
+  "SpawnedChatNotices.touched",
+  "SpawnedChatNotices.handle",
+  // Once per chat event, command or streamed block. The task events and the
+  // decided events are saved in the database; the block is only in memory.
+  "observeTaskEvent",
+  "decideRuntimeStateCommand",
+  "ensureAssistantTextBlock",
 ]);
 
 /** Set on a routine span whose pass did something, so the trace file keeps it. */
