@@ -724,7 +724,7 @@ Turn on **Priority resource allocation** for a ticket that should never wait beh
 
 **Turn it on** in **New Vibe request → Manual**, in a ticket's details, or for several tickets at once with **Allocation** in the bulk bar of **Queue** and **Needs you**. Through `vibe_board`, pass `priorityResourceAllocation: true` to `create_item` or `update_item`. A change applies at once. The card shows a **Goes first** chip, and so do the ticket's rows in the **Device pool** lists. Vibe Builder chats cannot turn it on for the follow-up tickets they file.
 
-A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself. The card then keeps its **Priority** chip, and the ticket's details say **On by schedule**.
+A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself. The card then keeps its **Priority** chip, and the ticket's details say **By schedule**.
 
 **Who goes first**
 

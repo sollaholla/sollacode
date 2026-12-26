@@ -19185,7 +19185,7 @@ describe("VibeBoardPage", () => {
       }
     });
 
-    it("requeues the tickets in Needs you that can go back, and leaves questions alone", async () => {
+    it("gives the tickets in Needs you allocation, and requeues only the ones that can go back", async () => {
       const paused = (itemId: string, kind: "no-submit" | "owner-question") =>
         ({
           ...makeItem(itemId, "needs-you"),
@@ -19199,6 +19199,10 @@ describe("VibeBoardPage", () => {
       try {
         await ui.press(ui.toggle("needs-you")!);
         await ui.inBar("Select all");
+        await ui.pick("Allocation", "Goes first");
+        expect(inputs(fixture.updateItem)).toEqual(
+          ["a", "b", "c"].map((itemId) => ({ itemId, priorityResourceAllocation: true })),
+        );
         await ui.inBar("Requeue 2 of 3");
         expect(inputs(fixture.requeueItem)).toEqual([{ itemId: "a" }, { itemId: "c" }]);
         expect(ui.toasts).toHaveBeenLastCalledWith(

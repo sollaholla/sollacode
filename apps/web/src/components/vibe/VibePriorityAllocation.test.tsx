@@ -133,11 +133,13 @@ describe("VibeItemPriorityAllocationSection", () => {
     const view = await renderSection({ schedule: prioritySchedule });
     try {
       expect(view.on()).toBe(false);
-      expect(view.container.textContent).toContain("On by schedule");
-      expect(view.container.textContent).toContain("Already granted by its priority schedule");
+      expect(view.container.textContent).toContain("By schedule");
+      expect(view.container.textContent).toContain("schedule grants this once a run is due");
       await view.toggle();
       expect(view.on()).toBe(true);
-      expect(view.container.textContent).toContain("stays first when you turn the switch off");
+      expect(view.container.textContent).toContain(
+        "grants this too once a run is due, even with the switch off",
+      );
     } finally {
       await view.cleanup();
     }

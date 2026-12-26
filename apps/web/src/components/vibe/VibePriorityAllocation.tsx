@@ -20,8 +20,8 @@ export const VIBE_PRIORITY_ALLOCATION_SUMMARY =
 function describeAllocation(on: boolean, scheduled: boolean): string {
   if (!scheduled) return VIBE_PRIORITY_ALLOCATION_SUMMARY;
   return on
-    ? "Its priority schedule grants this too, so it stays first when you turn the switch off."
-    : "Already granted by its priority schedule. Turn the switch on to keep it if the schedule changes.";
+    ? "Its priority schedule grants this too once a run is due, even with the switch off."
+    : "Its priority schedule grants this once a run is due. Turn the switch on to keep it if the schedule changes.";
 }
 
 /** Compact chip for a ticket that goes first. */
@@ -97,7 +97,7 @@ export function VibePriorityAllocationField({
               data-slot="vibe-priority-allocation-granted"
               className="inline-flex shrink-0 items-center rounded-full border border-indigo-500/35 bg-indigo-500/12 px-1.5 py-0.5 text-micro font-semibold text-indigo-700 dark:text-indigo-300"
             >
-              On by schedule
+              By schedule
             </span>
           ) : null}
         </div>
