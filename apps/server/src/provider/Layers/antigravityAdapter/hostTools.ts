@@ -158,7 +158,7 @@ export const routeHostTools = Effect.fn("AntigravityAdapter.routeHostTools")(fun
   const helper = McpProviderSession.readMcpProviderSession(proc.threadId)?.shellBridgeInstructions;
   if (!helper) return promptBlocks;
   const serverName = yield* connectedHostServer(proc);
-  if (serverName === undefined && proc.config.skipPermissions) return promptBlocks;
+  if (serverName === undefined && proc.config.runtimeMode === "full-access") return promptBlocks;
   const replacement =
     serverName === undefined ? sandboxedHelperText(helper) : nativeHostToolsText(serverName);
   return promptBlocks.map((block) => {
