@@ -68,7 +68,9 @@ interface SessionContext {
   session: ProviderSession;
   active?: ActiveTurn | undefined;
   effort?: string | undefined;
-  readonly scratchDir?: string | undefined;
+  scratchDir?: string | undefined;
+  /** Folder the native session in `resumeCursor` was saved under; the CLI keeps sessions per folder. */
+  resumeCwd: string;
 }
 
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
@@ -504,18 +506,33 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
     "DeepCodeAdapter.startSession",
   )(function* (input) {
     const existing = sessions.get(input.threadId);
-    if (existing) return existing.session;
+    if (existing) {
+      const cwd = input.cwd ?? existing.session.cwd;
+      if (input.runtimeMode !== existing.session.runtimeMode || cwd !== existing.session.cwd) {
+        // Each turn is its own process, so the next one picks both up. A running
+        // turn read its folder when it started.
+        existing.session = {
+          ...existing.session,
+          runtimeMode: input.runtimeMode,
+          cwd,
+          updatedAt: now(),
+        };
+        if (input.scratchDir) existing.scratchDir = input.scratchDir;
+      }
+      return existing.session;
+    }
     if (input.resumeCursor != null && !sessionIdFromCursor(input.resumeCursor)) {
       return yield* error("startSession", "The Deep Code session cursor is invalid.");
     }
     const timestamp = now();
+    const cwd = input.cwd ?? config.cwd;
     const session: ProviderSession = {
       provider: DEEPCODE_DRIVER_KIND,
       providerInstanceId: config.instanceId,
       threadId: input.threadId,
       runtimeMode: input.runtimeMode,
       status: "ready",
-      cwd: input.cwd ?? config.cwd,
+      cwd,
       ...(input.modelSelection ? { model: input.modelSelection.model } : {}),
       ...(input.resumeCursor ? { resumeCursor: input.resumeCursor } : {}),
       createdAt: timestamp,
@@ -523,6 +540,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
     };
     sessions.set(input.threadId, {
       session,
+      resumeCwd: cwd,
       effort: getModelSelectionStringOptionValue(input.modelSelection, "effort"),
       ...(input.scratchDir ? { scratchDir: input.scratchDir } : {}),
     });
@@ -613,33 +631,39 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
         let recoveredContext = false;
         const prepareContinuation = Effect.fn("DeepCodeAdapter.prepareContinuation")(function* (
           sessionId: string,
-          force: boolean,
+          reason: "context-exceeded" | "folder-changed" | "if-oversized",
         ) {
           const transcriptPath = deepCodeSessionMessagesPath(
             deepCodeHomeDir(config.environment),
-            cwd,
+            context.resumeCwd,
             sessionId,
           );
           const raw = yield* fs.readFileString(transcriptPath).pipe(Effect.orElseSucceed(() => ""));
           const history = inspectDeepCodeContext(raw);
-          if (!force && !history.oversized) return false;
+          if (reason === "if-oversized" && !history.oversized) return;
           attemptPrompt = deepCodeContinuationPrompt({
             prompt,
             transcriptPath,
             excerpts: history.excerpts,
+            reason: reason === "folder-changed" ? reason : "context-exceeded",
           });
           resumeSessionId = undefined;
-          // Deliberately silent: shrinking the working context is routine
-          // recovery, not news. The user only ever sees an error if the
-          // retried turn itself fails.
-          yield* Effect.logDebug("DeepCode continuing with a smaller working context.", {
+          // Deliberately silent: carrying the work into a fresh native session
+          // is routine, not news. The user only ever sees an error if the
+          // turn itself fails.
+          yield* Effect.logDebug("DeepCode continuing in a fresh native session.", {
+            reason,
             threadId: input.threadId,
             turnId: active.id,
             transcriptPath,
           });
-          return true;
         });
-        if (resumeSessionId) yield* prepareContinuation(resumeSessionId, false);
+        if (resumeSessionId) {
+          yield* prepareContinuation(
+            resumeSessionId,
+            context.resumeCwd === cwd ? "if-oversized" : "folder-changed",
+          );
+        }
         // Fence the post-turn tool read to this turn's messages. A resumed
         // session's JSONL already holds every earlier turn, and replaying it
         // would duplicate their tool calls.
@@ -683,6 +707,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
               ...context.session,
               resumeCursor: { sessionId },
             };
+            context.resumeCwd = cwd;
           }
         });
         let dispatched = false;
@@ -796,7 +821,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
             const failedSessionId = sessionIdFromCursor(context.session.resumeCursor);
             if (!recoveredContext && failedSessionId && isDeepCodeContextOverflow(stderr)) {
               recoveredContext = true;
-              yield* prepareContinuation(failedSessionId, true);
+              yield* prepareContinuation(failedSessionId, "context-exceeded");
               previousLastMessageId = null;
               return true;
             }

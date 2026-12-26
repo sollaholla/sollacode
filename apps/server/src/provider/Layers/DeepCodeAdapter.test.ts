@@ -27,6 +27,7 @@ const encodeEventsJson = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(ProviderRuntimeEvent)),
 );
 const SESSION_ID = "123e4567-e89b-12d3-a456-426614174000";
+const MOVED_SESSION_ID = "323e4567-e89b-12d3-a456-426614174000";
 
 async function fixture(mode = "success") {
   const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-deepcode-test-"));
@@ -53,11 +54,13 @@ const resume = resumeIndex >= 0 ? args[resumeIndex + 1] : null;
 // would only re-test deepCodeProjectCode, which has its own unit tests, and
 // gets it wrong anyway because Node resolves /var to /private/var in a child
 // while the adapter hashes the unresolved path it was configured with.
-const projectDir = path.dirname(process.env.DEEPCODE_TEST_SESSIONS_INDEX);
+const moved = path.basename(process.cwd()) === 'moved';
+const sessionsIndex = moved ? process.env.DEEPCODE_TEST_MOVED_SESSIONS_INDEX : process.env.DEEPCODE_TEST_SESSIONS_INDEX;
+const projectDir = path.dirname(sessionsIndex);
 fs.mkdirSync(projectDir, { recursive: true });
 const recovery = prompt.includes('previous Deep Code session exceeded');
-const id = resume || (recovery ? '223e4567-e89b-12d3-a456-426614174000' : ${JSON.stringify(SESSION_ID)});
-fs.writeFileSync(process.env.DEEPCODE_TEST_SESSIONS_INDEX, JSON.stringify({
+const id = resume || (recovery ? '223e4567-e89b-12d3-a456-426614174000' : moved ? ${JSON.stringify(MOVED_SESSION_ID)} : ${JSON.stringify(SESSION_ID)});
+fs.writeFileSync(sessionsIndex, JSON.stringify({
   entries: [{ id, updateTime: new Date().toISOString() }]
 }));
 const mode = process.env.DEEPCODE_TEST_MODE || 'success';
@@ -157,6 +160,10 @@ process.stdout.write((resume ? 'resumed:' : 'ok:') + prompt + '\\n');
       DEEPCODE_TEST_PROMPTS: promptsPath,
       DEEPCODE_TEST_MODE: mode,
       DEEPCODE_TEST_SESSIONS_INDEX: deepCodeSessionsIndexPath(dir, dir),
+      DEEPCODE_TEST_MOVED_SESSIONS_INDEX: deepCodeSessionsIndexPath(
+        dir,
+        NodePath.join(dir, "moved"),
+      ),
     } satisfies NodeJS.ProcessEnv,
     cleanup: () => NodeFSP.rm(dir, { recursive: true, force: true }),
   };
@@ -593,6 +600,77 @@ describe("Deep Code adapter process lifecycle", () => {
           .map((event) => event.payload.delta)
           .join(""),
       ).toBe("ok:one\nresumed:two\n");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("records a changed access mode and keeps the same native session", () =>
+    Effect.gen(function* () {
+      const { adapter, argsPath } = yield* setup();
+      const { first, second } = yield* observe(adapter);
+      const opened = yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({ threadId, input: "one" });
+      yield* Deferred.await(first);
+      const lowered = yield* adapter.startSession({ threadId, runtimeMode: "approval-required" });
+      expect(lowered).toMatchObject({
+        runtimeMode: "approval-required",
+        cwd: opened.cwd,
+        createdAt: opened.createdAt,
+        resumeCursor: { sessionId: SESSION_ID },
+      });
+      yield* adapter.sendTurn({ threadId, input: "two" });
+      yield* Deferred.await(second);
+      expect((yield* adapter.listSessions())[0]?.runtimeMode).toBe("approval-required");
+      const args = (yield* Effect.promise(() => NodeFSP.readFile(argsPath, "utf8")))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(args[1]?.slice(-2)).toEqual(["--resume", SESSION_ID]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("continues in a changed folder from the old session's transcript", () =>
+    Effect.gen(function* () {
+      const { adapter, dir, argsPath, promptsPath, environment } = yield* setup("tools");
+      const { events, first, second, waitForEvent } = yield* observe(adapter);
+      const moved = NodePath.join(dir, "moved");
+      yield* Effect.promise(() => NodeFSP.mkdir(moved));
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access", cwd: dir });
+      yield* adapter.sendTurn({ threadId, input: "one" });
+      yield* Deferred.await(first);
+      const session = yield* adapter.startSession({
+        threadId,
+        runtimeMode: "full-access",
+        cwd: moved,
+      });
+      expect(session.cwd).toBe(moved);
+      const turn = yield* adapter.sendTurn({ threadId, input: "two" });
+      yield* Deferred.await(second);
+      expect(turn.resumeCursor).toEqual({ sessionId: MOVED_SESSION_ID });
+      // The new folder now has a session of its own, so later turns resume it.
+      events.length = 0;
+      yield* adapter.sendTurn({ threadId, input: "three" });
+      yield* waitForEvent("turn.completed");
+
+      const args = (yield* Effect.promise(() => NodeFSP.readFile(argsPath, "utf8")))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(args).toHaveLength(3);
+      expect(args[1]).not.toContain("--resume");
+      expect(args[2]?.slice(-2)).toEqual(["--resume", MOVED_SESSION_ID]);
+      const prompts = (yield* Effect.promise(() => NodeFSP.readFile(promptsPath, "utf8")))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string);
+      expect(prompts[1]).toContain("The working folder changed");
+      expect(prompts[1]).toContain(
+        NodePath.join(
+          NodePath.dirname(environment.DEEPCODE_TEST_SESSIONS_INDEX),
+          SESSION_ID + ".jsonl",
+        ),
+      );
+      expect(prompts[1]).toContain("two");
+      expect(prompts[2]).toBe("three");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
