@@ -158,7 +158,7 @@ const plain = (line: string) =>
 const asksAgain = pattern(
   `(?<!\\b(?:not|don['’]t|never|to) )\\b(?:${ask} (?:(?:it|them)\\b|(?:this|that|these|those)(?= *(?:$|[,.;!])))|but (?:just |only )?${better}\\b)`,
 );
-function asksForMotion(line: string) {
+function asksForMotion(line: string): boolean {
   if (!isMotionWork(line)) return false;
   const text = plain(line).replace(/ ?\([^()]*\)/gu, (aside) =>
     namesMotion.test(aside) ? aside : "",
