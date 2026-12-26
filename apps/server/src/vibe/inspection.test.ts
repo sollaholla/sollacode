@@ -20,6 +20,8 @@ import {
 } from "./inspection.ts";
 
 const decodeInspection = Schema.decodeUnknownSync(Inspection);
+/** Reads a row the way the store does. */
+const decodeSavedRow = Schema.decodeUnknownSync(Schema.fromJsonString(Inspection));
 const item = {
   title: "Reload preferences",
   description: "Restore the selected language",
@@ -272,7 +274,7 @@ describe("builder inspection", () => {
       description: "Restore the selected language.\nLeave the walk animation unchanged.",
     };
     const token = "0123456789abcdef01234567";
-    const saved = Schema.decodeUnknownSync(Schema.fromJsonString(Inspection))(
+    const saved = decodeSavedRow(
       `{"scope":"SCOPE","round":0,"motionTask":true,"records":[${JSON.stringify({
         ...check,
         revision: "a",
