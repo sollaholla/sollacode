@@ -27,6 +27,8 @@ import {
   noteAskReported,
   type AskWaits,
 } from "./askWaits.ts";
+import { waitingBoard } from "../vibe/testing/waitingBoard.ts";
+import type { BuilderMessage } from "../vibe/waits.ts";
 import { makeSpawnedChatNotices, threadEventCause } from "./SpawnedChatNotices.ts";
 import { makeSpawnedChatIndex, recordSpawnedChat } from "./SpawnedChatWatches.ts";
 
@@ -112,6 +114,8 @@ const scenario = <A, E, R>(
     notices: Effect.Success<ReturnType<typeof makeSpawnedChatNotices>>,
     index: ReturnType<typeof makeSpawnedChatIndex>,
   ) => Effect.Effect<A, E, R>,
+  /** What a board keeps for a waiting ticket's Builder. */
+  kept: Array<BuilderMessage> = [],
 ) => {
   const world: World = {
     threads: new Map([
@@ -176,6 +180,7 @@ const scenario = <A, E, R>(
               ),
             ),
         }),
+        waitingBoard(kept),
         SqlitePersistenceMemory,
         NodeServices.layer,
       ),
@@ -190,6 +195,36 @@ const notices = (world: World) =>
   world.commands.flatMap((command) => (command.type === "thread.turn.start" ? [command] : []));
 
 describe("spawned chat notices", () => {
+  it.effect("keeps the notice for a waiting Vibe ticket that started the chat, once", () => {
+    const kept: Array<BuilderMessage> = [];
+    const builder = "vibe-item:item-1:abc";
+    const helper = "thread-helper";
+    return scenario(
+      (world, service, index) =>
+        Effect.gen(function* () {
+          world.threads.set(builder, shell(builder));
+          yield* recordSpawnedChat(
+            {
+              childThreadId: helper,
+              spawnerThreadId: builder,
+              createdAt: "2026-01-02T09:58:00.000Z",
+            },
+            index,
+          );
+          set(world, helper, settled("turn-1"));
+          world.messages.set(helper, [reply("turn-1", "All ten scans passed.")]);
+          yield* service.evaluate(helper, false);
+          yield* service.evaluate(helper, true);
+          assert.isEmpty(notices(world));
+          assert.lengthOf(kept, 1);
+          assert.strictEqual(kept[0]!.threadId, builder);
+          assert.strictEqual(kept[0]!.senderThreadId, helper);
+          assert.include(kept[0]!.text, "All ten scans passed.");
+        }),
+      kept,
+    );
+  });
+
   it.effect("tells the starter once when the chat finishes, as a message from that chat", () =>
     scenario((world, service) =>
       Effect.gen(function* () {

@@ -9,6 +9,7 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,6 +26,8 @@ import { OrchestrationEngineService } from "../../../orchestration/Services/Orch
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { waitingBoard } from "../../../vibe/testing/waitingBoard.ts";
+import type { BuilderMessage } from "../../../vibe/waits.ts";
 import { ThreadHistoryQuery } from "../history/ThreadHistoryQuery.ts";
 import { remoteConsultRouteLayer } from "./remoteRoute.ts";
 import { REMOTE_CONSULT_PATH } from "./types.ts";
@@ -43,6 +46,8 @@ function fixture(
   options: {
     readonly threads?: ReadonlyArray<unknown>;
     readonly providers?: ReadonlyArray<ServerProvider>;
+    /** What the board keeps for a waiting ticket's Builder. */
+    readonly kept?: Array<BuilderMessage>;
   } = {},
 ) {
   const dependencies = Layer.mergeAll(
@@ -85,6 +90,7 @@ function fixture(
         ),
     }),
     Layer.mock(OrchestrationEngineService)({}),
+    waitingBoard(options.kept ?? []),
     Layer.mock(ThreadHistoryQuery)({}),
     Layer.mock(VmAgentStore)({
       list: () => Effect.succeed([]),
@@ -291,6 +297,47 @@ describe("remote consult route", () => {
         },
       });
       expect(String(askBody.error.reason)).toContain("Do not keep retrying");
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("keeps a message for a waiting ticket, naming the computer and chat it came from", async () => {
+    const builder = "vibe-item:item-1:abc";
+    const kept: Array<BuilderMessage> = [];
+    const { app, call } = fixture({
+      kept,
+      threads: [
+        {
+          id: builder,
+          projectId: "project-1",
+          title: "Publish the report",
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-5" },
+          archivedAt: null,
+          latestTurn: null,
+          session: null,
+        },
+      ],
+    });
+    try {
+      const response = await call(
+        { input: { action: "ask", threadId: builder, question: "All ten passed." }, caller },
+        "Bearer host-token",
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        result: { action: "ask", delivery: "queued", answered: false },
+      });
+      expect(kept).toHaveLength(1);
+      expect(kept[0]).toMatchObject({ threadId: builder, text: "All ten passed." });
+      // This is what a wait for a chat on a connected computer is matched against.
+      expect(parseRemoteThreadId(kept[0]!.senderThreadId)).toMatchObject({
+        environmentId: "env-mac",
+        threadId: "thread-on-mac",
+      });
     } finally {
       await app.dispose();
     }

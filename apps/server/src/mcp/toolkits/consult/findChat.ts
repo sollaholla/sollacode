@@ -51,24 +51,26 @@ export const findChat = Effect.fn("WorkspaceConsult.findChat")(function* (input:
     if (wanted !== null || Option.isSome(shell)) return yield* notFound;
   }
 
-  const descriptor = yield* environment.getDescriptor;
   const lookIn = (source: RelayedEnvironmentSource) =>
-    callConnectedComputer(
-      source,
-      {
-        input: { action: "list_threads" },
-        caller: {
-          environmentId: here,
-          computer: descriptor.label,
-          threadId: callerThreadId,
-          label: ANOTHER_CHAT_LABEL,
-          upstreamDepth: 0,
-          waitingThreadIds: [],
-          delegated: false,
-        },
-      },
-      COMPUTER_LIST_TIMEOUT_MS,
-    ).pipe(
+    environment.getDescriptor.pipe(
+      Effect.flatMap(({ label }) =>
+        callConnectedComputer(
+          source,
+          {
+            input: { action: "list_threads" },
+            caller: {
+              environmentId: here,
+              computer: label,
+              threadId: callerThreadId,
+              label: ANOTHER_CHAT_LABEL,
+              upstreamDepth: 0,
+              waitingThreadIds: [],
+              delegated: false,
+            },
+          },
+          COMPUTER_LIST_TIMEOUT_MS,
+        ),
+      ),
       Effect.map((result): FoundChat | null => {
         const row = result.threads?.find((thread) => thread.threadId === threadId);
         return row === undefined

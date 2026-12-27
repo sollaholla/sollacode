@@ -37,7 +37,11 @@ import {
   handleVibeSubmitWork,
   handleVibeVerification,
 } from "./handlers.ts";
-import { VibeSubmitReleaseDecisionInput, VibeVerificationConfigReport } from "./types.ts";
+import {
+  VibeBoardToolInput,
+  VibeSubmitReleaseDecisionInput,
+  VibeVerificationConfigReport,
+} from "./types.ts";
 
 const handleVibeBoard = (input: Parameters<typeof handleBoardCall>[0]) =>
   handleBoardCall(input).pipe(Effect.provide(noConnectedComputers));
@@ -1440,6 +1444,115 @@ it.effect(
         { op: "cleanupStorage", payload: projectId },
         { op: "itemDetail", payload: itemId },
       ]);
+    }),
+);
+
+const isBoardToolInput = Schema.is(VibeBoardToolInput);
+
+it.effect(
+  "vibe_board sets and ends a ticket's wait for a chat, but not from a Vibe role chat",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const results = ThreadId.make("chat-results");
+      const steering = ThreadId.make("chat-steering");
+      const waits: Array<unknown> = [];
+      const ended: Array<unknown> = [];
+      const shell = (id: ThreadId) =>
+        ({
+          projectId,
+          title: id === results ? "Test results" : "Planning",
+          archivedAt: null,
+        }) as never;
+      const layerFor = (threadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: (id) => Effect.succeed(Option.some(shell(id))),
+          }),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            setWait: (input, by) =>
+              Effect.sync(() => {
+                waits.push({ ...input, by });
+                return {
+                  itemId,
+                  title: "Publish the report",
+                  status: "queued",
+                  wait: { state: "waiting" },
+                } as VibeItem;
+              }),
+            clearMergeWait: (id, by) =>
+              Effect.sync(() => {
+                ended.push({ id, by });
+                return { itemId, title: "Publish the report", status: "waiting-merge" } as VibeItem;
+              }),
+          }),
+        );
+      const set = {
+        action: "set_wait",
+        itemId,
+        waitForThreadId: results,
+        waitSentence: "ten scans are still running",
+        waitLatest: "2026-06-02T09:00:00Z",
+        waitCriteria: ["C2"],
+      } as const;
+      const waiting = yield* handleVibeBoard(set).pipe(Effect.provide(layerFor(steering)));
+      assert.include(waiting.detail, "nobody is alerted");
+      assert.include(waiting.detail, "keeps its place in the queue");
+      const by = { kind: "chat", threadId: steering, title: "Planning" };
+      assert.deepStrictEqual(waits, [
+        {
+          itemId,
+          request: {
+            target: {
+              kind: "chat",
+              chat: {
+                threadId: results,
+                title: "Test results",
+                environmentId: null,
+                computer: null,
+              },
+            },
+            sentence: "ten scans are still running",
+            latestAt: "2026-06-02T09:00:00Z",
+            criteria: ["C2"],
+          },
+          by,
+        },
+      ]);
+      const both = yield* Effect.flip(
+        handleVibeBoard({ ...set, waitUntil: "2026-06-02T09:00:00Z" }).pipe(
+          Effect.provide(layerFor(steering)),
+        ),
+      );
+      assert.include(both.message, "exactly one of waitForItemId, waitForThreadId or waitUntil");
+
+      const end = { action: "clear_merge_wait", itemId } as const;
+      yield* handleVibeBoard(end).pipe(Effect.provide(layerFor(steering)));
+      assert.deepStrictEqual(ended, [{ id: itemId, by }]);
+
+      for (const role of ["vibe-item:item-1:abc", "vibe-review:item-1:r1"]) {
+        for (const input of [set, end]) {
+          yield* Effect.flip(
+            handleVibeBoard(input).pipe(Effect.provide(layerFor(ThreadId.make(role)))),
+          );
+        }
+      }
+      assert.lengthOf(waits, 1);
+      assert.lengthOf(ended, 1);
+      // Skipping checks is the owner's own choice in Solla, so no tool offers it.
+      assert.isFalse(isBoardToolInput({ action: "continue_anyway", itemId }));
     }),
 );
 

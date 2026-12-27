@@ -19,7 +19,7 @@ const GiB = 1024 ** 3;
 const warningBytes = 20 * GiB;
 
 export const builderStorageGuidance = [
-  "Check free space before large writes. At milestones and handoff, stop your finished watchers. Within existing permissions, remove your own obsolete generated outputs by exact path without asking.",
+  "Check free space before large writes. Stop your finished watchers. Within existing permissions, remove your own obsolete generated outputs by exact path without asking.",
   "Verify ownership, inactivity and reproducibility first. An ignored file can still be in use. Skip uncertain candidates. Never follow links. Never delete worktrees, shared stores, source, edits, assets, secrets, databases, deliverables, representative or failure evidence, or active outputs. Never touch peer checkouts.",
 ].join(" ");
 

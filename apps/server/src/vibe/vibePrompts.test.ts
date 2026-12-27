@@ -165,7 +165,7 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     expect(prompt).toContain("check the rest and record passed");
   });
 
-  it("instructs Builders to use vibe_merge_wait instead of asking the user when waiting on a sibling ticket to merge", () => {
+  it("tells Builders when to wait for a ticket, a chat or a time, and when to ask the owner", () => {
     for (const prompt of [
       vibeWorkerStartPrompt(sampleItem),
       vibeWorkerRevisionPrompt({
@@ -175,8 +175,11 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
       }),
       vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
     ]) {
-      expect(prompt).toContain("get_board (query), then vibe_merge_wait");
-      expect(prompt).toContain("do NOT ask the user");
+      expect(prompt).toContain("If what is missing comes without a person, do NOT ask the user");
+      expect(prompt).toContain('vibe_merge_wait (action: "wait", reason, criteria)');
+      expect(prompt).toContain("an item to merge (itemId; vibe_board get_board, query)");
+      expect(prompt).toContain("a chat to write (chatThreadId) or a time (until)");
+      expect(prompt).toContain("Ask the owner only when blocked on an owner decision");
       expect(prompt).toContain("AGENT_STOP");
     }
   });

@@ -10,6 +10,7 @@ import {
   type VibeBoardSnapshot,
   type VibeItem,
   type VibeItemQuestion,
+  type VibeItemWait,
   type VibeResourceLeaseEntry,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -340,6 +341,14 @@ describe("what a row says an item is waiting on", () => {
     waitingOn: "owner",
     ...fields,
   });
+  const chatWait: VibeItemWait = {
+    target: { kind: "chat", threadId: ThreadId.make("chat-results"), title: "Test results" },
+    sentence: "ten scans are still running",
+    setBy: { kind: "builder" },
+    setAt: at,
+    criteria: [],
+    state: "waiting",
+  };
   const mergeWait = {
     targetItemId: VibeItemId.make("item-9"),
     targetItemTitle: "Add the parser",
@@ -399,6 +408,16 @@ describe("what a row says an item is waiting on", () => {
       "another item, without the builder's reason",
       { status: "waiting-merge", mergeWait },
       "Waiting on Add the parser to merge (item-9)",
+    ],
+    [
+      "a chat, with its id to look at",
+      { status: "waiting-merge", wait: chatWait },
+      "Waiting for Test results chat: ten scans are still running (chat-results)",
+    ],
+    [
+      "a time, while it is queued",
+      { wait: { ...chatWait, target: { kind: "time", at: "2026-06-02T09:00:00.000Z" } } },
+      "Waiting until 2026-06-02 09:00 UTC: ten scans are still running",
     ],
     [
       "disk space",

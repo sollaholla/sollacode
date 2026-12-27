@@ -10,6 +10,7 @@ import {
   type ProjectId,
   type VibeActor,
   type VibeItem,
+  type VibeItemWait,
   type VibeMergeAfter,
   type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
@@ -34,10 +35,12 @@ import {
   findSupersedingDeployedReleaseFromMap,
   findVibeStuckWaits,
   formatVibeItemStatusLabel,
+  formatVibeActor,
   formatVibeMergeAfterLabel,
   formatVibeMergeGroupLabel,
   formatVibeMergeStopped,
   formatVibeMergeWaitLabel,
+  formatVibeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
   formatVibeReleaseDeployLabel,
@@ -713,6 +716,43 @@ describe("vibe columns", () => {
       ]);
       expect(words([waiter, item("B", "queued")], auto)).toBeNull();
       expect(formatVibeMergeWaitLabel(waiter.mergeWait)).toBe("Waiting on Ticket B to merge");
+    });
+
+    it("leaves a wait for a chat or a time alone, and follows a queued ticket to what it waits for", () => {
+      const waitFor = (
+        target: VibeItemWait["target"],
+        state: VibeItemWait["state"] = "waiting",
+      ) => ({
+        wait: { target, sentence: null, setAt: at, criteria: [], state },
+      });
+      const chat = { kind: "chat", threadId: ThreadId.make("chat-1"), title: "Results" } as const;
+      const time = { kind: "time", at } as const;
+      const paused = { boardStatus: "paused" } as const;
+      for (const target of [chat, time]) {
+        // Nothing has to be started or resumed for it, on Manual or on a paused board.
+        expect(stuckOn([item("A", "waiting-merge", waitFor(target)), blocker], paused)).toBeNull();
+        expect(stuckOn([item("A", "queued", waitFor(target)), blocker], paused)).toBeNull();
+        expect(stuckOn([item("A", "waiting-merge", waitFor(target, "ready"))], paused)).toBe(
+          "A board-paused open",
+        );
+        // Whoever waits for such a ticket is not stuck either.
+        expect(stuckOn([waiter, item("B", "queued", waitFor(target))])).toBeNull();
+      }
+      const queued = item("A", "queued", {
+        ...waitFor({ kind: "item", itemId: VibeItemId.make("B"), title: "Ticket B" }),
+        ...waitingOn("B"),
+      });
+      expect(stuckOn([queued, item("B", "queued")])).toBe("B needs-start start");
+      expect(stuckOn([queued, item("B", "queued", waitFor(time))])).toBeNull();
+      const stuck = findVibeStuckWaits({
+        items: [queued, item("B", "queued")],
+        boardStatus: "running",
+        autoDequeue: false,
+        nowMs,
+      }).get(queued.itemId);
+      expect(stuck && describeVibeStuckWait(queued, stuck)).toBe(
+        "Waiting on Ticket B, which is queued and needs Start.",
+      );
     });
   });
 
@@ -2322,6 +2362,33 @@ describe("waiting-merge status and labels", () => {
     expect(vibeColumnForStatus("waiting-merge")).toBe("in-progress");
     expect(vibeItemHoldsAgentSlot("waiting-merge")).toBe(false);
     expect(vibeItemReservesAgentCapacity({ status: "waiting-merge" })).toBe(false);
+  });
+
+  it("says who or what a ticket waits for, and why, in one line", () => {
+    const label = (
+      target: VibeItemWait["target"],
+      sentence: string | null = "ten scans are still running",
+      state: VibeItemWait["state"] = "waiting",
+    ) => formatVibeWaitLabel({ target, sentence, state }, () => "Mon 9:00");
+    const chat = {
+      kind: "chat",
+      threadId: ThreadId.make("chat-1"),
+      title: "Test results",
+    } as const;
+    expect(label(chat)).toBe("Waiting for Test results chat: ten scans are still running");
+    expect(label({ ...chat, title: "Planning chat", computer: "Studio Mac" }, null)).toBe(
+      "Waiting for Planning chat on Studio Mac",
+    );
+    expect(label({ kind: "time", at: "2026-06-02T09:00:00.000Z" })).toBe(
+      "Waiting until Mon 9:00: ten scans are still running",
+    );
+    expect(label({ kind: "item", itemId: VibeItemId.make("B"), title: "Add login" }, null)).toBe(
+      "Waiting for Add login to merge",
+    );
+    expect(label(chat, null, "ready")).toBe("The wait is over · next slot");
+    // A target a newer server sends still reads as a sentence.
+    expect(label({ kind: "robot" } as never, null)).toBe("Waiting for something else");
+    expect(formatVibeActor({ kind: "builder" }, "you")).toBe("the Builder");
   });
 
   it("formats merge wait badge labels for waiting and ready resolutions", () => {

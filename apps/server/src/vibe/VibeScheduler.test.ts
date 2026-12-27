@@ -2821,53 +2821,139 @@ describe("VibeScheduler in a folder project", () => {
     },
   );
 
-  it.effect("surfaces a genuine inspection blocker without prompting for another attempt", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      const boards = yield* setUp;
-      const item = yield* startItem(world);
-      assert.ok(item.workerThreadId && item.promptMessageId);
-      const threadId = item.workerThreadId;
-      const status = yield* boards.reportProgress({
-        threadId,
-        text: "Read inspection",
-        inspection: { action: "status" },
+  describe("a Builder that stops on a blocked check", () => {
+    /** Records C1 as blocked and ends the turn, as a Builder that set no wait does. */
+    const stopBlocked = (world: World, itemId: VibeItemId, handIn = false) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const item = yield* getItem(itemId);
+        assert.ok(item.workerThreadId && item.promptMessageId);
+        const threadId = item.workerThreadId;
+        const status = yield* boards.reportProgress({
+          threadId,
+          text: "Read inspection",
+          inspection: { action: "status" },
+        });
+        assert.ok(status);
+        yield* boards.reportProgress({
+          threadId,
+          text: "Translation service blocked",
+          inspection: {
+            action: "record",
+            revision: decodeInspectionRevision(status).revision,
+            checks: [
+              {
+                criterion: "C1",
+                kind: "behavior",
+                status: "blocked",
+                expected: "The selected locale persists",
+                risk: "The menu resets to English",
+                steps: "Reload the translated menu",
+                observed: "The locale service requires owner access",
+                artifact: "preferences.log:5",
+              },
+            ],
+          },
+        });
+        if (handIn) {
+          const store = yield* VibeStore;
+          yield* store.saveItem({
+            ...(yield* getItem(itemId)),
+            submittedAt: DateTime.formatIso(yield* DateTime.now) as never,
+            submittedSummary: "Everything but the translations.",
+          });
+        }
+        yield* settleTurn(world, {
+          threadId,
+          messageId: item.promptMessageId,
+          state: "completed",
+          reply: "Cannot load translations.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        // The question it may be asked is sent on the next pass.
+        yield* (yield* VibeScheduler).drain;
+        return yield* getItem(itemId);
       });
-      assert.ok(status);
-      const { revision } = decodeInspectionRevision(status);
-      yield* boards.reportProgress({
-        threadId,
-        text: "Translation service blocked",
-        inspection: {
-          action: "record",
-          revision,
-          checks: [
-            {
-              criterion: "C1",
-              kind: "behavior",
-              status: "blocked",
-              expected: "The selected locale persists",
-              risk: "The menu resets to English",
-              steps: "Reload the translated menu",
-              observed: "The locale service requires owner access",
-              artifact: "preferences.log:5",
-            },
-          ],
-        },
-      });
-      yield* settleTurn(world, {
-        threadId,
-        messageId: item.promptMessageId,
-        state: "completed",
-        reply: "Cannot load translations.\nAGENT_STOP",
-      });
-      yield* drainSettled;
-      const paused = yield* getItem(item.itemId);
-      assert.strictEqual(paused.status, "needs-you");
-      assert.include(paused.attention?.message ?? "", "locale service");
-      assert.isNull(paused.activeReviewId);
-      assert.strictEqual(paused.inspection?.retries, 0);
-    }).pipe(Effect.provide(makeLayer(world)));
+    const questionsAsked = (world: World) =>
+      turnStarts(world).filter(({ message }) => message.text.includes("Solla asks this once"))
+        .length;
+
+    it.effect("is asked once who has to act, and only then goes to the owner", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        world.workspaceRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-blocked-"));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(world.workspaceRoot, { recursive: true, force: true })),
+        );
+        const item = yield* startItem(world);
+        const asked = yield* stopBlocked(world, item.itemId);
+        assert.strictEqual(asked.status, "working");
+        assert.isNull(asked.attention);
+        assert.strictEqual(questionsAsked(world), 1);
+        const question = lastTurnStart(world).message.text;
+        assert.include(question, "You stopped with a blocked check: C1.");
+        assert.include(question, "vibe_merge_wait");
+        assert.include(question, "ask the owner with your question tool");
+
+        // New edits give the round a new content revision. That is no reason to ask again.
+        NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "retry.txt"), "again");
+        const paused = yield* stopBlocked(world, item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.isNull(paused.activeReviewId);
+        assert.strictEqual(questionsAsked(world), 1);
+        assert.strictEqual(paused.inspection?.retries, 0);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("is asked once also when it handed the work in", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(world);
+        const asked = yield* stopBlocked(world, item.itemId, true);
+        assert.strictEqual(asked.status, "working");
+        assert.strictEqual(questionsAsked(world), 1);
+        const paused = yield* stopBlocked(world, item.itemId, true);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.include(paused.attention?.message ?? "", "locale service");
+        assert.isNull(paused.activeReviewId);
+        assert.strictEqual(questionsAsked(world), 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("never reaches the owner when it answers with a wait", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const asked = yield* stopBlocked(world, item.itemId);
+        yield* boards.requestWait({
+          threadId: asked.workerThreadId!,
+          request: {
+            target: { kind: "time", at: "2026-06-01T18:00:00.000Z" },
+            sentence: "The translations are delivered this evening.",
+          },
+        });
+        yield* settleTurn(world, {
+          threadId: asked.workerThreadId!,
+          messageId: asked.promptMessageId!,
+          state: "completed",
+          reply: "AGENT_STOP",
+        });
+        yield* drainSettled;
+        const waiting = (yield* boards.snapshot(projectId)).items.find(
+          ({ itemId }) => itemId === item.itemId,
+        );
+        assert.strictEqual(waiting?.status, "waiting-merge");
+        assert.isNull(waiting?.attention ?? null);
+        // It named no check, so the blocked one is the check the wait holds up.
+        assert.deepStrictEqual(
+          waiting?.wait?.criteria.map(({ id }) => id),
+          ["C1"],
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
   });
 
   it.effect("holds an uninspected stop and automatically asks for the missing check", () => {
