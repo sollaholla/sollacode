@@ -2208,6 +2208,11 @@ export const VibeItemResetPreview = Schema.Struct({
   worktreeBytes: Schema.NullOr(NonNegativeInt),
   /** The owner marked this worktree as kept. */
   keepWorktree: Schema.Boolean,
+  /**
+   * Extra detail about unsaved work deleted alongside ordinary files, such as a nested
+   * Git repository or an unresolved merge conflict; null when there is none.
+   */
+  unsavedWorkNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type VibeItemResetPreview = typeof VibeItemResetPreview.Type;
 
@@ -2215,7 +2220,7 @@ export const VibeItemResetResult = Schema.Struct({
   item: VibeItem,
   /** False when the old worktree is still on disk; Storage lists it and cleanup retries. */
   worktreeRemoved: Schema.Boolean,
-  /** Hidden Git ref with the removed work; null when there was nothing to save. */
+  /** Always null: reset discards unsaved work without keeping a hidden Git copy. Kept for wire compatibility. */
   savedWorkRef: Schema.NullOr(Schema.String),
   /** Why the worktree or its branch is still there. */
   notes: Schema.Array(Schema.String),

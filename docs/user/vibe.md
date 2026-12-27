@@ -702,22 +702,23 @@ Pausing or retiring an item stops its owned processes, including detached tools 
 
 ### Reset a queued item
 
-**Reset…** throws away a queued item's worktree and starts it over from the current target branch. Use it to free the disk space of an item that waits in the queue, or when an earlier attempt went the wrong way. You find it in the item's details, next to **Start now**, and when you expand the item's row in **Storage & archive**. It only shows while the item is queued and has a worktree, and only you can use it; agents can't.
+**Reset…** throws away a queued item's worktree and starts it over from the current target branch. Use it to free the disk space of an item that waits in the queue, or when an earlier attempt went the wrong way. You find it in the item's details, next to **Start now**, in bulk selection for the Queue lane, and when you expand the item's row in **Storage & archive**. It only shows while the item is queued and has a worktree, and only you can use it; agents can't.
 
-A confirmation first says how many uncommitted files and unmerged commits go, how much space the worktree uses when that is known, and whether you had chosen to keep it.
+A confirmation first says how many uncommitted files and unmerged commits will be deleted for good, names any nested Git repositories or unresolved merge conflicts inside the checkout, shows how much space the worktree uses when that is known, and warns if you had chosen to keep it.
 
 - **Stays**: the title, description, attachments, your notes and answers, tags, priority, schedule, model and Fast mode choices, and the item's place in the queue. Messages you queued with **Steer** go to the next Builder.
-- **Goes**: the worktree, its `vibe/*` branch and the state of the build. The next start gets a fresh checkout and a full set of review rounds. If **Keep worktree** was on, this worktree is removed anyway.
+- **Goes**: the worktree, its `vibe/*` branch, all uncommitted files (including ignored files such as `.env`, installed packages and build output), any nested Git repositories or unresolved conflicts inside the worktree, and any unmerged commits. Everything is deleted for good with no backup copy, and nothing from the worktree is written to the repository's Git object store. The next start gets a fresh checkout and a full set of review rounds. If **Keep worktree** was on, this worktree is removed anyway.
 - **Chats**: the Builder, Reviewer and Advisor chats and their side chats move to the archive, where you can restore them. The item gets a new, empty chat and starts in it.
 - **Reviews**: earlier rounds stay in the history but can no longer be accepted.
 
-**Get the work back.** Before anything is removed, Vibe saves the unmerged commits and uncommitted changes, including new files, as a hidden Git ref in the project's repository. The item's activity shows the command that turns it into a branch: `git branch recovered-work <ref>`. Run it in the project folder. The newest commit on that branch holds the uncommitted changes. The ref is dropped when the item is done or deleted, so make the branch before then. Files Git ignores, such as `.env`, installed packages and build output, are not saved.
+Any hidden `refs/vibe/reset/…` copies created by earlier versions of Solla Code stay untouched until their item is done or deleted, when cleanup drops them as before.
 
 **When it says no.** Nothing changes, and the dialog gives the reason, when:
 
 - the item has a failed deploy to settle, or a deploy or [durable verification job](#keep-a-verification-job-running-during-updates) still uses it;
 - one of its chats is still running or waiting for an answer, or another chat works in the same folder;
-- Git can't remove the worktree safely, or the work can't be saved in full, for example because the folder holds another Git repository or the disk is full.
+- the worktree changes while the reset is running;
+- Git can't remove the worktree safely (for example, it is locked, has an active merge or rebase, holds an initialized submodule, or has hidden index flags).
 
 The item can't start or be deleted while it is being reset. Closing the dialog or the app's window doesn't stop a reset. If Solla restarts in the middle, the item either still has its old worktree or is already reset, and maintenance finishes the rest. An old worktree that can't be removed yet, for example because a program has a file open, is listed in **Storage & archive** as **Left by a reset**.
 

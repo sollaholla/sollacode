@@ -561,11 +561,10 @@ import {
   type VibeGitError,
 } from "./vibeGit.ts";
 import {
-  captureUnsavedWork,
-  countUnsavedWork,
   dropSavedWorkRef,
-  savedWorkRef,
-  writeSavedWorkRef,
+  inspectUnsavedWork,
+  prepareDiscardResetWork,
+  worktreeMetadataFingerprint,
 } from "./vibeSavedWork.ts";
 import { identityWithoutDevice, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import {
@@ -1041,8 +1040,9 @@ export interface VibeBoardsShape {
   readonly previewItemReset: (itemId: VibeItemId) => Effect.Effect<VibeItemResetPreview, VibeError>;
   /**
    * Removes a queued item's worktree and branch and gives it a new chat, so its next
-   * start begins from the current target branch. Unmerged and uncommitted work is saved
-   * under a hidden Git ref first; when that fails, nothing changes.
+   * start begins from the current target branch. Unmerged and uncommitted work is
+   * deleted for good with no hidden Git backup; if the checkout changes during the
+   * reset, nothing is removed.
    */
   readonly resetItem: (itemId: VibeItemId) => Effect.Effect<VibeItemResetResult, VibeError>;
   /** Items being reset. Read under `withLock`: none of them may start. */
@@ -12808,20 +12808,25 @@ export const make = Effect.gen(function* () {
         worktreeBytes:
           item.worktreePath === null ? null : (worktreeSizes.get(item.worktreePath)?.bytes ?? null),
         keepWorktree: item.keepWorktree === true,
+        unsavedWorkNote: null,
       } satisfies VibeItemResetPreview;
       if (resettingItems.has(itemId)) return { ...preview, refusal: RESETTING_REFUSAL };
       const check = yield* checkItemReset(item);
       if (check.refusal !== null) return { ...preview, refusal: check.refusal };
       const { refusal } = yield* inspectResetCheckout(check.item);
       if (refusal !== null) return { ...preview, refusal };
-      const { uncommittedFiles, unmergedCommits } = yield* countUnsavedWork(git, {
-        worktree: check.item.worktreePath,
-        baseBranch: check.item.baseBranch,
-      }).pipe(Effect.mapError(resetGitFailure));
+      const { uncommittedFiles, unmergedCommits, unsavedWorkNote } = yield* inspectUnsavedWork(
+        git,
+        {
+          worktree: check.item.worktreePath,
+          baseBranch: check.item.baseBranch,
+        },
+      ).pipe(Effect.mapError(resetGitFailure));
       return {
         ...preview,
         uncommittedFiles: NonNegativeInt.make(uncommittedFiles),
         unmergedCommits: NonNegativeInt.make(unmergedCommits),
+        unsavedWorkNote,
       };
     });
 
@@ -12928,45 +12933,6 @@ export const make = Effect.gen(function* () {
     }
   }).pipe(Effect.ignoreCause({ log: true }));
 
-  /**
-   * Saves the checkout's work under a new hidden ref. The ref is recorded first, so one
-   * left by a crash is still dropped with its item. `null` when there is nothing to save.
-   */
-  const saveResetWork = Effect.fn("VibeBoards.saveResetWork")(function* (
-    item: ResetCheckout,
-    attempt: number,
-  ) {
-    const { fingerprint, commit } = yield* captureUnsavedWork(git, {
-      worktree: item.worktreePath,
-      baseBranch: item.baseBranch,
-      title: item.title,
-    }).pipe(Effect.mapError(resetGitFailure));
-    if (commit === null) return { fingerprint, ref: null, forget: Effect.void };
-    const ref = savedWorkRef(
-      item.itemId,
-      `${attempt}-${NodeCrypto.randomBytes(4).toString("hex")}`,
-    );
-    const root = item.repositoryRoot;
-    const forget = dropSavedWorkRef(git, { root, ref, commit }).pipe(
-      Effect.flatMap((dropped) => (dropped ? store.forgetSavedWork(ref) : Effect.void)),
-      Effect.ignoreCause({ log: true }),
-    );
-    yield* store
-      .rememberSavedWork({
-        ref,
-        itemId: item.itemId,
-        repositoryRoot: root,
-        commit,
-        createdAt: yield* nowIso,
-      })
-      .pipe(Effect.mapError(storeFailure("saving the item's work")));
-    yield* writeSavedWorkRef(git, { root, ref, commit }).pipe(
-      Effect.mapError(resetGitFailure),
-      Effect.tapError(() => forget),
-    );
-    return { fingerprint, ref, forget };
-  });
-
   /** Releases the item from its checkout and chats in one transaction, or refuses. */
   const commitItemReset = (
     itemId: VibeItemId,
@@ -12985,7 +12951,7 @@ export const make = Effect.gen(function* () {
         return yield* new VibeInvalidRequestError({ detail: inspected.refusal });
       }
       const record = yield* deletionRecord(item);
-      const fingerprint = yield* workspaceFingerprint(git, item.worktreePath).pipe(
+      const fingerprint = yield* worktreeMetadataFingerprint(git, item.worktreePath).pipe(
         Effect.mapError(resetGitFailure),
       );
       if (
@@ -12994,7 +12960,7 @@ export const make = Effect.gen(function* () {
         fingerprint !== expected.fingerprint
       ) {
         return yield* new VibeInvalidRequestError({
-          detail: "The worktree changed while its work was being saved. Nothing was removed.",
+          detail: "The worktree changed during the reset. Nothing was removed.",
         });
       }
 
@@ -13072,18 +13038,18 @@ export const make = Effect.gen(function* () {
         yield* ensureBoard(item.projectId),
         context,
       );
-      const saved = yield* saveResetWork(item, (item.reset?.count ?? 0) + 1);
-      // Uninterruptible, so the saved work is never dropped after the item let go of it.
+      const prepared = yield* prepareDiscardResetWork(git, {
+        worktree: item.worktreePath,
+        baseBranch: item.baseBranch,
+      }).pipe(Effect.mapError(resetGitFailure));
+      // Uninterruptible, so the checkout release transaction always finishes cleanly.
       const { previous, next, record, discardToken } = yield* withLock(
         commitItemReset(
           itemId,
-          { worktreePath: item.worktreePath, fingerprint: saved.fingerprint },
+          { worktreePath: item.worktreePath, fingerprint: prepared.fingerprint },
           modelSelection,
         ),
-      ).pipe(
-        Effect.onError(() => saved.forget),
-        Effect.uninterruptible,
-      );
+      ).pipe(Effect.uninterruptible);
 
       // The item is reset from here on; everything below can be finished later.
       if (modelSelection !== null) yield* openResetChat(next, modelSelection);
@@ -13101,9 +13067,9 @@ export const make = Effect.gen(function* () {
             ? `Reset: removed the worktree${removed.branchDeleted ? ` and branch ${record.branch}` : ""}.`
             : "Reset: the old worktree could not be removed yet, so it is still listed under Storage.",
           "The next start begins from the current target branch in a new chat.",
-          saved.ref === null
-            ? "There was no unsaved work."
-            : `Earlier work is saved until this item is done or deleted. To get it back, run: git branch recovered-work ${saved.ref}`,
+          prepared.hasUnsavedWork
+            ? "Unsaved work was deleted with no copy kept."
+            : "There was no unsaved work.",
         ].join(" "),
       });
       yield* finishChange(item.projectId);
@@ -13111,7 +13077,7 @@ export const make = Effect.gen(function* () {
       return {
         item: toVibeItem(Option.getOrElse(latest, () => next)),
         worktreeRemoved: removed.worktreeRemoved,
-        savedWorkRef: saved.ref,
+        savedWorkRef: null,
         notes: [...removed.notes],
       } satisfies VibeItemResetResult;
     });

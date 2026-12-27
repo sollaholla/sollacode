@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - These tests reset real worktrees in throwaway repositories.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -327,6 +328,16 @@ const savedRefs = (host: Host) =>
   git(host.repo, "for-each-ref", "--format=%(refname)", "refs/vibe/reset")
     .split("\n")
     .filter(Boolean);
+const countObjects = (cwd: string) => {
+  const entries = Object.fromEntries(
+    git(cwd, "count-objects", "-v")
+      .split("\n")
+      .map((line) => line.split(": "))
+      .filter((parts): parts is [string, string] => parts.length === 2)
+      .map(([key, value]) => [key, Number.parseInt(value, 10)]),
+  );
+  return { count: entries.count ?? 0, size: entries.size ?? 0 };
+};
 const branches = (host: Host) =>
   git(host.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
 const openChat = (host: Host, threadId: ThreadId, change: Partial<OrchestrationThreadShell>) =>
@@ -443,6 +454,7 @@ describe("Vibe item reset", () => {
           unmergedCommits: NonNegativeInt.make(1),
           worktreeBytes: row?.bytes ?? null,
           keepWorktree: true,
+          unsavedWorkNote: null,
         });
         assert.isNotNull(preview.worktreeBytes);
 
@@ -450,6 +462,7 @@ describe("Vibe item reset", () => {
         const result = yield* boards.resetItem(itemId);
 
         assert.isTrue(result.worktreeRemoved, result.notes.join(" "));
+        assert.isNull(result.savedWorkRef);
         assert.isFalse(NodeFS.existsSync(worktreePath));
         assert.isFalse(NodeFS.existsSync(reviewPath));
         assert.notInclude(branches(host), branch);
@@ -494,19 +507,12 @@ describe("Vibe item reset", () => {
         assert.isFalse(storage.usage?.some((entry) => entry.worktreePath === worktreePath));
         assert.deepStrictEqual(storage.keptDetails, []);
 
-        // Everything Git can see comes back from the saved ref, staged version included.
-        const ref = result.savedWorkRef;
-        assert.ok(ref);
-        assert.deepStrictEqual(savedRefs(host), [ref]);
-        git(host.repo, "branch", "recovered", ref);
-        assert.strictEqual(git(host.repo, "show", "recovered:committed.txt"), "committed");
-        assert.strictEqual(git(host.repo, "show", "recovered:app.txt"), "edited");
-        assert.strictEqual(git(host.repo, "show", "recovered:notes/new file.txt"), "untracked");
-        assert.strictEqual(git(host.repo, "show", "recovered^2:app.txt"), "staged");
-        assert.strictEqual(git(host.repo, "log", "-1", "--format=%s", "recovered^1"), "First part");
-        const files = git(host.repo, "ls-tree", "-r", "--name-only", "recovered").split("\n");
-        for (const ignored of [".env", "dist/out.js", "node_modules"])
-          assert.notInclude(files, ignored);
+        // No hidden backup ref or saved-work record is created.
+        assert.deepStrictEqual(savedRefs(host), []);
+        assert.deepStrictEqual(yield* store.listSavedWork({ itemId }), []);
+        const resetNote = detail.notes.findLast((note) => note.text.startsWith("Reset:"));
+        assert.include(resetNote?.text ?? "", "Unsaved work was deleted with no copy kept.");
+        assert.notInclude(resetNote?.text ?? "", "git branch recovered-work");
 
         // Starting again uses the target as it is now, in the chat that was already open.
         write(host.repo, "later.txt", "landed later\n");
@@ -537,36 +543,251 @@ describe("Vibe item reset", () => {
   );
 
   hostTest(
-    "saves nothing for a clean worktree and drops saved work with its item",
+    "notes a clean worktree, leaves legacy reset copies alone on reset, and still drops them on delete or Done",
     (host, running) =>
       running(
         Effect.gen(function* () {
           const boards = yield* VibeBoards;
           const store = yield* VibeStore;
+          const head = git(host.repo, "rev-parse", "HEAD");
+          const seedLegacyRef = (itemId: VibeItemId, attempt: string) =>
+            Effect.gen(function* () {
+              const ref = `refs/vibe/reset/${itemId.replace(/[^A-Za-z0-9_-]/gu, "-")}/${attempt}`;
+              git(host.repo, "update-ref", "--no-deref", ref, head);
+              yield* store.rememberSavedWork({
+                ref,
+                itemId,
+                repositoryRoot: host.repo,
+                commit: head,
+                createdAt: IsoDateTime.make("2026-06-01T11:00:00.000Z"),
+              });
+              return ref;
+            });
+
           const clean = yield* queuedWithWorktree("Clean");
           const result = yield* boards.resetItem(clean.itemId);
           assert.isTrue(result.worktreeRemoved);
           assert.isNull(result.savedWorkRef);
           assert.deepStrictEqual(savedRefs(host), []);
+          const cleanNote = (yield* boards.itemDetail(clean.itemId)).notes.findLast((note) =>
+            note.text.startsWith("Reset:"),
+          );
+          assert.include(cleanNote?.text ?? "", "There was no unsaved work.");
 
           yield* boards.updateBoard({ projectId, autoDequeue: true });
           yield* boards.deleteItem(clean.itemId);
           const deleted = yield* queuedWithWorktree("Deleted later");
+          const legacyDeleteRef = yield* seedLegacyRef(deleted.itemId, "1-old");
           write(deleted.worktreePath, "app.txt", "edited\n");
-          assert.isNotNull((yield* boards.resetItem(deleted.itemId)).savedWorkRef);
+          assert.isNull((yield* boards.resetItem(deleted.itemId)).savedWorkRef);
+          // Earlier reset copies survive new resets and are still dropped when the item is deleted.
+          assert.deepStrictEqual(savedRefs(host), [legacyDeleteRef]);
           yield* boards.deleteItem(deleted.itemId);
           assert.deepStrictEqual(savedRefs(host), []);
 
           yield* boards.updateBoard({ projectId, autoDequeue: true });
           const finished = yield* queuedWithWorktree("Done later");
+          const legacyDoneRef = yield* seedLegacyRef(finished.itemId, "1-old");
           write(finished.worktreePath, "app.txt", "edited\n");
-          yield* boards.resetItem(finished.itemId);
+          assert.isNull((yield* boards.resetItem(finished.itemId)).savedWorkRef);
           yield* boards.retireDoneWorktrees();
-          assert.strictEqual(savedRefs(host).length, 1);
+          assert.deepStrictEqual(savedRefs(host), [legacyDoneRef]);
           yield* store.saveItem({ ...(yield* loadItem(finished.itemId)), status: "done" });
           yield* boards.retireDoneWorktrees();
           assert.deepStrictEqual(savedRefs(host), []);
           assert.deepStrictEqual(yield* store.listSavedWork("finished"), []);
+        }),
+      ),
+  );
+
+  hostTest(
+    "writes no uncommitted file contents to Git's object store, even for a large untracked file",
+    (host, running) =>
+      running(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const { itemId, worktreePath, branch } = yield* queuedWithWorktree("Large untracked");
+          // Seed an unrelated legacy reset copy to verify this reset neither adds nor removes refs.
+          const other = yield* boards.createItem({
+            projectId,
+            title: "Other item",
+            description: "",
+          });
+          const legacyRef = `refs/vibe/reset/${other.itemId.replace(/[^A-Za-z0-9_-]/gu, "-")}/legacy`;
+          const head = git(host.repo, "rev-parse", "HEAD");
+          git(host.repo, "update-ref", "--no-deref", legacyRef, head);
+          yield* store.rememberSavedWork({
+            ref: legacyRef,
+            itemId: other.itemId,
+            repositoryRoot: host.repo,
+            commit: head,
+            createdAt: IsoDateTime.make("2026-06-01T11:00:00.000Z"),
+          });
+
+          const largePath = NodePath.join(worktreePath, "render-output.bin");
+          NodeFS.writeFileSync(largePath, NodeCrypto.randomBytes(8 * 1024 * 1024));
+          const blobId = git(worktreePath, "hash-object", "render-output.bin");
+          assert.notStrictEqual(runGit(host.repo, ["cat-file", "-e", blobId]).exitCode, 0);
+          const beforeObjects = countObjects(host.repo);
+
+          const result = yield* boards.resetItem(itemId);
+          assert.isTrue(result.worktreeRemoved, result.notes.join(" "));
+          assert.isNull(result.savedWorkRef);
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+          assert.notInclude(branches(host), branch);
+
+          assert.notStrictEqual(
+            runGit(host.repo, ["cat-file", "-e", blobId]).exitCode,
+            0,
+            "Large untracked file must never be written to the repository object store",
+          );
+          const afterObjects = countObjects(host.repo);
+          assert.isAtMost(afterObjects.count, beforeObjects.count);
+          assert.isAtMost(afterObjects.size, beforeObjects.size);
+          assert.deepStrictEqual(savedRefs(host), [legacyRef]);
+          assert.deepStrictEqual(yield* store.listSavedWork({ itemId }), []);
+          const resetNote = (yield* boards.itemDetail(itemId)).notes.findLast((note) =>
+            note.text.startsWith("Reset:"),
+          );
+          assert.include(resetNote?.text ?? "", "Unsaved work was deleted with no copy kept.");
+          assert.notInclude(resetNote?.text ?? "", "recovered-work");
+        }),
+      ),
+  );
+
+  hostTest(
+    "refuses with nothing removed when the worktree changes during the reset",
+    (host, running) =>
+      running(
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          const { itemId, worktreePath, branch } = yield* queuedWithWorktree("Changing checkout");
+          write(worktreePath, "notes.txt", "aaaa\n");
+          const nested = NodePath.join(worktreePath, "vendor");
+          NodeFS.mkdirSync(nested);
+          git(nested, "init", "-q", "--initial-branch=main");
+          write(nested, "lib.txt", "1111\n");
+
+          // 1. Same-size edit to an untracked file while commitItemReset is checking the worktree.
+          const before = yield* loadItem(itemId);
+          let mutated = false;
+          host.onGit = (args) => {
+            if (!mutated && args[0] === "status" && args.includes("--ignored=matching")) {
+              mutated = true;
+              write(worktreePath, "notes.txt", "bbbb\n");
+            }
+            return Effect.as(Effect.void, undefined);
+          };
+          assert.include(
+            yield* refusalOf(itemId),
+            "The worktree changed during the reset. Nothing was removed.",
+          );
+          delete host.onGit;
+          assert.deepStrictEqual(yield* loadItem(itemId), before);
+          assert.isTrue(NodeFS.existsSync(worktreePath));
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(worktreePath, "notes.txt"), "utf8"),
+            "bbbb\n",
+          );
+          assert.include(branches(host), branch);
+          assert.deepStrictEqual(savedRefs(host), []);
+          assert.deepStrictEqual(yield* store.listSavedWork({ itemId }), []);
+
+          // 2. Same-size edit inside an untracked nested Git repository during reset.
+          mutated = false;
+          host.onGit = (args) => {
+            if (!mutated && args[0] === "status" && args.includes("--ignored=matching")) {
+              mutated = true;
+              write(nested, "lib.txt", "2222\n");
+            }
+            return Effect.as(Effect.void, undefined);
+          };
+          assert.include(
+            yield* refusalOf(itemId),
+            "The worktree changed during the reset. Nothing was removed.",
+          );
+          delete host.onGit;
+          assert.deepStrictEqual(yield* loadItem(itemId), before);
+          assert.isTrue(NodeFS.existsSync(worktreePath));
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(nested, "lib.txt"), "utf8"),
+            "2222\n",
+          );
+          assert.include(branches(host), branch);
+        }),
+      ),
+  );
+
+  hostTest(
+    "names nested Git repositories and unresolved conflicts in the preview and deletes them cleanly",
+    (host, running) =>
+      running(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+
+          // 1. Nested Git repo with commits + nested Git repo without commits.
+          const nestedCase = yield* queuedWithWorktree("Nested repos");
+          const withCommits = NodePath.join(nestedCase.worktreePath, "vendor");
+          NodeFS.mkdirSync(withCommits);
+          git(withCommits, "init", "-q", "--initial-branch=main");
+          git(withCommits, "config", "user.name", "Test Author");
+          git(withCommits, "config", "user.email", "work@example.com");
+          git(withCommits, "config", "commit.gpgsign", "false");
+          write(withCommits, "pkg.txt", "nested-content\n");
+          git(withCommits, "add", ".");
+          git(withCommits, "commit", "-q", "-m", "Nested commit");
+
+          const singlePreview = yield* boards.previewItemReset(nestedCase.itemId);
+          assert.isNull(singlePreview.refusal);
+          assert.strictEqual(singlePreview.uncommittedFiles, NonNegativeInt.make(1));
+          assert.include(
+            singlePreview.unsavedWorkNote ?? "",
+            "Contains another Git repository (vendor)",
+          );
+
+          const withoutCommits = NodePath.join(nestedCase.worktreePath, "empty-nested");
+          NodeFS.mkdirSync(withoutCommits);
+          git(withoutCommits, "init", "-q", "--initial-branch=main");
+          const multiPreview = yield* boards.previewItemReset(nestedCase.itemId);
+          assert.isNull(multiPreview.refusal);
+          assert.strictEqual(multiPreview.uncommittedFiles, NonNegativeInt.make(2));
+          assert.include(multiPreview.unsavedWorkNote ?? "", "nested Git repositories");
+          assert.include(multiPreview.unsavedWorkNote ?? "", "and 1 more");
+
+          const nestedResult = yield* boards.resetItem(nestedCase.itemId);
+          assert.isTrue(nestedResult.worktreeRemoved, nestedResult.notes.join(" "));
+          assert.isNull(nestedResult.savedWorkRef);
+          assert.isFalse(NodeFS.existsSync(nestedCase.worktreePath));
+          assert.notInclude(branches(host), nestedCase.branch);
+          assert.deepStrictEqual(savedRefs(host), []);
+
+          // 2. Unresolved conflict left by `git stash pop` (no MERGE_HEAD).
+          yield* boards.deleteItem(nestedCase.itemId);
+          yield* boards.updateBoard({ projectId, autoDequeue: true });
+          const conflictCase = yield* queuedWithWorktree("Stash pop conflict");
+          write(conflictCase.worktreePath, "app.txt", "stashed\n");
+          git(conflictCase.worktreePath, "stash", "push", "-q");
+          write(conflictCase.worktreePath, "app.txt", "committed\n");
+          git(conflictCase.worktreePath, "commit", "-q", "-am", "Diverge");
+          const popped = runGit(conflictCase.worktreePath, ["stash", "pop", "-q"]);
+          assert.notStrictEqual(popped.exitCode, 0);
+
+          const conflictPreview = yield* boards.previewItemReset(conflictCase.itemId);
+          assert.isNull(conflictPreview.refusal);
+          assert.strictEqual(conflictPreview.uncommittedFiles, NonNegativeInt.make(1));
+          assert.strictEqual(conflictPreview.unmergedCommits, NonNegativeInt.make(1));
+          assert.include(
+            conflictPreview.unsavedWorkNote ?? "",
+            "Has an unresolved merge conflict (app.txt)",
+          );
+
+          const conflictResult = yield* boards.resetItem(conflictCase.itemId);
+          assert.isTrue(conflictResult.worktreeRemoved, conflictResult.notes.join(" "));
+          assert.isNull(conflictResult.savedWorkRef);
+          assert.isFalse(NodeFS.existsSync(conflictCase.worktreePath));
+          assert.notInclude(branches(host), conflictCase.branch);
+          assert.deepStrictEqual(savedRefs(host), []);
         }),
       ),
   );
@@ -686,23 +907,18 @@ describe("Vibe item reset", () => {
         yield* refuses("durable verification job");
         job("remove");
 
-        // Git says no: a locked worktree, then one it no longer finds.
+        // Git says no: a locked worktree, then a failing Git status check.
         git(host.repo, "worktree", "lock", worktreePath);
         yield* refuses("cannot be removed safely");
         git(host.repo, "worktree", "unlock", worktreePath);
 
-        // Work that cannot be saved whole stops the reset.
-        const nested = NodePath.join(worktreePath, "vendor");
-        NodeFS.mkdirSync(nested);
-        git(nested, "init", "-q");
-        git(nested, "config", "user.name", "Test Author");
-        git(nested, "config", "user.email", "work@example.com");
-        git(nested, "commit", "-q", "--allow-empty", "-m", "Nested");
-        assert.include(yield* refusalOf(itemId), "contains another Git repository (vendor");
-        NodeFS.rmSync(nested, { recursive: true });
         host.onGit = (args) =>
-          Effect.succeed(args[0] === "update-ref" ? { stderr: "disk full" } : undefined);
-        assert.include(yield* refusalOf(itemId), "disk full");
+          Effect.succeed(
+            args[0] === "status" && args.includes("--porcelain=v2")
+              ? { stderr: "status unavailable" }
+              : undefined,
+          );
+        assert.include(yield* refusalOf(itemId), "status unavailable");
         delete host.onGit;
         assert.deepStrictEqual(yield* loadItem(itemId), before);
         assert.isTrue(NodeFS.existsSync(worktreePath));
@@ -729,13 +945,17 @@ describe("Vibe item reset", () => {
           write(worktreePath, "app.txt", "edited\n");
           const saving = yield* Deferred.make<void>();
           const release = yield* Deferred.make<void>();
-          host.onGit = (args) =>
-            args[0] === "update-ref" && args.includes("--no-deref") && !args.includes("-d")
-              ? Deferred.succeed(saving, undefined).pipe(
-                  Effect.andThen(Deferred.await(release)),
-                  Effect.as(undefined),
-                )
-              : Effect.succeed(undefined);
+          let paused = false;
+          host.onGit = (args) => {
+            if (!paused && args[0] === "status" && args.includes("--porcelain=v2")) {
+              paused = true;
+              return Deferred.succeed(saving, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(undefined),
+              );
+            }
+            return Effect.as(Effect.void, undefined);
+          };
           const client = yield* boards.resetItem(itemId).pipe(Effect.forkChild);
           yield* Deferred.await(saving);
           yield* Fiber.interrupt(client);
@@ -819,9 +1039,7 @@ describe("Vibe item reset", () => {
           assert.notInclude(branches(host), queued.branch);
           assert.isTrue(NodeFS.existsSync(started.worktreePath));
           assert.strictEqual((yield* loadItem(itemId)).worktreePath, started.worktreePath);
-          const [ref] = savedRefs(host);
-          assert.ok(ref);
-          assert.strictEqual(git(host.repo, "show", `${ref}:app.txt`), "edited");
+          assert.deepStrictEqual(savedRefs(host), []);
         }),
       );
     }),

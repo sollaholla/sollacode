@@ -133,8 +133,8 @@ export const WsVibeItemResetPreviewRpc = Rpc.make(WS_METHODS.vibeItemResetPrevie
 
 /**
  * Removes a queued item's worktree and branch and gives the item a new chat, so it
- * starts over from the current target branch. Unmerged and uncommitted work is saved
- * under a hidden Git ref first.
+ * starts over from the current target branch. Unmerged commits and uncommitted files
+ * are deleted for good with no hidden Git backup.
  */
 export const WsVibeItemResetRpc = Rpc.make(WS_METHODS.vibeItemReset, {
   payload: VibeItemRef,

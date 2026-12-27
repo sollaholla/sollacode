@@ -290,6 +290,7 @@ const fixture = vi.hoisted(() => ({
       unmergedCommits: 0,
       worktreeBytes: 4096,
       keepWorktree: false,
+      unsavedWorkNote: null as string | null,
     },
   })),
   resetItem: vi.fn(async (_args?: unknown) => ({
@@ -19854,14 +19855,30 @@ describe("VibeBoardPage", () => {
         const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
         return itemId === "q1"
           ? { ...preview, value: { ...preview.value, refusal: "Its checkout is in use." } }
-          : { ...preview, value: { ...preview.value, uncommittedFiles: 2 } };
+          : {
+              ...preview,
+              value: {
+                ...preview.value,
+                uncommittedFiles: 2,
+                unmergedCommits: 1,
+                unsavedWorkNote:
+                  "Contains another Git repository (vendor), whose files and history will also be deleted.",
+              },
+            };
       }) as unknown as typeof usual);
       try {
         await ui.select("queue", "q0", "q1", "q2");
         await ui.inBar("Reset 2 of 3…");
         const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
         expect(confirm.textContent).toContain("Reset 1 ticket?");
-        expect(confirm.textContent).toContain("2 uncommitted files");
+        expect(confirm.textContent).toContain(
+          "2 uncommitted files and 1 unmerged commit will be deleted for good.",
+        );
+        expect(confirm.textContent).toContain(
+          "Item q0: Contains another Git repository (vendor), whose files and history will also be deleted.",
+        );
+        expect(confirm.textContent).not.toContain("hidden copy");
+        expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
         expect(confirm.textContent).toContain("Item q1: Its checkout is in use.");
         expect(fixture.resetItem).not.toHaveBeenCalled();
         await ui.press(ui.buttonIn(confirm, "Reset 1 ticket"));

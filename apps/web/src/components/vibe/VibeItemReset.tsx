@@ -44,6 +44,58 @@ export function resetDiscardLabel(
   return parts.length > 0 ? parts.join(" and ") : null;
 }
 
+/** Describes what happens to uncommitted files and unmerged commits in a reset dialog. */
+export function ResetUnsavedWorkSummary({ discarded }: { readonly discarded: string | null }) {
+  if (discarded === null) {
+    return <>There are no uncommitted files or unmerged commits to lose.</>;
+  }
+  return (
+    <>
+      <span className="font-medium tabular-nums">{discarded}</span> will be deleted for good.
+    </>
+  );
+}
+
+/** Names extra unsaved work (such as nested Git repositories or merge conflicts) before deletion. */
+export function ResetUnsavedWorkNotes({
+  note,
+  items,
+}: {
+  readonly note?: string | null | undefined;
+  readonly items?:
+    | ReadonlyArray<{ readonly id: string; readonly title: string; readonly note: string }>
+    | undefined;
+}) {
+  if (!note && (!items || items.length === 0)) return null;
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] p-3">
+      <TriangleAlertIcon
+        className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+        aria-hidden="true"
+      />
+      {note ? (
+        <p className="min-w-0 wrap-anywhere">
+          <RedactedInlineText text={note} />
+        </p>
+      ) : (
+        <div className="min-w-0 space-y-1 text-xs leading-relaxed">
+          <p className="font-medium">Extra work deleted with these worktrees</p>
+          <ul className="max-h-28 list-disc space-y-1 overflow-y-auto overscroll-contain pl-4 marker:text-amber-700/70 dark:marker:text-amber-300/70">
+            {items!.map((entry) => (
+              <li key={entry.id} className="wrap-anywhere">
+                <span className="font-medium">
+                  <RedactedInlineText text={entry.title} />
+                </span>
+                : <RedactedInlineText text={entry.note} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const failureMessage = (failure: unknown, fallback: string) =>
   failure instanceof Error && failure.message ? failure.message : fallback;
 
@@ -61,7 +113,7 @@ function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview
         </p>
       ) : null}
       <ul className="list-disc space-y-1.5 pl-4 marker:text-muted-foreground">
-        <li>
+        <li className="wrap-anywhere">
           The worktree
           {preview.worktreeBytes === null ? null : (
             <>
@@ -73,19 +125,15 @@ function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview
           )}{" "}
           and its branch are removed.
         </li>
-        <li>
-          {discarded ? (
-            <>
-              <span className="font-medium tabular-nums">{discarded}</span> will be discarded. A
-              hidden copy stays in Git until this item is done or deleted.
-            </>
-          ) : (
-            "There are no uncommitted files or unmerged commits to lose."
-          )}
+        <li className="wrap-anywhere">
+          <ResetUnsavedWorkSummary discarded={discarded} />
         </li>
-        <li>Files Git ignores, such as .env and build output, are removed without a copy.</li>
-        <li>Its chats are archived. You can restore them.</li>
+        <li className="wrap-anywhere">
+          Files Git ignores, such as .env and build output, are deleted too.
+        </li>
+        <li className="wrap-anywhere">Its chats are archived. You can restore them.</li>
       </ul>
+      <ResetUnsavedWorkNotes note={preview.unsavedWorkNote} />
     </>
   );
 }
