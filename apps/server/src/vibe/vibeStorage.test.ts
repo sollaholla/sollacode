@@ -444,6 +444,29 @@ describe("vibeStorage backup worktrees", () => {
     }),
   );
 
+  it.effect("keeps the given folder order whichever check finishes first", () =>
+    Effect.gen(function* () {
+      // Three checked folders, not two: `backup` resumes before the check that
+      // releases it is recorded, so only `link`, already done, can get ahead of it.
+      const [primary, backup, link, spare] = ["primary", "backup", "link", "spare"].map((name) =>
+        NodePath.join(scratch, name),
+      ) as [string, string, string, string];
+      for (const folder of [primary, backup, spare]) NodeFS.mkdirSync(folder);
+      NodeFS.symlinkSync(backup, link);
+      const gate = yield* Deferred.make<void>();
+      const isPresent = (dir: string) =>
+        Effect.gen(function* () {
+          if (dir === backup) yield* Deferred.await(gate);
+          if (dir === spare) yield* Deferred.succeed(gate, undefined);
+          return true;
+        });
+      assert.deepStrictEqual(
+        yield* presentWorktreesDirs([primary, backup, link, spare], undefined, isPresent),
+        [primary, backup, spare],
+      );
+    }),
+  );
+
   it.effect("knows when no worktree is left in a folder", () =>
     Effect.gen(function* () {
       assert.isFalse(yield* holdsNoVibeWorktree(NodePath.join(scratch, "away")));

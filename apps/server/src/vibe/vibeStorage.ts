@@ -533,15 +533,20 @@ export const worktreesDirPresent = (directory: string, platform?: NodeJS.Platfor
   );
 
 /**
- * The managed folders that can be scanned now: the default one plus those
- * present, each once even when two paths lead to the same folder.
+ * The managed folders that can be scanned now, in the order given: the default
+ * one plus those present. When two paths lead to the same folder, the first is kept.
  */
-export const presentWorktreesDirs = (dirs: ReadonlyArray<string>, platform?: NodeJS.Platform) =>
+export const presentWorktreesDirs = (
+  dirs: ReadonlyArray<string>,
+  platform?: NodeJS.Platform,
+  isPresent = worktreesDirPresent,
+) =>
   Effect.gen(function* () {
     const [primary, ...others] = dirs;
-    const present = yield* Effect.filter(others, (dir) => worktreesDirPresent(dir, platform), {
+    const found = yield* Effect.forEach(others, (dir) => isPresent(dir, platform), {
       concurrency: 4,
     });
+    const present = others.filter((_, index) => found[index]);
     const candidates = primary === undefined ? present : [primary, ...present];
     if (candidates.length < 2) return candidates;
     const real = yield* Effect.forEach(candidates, realPathOrSelf, { concurrency: 4 });
