@@ -1,8 +1,9 @@
-import { MessageId, ThreadId } from "@t3tools/contracts";
+import { CHAT_ATTACHMENT_NAME_MAX_CHARS, MessageId, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 export const DISPLAY_IMAGE_MAX_CAPTION_CHARS = 1_000;
-export const DISPLAY_IMAGE_MAX_ALT_CHARS = 300;
+/** The alt text is stored as the attachment's name. */
+export const DISPLAY_IMAGE_MAX_ALT_CHARS = CHAT_ATTACHMENT_NAME_MAX_CHARS;
 export const DISPLAY_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const DisplayImageInput = Schema.Struct({
@@ -18,8 +19,7 @@ export const DisplayImageInput = Schema.Struct({
   ),
   alt: Schema.optional(
     Schema.String.annotate({
-      description:
-        "Optional accessible description of the image (max 300 characters; defaults to caption or a generic label without exposing host file paths).",
+      description: `Optional accessible description of the image (max ${DISPLAY_IMAGE_MAX_ALT_CHARS} characters; defaults to caption or a generic label without exposing host file paths).`,
     }),
   ),
   chatId: Schema.optional(

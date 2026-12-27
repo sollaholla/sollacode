@@ -133,7 +133,10 @@ function deriveSafeAttachmentName(
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[\\/]+/g, " ")
     .trim()
-    .slice(0, DISPLAY_IMAGE_MAX_ALT_CHARS);
+    .slice(0, DISPLAY_IMAGE_MAX_ALT_CHARS)
+    // The cut can leave half an emoji or a trailing space.
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd();
   if (preferred.length > 0) {
     return preferred;
   }
@@ -277,8 +280,7 @@ export const displayImage = Effect.fn("DisplayImageToolkit.displayImage")(functi
     input.caption !== undefined
       ? input.caption.trim().slice(0, DISPLAY_IMAGE_MAX_CAPTION_CHARS)
       : "";
-  const alt =
-    input.alt !== undefined ? input.alt.trim().slice(0, DISPLAY_IMAGE_MAX_ALT_CHARS) : undefined;
+  const alt = input.alt?.trim();
 
   const threadRows = yield* sql<ThreadWorkspaceRow>`
     SELECT

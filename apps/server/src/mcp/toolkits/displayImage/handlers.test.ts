@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
+  ChatImageAttachment,
   CommandId,
   IsoDateTime,
   MessageId,
@@ -47,6 +48,7 @@ import {
 } from "./handlers.ts";
 
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
+const decodeStoredImage = Schema.decodeUnknownEffect(ChatImageAttachment);
 
 // Minimal valid 1x1 PNG bytes.
 const SAMPLE_PNG = Uint8Array.from([
@@ -964,4 +966,60 @@ describe("DisplayImageToolkit.displayImage", () => {
       );
     },
   );
+
+  it.effect("keeps the stored image name within its limit without shortening the caption", () => {
+    const tmpRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-display-name-"));
+    const workspaceDir = NodePath.join(tmpRoot, "workspace");
+    NodeFS.mkdirSync(workspaceDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(workspaceDir, "preview.png"), SAMPLE_PNG);
+
+    const chatId = ThreadId.make("thread-long-names");
+    const dispatched: Array<OrchestrationCommand> = [];
+    const cases = [
+      { caption: "c".repeat(255), name: "c".repeat(255) },
+      { caption: "c".repeat(256), name: "c".repeat(255) },
+      { caption: "c".repeat(1_000), name: "c".repeat(255) },
+      { caption: "Short caption", alt: "a".repeat(300), name: "a".repeat(255) },
+      // The limit falls inside the emoji, which must go as a whole.
+      { caption: `${"c".repeat(254)}🎨`, name: "c".repeat(254) },
+      // The limit falls just after a space.
+      { caption: `${"c".repeat(254)} layout`, name: "c".repeat(254) },
+    ];
+
+    return Effect.gen(function* () {
+      yield* seedProjectAndThread({
+        projectId: ProjectId.make("proj-long-names"),
+        workspaceRoot: workspaceDir,
+        threadId: chatId,
+      });
+
+      for (const { name, ...input } of cases) {
+        yield* displayImage({ path: "preview.png", ...input });
+        const cmd = dispatched.at(-1);
+        assert(cmd?.type === "thread.message.assistant.media.post");
+        assert.equal(cmd.text, input.caption);
+        const image = cmd.attachments[0];
+        // The event store refuses a post whose attachment does not decode.
+        yield* decodeStoredImage(image);
+        assert.equal(image?.name, name);
+        assert.isTrue(image?.name.isWellFormed());
+      }
+      assert.equal(dispatched.length, cases.length);
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          invocationThreadId: chatId,
+          attachmentsDir: NodePath.join(tmpRoot, "attachments"),
+          artifactsDir: NodePath.join(tmpRoot, "artifacts"),
+          scratchRootDir: NodePath.join(tmpRoot, "scratch"),
+          dispatched,
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }),
+      ),
+    );
+  });
 });

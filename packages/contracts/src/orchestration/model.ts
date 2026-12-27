@@ -25,6 +25,7 @@ import {
 } from "./shared.ts";
 
 export {
+  CHAT_ATTACHMENT_NAME_MAX_CHARS,
   ChatAttachment,
   ChatAudioAttachment,
   ChatImageAttachment,
