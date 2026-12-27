@@ -19365,10 +19365,16 @@ describe("VibeBoards", () => {
         assert.strictEqual(stopped.attention?.kind, "low-disk");
         assert.strictEqual(stopped.attention?.resumeStatus, "merging");
         const notes = yield* noteCount;
+        const { records, traced } = yield* recordServerTrace;
         for (let poll = 0; poll < 6; poll += 1) {
           yield* TestClock.adjust("3 minutes");
-          yield* scheduler.drain;
+          yield* traced(scheduler.drain);
         }
+        // Looking for room again is routine, so it does not fill the trace log.
+        assert.notInclude(
+          records.map(({ name }) => name),
+          "VibeScheduler.groupMergeRoom",
+        );
         assert.deepStrictEqual((yield* leadNow).attention, stopped.attention);
         assert.strictEqual(yield* noteCount, notes);
       }),

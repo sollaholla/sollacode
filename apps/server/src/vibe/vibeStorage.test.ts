@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
+import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
 import {
   allManagedWorktreesDirs,
   checkBackupWorktreesDir,
@@ -710,6 +711,27 @@ describe("room that other checkouts were promised", () => {
       yield* TestClock.adjust("10 seconds");
       assert.isNull(yield* check("/ssd/trees"));
       assert.isAtMost(listSpacePromises("ssd")(), checkout + buffer - 6 * MiB);
+    }),
+  );
+
+  it.effect("writes nothing to the trace log while a poll waits for promised room", () =>
+    Effect.gen(function* () {
+      const { budget } = makeDrives(23 * GiB, { ssd: 40 * GiB });
+      const other = openSpaceClaim();
+      const ask = { root: "/repos/acme", directory: "/ssd/trees", branch: "main", reserve };
+      assert.isNull(yield* budget({ ...ask, claim: other }));
+      // A folder to measure, so every poll looks at how far the other checkout is.
+      other.writesTo(scratch);
+      const { records, traced } = yield* recordServerTrace;
+      for (let poll = 0; poll < 5; poll += 1) {
+        const pause = yield* traced(budget({ ...ask, polling: true }));
+        assert.strictEqual(pause?.promisedBytes, 23 * GiB + buffer);
+        yield* TestClock.adjust("10 seconds");
+      }
+      assert.deepStrictEqual(
+        records.map(({ name }) => name),
+        [],
+      );
     }),
   );
 

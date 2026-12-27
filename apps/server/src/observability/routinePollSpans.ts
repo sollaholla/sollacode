@@ -41,6 +41,13 @@ export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "Vibe.checkWorktreeBudget",
   "Vibe.estimateCheckout",
   "Vibe.checkoutSize",
+  // Room for a checkout, on every pass while a ticket waits for it. A checkout
+  // that is let through is written as its `Vibe.git.*` process, and measuring
+  // the others only updates numbers in memory. A stopped group whose merge goes
+  // on updates the board, which marks the pass.
+  "Vibe.decideSpace",
+  "Vibe.measureWrittenPromises",
+  "VibeScheduler.groupMergeRoom",
   "Vibe.collectRestartImpact",
   "vibe.syncSharedWorkerActivity",
   "vibe.keepProviderQuestion",
