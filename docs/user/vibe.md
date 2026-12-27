@@ -102,13 +102,29 @@ The check reserves about 4 GB from the board's **Memory** resource while it runs
 
 If a builder keeps signing off with the same errors, Solla returns the work twice and then lets the review decide. Items in Fast mode, items that work in the project folder and projects without such a script are handed in as before.
 
+## What a card tells you
+
+A card in **Needs you** starts with one plain sentence that says what you have to do, for example **Unsaved changes in the target folder block this merge, so stash them and retry.** The banner above the board, notifications and the item's details use the same sentence. If Solla does not know why an item stopped, it says so and points you to the item's chat.
+
+Open the card for the rest:
+
+- **The button that answers it comes first**, for example **Stash local changes & retry**, **Open Builder chat** or **Choose model**. The other choices follow in a quieter style.
+- **Technical note** holds the full original message. It is folded in under the sentence. Open it to read it, or select **Copy** to pass it on. Email addresses, network addresses and secrets are hidden in both.
+- **Checks have a name.** Where a note mentions an acceptance check such as `C3`, the start of its text stands beside it. The numbers follow the order of the item's checks.
+
+When a Builder is stuck on a check, it can write the sentence itself. Solla uses it if it is short and plain. Otherwise you see the standard sentence, and the Builder's words are in the technical note.
+
+The card has a **Retry** button only where retrying helps. If the item needs a decision first, open the card.
+
+A card in **In progress** or **In review** says what the item is doing now, or shows the agent's latest update. Messages about Solla closing the processes of an ended session are not shown on the card. They stay in the item's activity. A Builder that was stopped, or an agent that keeps getting interrupted, still shows on the card.
+
 ## When all workers are busy
 
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) in **Needs you** does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
 
-On a **Needs you** card, choose **Retry** to retry the item directly. If the item needs a decision or approval, open the card to resolve it. A builder that resumes after a temporary interruption returns to **In progress** with its resource reservations.
+See [What a card tells you](#what-a-card-tells-you) for how to answer an item in **Needs you**. A builder that resumes after a temporary interruption returns to **In progress** with its resource reservations.
 
 If the builder folder disappears, retry the item from Vibe. Vibe keeps the chat, restores the missing worktree from the surviving branch or recorded base, and asks the builder to reconstruct lost edits from thread history. Uncommitted edits may be unrecoverable. If the checkout is locked or ownership is uncertain, the item pauses for inspection.
 

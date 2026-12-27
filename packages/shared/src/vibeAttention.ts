@@ -153,7 +153,7 @@ function describeSetupFailed(message: string): VibeAttentionGuide {
   if (/^Could not (?:open|move) .*\bchat\b/u.test(message)) {
     return guide("Solla could not open the ticket's chat, so retry.", "retry");
   }
-  if (/^Vibe requires a Git target branch/u.test(message)) return noRecoveryTarget;
+  if (message.startsWith("Vibe requires a Git target branch")) return noRecoveryTarget;
   return guide(
     "Solla could not set up the ticket's folder, so fix the cause in the technical note, then retry.",
     "retry",
@@ -185,7 +185,7 @@ function describeTurnFailed(message: string): VibeAttentionGuide {
     );
   }
   if (message.startsWith("Handle the failures from Release History")) return unresolvedDeploys;
-  if (/^Vibe requires a Git target branch/u.test(message)) return noRecoveryTarget;
+  if (message.startsWith("Vibe requires a Git target branch")) return noRecoveryTarget;
   if (message.startsWith("Deploy failed due to authentication")) {
     return guide(
       "The deploy needs a sign-in or permission, so fix that and retry it in Release History.",
@@ -318,7 +318,7 @@ function describeMergeBlocked(attention: VibeAttentionInput): VibeAttentionGuide
   ) {
     return guide("Another chat stopped this merge, so retry it if it should still land.", "retry");
   }
-  if (/^The tickets in this merge group no longer merge into the same branch/u.test(message)) {
+  if (message.startsWith("The tickets in this merge group no longer merge into the same branch")) {
     return guide(
       "These tickets no longer merge into the same branch, so undo the group and merge them one by one.",
       "undo-group",
