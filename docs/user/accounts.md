@@ -13,7 +13,7 @@ Settings → Access → **Accounts** shows who is signed in to the browser panel
 
 Signing in once in a project holds across all its threads. A new agent starts signed out.
 
-Downloads still go to each thread's own workspace, including its worktree, even though the threads share a browser.
+Downloads from threads on this computer still go to each thread's own workspace, including its worktree, even though the threads share a browser. A thread on another computer uses that computer's browser, so its downloads stay there.
 
 ## Signing in
 
