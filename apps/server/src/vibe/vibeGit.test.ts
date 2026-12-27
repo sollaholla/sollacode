@@ -2472,6 +2472,7 @@ describe("cleanUpVibeItem", () => {
         });
         expect(cleanStatus.removableCleanly).toBe(true);
         expect(cleanStatus.reason).toBeNull();
+        expect(cleanStatus.cause).toBeNull();
 
         const dirtyStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
           root: repo,
@@ -2482,6 +2483,7 @@ describe("cleanUpVibeItem", () => {
         });
         expect(dirtyStatus.removableCleanly).toBe(false);
         expect(dirtyStatus.reason).toBe("uncommitted-changes");
+        expect(dirtyStatus.cause).toBe("local-changes");
         expect(dirtyStatus.ignoredFileCount).toBe(1);
         expect(dirtyStatus.detail).toContain("1 tracked edit, 1 untracked, 1 ignored");
         expect(dirtyStatus.dirtyFiles).toEqual(
@@ -4837,6 +4839,7 @@ describe("unregistered shipped checkouts", () => {
       const inspected = yield* inspect(input);
       expect(inspected.removableCleanly).toBe(false);
       expect(inspected.reason).toBe("uncommitted-changes");
+      expect(inspected.cause).toBe("local-changes");
       // A deleted tracked file loses nothing: only the edit and the new file count.
       expect(inspected.detail).toContain("2 files or folders differ from the shipped commit");
       expect(inspected.dirtyFiles).toEqual(
