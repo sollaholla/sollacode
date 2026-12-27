@@ -7340,10 +7340,14 @@ describe("VibeBoardPage", () => {
             usageRow("flags", "Faster startup on slow drives", 21, { state: "review" }),
             usageRow("deploying", "Remember the last open tab", 14, { cause: "deploy" }),
             usageRow("chat", "Import settings from a file", 9, {
+              itemId: "item-chat",
               cause: "chat",
               chatTitle: "Try the importer with a very long list of old settings",
             }),
-            usageRow("failed", "Quieter notifications", 5, { cause: "failed-deploy" }),
+            usageRow("failed", "Quieter notifications", 5, {
+              itemId: "item-failed",
+              cause: "failed-deploy",
+            }),
             usageRow("unknown", "Sort projects by name", 2, { state: "unverified" }),
             usageRow("clean", "Fix the date picker", 1, { state: "clean" }),
           ],
@@ -8074,11 +8078,20 @@ describe("VibeBoardPage", () => {
             chatTitle: "Poke at the result",
             bytes: 4096,
           },
+          {
+            worktreePath: "/Users/me/worktrees/acme/vibe-held",
+            itemId: "held",
+            title: "Held card",
+            state: "protected",
+            cause: "failed-deploy",
+            bytes: 2048,
+          },
         ],
       },
     }));
     // No worktrees in use and nothing cleanup counts: only the line points here.
-    const quiet = makeSnapshot({ items: [waiting] });
+    const held: VibeItem = { ...makeItem("held", "done"), title: "Held card" };
+    const quiet = makeSnapshot({ items: [waiting, held] });
     fixture.boardResult = AsyncResult.success({ ...quiet, finishedWorktrees });
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -8095,11 +8108,26 @@ describe("VibeBoardPage", () => {
       ).toContain("3 finished tickets still use 52 GB here.");
 
       await act(async () => strip()!.querySelector("button")!.click());
-      const row = document.querySelector('[role="dialog"] details')!;
-      expect(row.querySelector("summary")!.textContent).toContain("Open in a chat");
-      expect(row.textContent).toContain("Archive the chat “Poke at the result”");
-      expect(row.textContent).toContain("…/acme/vibe-shipped");
-      expect(row.textContent).not.toContain("/Users/me");
+      const [row, heldRow] = document.querySelectorAll('[role="dialog"] details');
+      const openItem = (of: Element) =>
+        Array.from(of.querySelectorAll("button")).find(
+          (button) => button.textContent === "Open item",
+        );
+      expect(row!.querySelector("summary")!.textContent).toContain("Open in a chat");
+      // Its ticket is gone from the board.
+      expect(openItem(row!)).toBeUndefined();
+      expect(row!.textContent).toContain(
+        "Answer anything the chat “Poke at the result” still asks",
+      );
+      expect(row!.textContent).toContain("…/acme/vibe-shipped");
+      expect(row!.textContent).not.toContain("/Users/me");
+
+      // The way out of a failed deploy is in its ticket.
+      expect(heldRow!.textContent).toContain("open it and choose Delete item");
+      await act(async () => openItem(heldRow!)!.click());
+      const ticket = document.querySelector('[role="dialog"]')!;
+      expect(ticket.textContent).not.toContain("Storage & archive");
+      expect(ticket.textContent).toContain("Held card");
 
       fixture.boardResult = AsyncResult.success(quiet);
       await render();

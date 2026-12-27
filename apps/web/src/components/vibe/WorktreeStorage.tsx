@@ -26,6 +26,7 @@ function rowReason(row: Row, canDiscard: boolean) {
     : keptWorktreeReason(cause, {
         canDiscard,
         canStopKeeping: row.detail?.keepWorktree !== undefined,
+        canOpenTicket: !!(row.detail?.itemId ?? row.itemId),
         chatTitle: row.chatTitle,
       });
 }

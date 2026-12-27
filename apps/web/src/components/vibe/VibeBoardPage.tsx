@@ -10011,6 +10011,22 @@ export function VibeBoardPage({
                                 entryItemId ??
                                 (entry?.deletedCheckoutId ? entry.deletedItemId : undefined);
                               const canDiscard = entry && canDiscardEntry(entry);
+                              // A finished ticket something still holds has no entry to act on.
+                              const ticketId = entryItemId ?? (row.cause ? row.itemId : undefined);
+                              const openTicket = ticketId ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                                  onClick={() => {
+                                    setCleanupDialogOpen(false);
+                                    openItem(ticketId);
+                                  }}
+                                >
+                                  Open item
+                                </Button>
+                              ) : null;
                               const checkedOutItem = row.itemId
                                 ? snapshot?.items.find((item) => item.itemId === row.itemId)
                                 : undefined;
@@ -10055,6 +10071,7 @@ export function VibeBoardPage({
                                         : "Exclude this checkout from cleanup."}
                                     </KeepWorktreeSwitch>
                                   ) : null}
+                                  {entry ? null : openTicket}
                                   {entry && !entry.removableCleanly ? (
                                     <>
                                       {confirmingThis ? (
@@ -10089,20 +10106,7 @@ export function VibeBoardPage({
                                         </div>
                                       ) : (
                                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                          {entryItemId ? (
-                                            <Button
-                                              type="button"
-                                              size="xs"
-                                              variant="outline"
-                                              className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
-                                              onClick={() => {
-                                                setCleanupDialogOpen(false);
-                                                openItem(entryItemId);
-                                              }}
-                                            >
-                                              Open item
-                                            </Button>
-                                          ) : null}
+                                          {openTicket}
                                           {canDiscard ? (
                                             <Button
                                               type="button"

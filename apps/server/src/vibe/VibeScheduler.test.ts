@@ -18144,10 +18144,23 @@ describe("VibeBoards", () => {
       .spyOn(NodeFS.promises, "statfs")
       .mockImplementation((async () => ({ bavail: drive.free, bsize: 1 })) as never);
     NodeModule.syncBuiltinESMExports();
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    let lstat: { readonly mockRestore: () => void } | undefined;
     return {
       drive,
+      /** Every test folder is on one drive otherwise. */
+      putOnOwnDrive: (folder: string) => {
+        const real = fs.lstatSync;
+        lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((path: string, options: never) => {
+          const stats = real(path, options) as NodeFS.Stats | undefined;
+          if (stats && typeof stats.dev === "number" && path.startsWith(folder)) stats.dev += 1;
+          return stats;
+        }) as never);
+        NodeModule.syncBuiltinESMExports();
+      },
       restore: Effect.sync(() => {
         statfs.mockRestore();
+        lstat?.mockRestore();
         NodeModule.syncBuiltinESMExports();
       }),
     };
@@ -18845,6 +18858,157 @@ describe("VibeBoards", () => {
         assert.strictEqual((yield* total)?.count, 12);
       }).pipe(Effect.ensuring(restore));
     },
+  );
+
+  projectFolderTest(
+    "asks for the owner when a finished ticket's own chat won't close by itself",
+    ({ world, repo, worktreesDir }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const { finish } = yield* makeFinisher(repo, worktreesDir);
+        const withBuilder = (name: string) =>
+          Effect.gen(function* () {
+            const { itemId, worktreePath } = yield* finish(name);
+            const threadId = ThreadId.make(`vibe-item:${itemId}`);
+            const item = Option.getOrThrow(yield* store.getItem(itemId));
+            yield* store.saveItem({ ...item, workerThreadId: threadId });
+            const createdAt = DateTime.formatIso(yield* DateTime.now);
+            yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
+              VALUES (${threadId},${projectId},${`Builder of ${name}`},${worktreePath},${createdAt},${createdAt})`;
+            world.shells.set(threadId, {
+              id: threadId,
+              projectId,
+              isSideChat: false,
+              archivedAt: null,
+              session: null,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              settledOverride: null,
+              settledAt: null,
+            } as unknown as OrchestrationThreadShell);
+            return { threadId, worktreePath };
+          });
+        const held = (path: string) =>
+          Effect.map(
+            boards.cleanupStorage({ projectId, dryRun: true, measureUsage: true }),
+            ({ usage = [] }) => {
+              const row = usage.find(({ worktreePath }) => worktreePath === path);
+              return [row?.cause, row?.chatTitle];
+            },
+          );
+        const setSession = (threadId: ThreadId, status: string) =>
+          sql`INSERT INTO projection_thread_sessions(thread_id,status,updated_at)
+            VALUES (${threadId},${status},'2026-12-10T11:00:00.000Z')
+            ON CONFLICT(thread_id) DO UPDATE SET status = excluded.status`;
+
+        const reopened = yield* withBuilder("reopened");
+        const asking = yield* withBuilder("asking");
+        const approving = yield* withBuilder("approving");
+        const running = yield* withBuilder("running");
+        yield* sql`UPDATE projection_threads SET pending_user_input_count=1 WHERE thread_id=${asking.threadId}`;
+        yield* sql`UPDATE projection_threads SET pending_approval_count=1 WHERE thread_id=${approving.threadId}`;
+        world.shells.set(approving.threadId, {
+          ...world.shells.get(approving.threadId)!,
+          hasPendingApprovals: true,
+        });
+        yield* setSession(running.threadId, "running");
+
+        // It just finished, so its idle chat is about to be settled.
+        assert.deepStrictEqual(yield* held(reopened.worktreePath), ["helper-chat", undefined]);
+        assert.deepStrictEqual(yield* held(asking.worktreePath), ["chat", "Builder of asking"]);
+        assert.deepStrictEqual(yield* held(approving.worktreePath), [
+          "chat",
+          "Builder of approving",
+        ]);
+
+        yield* scheduler.drain;
+        const settles = () =>
+          world.commands.filter(
+            (command) => command.type === "thread.settle" && command.threadId === reopened.threadId,
+          ).length;
+        assert.strictEqual(settles(), 1);
+        // The owner writes to it again, which is what unsettles a chat.
+        yield* sql`UPDATE projection_threads SET settled_override=NULL,settled_at=NULL WHERE thread_id=${reopened.threadId}`;
+        for (let round = 0; round < 6; round++) {
+          yield* TestClock.adjust("4 hours");
+          yield* scheduler.drain;
+          yield* scheduler.runStorageMaintenance;
+        }
+        assert.strictEqual(settles(), 1);
+        assert.isTrue(NodeFS.existsSync(reopened.worktreePath));
+        assert.deepStrictEqual(yield* held(reopened.worktreePath), ["chat", "Builder of reopened"]);
+        assert.deepStrictEqual(yield* held(approving.worktreePath), [
+          "chat",
+          "Builder of approving",
+        ]);
+        // A long last turn still ends by itself, unless it waits for an answer.
+        assert.deepStrictEqual(yield* held(running.worktreePath), ["helper-chat", undefined]);
+        yield* sql`UPDATE projection_threads SET pending_approval_count=1 WHERE thread_id=${running.threadId}`;
+        assert.deepStrictEqual(yield* held(running.worktreePath), ["chat", "Builder of running"]);
+      }),
+  );
+
+  projectFolderTest(
+    "lets go of a finished ticket's failed deploy when the ticket is deleted, not on a retry",
+    ({ repo, worktreesDir }) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const { finish, deploy } = yield* makeFinisher(repo, worktreesDir);
+        const { itemId, worktreePath } = yield* finish("held", undefined, {
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("release-held"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: DateTime.formatIso(yield* DateTime.now),
+            manual: false,
+          },
+        });
+        yield* deploy(itemId, "failed");
+        const cause = Effect.map(
+          boards.cleanupStorage({ projectId, dryRun: true, measureUsage: true }),
+          ({ usage }) => usage?.find((row) => row.worktreePath === worktreePath)?.cause,
+        );
+        assert.strictEqual(yield* cause, "failed-deploy");
+        // Neither the ticket's Abandon deploy action nor a successful retry looks at
+        // holds of finished tickets.
+        assert.deepStrictEqual((yield* boards.snapshot(projectId)).deployHolds, []);
+        assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+
+        yield* boards.cleanupStorage(projectId);
+        assert.isTrue(NodeFS.existsSync(worktreePath));
+        yield* boards.deleteItem(itemId);
+        yield* boards.cleanupStorage(projectId);
+        assert.isFalse(NodeFS.existsSync(worktreePath));
+      }),
+  );
+
+  projectFolderTest(
+    "counts the backup drive for a ticket that waits for space on both",
+    ({ repo, backupWorktreesDir, settings }) => {
+      const { restore, putOnOwnDrive } = fakeFreeSpace(60 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { finish, hideEdits, total } = yield* makeFinisher(repo, backupWorktreesDir);
+        putOnOwnDrive(backupWorktreesDir);
+        yield* finish("flagged", hideEdits);
+        yield* TestClock.adjust("6 minutes");
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: 100 * GIB });
+        const next = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        yield* scheduler.drain;
+        yield* boards.checkFinishedWorktrees;
+        assert.strictEqual((yield* total)?.count, 1);
+        assert.strictEqual((yield* spaceWaitOf(next.itemId))?.finishedWorktrees?.count, 1);
+        settings.backupWorktreesEnabled = false;
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* total);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
   );
 
   projectFolderTest(

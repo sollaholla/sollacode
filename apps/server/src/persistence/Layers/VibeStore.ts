@@ -3586,13 +3586,28 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
         ),
       listActiveWorktreeChats: () =>
-        sql<{ readonly worktreePath: string; readonly title: string; readonly helper: number }>`
+        sql<{
+          readonly worktreePath: string;
+          readonly title: string;
+          readonly helper: number;
+          readonly running: number;
+          readonly awaitsPerson: number;
+        }>`
         ${withItemHelperChats}
-        SELECT t.worktree_path AS "worktreePath", t.title, ${isItemHelperChat} AS "helper"
+        SELECT t.worktree_path AS "worktreePath", t.title, ${isItemHelperChat} AS "helper",
+          COALESCE(s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL, 0) AS "running",
+          t.pending_approval_count + t.pending_user_input_count > 0 AS "awaitsPerson"
         ${chatsHoldingWorktrees}
         ORDER BY t.thread_id
       `.pipe(
-          Effect.map((rows) => rows.map((row) => ({ ...row, helper: !!row.helper }))),
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              helper: !!row.helper,
+              running: !!row.running,
+              awaitsPerson: !!row.awaitsPerson,
+            })),
+          ),
           Effect.mapError(mapStoreError("VibeStore.listActiveWorktreeChats")),
         ),
       listDoneItemsForClear: (projectId, completedBeforeIso) =>

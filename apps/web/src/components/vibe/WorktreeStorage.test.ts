@@ -104,13 +104,15 @@ describe("worktree storage rows", () => {
 });
 
 describe("why a worktree is kept", () => {
-  const plain = { canDiscard: false, canStopKeeping: false };
+  const plain = { canDiscard: false, canStopKeeping: false, canOpenTicket: true };
 
   it("points to the ticket where the row has no Keep worktree switch", () => {
-    const next = (canStopKeeping: boolean) =>
-      keptWorktreeReason("keep-worktree", { ...plain, canStopKeeping }).next;
-    expect(next(true)).toBe("Turn it off to let cleanup remove the folder.");
-    expect(next(false)).toContain("open the ticket and turn it off there");
+    const next = (context: object) =>
+      keptWorktreeReason("keep-worktree", { ...plain, ...context }).next;
+    expect(next({ canStopKeeping: true })).toBe("Turn it off to let cleanup remove the folder.");
+    expect(next({})).toContain("open the ticket and turn it off there");
+    // A cleared ticket can't be opened.
+    expect(next({ canOpenTicket: false })).toContain("Once that ends, you can turn it off here.");
   });
 
   it("offers discarding only where the row has that button", () => {
@@ -120,10 +122,18 @@ describe("why a worktree is kept", () => {
     expect(flags(false)).toContain("delete the folder yourself");
   });
 
+  it("sends a failed deploy to the ticket, where deleting it is what lets go", () => {
+    const { why, next } = keptWorktreeReason("failed-deploy", plain);
+    expect(next).toContain("open it and choose Delete item");
+    expect(why + next).not.toMatch(/Release History|[Rr]etry|[Aa]bandon/u);
+  });
+
   it("names the chat to close", () => {
     const next = (chatTitle?: string) => keptWorktreeReason("chat", { ...plain, chatTitle }).next;
-    expect(next("Poke at the result")).toContain("Archive the chat “Poke at the result”");
-    expect(next()).toContain("Archive that chat");
+    expect(next("Poke at the result")).toContain(
+      "Answer anything the chat “Poke at the result” still asks, and archive it",
+    );
+    expect(next()).toContain("Answer anything that chat still asks");
   });
 
   it("tells what a folder that goes by itself waits for", () => {

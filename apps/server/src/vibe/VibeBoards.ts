@@ -1333,7 +1333,8 @@ export interface VibeBoardsShape {
   readonly refreshWorktreeSizes: Effect.Effect<void>;
   /**
    * Notes which finished tickets' worktrees use space that is running short, for
-   * the board to show. Reads free space and folder entries only, never sizes or Git.
+   * the board to show. Never measures sizes, and asks Git only about a cleared
+   * ticket's folder whose removal was interrupted.
    */
   readonly checkFinishedWorktrees: Effect.Effect<void>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
@@ -15553,8 +15554,10 @@ export const make = Effect.gen(function* () {
     const chats = yield* Effect.forEach(yield* store.listActiveWorktreeChats(), (chat) =>
       Effect.map(matcher([chat.worktreePath]), ({ matches }) => ({ ...chat, matches })),
     );
-    return ({ itemId, worktreePath, deployHeld, keepWorktree }: FinishedCheckout) =>
+    const settledBefore = (yield* Clock.currentTimeMillis) - FINISHED_WORKTREE_GRACE_MS;
+    return (checkout: FinishedCheckout) =>
       Effect.gen(function* () {
+        const { itemId, worktreePath, deployHeld, keepWorktree, completedAt, deleted } = checkout;
         const cause = (known: VibeKnownKeptWorktreeCause) => ({ cause: known });
         // It stays whatever else lets go of it.
         if (keepWorktree) return cause("keep-worktree");
@@ -15562,25 +15565,40 @@ export const make = Effect.gen(function* () {
           return cause("deploy");
         if (deployHeld) return cause("failed-deploy");
         const holding = yield* Effect.filter(chats, (chat) => chat.matches(worktreePath));
-        // A person has to close their own chat, so that one is worth naming first.
-        const own = holding.find((chat) => !chat.helper);
-        if (own) return { ...cause("chat"), chatTitle: own.title };
+        // The ticket's own chats are settled once, soon after it finishes. One still
+        // idle later was opened again, so only its owner can close it.
+        const settlesSoon =
+          deleted || (completedAt !== null && Date.parse(completedAt) > settledBefore);
+        const needsPerson =
+          holding.find((chat) => !chat.helper) ??
+          holding.find((chat) => chat.awaitsPerson || !(chat.running || settlesSoon));
+        if (needsPerson) return { ...cause("chat"), chatTitle: needsPerson.title };
         return cause(holding.length > 0 ? "helper-chat" : "unknown");
       });
   });
   /** Worktree folders on a drive that ran short and has not recovered yet. */
   let shortWorktreesDirs: ReadonlySet<string> = new Set();
-  /** Boards where a ticket waits for disk space, with the folder their new worktrees go to. */
+  /** Boards where a ticket waits for disk space, with the folders its worktree could go to. */
   const loadDiskWaitFolders = Effect.gen(function* () {
     const waiting = new Set<ProjectId>();
     for (const { projectId, wait } of spaceWaits.values())
       if (isDiskWait(wait)) waiting.add(projectId);
     const primary = Option.isSome(serverConfig) ? serverConfig.value.worktreesDir : null;
-    const folders = new Map<ProjectId, string>();
+    const backup =
+      waiting.size > 0 && Option.isSome(retentionSettings)
+        ? yield* retentionSettings.value.getSettings.pipe(
+            Effect.flatMap((settings) =>
+              settings.backupWorktreesEnabled ? configuredBackupWorktreesDir : Effect.succeed(null),
+            ),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    const folders = new Map<ProjectId, ReadonlyArray<string>>();
     for (const projectId of waiting) {
       const board = Option.getOrNull(yield* store.getBoard(projectId));
-      const folder = board?.worktreesDir ?? primary;
-      if (folder) folders.set(projectId, folder);
+      const own = board?.worktreesDir;
+      const shared = [primary, board?.useBackupWorktrees === false ? null : backup];
+      folders.set(projectId, own ? [own] : shared.filter((dir) => dir !== null));
     }
     return folders;
   });
@@ -15600,11 +15618,11 @@ export const make = Effect.gen(function* () {
         const settledBefore = (yield* Clock.currentTimeMillis) - FINISHED_WORKTREE_GRACE_MS;
         for (const checkout of yield* listFinishedCheckouts()) {
           const { projectId, worktreePath, itemId, dir, completedAt } = checkout;
-          const waitFolder = waitFolders.get(projectId);
           const isShort =
             short.has(dir) ||
-            (waitFolder !== undefined &&
-              (waitFolder === dir || sameVolume(waitFolder, dir, windows) === true));
+            waitFolders
+              .get(projectId)
+              ?.some((folder) => folder === dir || sameVolume(folder, dir, windows) === true);
           if (!isShort || (completedAt !== null && Date.parse(completedAt) > settledBefore))
             continue;
           const paths = found.get(projectId) ?? new Map<string, VibeItemId>();

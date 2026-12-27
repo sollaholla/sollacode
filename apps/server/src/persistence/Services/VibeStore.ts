@@ -908,13 +908,16 @@ export interface VibeStoreShape {
   >;
   /**
    * The chats behind `listActiveThreadWorktreePaths`. `helper` marks a finished
-   * item's own Builder, Reviewer, Advisor or Release chat, which settles by itself.
+   * item's own Builder, Reviewer, Advisor or Release chat, and `awaitsPerson` one
+   * with an open question or approval.
    */
   readonly listActiveWorktreeChats: () => Effect.Effect<
     ReadonlyArray<{
       readonly worktreePath: string;
       readonly title: string;
       readonly helper: boolean;
+      readonly running: boolean;
+      readonly awaitsPerson: boolean;
     }>,
     ProjectionRepositoryError
   >;
