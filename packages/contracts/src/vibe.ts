@@ -1702,6 +1702,11 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   /**
+   * When a merged deploy-recovery repair cleared this failed deploy alert without
+   * marking it as acknowledged by a person.
+   */
+  deployFailureRepairedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /**
    * When the owner abandoned this failed deploy (deleting its recovery item with
    * "Abandon deploy"). The failure stays recorded; nothing was redeployed.
    */

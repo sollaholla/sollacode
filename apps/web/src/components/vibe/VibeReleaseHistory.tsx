@@ -127,6 +127,13 @@ function deployStatusBadge(
           icon: "clock",
         };
       }
+      if (entry.deployFailureRepairedAt) {
+        return {
+          label: "Deploy failed (fix merged)",
+          className: "bg-muted text-muted-foreground",
+          icon: "check",
+        };
+      }
       return {
         label: "Deploy failed",
         className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",

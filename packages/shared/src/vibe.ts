@@ -205,6 +205,7 @@ export function hasUnacknowledgedDeployFailure(
     VibeReleaseHistoryEntry,
     | "deployStatus"
     | "deployFailureAcknowledgedAt"
+    | "deployFailureRepairedAt"
     | "deployFailureSuperseded"
     | "blockedByNewerDeploy"
     | "supersededByDeploy"
@@ -213,6 +214,7 @@ export function hasUnacknowledgedDeployFailure(
   return (
     entry.deployStatus === "failed" &&
     entry.deployFailureAcknowledgedAt == null &&
+    entry.deployFailureRepairedAt == null &&
     !entry.deployFailureSuperseded &&
     !entry.blockedByNewerDeploy &&
     !entry.supersededByDeploy
@@ -768,6 +770,126 @@ export function resolveVibeManualDeployBannerState(
     }
   }
   return best;
+}
+
+export interface VibeRepairedDeployBannerState {
+  /** The newest failed release cleared by a merged repair in this target. */
+  readonly repairedRelease: VibeReleaseHistoryEntry;
+  /** The release the Deploy action deploys: the newest deployable release in that target. */
+  readonly targetRelease: VibeReleaseHistoryEntry;
+  /** Number of deploy targets on this board that have a merged fix waiting to be deployed. */
+  readonly pendingTargetCount: number;
+}
+
+/**
+ * Resolves the calm "Fix merged. Deploy when you're ready." state for a board whose
+ * failed deploy was repaired by a merged recovery without queueing a new deploy yet.
+ * Ends once any newer deploy attempt of the same target is queued, running, deployed, or failed.
+ */
+export function resolveVibeRepairedDeployBannerState(
+  input: ResolveVibePendingManualDeployInput,
+): VibeRepairedDeployBannerState | null {
+  const board = input.board;
+  if (!board || input.recentReleases.length === 0) return null;
+
+  const legacyFallbackScope = resolveVibeReleaseLegacyFallbackScope({
+    usesWorktrees: input.usesWorktrees === true,
+    deployWorkspaceRoot: input.deployWorkspaceRoot ?? input.workspaceRoot ?? null,
+    repositoryRoot: input.repositoryRoot,
+    targetBranch: board.targetBranch ?? input.baseBranch ?? null,
+  });
+  const latestDeployedByScope = input.recentReleases.some(
+    (entry) => entry.supersededByDeploy === undefined,
+  )
+    ? buildLatestDeployedByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+  const latestActiveByScope = input.recentReleases.some(
+    (entry) => entry.blockedByNewerDeploy === undefined,
+  )
+    ? buildLatestActiveDeployByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+
+  const isSuperseded = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.supersededByDeploy === true ||
+    Boolean(entry.deploySupersededBy) ||
+    (entry.supersededByDeploy === undefined &&
+      latestDeployedByScope !== undefined &&
+      findSupersedingDeployedReleaseFromMap(entry, latestDeployedByScope, legacyFallbackScope) !==
+        null);
+
+  const isBlockedByActive = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.blockedByNewerDeploy === true ||
+    (entry.blockedByNewerDeploy === undefined &&
+      latestActiveByScope !== undefined &&
+      findNewerActiveDeployFromMap(entry, latestActiveByScope, legacyFallbackScope) !== null);
+
+  const shippedByScope = new Map<string, Array<VibeReleaseHistoryEntry>>();
+  for (const entry of input.recentReleases) {
+    if (entry.status !== "shipped") continue;
+    const key = vibeReleaseDeployScopeKey(entry, legacyFallbackScope);
+    const list = shippedByScope.get(key);
+    if (list) list.push(entry);
+    else shippedByScope.set(key, [entry]);
+  }
+
+  const candidates: Array<{
+    readonly repairedRelease: VibeReleaseHistoryEntry;
+    readonly targetRelease: VibeReleaseHistoryEntry;
+  }> = [];
+
+  for (const entries of shippedByScope.values()) {
+    entries.sort((left, right) => compareVibeReleaseOrder(right, left));
+    if (entries.some(isActiveDeploy)) continue;
+    const latestAttemptedIndex = entries.findIndex((entry) => entry.deployStatus !== null);
+    if (latestAttemptedIndex < 0) continue;
+    const latestAttempted = entries[latestAttemptedIndex]!;
+    if (
+      latestAttempted.deployStatus !== "failed" ||
+      latestAttempted.deployFailureRepairedAt == null ||
+      latestAttempted.deployFailureAcknowledgedAt != null ||
+      latestAttempted.deployAbandonedAt != null ||
+      latestAttempted.deployFailureSuperseded === true ||
+      isSuperseded(latestAttempted) ||
+      isBlockedByActive(latestAttempted)
+    ) {
+      continue;
+    }
+    let targetRelease: VibeReleaseHistoryEntry | null = null;
+    for (let index = 0; index <= latestAttemptedIndex; index += 1) {
+      const entry = entries[index]!;
+      if (isSuperseded(entry) || isBlockedByActive(entry)) continue;
+      if (isVibeReleaseDeployable(entry)) {
+        targetRelease = entry;
+        break;
+      }
+    }
+    candidates.push({
+      repairedRelease: latestAttempted,
+      targetRelease: targetRelease ?? latestAttempted,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  let best = candidates[0]!;
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
+    const repairedTimeCompare = compareIsoTimestamps(
+      candidate.repairedRelease.deployFailureRepairedAt!,
+      best.repairedRelease.deployFailureRepairedAt!,
+    );
+    if (
+      repairedTimeCompare > 0 ||
+      (repairedTimeCompare === 0 &&
+        compareVibeReleaseOrder(candidate.repairedRelease, best.repairedRelease) > 0)
+    ) {
+      best = candidate;
+    }
+  }
+  return {
+    repairedRelease: best.repairedRelease,
+    targetRelease: best.targetRelease,
+    pendingTargetCount: candidates.length,
+  };
 }
 
 /** Rank of a grade: 0 is the best (`A+`). */
