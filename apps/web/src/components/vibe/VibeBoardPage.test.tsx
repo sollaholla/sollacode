@@ -15827,19 +15827,13 @@ describe("VibeBoardPage", () => {
             control.clientWidth,
           );
         }
-        // Select comes first when there is something to select, and the toggle follows it.
+        // Select, when there is something to select, is in the row above, beside the search bar.
         const select = header.querySelector<HTMLElement>("#vibe-bulk-toggle-queue");
-        const selectRect = select?.getBoundingClientRect();
-        expect(
-          Math.abs((selectRect ?? toggleRect).left - headerRect.left - 12),
-          contextLabel,
-        ).toBeLessThanOrEqual(1);
-        if (selectRect) {
-          expect(
-            Math.abs(toggleRect.left - selectRect.right - 8),
-            contextLabel,
-          ).toBeLessThanOrEqual(1);
+        const search = header.querySelector('[role="search"]')!.getBoundingClientRect();
+        for (const first of [toggleRect, select?.getBoundingClientRect() ?? search]) {
+          expect(Math.abs(first.left - headerRect.left - 12), contextLabel).toBeLessThanOrEqual(1);
         }
+        expect(newItemRect.top, contextLabel).toBeGreaterThanOrEqual(search.bottom + 4);
         expect(
           Math.abs(headerRect.right - newItemRect.right - 12),
           contextLabel,
@@ -18661,13 +18655,18 @@ describe("VibeBoardPage", () => {
         bar,
         input,
         click: (element: HTMLElement) => act(async () => element.click()),
-        press: (lane: string, key: string) =>
-          act(async () => {
-            input(lane).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-          }),
-        /** Opens the lane's search when it is closed, then replaces what is typed in it. */
+        /** Presses a key in the lane's search, and tells whether the rest of the page got it too. */
+        async press(lane: string, init: KeyboardEventInit) {
+          const reached = vi.fn();
+          document.addEventListener("keydown", reached);
+          await act(async () => {
+            input(lane).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+          });
+          document.removeEventListener("keydown", reached);
+          return reached.mock.calls.length > 0;
+        },
+        /** Replaces what is typed in the lane's search. */
         async type(lane: string, value: string) {
-          if (!bar(lane)) await act(async () => button(`Search ${lane}`)!.click());
           await act(async () => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
               input(lane),
@@ -18703,11 +18702,6 @@ describe("VibeBoardPage", () => {
     it("shows the best matches first, counts and marks them, and leaves the other lanes alone", async () => {
       const board = await open([...queue, named("w", "working", "Login screen")]);
       try {
-        expect(board.bar("Queue")).toBeNull();
-        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("false");
-        await board.click(board.button("Search Queue")!);
-        expect(board.button("Search Queue")!.getAttribute("aria-expanded")).toBe("true");
-        expect(document.activeElement).toBe(board.input("Queue"));
         expect(board.count("Queue")).toBe("");
         expect(board.cards()).toEqual(["q0", "q1", "q2", "q3", "q4", "w"]);
 
@@ -18729,6 +18723,42 @@ describe("VibeBoardPage", () => {
         expect(board.count("Queue")).toBe("");
       } finally {
         await board.close();
+      }
+    });
+
+    it("shows every lane's search bar from the start, also in an empty lane", async () => {
+      const lanes = ["Queue", "In progress", "In review", "Staged"];
+      for (const [items, shown] of [
+        [[], lanes],
+        [[named("n", "needs-you", "Pick a color")], [...lanes, "Needs you"]],
+        [
+          [
+            named("c", "needs-you", "Old idea", {
+              attention: {
+                kind: "reviewer-edit-cancelled",
+                message: "Stopped.",
+                at: "2026-12-10T11:00:00.000Z",
+              },
+            }),
+          ],
+          [...lanes, "Cancelled"],
+        ],
+      ] as const) {
+        const board = await open(items);
+        try {
+          expect(board.container.querySelectorAll('[role="search"]')).toHaveLength(shown.length);
+          for (const lane of shown) {
+            expect(board.input(lane).value, lane).toBe("");
+            // No button to open or close the bar, and nothing to clear yet.
+            expect(board.bar(lane)!.querySelector("button"), lane).toBeNull();
+            expect(board.button(`Search ${lane}`), lane).toBeNull();
+            // Phones hide some headers' parts. The bar is never one of them.
+            expect(board.bar(lane)!.parentElement!.className, lane).not.toContain("max-md:hidden");
+          }
+          expect(document.activeElement).toBe(document.body);
+        } finally {
+          await board.close();
+        }
       }
     });
 
@@ -18773,23 +18803,26 @@ describe("VibeBoardPage", () => {
         await board.type("Queue", "login");
         await board.click(board.button("Clear search")!);
         expect(board.cards()).toEqual(all);
-        // With nothing left to clear, the same button closes the bar.
-        await board.click(board.button("Close search")!);
-        expect(board.bar("Queue")).toBeNull();
-        expect(document.activeElement).toBe(board.button("Search Queue"));
+        expect(board.input("Queue").value).toBe("");
+        expect(document.activeElement).toBe(board.input("Queue"));
+        expect(board.button("Clear search")).toBeNull();
+
+        // Spaces find nothing, but there is still something to clear.
+        await board.type("Queue", " ");
+        expect(board.button("Clear search")).not.toBeNull();
 
         await board.type("Queue", "login");
-        await board.press("Queue", "Escape");
+        // This Escape ends an unfinished character and leaves the search alone.
+        await board.press("Queue", { key: "Escape", isComposing: true });
+        expect(board.input("Queue").value).toBe("login");
+        // The first Escape is used up by the search. The next one leaves the bar and is passed on.
+        expect(await board.press("Queue", { key: "Escape" })).toBe(false);
         expect(board.cards()).toEqual(all);
+        expect(board.input("Queue").value).toBe("");
+        expect(document.activeElement).toBe(board.input("Queue"));
+        expect(await board.press("Queue", { key: "Escape" })).toBe(true);
+        expect(document.activeElement).toBe(document.body);
         expect(board.bar("Queue")).not.toBeNull();
-        await board.press("Queue", "Escape");
-        expect(board.bar("Queue")).toBeNull();
-
-        // Closing the bar never leaves a hidden filter behind.
-        await board.type("Queue", "login");
-        await board.click(board.button("Search Queue")!);
-        expect(board.bar("Queue")).toBeNull();
-        expect(board.cards()).toEqual(all);
       } finally {
         await board.close();
       }
@@ -18803,12 +18836,12 @@ describe("VibeBoardPage", () => {
         expect(board.cards()).toHaveLength(3);
         await board.render(ENV_ID, "proj-2" as ProjectId);
         expect(board.cards()).toEqual(all);
-        expect(board.bar("Queue")).toBeNull();
+        expect(board.input("Queue").value).toBe("");
 
         await board.type("Queue", "login");
         await board.render("env-2" as EnvironmentId, "proj-2" as ProjectId);
         expect(board.cards()).toEqual(all);
-        expect(board.bar("Queue")).toBeNull();
+        expect(board.input("Queue").value).toBe("");
       } finally {
         await board.close();
       }
@@ -19218,37 +19251,61 @@ describe("VibeBoardPage", () => {
           return box;
         };
         try {
-          for (const width of [1280, 430, 375, 320]) {
+          for (const width of [1920, 1280, 768, 430, 375, 320]) {
             const phone = width < 768;
             await act(async () => page.viewport(width, 760));
             await board.render();
+            let barTop: number | undefined;
             for (const [tab, lane] of lanes) {
               if (phone) await board.click(board.tab(tab));
-              const trigger = board.button(`Search ${lane}`)!;
-              expect(trigger.checkVisibility(), `${lane} at ${width}`).toBe(true);
-              await board.type(lane, "login");
-              const header = board.bar(lane)!.parentElement!.getBoundingClientRect();
-              inside(trigger, header);
-              const bar = inside(board.bar(lane)!, header);
-              expect(bar.height).toBeLessThanOrEqual(32);
+              const at = `${lane} at ${width}`;
+              const element = board.bar(lane)!;
+              // On a small desktop the board scrolls sideways.
+              element.scrollIntoView({ block: "nearest", inline: "nearest" });
+              const header = element.parentElement!.getBoundingClientRect();
+              const before = inside(element, header);
+              expect(before.height, at).toBe(28);
+              // The same place in every lane: side by side, or when changing tabs on a phone.
+              barTop ??= before.top;
+              expect(before.top, at).toBeCloseTo(barTop, 1);
+              // Beside it are only a phone's Select button, or nothing at all.
+              const select = phone
+                ? element.parentElement!.querySelector('[id^="vibe-bulk-toggle-"]')
+                : null;
+              const left = select ? select.getBoundingClientRect().right + 8 : header.left;
+              expect(before.left - left, at).toBeLessThanOrEqual(select ? 0.5 : 15);
+              expect(header.right - before.right, at).toBeLessThanOrEqual(15);
+              // Without controls of its own, a phone's lane shows the bar and nothing else.
+              if (phone && !["Queue", "Staged"].includes(lane)) {
+                expect(header.height, at).toBeLessThanOrEqual(41);
+              }
               const input = board.input(lane);
+              const icon = element.querySelector("svg")!;
+              // A tap on the icon lands in the input.
+              const { x, y } = centerOf(icon);
+              expect(document.elementFromPoint(x, y), at).toBe(input);
+
+              await board.type(lane, "login");
+              const bar = inside(element, header);
+              // Typing changes nothing but the inside of the bar.
+              expect([bar.top, bar.width, bar.height], at).toEqual([
+                before.top,
+                before.width,
+                before.height,
+              ]);
+              const middle = bar.top + bar.height / 2;
+              for (const part of element.children) {
+                expect(Math.abs(centerOf(part).y - middle), at).toBeLessThanOrEqual(1);
+              }
               expect(inside(input, bar).width).toBeGreaterThan(60);
               // iOS zooms in on anything smaller.
               if (phone) expect(parseFloat(getComputedStyle(input).fontSize)).toBe(16);
-              for (const control of [trigger, board.button("Clear search")!]) {
-                expect(control.getBoundingClientRect().height).toBeLessThanOrEqual(28);
-              }
+              const clearButton = inside(board.button("Clear search")!, bar);
+              expect(clearButton.height).toBeLessThanOrEqual(24);
+              expect(clearButton.width).toBeLessThanOrEqual(24);
               inside(board.bar(lane)!.querySelector('[role="status"]')!, bar);
               expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
               if (lane === "Staged") {
-                // The button sits with the lane's other controls, and the archive's count is readable.
-                const branch = board.container.querySelector(
-                  '[title^="Configure target merge branch"]',
-                )!;
-                expect(
-                  Math.abs(centerOf(trigger).y - centerOf(branch).y),
-                  `Staged at ${width}`,
-                ).toBeLessThanOrEqual(2);
                 const archived = [...board.container.querySelectorAll("button .truncate")].find(
                   (entry) => entry.textContent === "120 of 120 shipped",
                 )!;
@@ -19260,8 +19317,7 @@ describe("VibeBoardPage", () => {
               inside(clear, header);
               expect(clear.getBoundingClientRect().height).toBeLessThanOrEqual(32);
               expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-              await board.click(trigger);
-              expect(board.bar(lane)).toBeNull();
+              await board.type(lane, "");
             }
           }
         } finally {
@@ -19589,6 +19645,14 @@ describe("VibeBoardPage", () => {
       try {
         await ui.select("queue", "q0");
         await ui.escape(input);
+        expect(ui.count()).toBe("1 selected");
+        // Leaving the lane's empty search bar is a step of its own.
+        const search = ui.container.querySelector<HTMLElement>(
+          '[aria-label="Search Queue"] input',
+        )!;
+        search.focus();
+        await ui.escape(search);
+        expect(document.activeElement).toBe(document.body);
         expect(ui.count()).toBe("1 selected");
         await ui.press(ui.buttonIn(ui.bar()!, "Priority"));
         await ui.escape(document.querySelector('[role="menu"]')!);
@@ -19918,7 +19982,8 @@ describe("VibeBoardPage", () => {
           const toggle = ui.toggle("queue")!;
           const controls = () => [...header.querySelectorAll("button")].filter(isVisible);
           const headerHeight = box(header).height;
-          expect(headerHeight).toBeLessThanOrEqual(40);
+          // The search bar, and the lane's own controls under it.
+          expect(headerHeight).toBeLessThanOrEqual(72);
           expect(controls()[0]).toBe(toggle);
           expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
           expect(box(toggle).height).toBeLessThanOrEqual(24);
@@ -20021,7 +20086,7 @@ describe("VibeBoardPage", () => {
           );
           const toggle = ui.toggle("needs-you")!;
           const header = toggle.parentElement!.parentElement!;
-          expect(box(header).height).toBeLessThanOrEqual(40);
+          expect(box(header).height).toBeLessThanOrEqual(41);
           expect(box(toggle).left - box(header).left).toBeLessThanOrEqual(16);
           await pointer.tap(centerOf(toggle));
           await vi.waitFor(() => expect(ui.bar()).not.toBeNull());
@@ -20050,7 +20115,7 @@ describe("VibeBoardPage", () => {
     );
 
     defineTest.runIf(inBrowser).each([320, 375, 390])(
-      "keeps the Queue and Staged headers on one row in their longest form at %i px",
+      "keeps the Queue and Staged controls on one row under the search in their longest form at %i px",
       async (width) => {
         const { page } = await import("vite-plus/test/browser");
         await import("../../index.css");
@@ -20064,11 +20129,19 @@ describe("VibeBoardPage", () => {
           const controls = [...header.querySelectorAll("button")].filter(isVisible);
           expect(
             controls.map((control) => control.textContent || control.getAttribute("aria-label")),
-          ).toEqual(["Select", "Manual dequeue", "Until…", "Search Queue", "New item"]);
+          ).toEqual(["Select", "Manual dequeue", "Until…", "New item"]);
           expectClear(controls, box(header));
           const rows = (elements: ReadonlyArray<Element>) =>
             new Set(elements.map((element) => Math.round(centerOf(element).y))).size;
-          expect(rows(controls)).toBe(1);
+          const expectRows = ([select, ...own]: ReadonlyArray<Element>, lane: Element) => {
+            const search = lane.querySelector('[role="search"]')!;
+            expect(rows([select!, search])).toBe(1);
+            expect(rows(own)).toBe(1);
+            expect(Math.min(...own.map((control) => box(control).top))).toBeGreaterThan(
+              box(search).bottom,
+            );
+          };
+          expectRows(controls, header);
           expect(box(header).right - box(controls.at(-1)!).right).toBeCloseTo(12, 0);
 
           await ui.press(
@@ -20079,9 +20152,9 @@ describe("VibeBoardPage", () => {
           const staged = ui.container.querySelector('[data-slot="vibe-done-column-header"]')!;
           const stagedControls = [...staged.querySelectorAll("button")].filter(isVisible);
           expect(stagedControls[0]).toBe(ui.toggle("done"));
-          expect(stagedControls.at(-1)!.getAttribute("aria-label")).toBe("Search Staged");
+          expect(stagedControls).toHaveLength(4);
           expectClear(stagedControls, box(staged));
-          expect(rows(stagedControls)).toBe(1);
+          expectRows(stagedControls, staged);
         } finally {
           await ui.close();
         }
