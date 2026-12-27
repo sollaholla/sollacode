@@ -189,16 +189,22 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
         .pipe(Effect.orElseSucceed((): VibeThreadState => "absent"));
     const countTurns = (threadId: ThreadId) =>
       input.store.countThreadUserTurns(threadId).pipe(Effect.orElseSucceed(() => 0));
-    const archiveSaturated = (threadId: ThreadId) =>
-      input.engine
+    const archiveSaturated = (threadId: ThreadId) => {
+      // Without the `server:` prefix the event log would record the archive and
+      // its cascaded `thread.session-stop-requested` event as client-initiated.
+      const prefix = input.rotateCommandPrefix.startsWith("server:")
+        ? input.rotateCommandPrefix
+        : `server:${input.rotateCommandPrefix}`;
+      return input.engine
         .dispatch({
           type: "thread.archive",
           commandId: CommandId.make(
-            `${input.rotateCommandPrefix}:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+            `${prefix}:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
           ),
           threadId,
         })
         .pipe(Effect.ignoreCause({ log: false }));
+    };
 
     /** Unarchives `threadId` for reuse, or returns null when it cannot take another turn. */
     const revive = Effect.fn("vibe.reviveReusableProjectVibeThread")(function* (

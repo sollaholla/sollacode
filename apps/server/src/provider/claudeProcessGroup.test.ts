@@ -11,6 +11,8 @@ import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import {
   createClaudeProcessGroupSpawner,
   forceTerminateSpawnedClaudeProcess,
+  isSpawnedProcessAlive,
+  requestGracefulStopSpawnedClaudeProcess,
   spawnClaudeProcessGroup,
   terminateSpawnedClaudeProcess,
 } from "./claudeProcessGroup.ts";
@@ -230,5 +232,50 @@ describe("createClaudeProcessGroupSpawner teardown hooks", () => {
       [6262, "SIGTERM"],
       [6262, "SIGKILL"],
     ]);
+  });
+
+  it("treats a process terminated by signal (exitCode null, signalCode set) as already exited without stalling or re-signaling", async () => {
+    const posixChild = new FakeChildProcess(7373, true);
+    const signals: Array<[number | undefined, NodeJS.Signals]> = [];
+    const posixSpawner = createClaudeProcessGroupSpawner({
+      isWindows: false,
+      spawn: (() => posixChild) as unknown as typeof NodeChildProcess.spawn,
+      signalProcessGroup: (pid, signal) => {
+        signals.push([pid, signal]);
+      },
+      lowerPriority: () => {},
+      noteProcess: () => {},
+      resolveOwnedCommand: (command) => command,
+    });
+
+    const spawnedPosix = posixSpawner({
+      command: "claude",
+      args: [],
+      env: { SOLLA_THREAD_ID: "thread-signal-exit" },
+      signal: new AbortController().signal,
+    });
+
+    expect(isSpawnedProcessAlive(spawnedPosix)).toBe(true);
+    posixChild.markExited(null, "SIGTERM");
+    expect(isSpawnedProcessAlive(spawnedPosix)).toBe(false);
+    // The exit hook fires one SIGKILL to clean up any group stragglers; reset
+    // before exercising explicit teardown helpers on the signal-exited handle.
+    signals.length = 0;
+
+    requestGracefulStopSpawnedClaudeProcess(spawnedPosix);
+    forceTerminateSpawnedClaudeProcess(spawnedPosix);
+    await terminateSpawnedClaudeProcess(spawnedPosix, 5_000);
+    expect(posixChild.watchPipeDestroyed).toBe(false);
+    expect(signals).toEqual([]);
+
+    // Unregistered fallback SpawnedProcess handles also respect signalCode.
+    const unregistered = new FakeChildProcess(8484);
+    unregistered.markExited(null, "SIGTERM");
+    const unregisteredHandle = unregistered as unknown as SpawnedProcess;
+    expect(isSpawnedProcessAlive(unregisteredHandle)).toBe(false);
+    requestGracefulStopSpawnedClaudeProcess(unregisteredHandle);
+    forceTerminateSpawnedClaudeProcess(unregisteredHandle);
+    await terminateSpawnedClaudeProcess(unregisteredHandle, 5_000);
+    expect(unregistered.rawKillCalls).toEqual([]);
   });
 });

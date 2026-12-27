@@ -28,6 +28,7 @@ import * as Queue from "effect/Queue";
 
 import {
   forceTerminateSpawnedClaudeProcess,
+  isSpawnedProcessAlive,
   requestGracefulStopSpawnedClaudeProcess,
 } from "../../../claudeProcessGroup.ts";
 import { claudeTurnUsage } from "../../../claudeTurnUsage.ts";
@@ -65,7 +66,7 @@ const CLAUDE_PROCESS_EXIT_GRACE = Duration.millis(1_000);
 
 const waitForSpawnedProcessExit = (proc: SpawnedProcess): Effect.Effect<void> =>
   Effect.callback<void>((resume) => {
-    if (proc.exitCode !== null) {
+    if (!isSpawnedProcessAlive(proc)) {
       resume(Effect.void);
       return;
     }
@@ -75,6 +76,12 @@ const waitForSpawnedProcessExit = (proc: SpawnedProcess): Effect.Effect<void> =>
       readonly removeListener?: (event: "exit", listener: () => void) => void;
     };
     proc.on("exit", onExit);
+    if (!isSpawnedProcessAlive(proc)) {
+      if (emitter.off) emitter.off("exit", onExit);
+      else emitter.removeListener?.("exit", onExit);
+      resume(Effect.void);
+      return;
+    }
     return Effect.sync(() => {
       if (emitter.off) emitter.off("exit", onExit);
       else emitter.removeListener?.("exit", onExit);
@@ -584,7 +591,7 @@ export function makeClaudeTurnLifecycle(deps: ClaudeTurnLifecycleDeps) {
     // Ensure the spawned Claude CLI process tree does not outlive `query.close()`
     // on Windows or POSIX when a background task or watcher keeps it alive.
     const spawnedProcess = context.spawnedProcess;
-    if (spawnedProcess !== undefined && spawnedProcess.exitCode === null) {
+    if (spawnedProcess !== undefined && isSpawnedProcessAlive(spawnedProcess)) {
       yield* Effect.sync(() => {
         requestGracefulStopSpawnedClaudeProcess(spawnedProcess);
       }).pipe(
@@ -592,7 +599,7 @@ export function makeClaudeTurnLifecycle(deps: ClaudeTurnLifecycleDeps) {
           waitForSpawnedProcessExit(spawnedProcess).pipe(
             Effect.timeoutOption(CLAUDE_PROCESS_EXIT_GRACE),
             Effect.flatMap((exited) =>
-              Option.isNone(exited) && spawnedProcess.exitCode === null
+              Option.isNone(exited) && isSpawnedProcessAlive(spawnedProcess)
                 ? Effect.sync(() => {
                     forceTerminateSpawnedClaudeProcess(spawnedProcess);
                   })

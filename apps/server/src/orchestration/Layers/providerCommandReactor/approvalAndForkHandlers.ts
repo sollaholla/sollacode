@@ -974,14 +974,15 @@ export function makeApprovalAndForkHandlers(
     event: Extract<ProviderIntentEvent, { type: "thread.session-stop-requested" }>,
   ) {
     forceSendBursts.delete(String(event.payload.threadId));
-    if (
-      isVibeDeployThreadId(event.payload.threadId) &&
-      !event.commandId?.startsWith("vibe-rotate-deploy:")
-    ) {
+    const isDeployRotationArchive =
+      event.commandId !== null &&
+      (event.commandId.startsWith("server:vibe-rotate-deploy:") ||
+        event.commandId.startsWith("vibe-rotate-deploy:"));
+    if (isVibeDeployThreadId(event.payload.threadId) && !isDeployRotationArchive) {
       // Persist explicit cancellation BEFORE stopping the provider session so
       // startup recovery never reattaches or restarts a cancelled deploy.
-      // Rotating an idle saturated Deploy epoch (`vibe-rotate-deploy:*`) is
-      // not a deploy cancellation.
+      // Rotating an idle saturated Deploy epoch (`server:vibe-rotate-deploy:*`)
+      // is not a deploy cancellation.
       yield* vibeStore
         .recordDeployStopIntent({
           threadId: event.payload.threadId,

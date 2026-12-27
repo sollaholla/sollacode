@@ -33,11 +33,23 @@ interface ClaudeProcessTeardown {
 
 const teardownByProcess = new WeakMap<SpawnedProcess, ClaudeProcessTeardown>();
 
-function isProcessAlive(child: {
-  readonly exitCode: number | null;
-  readonly signalCode?: NodeJS.Signals | null;
-}): boolean {
-  return child.exitCode === null && (child.signalCode === undefined || child.signalCode === null);
+/**
+ * Returns true when a spawned CLI child process has neither exited with a code
+ * nor been terminated by a signal.
+ */
+export function isSpawnedProcessAlive(
+  proc:
+    | {
+        readonly exitCode: number | null;
+        readonly signalCode?: NodeJS.Signals | null | undefined;
+      }
+    | undefined,
+): boolean {
+  return (
+    proc !== undefined &&
+    proc.exitCode === null &&
+    (proc.signalCode === undefined || proc.signalCode === null)
+  );
 }
 
 function defaultRunTaskkill(pid: number, onError: () => void): void {
@@ -99,7 +111,7 @@ export function createClaudeProcessGroupSpawner(
 
       const rawKill = child.kill.bind(child);
       const fallbackDirectKill = () => {
-        if (!isProcessAlive(child)) return;
+        if (!isSpawnedProcessAlive(child)) return;
         try {
           rawKill("SIGKILL");
         } catch {
@@ -107,7 +119,7 @@ export function createClaudeProcessGroupSpawner(
         }
       };
       const forceTerminate = () => {
-        if (!isProcessAlive(child)) return;
+        if (!isSpawnedProcessAlive(child)) return;
         const pid = child.pid;
         if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1) {
           runTaskkill(pid, fallbackDirectKill);
@@ -121,7 +133,7 @@ export function createClaudeProcessGroupSpawner(
         if (signal === 0) {
           return rawKill(0);
         }
-        if (!isProcessAlive(child)) return false;
+        if (!isSpawnedProcessAlive(child)) return false;
         forceTerminate();
         return true;
       }) as typeof child.kill;
@@ -149,12 +161,12 @@ export function createClaudeProcessGroupSpawner(
     child.once("exit", () => signalGroup(child.pid, "SIGKILL"));
 
     const requestGracefulStop = () => {
-      if (!isProcessAlive(child)) return;
+      if (!isSpawnedProcessAlive(child)) return;
       destroyWatchPipe(child);
       signalGroup(child.pid, "SIGTERM");
     };
     const forceTerminate = () => {
-      if (!isProcessAlive(child)) return;
+      if (!isSpawnedProcessAlive(child)) return;
       destroyWatchPipe(child);
       signalGroup(child.pid, "SIGKILL");
     };
@@ -185,7 +197,7 @@ export const spawnClaudeProcessGroup = createClaudeProcessGroupSpawner();
 
 /** Signals the spawned Claude CLI process group to stop gracefully when supported. */
 export function requestGracefulStopSpawnedClaudeProcess(proc: SpawnedProcess | undefined): void {
-  if (!proc || proc.exitCode !== null) return;
+  if (!proc || !isSpawnedProcessAlive(proc)) return;
   const teardown = teardownByProcess.get(proc);
   if (teardown) {
     teardown.requestGracefulStop();
@@ -200,7 +212,7 @@ export function requestGracefulStopSpawnedClaudeProcess(proc: SpawnedProcess | u
 
 /** Forcefully terminates the spawned Claude CLI process tree on Windows and POSIX. */
 export function forceTerminateSpawnedClaudeProcess(proc: SpawnedProcess | undefined): void {
-  if (!proc || proc.exitCode !== null) return;
+  if (!proc || !isSpawnedProcessAlive(proc)) return;
   const teardown = teardownByProcess.get(proc);
   if (teardown) {
     teardown.forceTerminate();
@@ -221,9 +233,9 @@ export function terminateSpawnedClaudeProcess(
   proc: SpawnedProcess | undefined,
   graceMs = DEFAULT_CLAUDE_PROCESS_EXIT_GRACE_MS,
 ): Promise<void> {
-  if (!proc || proc.exitCode !== null) return Promise.resolve();
+  if (!proc || !isSpawnedProcessAlive(proc)) return Promise.resolve();
   requestGracefulStopSpawnedClaudeProcess(proc);
-  if (proc.exitCode !== null) return Promise.resolve();
+  if (!isSpawnedProcessAlive(proc)) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const emitter = proc as SpawnedProcess & {
       readonly off?: (event: "exit", listener: () => void) => void;
@@ -245,7 +257,7 @@ export function terminateSpawnedClaudeProcess(
     }, graceMs);
     timer.unref();
     proc.on("exit", onExit);
-    if (proc.exitCode !== null) {
+    if (!isSpawnedProcessAlive(proc)) {
       onExit();
     }
   });

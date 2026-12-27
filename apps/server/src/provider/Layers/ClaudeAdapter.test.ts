@@ -8057,6 +8057,83 @@ describe("Claude idle compaction", () => {
       );
     },
   );
+
+  it.effect(
+    "stopSession returns immediately without waiting for exit grace when the spawned child already exited via signal during query.close",
+    () => {
+      class StubPosixChild extends NodeEvents.EventEmitter {
+        public exitCode: number | null = null;
+        public signalCode: NodeJS.Signals | null = null;
+        public killed = false;
+        public readonly pid = 9292;
+        public readonly stdin = {} as never;
+        public readonly stdout = {} as never;
+        public readonly stdio = [this.stdin, this.stdout, null, { destroy: () => {} }];
+        kill(): boolean {
+          this.killed = true;
+          return true;
+        }
+        markSignaled(signal: NodeJS.Signals): void {
+          this.exitCode = null;
+          this.signalCode = signal;
+          this.emit("exit", null, signal);
+        }
+      }
+
+      const signals: Array<[number | undefined, NodeJS.Signals]> = [];
+      const child = new StubPosixChild();
+      const posixSpawner = createClaudeProcessGroupSpawner({
+        isWindows: false,
+        spawn: (() => child) as unknown as typeof NodeChildProcess.spawn,
+        signalProcessGroup: (pid, signal) => {
+          signals.push([pid, signal]);
+        },
+        lowerPriority: () => {},
+        noteProcess: () => {},
+        resolveOwnedCommand: (command) => command,
+      });
+
+      const fakeQuery = new FakeClaudeQuery();
+      const origClose = fakeQuery.close.bind(fakeQuery);
+      (fakeQuery as { close: () => void }).close = () => {
+        origClose();
+        child.markSignaled("SIGTERM");
+        // Clear the single exit-triggered group cleanup signal so we assert
+        // stopSession itself does not re-signal or stall waiting for exit.
+        signals.length = 0;
+      };
+
+      const harness = makeHarness({
+        spawnClaudeCodeProcess: posixSpawner,
+        createQuery: (input) => {
+          input.options.spawnClaudeCodeProcess?.({
+            command: "claude",
+            args: [],
+            env: { SOLLA_THREAD_ID: THREAD_ID },
+            signal: new AbortController().signal,
+          });
+          return fakeQuery;
+        },
+      });
+
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+
+        // Must complete immediately without advancing TestClock by 1,000ms.
+        yield* adapter.stopSession(THREAD_ID);
+        assert.deepEqual(signals, []);
+        assert.deepEqual(yield* adapter.listSessions(), []);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
 });
 
 describe("withClaudeResumeNote", () => {

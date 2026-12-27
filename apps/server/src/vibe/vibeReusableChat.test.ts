@@ -150,6 +150,10 @@ describe("resolveReusableProjectVibeThread", () => {
           dispatched.map((cmd) => [cmd.type, "threadId" in cmd ? cmd.threadId : null]),
           [["thread.archive", steerThreadId]],
         );
+        assert.isTrue(
+          dispatched[0]?.commandId.startsWith(`server:vibe-rotate-steer:${steerThreadId}:`) ??
+            false,
+        );
       }),
   );
 

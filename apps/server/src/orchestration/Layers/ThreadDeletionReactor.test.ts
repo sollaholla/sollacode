@@ -620,7 +620,7 @@ describe("unified thread.archive teardown across engine and reactors", () => {
 
             yield* engine.dispatch({
               type: "thread.archive",
-              commandId: CommandId.make(`vibe-rotate-steer:${steerId}:abcd`),
+              commandId: CommandId.make(`server:vibe-rotate-steer:${steerId}:abcd`),
               threadId: steerId,
             });
             yield* providerReactor.drain;
@@ -637,6 +637,12 @@ describe("unified thread.archive teardown across engine and reactors", () => {
               SELECT status FROM projection_thread_sessions WHERE thread_id = ${steerId}
             `;
             expect(steerSessionRow?.status).toBe("stopped");
+            const [steerStopEvent] = yield* sql<{ readonly actorKind: string }>`
+              SELECT actor_kind AS "actorKind"
+              FROM orchestration_events
+              WHERE stream_id = ${steerId} AND event_type = 'thread.session-stop-requested'
+            `;
+            expect(steerStopEvent?.actorKind).toBe("server");
 
             // 2. HTTP/WS lifecycle dispatcher dispatches thread.archive once and emits one session-stop-requested.
             const httpThreadId = ThreadId.make("thread-http-parity");
@@ -665,7 +671,7 @@ describe("unified thread.archive teardown across engine and reactors", () => {
             );
             expect(yield* harness.mcpRegistry.resolve(httpCred.rawToken)).toBeUndefined();
 
-            // 3. Deploy epoch rotation (`vibe-rotate-deploy:*`) stops session without cancelling releases.
+            // 3. Deploy epoch rotation (`server:vibe-rotate-deploy:*`) stops session without cancelling releases.
             const deployId = ThreadId.make(`vibe-deploy:${projectId}`);
             yield* createReadyThread(deployId, "Deploy");
             const queuedReleaseId = VibeReleaseId.make("rel-queued-1");
@@ -681,7 +687,7 @@ describe("unified thread.archive teardown across engine and reactors", () => {
 
             yield* engine.dispatch({
               type: "thread.archive",
-              commandId: CommandId.make(`vibe-rotate-deploy:${deployId}:ef01`),
+              commandId: CommandId.make(`server:vibe-rotate-deploy:${deployId}:ef01`),
               threadId: deployId,
             });
             yield* providerReactor.drain;
