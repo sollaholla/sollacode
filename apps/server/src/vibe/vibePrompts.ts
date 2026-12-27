@@ -83,13 +83,13 @@ const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
 
 const STANDARD_SUBMIT_LINE =
-  "When the item is fully done and verified, call `vibe_submit_work` once with changes and proof. End with AGENT_STOP on its own line for independent review.";
+  "When the item is fully done and verified, call `vibe_submit_work` once with changes and proof. End with AGENT_STOP on its own line.";
 
 /** Sent in every Builder prompt. `promptTokenBudget.test.ts` caps the total length, so trim here when adding. */
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   VIBE_BUILDER_SCRATCH_RULE,
-  "Report meaningful steps with `vibe_report_progress`.",
+  "Report steps with `vibe_report_progress`.",
   'If what is missing comes without a person, do NOT ask the user or stop blocked: vibe_merge_wait (action: "wait", reason, criteria) for an item to merge (itemId; vibe_board get_board, query), a chat to write (chatThreadId) or a time (until). On waiting end with AGENT_STOP.',
   STANDARD_SUBMIT_LINE,
   `${VIBE_ASK_ONLY_WHEN_BLOCKED} When asking, use your question tool, ask once and wait without submitting. The owner's answer decides: never ask them to type a phrase, press Steer or open another surface. Word a waiver option with the criterion ID and no condition (${cardWaiverWording()}). Mark your preferred option "(Recommended)". Add "${VIBE_IN_BRIEF_MARKER}" only when the brief settles the choice. Agent mode may choose these except locations, data, credentials, external actions or owner decisions.`,
