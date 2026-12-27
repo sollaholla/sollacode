@@ -27,6 +27,7 @@ import {
   type VibeBoardSteeringState,
   type VibeItem,
   type VibeItemId,
+  type VibeItemWait,
   type VibeMergeGroupId,
   type VibeNote,
   type VibeNoteId,
@@ -13616,6 +13617,138 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  describe("a wait for something no person has to do", () => {
+    const wait: VibeItemWait = {
+      target: { kind: "chat", threadId: "scans" as ThreadId, title: "Test results" },
+      sentence: "ten scans are still running",
+      setBy: { kind: "builder" },
+      setAt: "2026-12-10T10:00:00.000Z",
+      latestAt: "2026-12-11T10:00:00.000Z",
+      criteria: [{ id: "C7", text: "All ten scans pass." }],
+      state: "waiting",
+    };
+    const active: VibeItem = {
+      ...makeItem("waiter", "waiting-merge"),
+      title: "Build dashboard card",
+      wait,
+    };
+    const queued: VibeItem = {
+      ...makeItem("queued-waiter", "queued"),
+      title: "Send the weekly summary",
+      wait: {
+        target: { kind: "time", at: "2099-12-28T14:00:00.000Z" },
+        sentence: "the nightly export is done by then",
+        setBy: { kind: "chat", threadId: "steer" as ThreadId, title: "Release planning" },
+        setAt: "2026-12-10T10:00:00.000Z",
+        criteria: [],
+        state: "waiting",
+      },
+    };
+    const open = async (items: ReadonlyArray<VibeItem>) => {
+      fixture.clearMergeWait.mockClear();
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ autoDequeue: false, items }));
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      return {
+        container,
+        render: board.render,
+        find: (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`),
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+
+    it("shows who it waits for, why, since when and who set it, outside Needs you", async () => {
+      const board = await open([active]);
+      try {
+        expect(board.find("vibe-item-merge-wait-waiter")?.textContent).toBe("Waiting");
+        const line = board.find("vibe-item-wait-waiter")!.textContent!;
+        expect(line).toContain("Waiting for Test results chat: ten scans are still running");
+        expect(line).toMatch(/Since .*Dec.* · set by the Builder/u);
+        expect(board.container.textContent).not.toContain("Needs you");
+        const end = board.find("vibe-item-clear-merge-wait-waiter")!;
+        expect(end.textContent).toBe("End the wait");
+        await act(async () => end.click());
+        expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "waiter" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("shows the wait of a queued ticket and offers to end it instead of Start", async () => {
+      const board = await open([queued, makeItem("next", "queued")]);
+      try {
+        const card = document.getElementById("vibe-item-card-queued-waiter")!.parentElement!;
+        const line = board.find("vibe-item-wait-queued-waiter")!.textContent!;
+        expect(line).toMatch(/Waiting until .*2099.*: the nightly export is done by then/u);
+        expect(line).toContain('set by the chat "Release planning"');
+        const labels = [...card.parentElement!.querySelectorAll("button")].map(
+          (entry) => entry.textContent,
+        );
+        expect(labels).toContain("End the wait");
+        expect(labels.some((label) => label?.startsWith("Start"))).toBe(false);
+        await act(async () => board.find("vibe-item-clear-merge-wait-queued-waiter")!.click());
+        expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "queued-waiter" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "stays inside its card from desktop to 320px",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const board = await open([active, queued]);
+        try {
+          for (const width of [1280, 430, 390, 320]) {
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            for (const [lane, id] of [
+              ["In progress", "waiter"],
+              ["Queue", "queued-waiter"],
+            ] as const) {
+              if (width < 768) {
+                const tab = [...board.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                  (entry) => entry.textContent?.startsWith(lane),
+                )!;
+                await act(async () => tab.click());
+              }
+              const card = document
+                .getElementById(`vibe-item-card-${id}`)!
+                .parentElement!.getBoundingClientRect();
+              for (const part of ["merge-wait", "wait", "clear-merge-wait"]) {
+                const element = board.find(`vibe-item-${part}-${id}`)!;
+                const box = element.getBoundingClientRect();
+                expect(box.width).toBeGreaterThan(0);
+                expect(box.left).toBeGreaterThanOrEqual(card.left);
+                expect(box.right).toBeLessThanOrEqual(card.right);
+                expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+              }
+              // The badge keeps its descenders.
+              const label = board.find(`vibe-item-merge-wait-${id}`)!.querySelector("span")!;
+              expect(label.scrollHeight).toBeLessThanOrEqual(label.clientHeight);
+            }
+          }
+        } finally {
+          await board.close();
+        }
+      },
+      20_000,
+    );
   });
 
   describe("a wait that needs someone", () => {

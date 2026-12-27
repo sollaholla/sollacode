@@ -12,7 +12,7 @@ On phones, each board reopens on the column you last chose, even after you close
 
 On the dashboard, **Queue** shows ready items on the left and items that need your attention in yellow on the right. For example, **5 • 2** means five are queued and two need you. When nothing is ready to start, Queue shows only how many items need your attention. Scheduled and routing items appear separately.
 
-The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **3 • 2** means three active and two waiting for a resource or a merge, five in total. When nothing is waiting, you see a single count. This is not a limit: hover over the count to see the total and how many agent slots are in use. Reviews, merges, and some items that need you use slots too, so that number can differ from the active count.
+The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **3 • 2** means three active and two waiting for a resource, another item, a chat or a time, five in total. When nothing is waiting, you see a single count. This is not a limit: hover over the count to see the total and how many agent slots are in use. Reviews, merges, and some items that need you use slots too, so that number can differ from the active count.
 
 ### Quick actions on a project
 
@@ -256,7 +256,7 @@ With **Manual dequeue** on, nothing in **Queue** starts until you press **Start*
 
 ### Pausing a board
 
-**Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. Finished, staged and **Needs you** items stay where they are.
+**Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. One that [waits for a chat or a time](#waiting-for-a-chat-or-a-time) keeps waiting there. Finished, staged and **Needs you** items stay where they are.
 
 - **Reviews** in progress are cancelled, and the item [goes straight back to review](#when-a-review-is-cancelled) when it starts again.
 - **Merges** that have not landed are cancelled and the target branch is left alone. The item goes through review and release again, so on a manual-release board you ship it again. A **Merge priority** item keeps its approval. If a merge lands just as you pause, the item is marked done and is not deployed automatically.
@@ -808,6 +808,38 @@ Vibe follows the whole chain. If the other item is ready to merge but is itself 
 - **Start `<item>`** starts the named item in the usual way. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, for example because all slots are busy, the button is **Open `<item>`** and takes you to its details, where you can choose what to pause for it. The waiting item then resumes by itself once the other one lands.
 - **Resume without it** ends the wait: the item goes ahead of queued work without the other item's changes. Agents managing the board can do the same with `vibe_board` (`action: "clear_merge_wait"`).
 - Dragging a waiting card back to **Queue** parks it there instead.
+
+## Waiting for a chat or a time
+
+Sometimes an item is finished except for something that no person has to do: test results another chat is about to deliver, or an export that runs overnight. It can wait for that the same way it waits for another item. It does not move to **Needs you**, sends no notification, and uses no agent slot or device while it waits. **Needs you** stays for things you have to do.
+
+**What an item can wait for:**
+
+- **A chat**, on this computer or a connected one. The wait ends when that chat writes to the item's Builder chat.
+- **A time**, up to 30 days ahead.
+- **Another item** on the same board, as [described above](#waiting-on-another-item-to-merge).
+
+**Who sets it.** The Builder sets it for its own item with `vibe_merge_wait`, giving `chatThreadId` or `until` and one plain sentence as `reason`. It can name the checks that need what is missing. You can also ask a chat that manages the board to set, change or end a wait, also on an item that is still queued. It uses `vibe_board` with `set_wait` (`waitForThreadId`, `waitUntil` or `waitForItemId`, plus `waitSentence`) and `clear_merge_wait`.
+
+**What you see.** The card says what the item waits for and why, since when, and who set it, for example "Waiting for Test results chat: ten scans are still running". The details add the checks that need it and when Vibe stops waiting. An item in **Queue** keeps its place and shows the same lines. Vibe passes over it, so the items behind it start as usual.
+
+**When the wait ends**, the item goes on by itself on the next free agent slot. The Builder gets the chat's message once, together with the reason it was waiting. This also works after Solla restarts.
+
+**Other messages.** A message from any other chat does not end the wait. Vibe keeps it and gives it to the Builder when the item goes on. What you type in the Builder chat yourself reaches the Builder right away.
+
+**Ending it yourself:**
+
+- **End the wait** (**Resume without it** for a wait on another item) lets the item go on now. No check is skipped.
+- **Continue anyway…** in the item's details goes on without the checks that need what is missing. It first lists the checks it will skip. They are recorded as skipped by you, and the Reviewer sees that. Only you can choose this, never an agent. If the wait or its checks changed in the meantime, nothing is skipped until you have seen the new ones.
+
+**When a wait needs you.** No wait for a chat lasts unnoticed. The item moves to **Needs you**, says what it was waiting for and what you can do, when:
+
+- the chat has not written by the latest time, which is 24 hours unless the wait names another one (30 days at most)
+- the chat it waits for is deleted or archived. For a chat on a connected computer, Vibe only notices this at the latest time.
+
+Items cannot wait for each other in a circle; Vibe refuses such a wait.
+
+**When a Builder stops at a blocked check.** If it has not set a wait, Vibe asks it once whether a person has to do something or something else will bring what is missing. The item moves to **Needs you** only if a person is needed, or if the Builder stops again without setting a wait.
 
 ## Holding a merge on purpose
 

@@ -4,6 +4,7 @@ import type {
   ThreadId,
   VibeItem,
   VibeItemId,
+  VibeItemWait,
   VibeMergeGroupId,
   VibeMergeHeldItem,
   VibeNote,
@@ -28,6 +29,8 @@ const fixture = vi.hoisted(() => ({
   mergeAnyway: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
   ),
+  clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  continueAnyway: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
 }));
 
@@ -74,6 +77,7 @@ vi.mock("../../state/vibe", () => ({
     durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
     clearMergeWait: { _tag: "clearMergeWait" },
+    continueAnyway: { _tag: "continueAnyway" },
     steerItem: { _tag: "steerItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -92,6 +96,8 @@ vi.mock("../../state/use-atom-command", () => ({
       setMergeGroup: fixture.setMergeGroup,
       clearMergeGroup: fixture.clearMergeGroup,
       mergeAnyway: fixture.mergeAnyway,
+      clearMergeWait: fixture.clearMergeWait,
+      continueAnyway: fixture.continueAnyway,
     };
     return commands[command._tag] ?? fixture.noopCommand;
   },
@@ -186,6 +192,19 @@ const GROUPED: VibeItem = {
   },
 };
 
+const WAIT: VibeItemWait = {
+  target: { kind: "chat", threadId: "scans" as ThreadId, title: "Nightly dashboard test results" },
+  sentence: "Ten scans are still running, and their totals decide what the dashboard card shows",
+  setBy: { kind: "builder" },
+  setAt: "2026-12-20T10:00:00.000Z",
+  latestAt: "2026-12-21T10:00:00.000Z",
+  criteria: [
+    { id: "C2", text: "The totals on the card match the ten finished scans to the last digit." },
+    { id: "C5", text: "The scan report is attached." },
+  ],
+  state: "waiting",
+};
+
 /** Enough tickets for the dialogs to offer the filter. The shared schema is the one chosen. */
 const TICKETS: ReadonlyArray<VibeItem> = [
   SCHEMA,
@@ -273,6 +292,7 @@ function Details({ item, onClose }: { readonly item: VibeItem; readonly onClose:
           trigger.current = element;
           setMerging(held);
         }}
+        canContinueAnyway
         onClose={onClose}
       />
       {editing === "group" ? (
@@ -509,6 +529,91 @@ describe("a merge hold in a ticket's details", () => {
         start.scrollIntoView({ block: "center" });
         await pointer.click(centerOf(start));
         await vi.waitFor(() => expect(dialog()?.textContent).toContain("Mark as contained"));
+      } finally {
+        await act(async () => root.unmount());
+      }
+    },
+  );
+
+  it.each([1280, 430, 375, 320])(
+    "says at %ipx what a ticket waits for, and continues or ends the wait by keyboard",
+    async (width) => {
+      await page.viewport(width, 760);
+      document.documentElement.classList.toggle("dark", width === 1280 || width === 320);
+      fixture.clearMergeWait.mockClear();
+      fixture.continueAnyway.mockClear();
+      const container = document.createElement("div");
+      container.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+      document.body.append(container);
+      const root = createRoot(container);
+      const onClose = vi.fn();
+      const find = (testId: string) =>
+        document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+      const section = () => find("vibe-detail-merge-wait")!;
+      const dialog = () => find("vibe-continue-anyway-dialog");
+      const button = (scope: ParentNode, label: string) =>
+        [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+          (entry) => entry.textContent === label,
+        )!;
+      const inside = (scope: HTMLElement) => {
+        const bounds = scope.getBoundingClientRect();
+        expect(bounds.left).toBeGreaterThanOrEqual(0);
+        expect(bounds.right).toBeLessThanOrEqual(width);
+        for (const element of scope.querySelectorAll("p:not(:empty), li, button")) {
+          const rect = element.getBoundingClientRect();
+          expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+          expect(rect.right).toBeLessThanOrEqual(bounds.right);
+          expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+        }
+      };
+      try {
+        await act(async () =>
+          root.render(
+            <Details item={{ ...ITEM, status: "waiting-merge", wait: WAIT }} onClose={onClose} />,
+          ),
+        );
+        await settle(300);
+        section().scrollIntoView({ block: "center" });
+        expect(section().textContent).toContain("Waiting for Nightly dashboard test results chat");
+        inside(section());
+
+        const skip = button(section(), "Continue anyway…");
+        expect(skip.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+        skip.focus();
+        await act(async () => userEvent.keyboard("{Enter}"));
+        await vi.waitFor(() => expect(dialog()).not.toBeNull());
+        await settle(300);
+        expect(dialog()!.getAttribute("role")).toBe("alertdialog");
+        expect(dialog()!.textContent).toContain("These 2 checks will be skipped:");
+        inside(dialog()!);
+        expect(dialog()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(760);
+        // It opens on Cancel, so a second Enter skips nothing.
+        expect(document.activeElement).toBe(button(dialog()!, "Cancel"));
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await vi.waitFor(() => expect(dialog()).toBeNull());
+        expect(onClose).not.toHaveBeenCalled();
+        expect(fixture.continueAnyway).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(document.activeElement).toBe(skip));
+
+        await act(async () => userEvent.keyboard("{Enter}"));
+        await vi.waitFor(() => expect(dialog()).not.toBeNull());
+        await settle(300);
+        await act(async () => userEvent.keyboard("{Tab}{Enter}"));
+        await vi.waitFor(() =>
+          expect(fixture.continueAnyway).toHaveBeenCalledExactlyOnceWith({
+            environmentId: ENV_ID,
+            input: { itemId: ITEM.itemId, expectedSetAt: WAIT.setAt, criteria: ["C2", "C5"] },
+          }),
+        );
+
+        button(section(), "End the wait").focus();
+        await act(async () => userEvent.keyboard("{Enter}"));
+        await vi.waitFor(() =>
+          expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+            environmentId: ENV_ID,
+            input: { itemId: ITEM.itemId },
+          }),
+        );
       } finally {
         await act(async () => root.unmount());
       }
