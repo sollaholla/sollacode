@@ -88,6 +88,7 @@ import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/sha
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
+  describeVibeFinishedWorktrees,
   isVibeContained,
   describeVibeMergeGroup,
   canAcceptVibeItem,
@@ -1883,7 +1884,12 @@ function VibeItemCard({
           )}
         >
           <HardDriveIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span className="line-clamp-3 min-w-0 wrap-anywhere tabular-nums">
+          <span
+            className={cn(
+              "min-w-0 wrap-anywhere tabular-nums",
+              item.spaceWait.finishedWorktrees ? "line-clamp-6" : "line-clamp-3",
+            )}
+          >
             <RedactedInlineText text={formatVibeSpaceWait(item.spaceWait)} />
           </span>
         </div>
@@ -3115,6 +3121,7 @@ export function VibeBoardPage({
   const snapshotItemsRef = useLatestRef<ReadonlyArray<VibeItem>>(snapshot?.items ?? []);
   const keptWorktreeCountRef = useLatestRef(keptWorktreeCount);
   const usesWorktreesRef = useLatestRef(snapshot?.usesWorktrees === true);
+  const hasFinishedWorktreesRef = useLatestRef(snapshot?.finishedWorktrees !== undefined);
 
   const buildFallbackKeptDetails = useCallback(
     (keptCount: number): ReadonlyArray<VibeKeptWorktreeDetail> => {
@@ -3183,7 +3190,11 @@ export function VibeBoardPage({
       setStorageInspection(null);
       return;
     }
-    if (keptWorktreeCountRef.current > 0 || usesWorktreesRef.current) {
+    if (
+      keptWorktreeCountRef.current > 0 ||
+      usesWorktreesRef.current ||
+      hasFinishedWorktreesRef.current
+    ) {
       void inspectStorage();
     } else {
       setStorageInspection({
@@ -6342,8 +6353,13 @@ export function VibeBoardPage({
   const soleReadyTitle =
     readyToReleaseItems.length === 1 ? readyToReleaseItems[0]?.title : undefined;
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
+  const finishedWorktrees = snapshot?.finishedWorktrees;
   const hasBoardAlerts =
-    schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
+    schedulerStall !== undefined ||
+    showQueueHoldBanner ||
+    showAttentionBanner ||
+    finishedWorktrees !== undefined ||
+    showReleaseBanner;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -8094,6 +8110,30 @@ export function VibeBoardPage({
                         onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
                       >
                         Inspect item
+                      </Button>
+                    </VibeBoardStripActions>
+                  }
+                />
+              ) : null}
+
+              {finishedWorktrees ? (
+                <VibeBoardStrip
+                  data-testid="vibe-board-finished-worktrees"
+                  tone="amber"
+                  icon={<HardDriveIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Finished worktrees"
+                  title={describeVibeFinishedWorktrees(finishedWorktrees)}
+                  titleProps={{ className: "tabular-nums" }}
+                  actions={
+                    <VibeBoardStripActions>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={vibeBoardStripActionClass("amber")}
+                        onClick={() => setCleanupDialogOpen(true)}
+                      >
+                        See why
                       </Button>
                     </VibeBoardStripActions>
                   }
@@ -9918,7 +9958,7 @@ export function VibeBoardPage({
                               "Shared files can reduce the space recovered."
                             ) : rows.length ? (
                               rows.some((row) => row.state === "review") ? (
-                                "Expand a row to see why it’s kept. Open any amber row to inspect or discard."
+                                "Expand a row to see why it’s kept. Amber ones need you."
                               ) : (
                                 "Expand a row to see why it’s kept."
                               )
@@ -9981,6 +10021,7 @@ export function VibeBoardPage({
                                   key={row.worktreePath}
                                   row={row}
                                   busy={busy}
+                                  canDiscard={!!canDiscard}
                                   onCopy={(path) => void handleCopyWorktreePath(path)}
                                   onRemove={
                                     storageInspection?.usage

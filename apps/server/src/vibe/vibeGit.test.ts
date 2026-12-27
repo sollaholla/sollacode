@@ -2754,6 +2754,7 @@ describe("cleanUpVibeItem", () => {
         });
         expect(flaggedStatus.removableCleanly).toBe(false);
         expect(flaggedStatus.reason).toBe("remove-failed");
+        expect(flaggedStatus.cause).toBe("git-flags");
         expect(flaggedStatus.detail).toContain("assume-unchanged");
         expect(flaggedStatus.dirtyFiles).toContain("Assume-unchanged · app.txt");
         expect(flaggedStatus.dirtyFileCount).toBe(1);
@@ -2780,6 +2781,7 @@ describe("cleanUpVibeItem", () => {
           ownerId: "item-flagged",
         });
         expect(lockedStatus.discard).toBeUndefined();
+        expect(lockedStatus.cause).toBe("git-lock");
         expect(lockedStatus.detail).toContain("lock");
 
         git(repo, "worktree", "unlock", flaggedWt);
@@ -2916,6 +2918,22 @@ describe("cleanUpVibeItem", () => {
           retryDelaysMs: [],
         });
         expect(keptSecret.worktreeRemoved).toBe(false);
+        const causeOf = (worktree: string, branch: string) =>
+          Effect.map(
+            inspectVibeWorktreeCleanupStatus(runner, {
+              root: repo,
+              worktree,
+              branch,
+              baseBranch: "main",
+              ownerId: "item-shipped",
+              shippedCommit,
+              requireMergedAncestor: true,
+              allowFinishedDirty: true,
+              stillInactive: Effect.succeed(true),
+            }),
+            ({ cause }) => cause,
+          );
+        expect(yield* causeOf(secretWt, "vibe/shipped-with-secret")).toBe("sensitive-files");
         expect(keptSecret.notes.join(" ")).toContain("Sensitive local files");
         expect(NodeFS.existsSync(NodePath.join(secretWt, "local-config/.env"))).toBe(true);
 
@@ -2939,6 +2957,7 @@ describe("cleanUpVibeItem", () => {
           retryDelaysMs: [],
         });
         expect(keptUnmerged.worktreeRemoved).toBe(false);
+        expect(yield* causeOf(postShipCommitWt, "vibe/post-ship-commit")).toBe("unlanded-commits");
         expect(NodeFS.existsSync(postShipCommitWt)).toBe(true);
       }),
   );
@@ -4863,6 +4882,7 @@ describe("unregistered shipped checkouts", () => {
       const inspected = yield* inspect(input);
       expect(inspected.removableCleanly).toBe(false);
       expect(inspected.reason).toBe("uncommitted-changes");
+      expect(inspected.cause).toBe("sensitive-files");
       expect(inspected.detail).toContain("Sensitive local files");
       expect(inspected.dirtyFiles?.[0]).toBe(".env");
       expect(inspected.discard?.token).toBeTruthy();
@@ -5000,6 +5020,7 @@ describe("unregistered shipped checkouts", () => {
       git(worktree, "init", "--initial-branch=main");
       const nested = yield* inspect(input);
       expect(nested.reason).toBe("unregistered");
+      expect(nested.cause).toBe("unrecognized-folder");
       expect(nested.detail).toContain("different Git repository");
       expect(nested.discard).toBeUndefined();
       expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);

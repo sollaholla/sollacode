@@ -15443,6 +15443,7 @@ export const make = Effect.gen(function* () {
     readonly dir: string;
     readonly completedAt: string | null;
     readonly deployHeld: boolean;
+    readonly keepWorktree: boolean;
     readonly deleted: boolean;
   }
   const saveWorktreeSize = (
@@ -15536,6 +15537,7 @@ export const make = Effect.gen(function* () {
             dir,
             completedAt: null,
             deployHeld: false,
+            keepWorktree: record.keepWorktree === true,
             deleted: true,
           });
       }
@@ -15551,9 +15553,11 @@ export const make = Effect.gen(function* () {
     const chats = yield* Effect.forEach(yield* store.listActiveWorktreeChats(), (chat) =>
       Effect.map(matcher([chat.worktreePath]), ({ matches }) => ({ ...chat, matches })),
     );
-    return ({ itemId, worktreePath, deployHeld }: FinishedCheckout) =>
+    return ({ itemId, worktreePath, deployHeld, keepWorktree }: FinishedCheckout) =>
       Effect.gen(function* () {
         const cause = (known: VibeKnownKeptWorktreeCause) => ({ cause: known });
+        // It stays whatever else lets go of it.
+        if (keepWorktree) return cause("keep-worktree");
         if (deploying.has(itemId) || (yield* deployed.matches(worktreePath)))
           return cause("deploy");
         if (deployHeld) return cause("failed-deploy");

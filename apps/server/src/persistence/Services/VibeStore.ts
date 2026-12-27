@@ -257,6 +257,7 @@ export interface ParkedWorktree {
   readonly completedAt: string | null;
   /** A failed deploy waits for this item, whatever became of the item itself. */
   readonly deployHeld: boolean;
+  readonly keepWorktree: boolean;
 }
 
 /** A hidden Git ref holding work that a reset removed from an item's checkout. */

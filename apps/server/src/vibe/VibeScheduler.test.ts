@@ -18634,6 +18634,340 @@ describe("VibeBoards", () => {
       }),
   );
 
+  /** Saves finished tickets with real checkouts, as landing leaves them. */
+  const makeFinisher = (repo: string, worktreesDir: string) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      const store = yield* VibeStore;
+      const git = (cwd: string, ...args: string[]) => {
+        const result = runGit(cwd, args);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+        return result.stdout.trim();
+      };
+      const finish = (
+        name: string,
+        prepare: (worktree: string) => void = () => undefined,
+        fields: Partial<VibeItemRecord> = {},
+      ) =>
+        Effect.gen(function* () {
+          const { itemId } = yield* boards.createItem({ projectId, title: name, description: "" });
+          const worktreePath = NodePath.join(worktreesDir, "acme", `vibe-${name}`);
+          git(repo, "worktree", "add", "-b", `vibe/${name}`, worktreePath, "main");
+          prepare(worktreePath);
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(itemId)),
+            status: "done",
+            workspaceKind: "worktree",
+            repositoryRoot: repo,
+            branch: `vibe/${name}`,
+            baseBranch: "main",
+            worktreePath,
+            mergedCommit: git(repo, "rev-parse", "main"),
+            completedAt: DateTime.formatIso(yield* DateTime.now),
+            ...fields,
+          });
+          return { itemId, worktreePath };
+        });
+      const deploy = (itemId: VibeItemId, deployStatus: "running" | "failed") =>
+        Effect.gen(function* () {
+          const releaseId = VibeReleaseId.make(`release-${itemId}`);
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* store.insertRelease({
+            ...makeInitialReleaseRecord({
+              releaseId,
+              projectId,
+              baseBranch: "main",
+              workspaceRoot: repo,
+              releaseVersion: "v1.0.0",
+              status: "shipped",
+              autoApproved: true,
+              itemIds: [itemId],
+              itemTitles: ["Shipped"],
+              landedCommits: [git(repo, "rev-parse", "main")],
+              createdAt: now,
+              shippedAt: now,
+            }),
+            deployStatus,
+          });
+          if (deployStatus === "failed") yield* store.saveDeployHold(releaseId, itemId);
+        });
+      const hideEdits = (worktree: string) =>
+        git(worktree, "update-index", "--skip-worktree", "app.txt");
+      const total = Effect.map(
+        boards.snapshot(projectId),
+        (snapshot) => snapshot.finishedWorktrees,
+      );
+      return { git, finish, deploy, hideEdits, total };
+    });
+
+  projectFolderTest(
+    "says how much finished tickets' worktrees use while space is short, and stops by itself",
+    ({ repo, worktreesDir }) => {
+      const { drive, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { finish, deploy, hideEdits, total } = yield* makeFinisher(repo, worktreesDir);
+        const flagged = yield* finish("flagged", hideEdits);
+        const deploying = yield* finish("deploying");
+        yield* deploy(deploying.itemId, "running");
+        yield* finish("clean");
+        yield* finish("reopened", hideEdits, { status: "needs-you", completedAt: null });
+
+        // Quiet with room to spare. The clean checkout goes as it always did.
+        yield* scheduler.runStorageMaintenance;
+        assert.isUndefined(yield* total);
+        assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(worktreesDir, "acme")).sort(), [
+          "vibe-deploying",
+          "vibe-flagged",
+          "vibe-reopened",
+        ]);
+
+        // Short, but both only just finished.
+        drive.free = 13 * GIB;
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* total);
+
+        yield* TestClock.adjust("6 minutes");
+        yield* boards.checkFinishedWorktrees;
+        const { items } = yield* boards.snapshot(projectId);
+        const sizes = [flagged, deploying].map(
+          ({ itemId }) => items.find((item) => item.itemId === itemId)?.worktreeBytes ?? 0,
+        );
+        assert.isAbove(Math.min(...sizes), 0);
+        assert.deepStrictEqual(yield* total, {
+          count: 2,
+          bytes: sizes[0]! + sizes[1]!,
+          unmeasured: 0,
+        });
+
+        // A little room doesn't blink the line away, and enough of it does.
+        drive.free = 21 * GIB;
+        yield* boards.checkFinishedWorktrees;
+        assert.strictEqual((yield* total)?.count, 2);
+        drive.free = 22 * GIB;
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* total);
+        drive.free = 21 * GIB;
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* total);
+
+        // One folder gone, then the other.
+        drive.free = 13 * GIB;
+        yield* boards.checkFinishedWorktrees;
+        NodeFS.rmSync(deploying.worktreePath, { recursive: true });
+        yield* boards.checkFinishedWorktrees;
+        assert.deepStrictEqual(yield* total, { count: 1, bytes: sizes[0]!, unmeasured: 0 });
+        const dry = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        const discarded = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [flagged.itemId],
+          discardTokens: dry.keptDetails?.flatMap((entry) => entry.discardToken ?? []) ?? [],
+        });
+        assert.strictEqual(discarded.removedWorktrees, 1);
+        // Without waiting for the next check.
+        assert.isUndefined(yield* total);
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "gives the cause for every finished worktree that stays",
+    ({ repo, worktreesDir }) => {
+      const { restore } = fakeFreeSpace(13 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const sql = yield* SqlClient.SqlClient;
+        const { git, finish, deploy, hideEdits, total } = yield* makeFinisher(repo, worktreesDir);
+        const write = (file: string) => (worktree: string) =>
+          NodeFS.writeFileSync(NodePath.join(worktree, file), "local\n");
+        const openChat = (id: string, title: string, worktreePath: string) =>
+          sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
+            VALUES (${id},${projectId},${title},${worktreePath},'2026-12-10T11:00:00.000Z','2026-12-10T11:00:00.000Z')`;
+
+        yield* finish("flagged", hideEdits);
+        yield* finish("private", write(".env"));
+        yield* finish("late-commit", (worktree) => {
+          write("late.txt")(worktree);
+          git(worktree, "add", "--all");
+          git(worktree, "commit", "--message", "After landing");
+        });
+        yield* finish("edited", write("app.txt"), { mergedCommit: null });
+        const kept = yield* finish("kept");
+        const keptDeploying = yield* finish("kept-deploying");
+        for (const { itemId } of [kept, keptDeploying])
+          yield* boards.setWorktreeRetention({ projectId, itemId, keep: true });
+        yield* deploy(keptDeploying.itemId, "running");
+        yield* deploy((yield* finish("deploying")).itemId, "running");
+        yield* deploy((yield* finish("deploy-failed")).itemId, "failed");
+        const inChat = yield* finish("in-chat");
+        yield* openChat("mine", "Poke at the result", NodePath.join(inChat.worktreePath, "sub"));
+        const helped = yield* finish("helped");
+        yield* openChat(`vibe-item:${helped.itemId}`, "Builder", helped.worktreePath);
+        const cleared = yield* finish("cleared", write(".env"));
+        yield* boards.deleteItem(cleared.itemId);
+        yield* finish("clean");
+
+        const { keptDetails = [], usage = [] } = yield* boards.cleanupStorage({
+          projectId,
+          dryRun: true,
+          measureUsage: true,
+        });
+        const details = new Map(keptDetails.map((entry) => [entry.worktreePath, entry]));
+        const causes = Object.fromEntries(
+          usage.map((row) => [
+            NodePath.basename(row.worktreePath).replace("vibe-", ""),
+            details.get(row.worktreePath)?.cause ?? row.cause ?? null,
+          ]),
+        );
+        assert.deepStrictEqual(causes, {
+          flagged: "git-flags",
+          private: "sensitive-files",
+          "late-commit": "unlanded-commits",
+          edited: "no-merge-record",
+          kept: "keep-worktree",
+          "kept-deploying": "keep-worktree",
+          deploying: "deploy",
+          "deploy-failed": "failed-deploy",
+          "in-chat": "chat",
+          helped: "helper-chat",
+          cleared: "sensitive-files",
+          clean: null,
+        });
+        assert.deepStrictEqual(
+          usage.flatMap((row) => row.chatTitle ?? []),
+          ["Poke at the result"],
+        );
+
+        // All of them take up room, whatever keeps them. Nothing is measured yet.
+        yield* TestClock.adjust("6 minutes");
+        yield* boards.checkFinishedWorktrees;
+        assert.strictEqual((yield* total)?.count, 12);
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "leaves an unknown worktree size out of the total and keeps the last known one",
+    ({ repo, worktreesDir }) => {
+      const { restore } = fakeFreeSpace(13 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const { finish, hideEdits, total } = yield* makeFinisher(repo, worktreesDir);
+        const first = yield* finish("first", hideEdits);
+        yield* finish("second", hideEdits);
+        yield* TestClock.adjust("6 minutes");
+        yield* boards.checkFinishedWorktrees;
+        assert.deepStrictEqual(yield* total, { count: 2, bytes: 0, unmeasured: 2 });
+
+        // An unreadable folder has no size.
+        const locked = NodePath.join(first.worktreePath, "locked");
+        NodeFS.mkdirSync(locked);
+        NodeFS.chmodSync(locked, 0);
+        const unlock = Effect.sync(() => NodeFS.chmodSync(locked, 0o700));
+        yield* boards.refreshWorktreeSizes.pipe(Effect.ensuring(unlock));
+        const partial = yield* total;
+        assert.strictEqual(partial?.unmeasured, 1);
+        assert.isAbove(partial?.bytes ?? 0, 0);
+
+        yield* TestClock.adjust("16 minutes");
+        yield* boards.refreshWorktreeSizes;
+        const known = yield* total;
+        assert.strictEqual(known?.unmeasured, 0);
+        assert.isAbove(known?.bytes ?? 0, partial?.bytes ?? 0);
+
+        // Failing to measure it again doesn't make the total jump.
+        NodeFS.chmodSync(locked, 0);
+        yield* TestClock.adjust("7 hours");
+        yield* boards.refreshWorktreeSizes.pipe(Effect.ensuring(unlock));
+        assert.deepStrictEqual(yield* total, known);
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "tells a ticket that waits for disk space how much finished ones use, and only then",
+    ({ repo, worktreesDir }) => {
+      const { restore } = fakeFreeSpace(60 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { finish, hideEdits, total } = yield* makeFinisher(repo, worktreesDir);
+        yield* finish("flagged", hideEdits);
+        yield* TestClock.adjust("6 minutes");
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* total);
+
+        // 60 GB is plenty, except for a board that keeps more than that free.
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: 100 * GIB });
+        const next = yield* boards.createItem({ projectId, title: "Next", description: "" });
+        yield* scheduler.drain;
+        yield* boards.checkFinishedWorktrees;
+        const finished = yield* total;
+        assert.strictEqual(finished?.count, 1);
+        const wait = yield* spaceWaitOf(next.itemId);
+        assert.isAbove(wait?.neededBytes ?? 0, 100 * GIB);
+        assert.deepStrictEqual(wait?.finishedWorktrees, finished);
+
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
+        yield* scheduler.drain;
+        yield* boards.checkFinishedWorktrees;
+        assert.isUndefined(yield* spaceWaitOf(next.itemId));
+        assert.isUndefined(yield* total);
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "updates the board only when its finished worktrees change",
+    ({ repo, worktreesDir }) => {
+      const { drive, restore } = fakeFreeSpace(13 * GIB);
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const { finish, hideEdits } = yield* makeFinisher(repo, worktreesDir);
+          yield* finish("flagged", hideEdits);
+          yield* TestClock.adjust("6 minutes");
+          const pushes: number[] = [];
+          const subscribed = yield* Deferred.make<void>();
+          yield* boards.boardStream(projectId).pipe(
+            Stream.runForEach(({ snapshot }) =>
+              Effect.sync(() => pushes.push(snapshot.finishedWorktrees?.count ?? 0)).pipe(
+                Effect.andThen(Deferred.succeed(subscribed, undefined)),
+              ),
+            ),
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(subscribed);
+          // Pushes are gathered for a moment before they go out.
+          const flush = Effect.gen(function* () {
+            yield* Effect.promise(() => NodeTimersPromises.setTimeout(10));
+            yield* TestClock.adjust("250 millis");
+            yield* Effect.promise(() => NodeTimersPromises.setTimeout(10));
+          });
+          const settle = (count: number) =>
+            Effect.gen(function* () {
+              for (let attempt = 0; attempt < 100 && pushes.at(-1) !== count; attempt++) {
+                yield* flush;
+              }
+              assert.strictEqual(pushes.at(-1), count);
+              return pushes.length;
+            });
+          yield* boards.checkFinishedWorktrees;
+          const shown = yield* settle(1);
+          for (let pass = 0; pass < 3; pass++) {
+            yield* boards.checkFinishedWorktrees;
+            yield* flush;
+          }
+          drive.free = 100 * GIB;
+          yield* boards.checkFinishedWorktrees;
+          // Only the last of these passes had something to say.
+          assert.strictEqual(yield* settle(0), shown + 1);
+        }),
+      ).pipe(Effect.ensuring(restore));
+    },
+  );
+
   projectFolderTest(
     "returns an item to the queue when the drive fills up during its checkout",
     () =>

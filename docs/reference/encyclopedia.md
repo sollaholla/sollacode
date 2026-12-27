@@ -641,6 +641,14 @@ The owner's choice on a deploy-recovery or merge-priority item that holds a Vibe
 
 Why a Vibe item, or its review, has not started: its new worktree does not fit on the target drive, or the project's own worktree folder is missing (`VibeItem.spaceWait`: message, `neededBytes`, `freeBytes`). It is live state the scheduler sets, not a status, so the item stays queued or in review and starts by itself. The project's folder and extra reserve are `worktreesDir` and `worktreeReserveBytes` on the board. Sizing and folder checks live in [vibeStorage.ts](../../apps/server/src/vibe/vibeStorage.ts). See [vibe.md](../user/vibe.md).
 
+#### Finished worktrees
+
+Worktrees that a board's finished or cleared tickets still have on a drive that is short of space (`VibeBoardSnapshot.finishedWorktrees`, repeated on a disk [space wait](#space-wait): `count`, `bytes`, `unmeasured`). The board shows them as one line. `checkFinishedWorktrees` in [VibeBoards.ts](../../apps/server/src/vibe/VibeBoards.ts) looks for them after each disk check and maintenance pass, using free space, folder entries and sizes that were already measured. `isDriveShort` in [vibeStoragePolicy.ts](../../apps/server/src/vibe/vibeStoragePolicy.ts) says when a drive is short. Display only: it never decides what cleanup removes.
+
+#### Kept worktree cause
+
+What keeps a finished worktree on disk (`VibeKeptWorktreeCause` in [vibe.ts](../../packages/contracts/src/vibe.ts)), set where cleanup refuses it in [vibeGit.ts](../../apps/server/src/vibe/vibeGit.ts) or where a deploy, job or chat holds it. [worktreeReasons.ts](../../apps/web/src/components/vibe/worktreeReasons.ts) turns each cause into the words the storage dialog shows, and into whether the folder goes by itself or needs a person. A client shows a cause it doesn't know as unknown.
+
 #### Merge after (merge hold)
 
 A merge the owner, or a chat that manages the board, holds on purpose until other tickets land, until a time, or until someone releases it (`VibeItem.mergeAfter`: condition, reason, who set it and whether its end counts as the release approval). It is not a status: the item builds and is reviewed as usual, then stays `ready-to-release` with no agent slot. It is stored on the item (`merge_after_json`), apart from the `vibe_merge_waits` row a Builder's own `vibe_merge_wait` uses, because an item can have both; [mergeWaits.ts](../../apps/server/src/vibe/mergeWaits.ts) settles the two in one pass and checks them together for circles. **Merge anyway** (`mergeAnyway` in [VibeBoards.ts](../../apps/server/src/vibe/VibeBoards.ts)) ends the hold and approves the release in one write, and is refused when `expectedSetAt` is not the hold the item has now. A stopped merge records who stopped it as data. See [vibe.md](../user/vibe.md#holding-a-merge-on-purpose).

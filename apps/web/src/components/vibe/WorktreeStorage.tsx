@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Switch } from "../ui/switch";
 import { Button } from "../ui/button";
+import { keptWorktreeReason } from "./worktreeReasons";
 
 type Usage = NonNullable<VibeStorageCleanupResult["usage"]>[number];
 type Row = Omit<Usage, "bytes"> & { bytes: number | null; detail?: VibeKeptWorktreeDetail };
@@ -17,15 +18,35 @@ const tones = {
   unverified: "bg-muted-foreground/70",
 };
 
+/** Why a kept row stays. Null for one cleanup can remove, active work, and older servers. */
+function rowReason(row: Row, canDiscard: boolean) {
+  const cause = row.detail?.cause ?? row.cause;
+  return cause === undefined || row.state === "clean"
+    ? null
+    : keptWorktreeReason(cause, { canDiscard, chatTitle: row.chatTitle });
+}
+
+/** Amber is for rows that need a person, so one that goes by itself never is. */
+function withReasonState(row: Row): Row {
+  const outcome = rowReason(row, false)?.outcome;
+  if (outcome === undefined) return row;
+  if (outcome === "needs-you") return { ...row, state: "review" };
+  return { ...row, state: outcome === "unknown" ? "unverified" : "protected" };
+}
+
 export function statusLabel(row: Row) {
   if (row.detail?.keepWorktree) return "Kept by you";
-  if (row.state === "protected") return "Protected";
-  if (row.state === "clean") return "Ready to remove";
   const detail = row.detail;
-  if (!detail || (!detail.itemId && !detail.deletedItemId)) return "Owner unknown";
+  const owned = !detail || detail.itemId || detail.deletedItemId;
+  const ignoredOnly = detail?.dirtyFileCount && detail.dirtyFileCount === detail.ignoredFileCount;
+  const reason = rowReason(row, false);
+  if (reason && owned)
+    return ignoredOnly && detail.cause === "local-changes" ? "Ignored files only" : reason.label;
+  if (row.state === "clean") return "Ready to remove";
+  if (row.state === "protected" && !reason) return "Protected";
+  if (!detail || !owned) return "Owner unknown";
   if (detail.reason === "unmerged-commits") return "Unmerged commits";
-  if (detail.dirtyFileCount && detail.dirtyFileCount === detail.ignoredFileCount)
-    return "Ignored files only";
+  if (ignoredOnly) return "Ignored files only";
   if (detail.reason === "uncommitted-changes") return "Uncommitted changes";
   // Cleanup never touches these; the row's detail says what to do by hand.
   if (detail.reason === "unregistered") return "Manual cleanup";
@@ -65,7 +86,7 @@ export function storageRows(
             : "unverified",
     });
   }
-  return [...rows.values()].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1));
+  return [...rows.values()].map(withReasonState).sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1));
 }
 
 export function KeepWorktreeSwitch({
@@ -188,6 +209,7 @@ export function StorageSummary({
 export function WorktreeRow({
   row,
   busy,
+  canDiscard,
   onRemove,
   onCopy,
   onCollapse,
@@ -195,13 +217,19 @@ export function WorktreeRow({
 }: {
   row: Row;
   busy: boolean;
+  /** Whether `children` offers to discard it. */
+  canDiscard: boolean;
   onRemove: ((path: string) => void) | undefined;
   onCopy: (path: string) => void;
   onCollapse: () => void;
   children?: ReactNode;
 }) {
   const { detail, worktreePath, state, bytes } = row;
-  const folder = worktreePath.split(/[\\/]/u).at(-1) ?? worktreePath;
+  const parts = worktreePath.split(/[\\/]/u).filter(Boolean);
+  const folder = parts.at(-1) ?? worktreePath;
+  // The rest of the path names the account and home folder. Copy path has all of it.
+  const shortPath = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : worktreePath;
+  const reason = rowReason(row, canDiscard);
   const labelId = useId();
   const label =
     row.title ||
@@ -280,7 +308,16 @@ export function WorktreeRow({
         ) : null}
       </summary>
       <div className="space-y-2 px-2 pb-3 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere] sm:pl-7">
-        {state === "protected" && !detail?.keepWorktree ? (
+        {state === "clean" ? (
+          <p>Nothing holds it. The next cleanup removes it by itself.</p>
+        ) : reason ? (
+          <p>
+            <RedactedInlineText text={reason.why} />{" "}
+            <span className="font-medium text-foreground">
+              <RedactedInlineText text={reason.next} />
+            </span>
+          </p>
+        ) : state === "protected" && !detail?.keepWorktree ? (
           <p>Reserved for current work or deployment. Cleanup skips this checkout.</p>
         ) : null}
         {detail?.itemId === null && state !== "clean" ? (
@@ -292,14 +329,14 @@ export function WorktreeRow({
                 : "No verified ownership record. This directory is excluded from cleanup."}
           </p>
         ) : null}
-        {detail?.detail ? (
+        {detail?.detail && (reason?.showDetail ?? state !== "clean") ? (
           <p>
             <RedactedInlineText text={detail.detail} />
           </p>
         ) : null}
         <div className="space-y-1 rounded-md bg-muted/50 p-2 font-mono text-caption">
           <div>
-            <RedactedInlineText text={worktreePath} />
+            <RedactedInlineText text={shortPath} />
           </div>
           {detail?.branch ? (
             <div>

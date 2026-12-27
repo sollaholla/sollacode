@@ -3516,6 +3516,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           readonly finished: number;
           readonly completedAt: string | null;
           readonly deployHeld: number;
+          readonly keepWorktree: number;
         }>`
         SELECT
           project_id AS "projectId",
@@ -3525,7 +3526,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           updated_at AS "updatedAt",
           status = 'done' AS "finished",
           completed_at AS "completedAt",
-          item_id IN (SELECT item_id FROM vibe_deploy_holds) AS "deployHeld"
+          item_id IN (SELECT item_id FROM vibe_deploy_holds) AS "deployHeld",
+          keep_worktree AS "keepWorktree"
         FROM vibe_items
         WHERE worktree_path IS NOT NULL
           AND status NOT IN ('working', 'reviewing', 'merging')
@@ -3538,6 +3540,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               itemId: VibeItemId.make(row.itemId),
               finished: !!row.finished,
               deployHeld: !!row.deployHeld,
+              keepWorktree: !!row.keepWorktree,
             })),
           ),
           Effect.mapError(mapStoreError("VibeStore.listParkedWorktrees")),

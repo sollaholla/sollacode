@@ -1,7 +1,13 @@
-import { VibeItemId, type VibeKeptWorktreeDetail } from "@t3tools/contracts";
+import {
+  NonNegativeInt,
+  VIBE_KNOWN_KEPT_WORKTREE_CAUSES,
+  VibeItemId,
+  type VibeKeptWorktreeDetail,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { statusLabel, storageRows } from "./WorktreeStorage";
+import { keptWorktreeReason } from "./worktreeReasons";
 
 const detail = (overrides: Partial<VibeKeptWorktreeDetail>): VibeKeptWorktreeDetail => ({
   itemId: VibeItemId.make("item-shipped"),
@@ -47,5 +53,81 @@ describe("worktree storage rows", () => {
       state: "unverified",
       label: "Manual cleanup",
     });
+  });
+
+  it("sorts every reason into one that clears itself, needs a person, or can't be told", () => {
+    const states = VIBE_KNOWN_KEPT_WORKTREE_CAUSES.map((cause) => {
+      const { state, label } = labelFor(
+        detail({ cause, reason: "remove-failed", keepWorktree: cause === "keep-worktree" }),
+      );
+      return [cause, state, label];
+    });
+    expect(states).toEqual([
+      ["keep-worktree", "protected", "Kept by you"],
+      ["git-flags", "review", "Hidden Git settings"],
+      ["git-state", "review", "Unfinished Git work"],
+      ["git-lock", "review", "Locked in Git"],
+      ["sensitive-files", "review", "Private files"],
+      ["unlanded-commits", "review", "Unmerged commits"],
+      ["local-changes", "review", "Uncommitted changes"],
+      ["unrecognized-folder", "review", "Manual cleanup"],
+      ["folder-unavailable", "review", "Folder not found"],
+      ["rechecking", "protected", "Will be checked again"],
+      ["deploy", "protected", "Waits for a deploy"],
+      ["failed-deploy", "review", "Held by a failed deploy"],
+      ["background-job", "protected", "Waits for a background job"],
+      ["helper-chat", "protected", "Waits for a chat to finish"],
+      ["chat", "review", "Open in a chat"],
+      ["no-merge-record", "review", "No merge on record"],
+      ["unknown", "unverified", "Reason unknown"],
+    ]);
+  });
+
+  it("keeps the reason of a row the board also protects", () => {
+    const worktreePath = "/Users/me/worktrees/acme/vibe-held";
+    const [row] = storageRows(
+      [
+        {
+          worktreePath,
+          title: "Held card",
+          bytes: NonNegativeInt.make(4096),
+          state: "protected",
+          cause: "failed-deploy",
+        },
+      ],
+      [],
+      new Set([worktreePath]),
+    );
+    expect(row?.state).toBe("review");
+    expect(statusLabel(row!)).toBe("Held by a failed deploy");
+  });
+});
+
+describe("why a worktree is kept", () => {
+  it("offers discarding only where the row has that button", () => {
+    const flags = (canDiscard: boolean) => keptWorktreeReason("git-flags", { canDiscard }).next;
+    expect(flags(true)).toContain("choose Discard worktree");
+    expect(flags(false)).toContain("delete the folder yourself");
+  });
+
+  it("names the chat to close", () => {
+    const next = (chatTitle?: string) =>
+      keptWorktreeReason("chat", { canDiscard: false, chatTitle }).next;
+    expect(next("Poke at the result")).toContain("Archive the chat “Poke at the result”");
+    expect(next()).toContain("Archive that chat");
+  });
+
+  it("tells what a folder that goes by itself waits for", () => {
+    const next = (cause: string) => keptWorktreeReason(cause, { canDiscard: false }).next;
+    expect(next("deploy")).toContain("When the deploy is done, cleanup removes it");
+    expect(next("helper-chat")).toContain("When that chat closes, cleanup removes it");
+    expect(next("background-job")).toContain("When the job ends, cleanup removes it");
+  });
+
+  it("says so when it can't tell, also for a reason only a newer server knows", () => {
+    const unknown = keptWorktreeReason("unknown", { canDiscard: false });
+    expect(unknown.why).toBe("Vibe can't tell why this folder is still here.");
+    expect(keptWorktreeReason("moon-phase", { canDiscard: false })).toEqual(unknown);
+    expect(keptWorktreeReason("toString", { canDiscard: false })).toEqual(unknown);
   });
 });

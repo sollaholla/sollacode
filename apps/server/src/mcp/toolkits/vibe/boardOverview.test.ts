@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -147,6 +148,20 @@ const lease = (index: number, state: "held" | "waiting"): VibeResourceLeaseEntry
   position: state === "held" ? null : index,
   requestedAt: at,
   grantedAt: null,
+});
+
+describe("finished worktrees on a short drive", () => {
+  it("are in the reply only while the board mentions them", () => {
+    const finishedWorktrees = {
+      count: NonNegativeInt.make(3),
+      bytes: NonNegativeInt.make(4096),
+      unmeasured: NonNegativeInt.make(1),
+    };
+    const reply = read(snapshotOf([], { finishedWorktrees }));
+    assert.deepStrictEqual(reply.board.finishedWorktrees, finishedWorktrees);
+    assert.include(sent(reply), '"unmeasured":1');
+    assert.notProperty(read(snapshotOf([])).board, "finishedWorktrees");
+  });
 });
 
 describe("the size of a get_board reply", () => {

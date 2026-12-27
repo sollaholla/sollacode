@@ -34,6 +34,7 @@ import {
   type VibeReleaseId,
   type VibeReview,
   type VibeTag,
+  NonNegativeInt,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -876,6 +877,12 @@ function makeSnapshot(overrides: {
     availableBranches: ["main"],
   };
 }
+
+const finishedWorktrees = {
+  count: NonNegativeInt.make(3),
+  bytes: NonNegativeInt.make(52 * 1024 ** 3),
+  unmeasured: NonNegativeInt.make(0),
+};
 
 function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
@@ -7284,6 +7291,160 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
+    "fits the finished-worktrees line, a waiting card and every kind of kept row on phones and desktop",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const GB = 1024 ** 3;
+      const waiting: VibeItem = {
+        ...makeItem("waiting", "queued"),
+        title: "Add keyboard shortcuts",
+        spaceWait: {
+          message: "Not enough room.",
+          neededBytes: NonNegativeInt.make(14 * GB),
+          freeBytes: NonNegativeInt.make(9 * GB),
+          finishedWorktrees: { ...finishedWorktrees, unmeasured: NonNegativeInt.make(1) },
+        },
+      };
+      const usageRow = (name: string, title: string, gb: number, fields: object = {}) => ({
+        worktreePath: `/Users/me/worktrees/acme/vibe-${name}`,
+        title,
+        bytes: gb * GB,
+        state: "protected",
+        ...fields,
+      });
+      const keptRow = (name: string, title: string, fields: object) => ({
+        itemId: `item-${name}`,
+        title,
+        worktreePath: `/Users/me/worktrees/acme/vibe-${name}`,
+        branch: `vibe/${name}`,
+        mergedCommit: "abcdef123456",
+        reason: "remove-failed",
+        detail: "",
+        removableCleanly: false,
+        keepWorktree: false,
+        ...fields,
+      });
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 3,
+          cleanRemovableCount: 1,
+          notes: [],
+          freeBytes: 13 * GB,
+          usage: [
+            usageRow("flags", "Faster startup on slow drives", 21),
+            usageRow("deploying", "Remember the last open tab", 14, { cause: "deploy" }),
+            usageRow("chat", "Import settings from a file", 9, {
+              cause: "chat",
+              chatTitle: "Try the importer with a very long list of old settings",
+            }),
+            usageRow("failed", "Quieter notifications", 5, { cause: "failed-deploy" }),
+            usageRow("unknown", "Sort projects by name", 2),
+            usageRow("clean", "Fix the date picker", 1),
+          ],
+          keptDetails: [
+            keptRow("flags", "Faster startup on slow drives", {
+              cause: "git-flags",
+              detail: "1 file is marked skip-worktree.",
+              dirtyFiles: ["Skip-worktree · config/local.json"],
+              dirtyFileCount: 1,
+              discardable: true,
+              discardToken: "token-flags",
+            }),
+            keptRow("unknown", "Sort projects by name", {
+              cause: "unknown",
+              detail: "Could not verify inactivity.",
+            }),
+            keptRow("clean", "Fix the date picker", { reason: null, removableCleanly: true }),
+          ],
+        },
+      }));
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [waiting] }),
+        usesWorktrees: true,
+        finishedWorktrees,
+      });
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      container.style.cssText = "display:flex;flex-direction:column;height:100dvh";
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const expectInside = (element: Element, width: number) => {
+        const rect = element.getBoundingClientRect();
+        expect(rect.left).toBeGreaterThanOrEqual(0);
+        expect(rect.right).toBeLessThanOrEqual(width + 1);
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+      };
+      try {
+        for (const [width, height, dark] of [
+          [320, 700, false],
+          [390, 844, true],
+          [430, 932, false],
+          [1280, 800, false],
+          [1280, 800, true],
+        ] as const) {
+          document.documentElement.classList.toggle("dark", dark);
+          await page.viewport(width, height);
+          await render();
+
+          const strip = container.querySelector('[data-testid="vibe-board-finished-worktrees"]')!;
+          expectInside(strip, width);
+          expect(strip.textContent).toContain("3 finished tickets still use 52 GB here");
+          const seeWhy = strip.querySelector("button")!;
+          expect(seeWhy.getBoundingClientRect().height).toBeLessThan(36);
+          expect(strip.getBoundingClientRect().height).toBeLessThan(76);
+
+          const wait = container.querySelector(
+            '[data-testid="vibe-item-space-wait-waiting"] span',
+          )!;
+          expect(wait.textContent).toContain("1 size isn't known yet.");
+          // Nothing of it is cut off.
+          expect(wait.scrollHeight).toBeLessThanOrEqual(wait.clientHeight + 1);
+
+          await act(async () => seeWhy.click());
+          const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+            el.textContent?.includes("Storage & archive"),
+          )!;
+          const rows = Array.from(dialog.querySelectorAll("details"));
+          expect(
+            rows.map((row) => row.querySelector("summary > span > span + span")!.textContent),
+          ).toEqual([
+            "Hidden Git settingsShipped1 flagged file",
+            "Waits for a deploy",
+            "Open in a chat",
+            "Held by a failed deploy",
+            "Reason unknownShipped",
+            "Ready to removeShipped",
+          ]);
+          for (const row of rows) {
+            await act(async () => row.querySelector("summary")!.click());
+            expect(row.open).toBe(true);
+            expectInside(row, width);
+          }
+          expect(dialog.textContent).not.toContain("/Users/me");
+          await act(async () =>
+            Array.from(dialog.querySelectorAll("button"))
+              .find((button) => button.textContent === "Close")!
+              .click(),
+          );
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        fixture.cleanupStorage.mockReset();
+        fixture.cleanupStorage.mockImplementation(async () => ({
+          _tag: "Success" as const,
+          value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+        }));
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
     "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
     async () => {
       const { page, userEvent } = await import("vite-plus/test/browser");
@@ -7752,7 +7913,7 @@ describe("VibeBoardPage", () => {
       );
       expect(dialog!.textContent).toContain("Owner unknown");
       const unknown = Array.from(dialog!.querySelectorAll("details")).find((row) =>
-        row.textContent?.includes("/worktrees/acme/vibe-unknown"),
+        row.textContent?.includes("…/acme/vibe-unknown"),
       );
       expect(unknown?.textContent).toContain("Copy path");
       expect(unknown?.textContent).not.toContain("Discard");
@@ -7843,7 +8004,8 @@ describe("VibeBoardPage", () => {
       await render();
       await act(async () => buttonIn(container, "Clean up")!.click());
       const rows = Array.from(document.querySelectorAll('[role="dialog"] details'));
-      const rowOf = (path: string) => rows.find((row) => row.textContent?.includes(path))!;
+      const rowOf = (path: string) =>
+        rows.find((row) => row.textContent?.includes(`…/${path.split("/").slice(-2).join("/")}`))!;
       expect(buttonIn(rowOf(working.worktreePath!), "Reset…")).toBeUndefined();
       const left = rowOf(leftover.worktreePath);
       expect(left.textContent).toContain("Left by a reset");
@@ -7865,6 +8027,78 @@ describe("VibeBoardPage", () => {
       expect(fixture.cleanupStorage).toHaveBeenLastCalledWith(
         expect.objectContaining({ input: expect.objectContaining({ dryRun: true }) }),
       );
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("says what finished tickets use while space is short, and opens the reasons from there", async () => {
+    const worktreePath = "/Users/me/worktrees/acme/vibe-shipped";
+    const waiting: VibeItem = {
+      ...makeItem("waiting", "queued"),
+      spaceWait: {
+        message: "Not enough room.",
+        neededBytes: NonNegativeInt.make(14 * 1024 ** 3),
+        freeBytes: NonNegativeInt.make(9 * 1024 ** 3),
+        finishedWorktrees,
+      },
+    };
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: {
+        removedWorktrees: 0,
+        removedBranches: 0,
+        keptWorktrees: 0,
+        cleanRemovableCount: 0,
+        notes: [],
+        keptDetails: [],
+        usage: [
+          {
+            worktreePath,
+            title: "Shipped card",
+            state: "protected",
+            cause: "chat",
+            chatTitle: "Poke at the result",
+            bytes: 4096,
+          },
+        ],
+      },
+    }));
+    // No worktrees in use and nothing cleanup counts: only the line points here.
+    const quiet = makeSnapshot({ items: [waiting] });
+    fixture.boardResult = AsyncResult.success({ ...quiet, finishedWorktrees });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    const strip = () => container.querySelector('[data-testid="vibe-board-finished-worktrees"]');
+    try {
+      await render();
+      expect(strip()?.querySelector('[role="status"]')?.textContent).toBe(
+        "3 finished tickets still use 52 GB here",
+      );
+      expect(strip()!.closest('[data-testid="vibe-board-alerts"]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="vibe-item-space-wait-waiting"]')?.textContent,
+      ).toContain("3 finished tickets still use 52 GB here.");
+
+      await act(async () => strip()!.querySelector("button")!.click());
+      const row = document.querySelector('[role="dialog"] details')!;
+      expect(row.querySelector("summary")!.textContent).toContain("Open in a chat");
+      expect(row.textContent).toContain("Archive the chat “Poke at the result”");
+      expect(row.textContent).toContain("…/acme/vibe-shipped");
+      expect(row.textContent).not.toContain("/Users/me");
+
+      fixture.boardResult = AsyncResult.success(quiet);
+      await render();
+      expect(strip()).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-board-alerts"]')).toBeNull();
     } finally {
       fixture.cleanupStorage.mockReset();
       fixture.cleanupStorage.mockImplementation(async () => ({

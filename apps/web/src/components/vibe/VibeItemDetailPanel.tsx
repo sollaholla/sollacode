@@ -203,7 +203,11 @@ import { VibeMergeGroupSection } from "./VibeMergeGroup";
 import { VibeMergeHoldSection } from "./VibeMergeHold";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
-import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
+import {
+  VibeWorktreeSizePill,
+  describeVibeStart,
+  withVibeFinishedWorktrees,
+} from "./VibeWorktreeSettings";
 import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -3257,7 +3261,9 @@ export function VibeItemDetailPanel({
                 aria-hidden="true"
               />
               <p className="min-w-0 flex-1 wrap-anywhere text-xs leading-relaxed text-foreground tabular-nums">
-                <RedactedInlineText text={item.spaceWait.message} />
+                <RedactedInlineText
+                  text={withVibeFinishedWorktrees(item.spaceWait.message, item.spaceWait)}
+                />
               </p>
             </section>
           ) : null}
