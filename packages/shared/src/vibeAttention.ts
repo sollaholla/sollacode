@@ -39,7 +39,7 @@ export interface VibeAttentionGuide {
 
 /** What a toast or a push knows about a pause. A card and the details know the ticket as well. */
 export type VibeAttentionInput = Pick<VibeAttention, "kind" | "message"> &
-  Partial<Pick<VibeAttention, "stoppedBy" | "reviewerEditPause">>;
+  Partial<Pick<VibeAttention, "stoppedBy" | "reviewerEditPause" | "ask">>;
 
 export type VibeAttentionItem = Pick<VibeItem, "deployRecovery" | "mergeResolution">;
 
@@ -51,6 +51,22 @@ const guide = (
   action: VibeAttentionAction,
   retryHelps = action === "retry",
 ): VibeAttentionGuide => ({ sentence, action, retryHelps });
+
+/** Opens the note of a pause for checks the Builder recorded as blocked. */
+export const VIBE_BLOCKED_CHECK_PREFIX = "Inspection blocked.";
+export const VIBE_ATTENTION_ASK_MAX_LENGTH = 120;
+
+/** Check ids, commits, addresses, paths, links, code, and a second line or sentence. */
+const NOT_PLAIN_PATTERN =
+  /[\p{Cc}\p{Cf}`<>{}@/\\]|\bC\d{1,3}\b|\b(?=[a-f]*\d)[\da-f]{7,}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|[.!?]\s+\S/iu;
+
+/** The Builder's own sentence, or null when it reads like a technical note. */
+function plainAsk(ask: string | undefined): string | null {
+  const text = ask?.trim() ?? "";
+  if (!text.includes(" ") || text.length > VIBE_ATTENTION_ASK_MAX_LENGTH) return null;
+  if (NOT_PLAIN_PATTERN.test(text)) return null;
+  return /[.!?]$/u.test(text) ? text : `${text}.`;
+}
 
 const ROLE_PATTERN = /\b(release agent|reviewer|advisor|builder)\b/iu;
 
@@ -369,9 +385,10 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
     case "stopped":
       return describeStopped(message);
     case "no-submit":
-      if (message.startsWith("Inspection blocked.")) {
+      if (message.startsWith(VIBE_BLOCKED_CHECK_PREFIX)) {
         return guide(
-          "The Builder is stuck on a check, so open its chat to see what it needs.",
+          plainAsk(attention.ask) ??
+            "The Builder is stuck on a check, so open its chat to see what it needs.",
           "open-chat",
           RETRY_HELPS,
         );

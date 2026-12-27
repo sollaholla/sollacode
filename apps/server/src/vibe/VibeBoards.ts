@@ -3,6 +3,7 @@ import {
   folderStamp,
   inspectionFor,
   mayReturnToBuilder,
+  inspectionAsk,
   inspectionStatus,
   contentRevision,
   recordChecks,
@@ -369,6 +370,7 @@ import {
   vibeAllocationOutranks,
   vibeAllocationRank,
 } from "@t3tools/shared/vibe";
+import { VIBE_BLOCKED_CHECK_PREFIX } from "@t3tools/shared/vibeAttention";
 import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import {
   computeInitialVibeNextRunAt,
@@ -1694,6 +1696,10 @@ export function toVibeItem(
   mergeGroup?: VibeMergeGroup | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
+  const ask =
+    record.inspection && record.attention?.message.startsWith(VIBE_BLOCKED_CHECK_PREFIX)
+      ? inspectionAsk(record.inspection)
+      : null;
   const hasScheduleMetadata =
     record.schedule != null ||
     record.nextRunAt != null ||
@@ -1723,10 +1729,13 @@ export function toVibeItem(
     ...(mergeWait ? { mergeWait } : {}),
     ...(record.mergeAfter ? { mergeAfter: record.mergeAfter } : {}),
     ...(mergeGroup ? { mergeGroup } : {}),
-    attention:
-      record.attention && pause
-        ? { ...record.attention, reviewerEditPause: pause }
-        : record.attention,
+    attention: record.attention
+      ? {
+          ...record.attention,
+          ...(pause ? { reviewerEditPause: pause } : {}),
+          ...(ask ? { ask } : {}),
+        }
+      : null,
     mergedCommit: record.mergedCommit,
     releaseApprovedAt: record.releaseApprovedAt ?? null,
     releaseThreadId: record.releaseThreadId ?? null,

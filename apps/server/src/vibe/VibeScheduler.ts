@@ -146,6 +146,7 @@ import {
   isVibeMergeCancelled,
   VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
+import { VIBE_BLOCKED_CHECK_PREFIX } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -4366,7 +4367,7 @@ export const make = Effect.gen(function* () {
             item,
             "no-submit",
             clip(
-              "Inspection blocked. " + status.blocked.map(criterionNames(item).lead).join("\n"),
+              `${VIBE_BLOCKED_CHECK_PREFIX} ${status.blocked.map(criterionNames(item).lead).join("\n")}`,
               VIBE_ATTENTION_NOTE_MAX_LENGTH,
             ),
             { builderAttempt: true },

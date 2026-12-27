@@ -155,6 +155,7 @@ import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   listPriorityPauseOrder,
   makeInitialReleaseRecord,
+  toVibeItem,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_SCHEDULER_STALL_MS,
   VibeBoards,
@@ -2850,6 +2851,7 @@ describe("VibeScheduler in a folder project", () => {
               steps: "Reload the translated menu",
               observed: "The locale service requires owner access",
               artifact: "preferences.log:5",
+              ask: "Give this computer access to the translation service.",
             },
           ],
         },
@@ -2866,6 +2868,10 @@ describe("VibeScheduler in a folder project", () => {
       assert.match(
         paused.attention?.message ?? "",
         /^Inspection blocked\. C1 \([^)]+\) · The locale service requires owner access$/u,
+      );
+      assert.strictEqual(
+        toVibeItem(paused).attention?.ask,
+        "Give this computer access to the translation service.",
       );
       assert.isNull(paused.activeReviewId);
       assert.strictEqual(paused.inspection?.retries, 0);

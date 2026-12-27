@@ -484,3 +484,44 @@ describe("isVibeSessionCleanupNote", () => {
     }
   });
 });
+
+describe("the Builder's own sentence", () => {
+  const blocked = (ask?: string) =>
+    describeVibeAttention({
+      kind: "no-submit",
+      message: "Inspection blocked. C1 · no device",
+      ...(ask === undefined ? {} : { ask }),
+    });
+
+  it("replaces the standard one on a blocked check and leaves the button alone", () => {
+    expect(blocked("Connect the test phone to this computer, then retry.")).toEqual({
+      ...blocked(),
+      sentence: "Connect the test phone to this computer, then retry.",
+    });
+    expect(blocked("  Connect the test phone ").sentence).toBe("Connect the test phone.");
+  });
+
+  it.each([
+    "Blocked",
+    "C14 needs a phone.",
+    "Look at 0123456789abcdef first.",
+    "Open /Users/me/project and look.",
+    "Open C:\\Work and look.",
+    "Go to https://example.com now.",
+    "Ask work@example.com for access.",
+    "Connect to 192.0.2.10 first.",
+    "Run `vp test` again.",
+    "Connect a phone.\nThen retry.",
+    "Connect a phone. Then retry.",
+    `Connect ${"a very ".repeat(20)}long cable.`,
+  ])("keeps the standard one instead of a technical note: %s", (ask) => {
+    expect(blocked(ask)).toEqual(blocked());
+  });
+
+  it("says nothing for any other pause", () => {
+    const attention = { kind: "merge-blocked", message: "The merge failed." } as const;
+    expect(describeVibeAttention({ ...attention, ask: "Connect a phone." })).toEqual(
+      describeVibeAttention(attention),
+    );
+  });
+});
