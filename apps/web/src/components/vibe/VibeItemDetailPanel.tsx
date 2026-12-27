@@ -71,6 +71,7 @@ import {
   isVibeWaitingForMergeGroup,
   vibeWaitsToMerge,
 } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -203,6 +204,7 @@ import { VibeMergeGroupSection } from "./VibeMergeGroup";
 import { VibeMergeHoldSection } from "./VibeMergeHold";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeAddSlotMenuItem, type VibeAddSlotOffer } from "./VibeAddSlot";
+import { VibeTechnicalNote } from "./VibeTechnicalNote";
 import { VibeWorktreeSizePill, describeVibeStart } from "./VibeWorktreeSettings";
 import { VibeScheduleEditor, VibeSchedulePriorityBadge } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -1406,6 +1408,14 @@ export function VibeItemDetailPanel({
             ? "Resume anyway accepts the inspected checkout and advances the passing review."
             : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
           : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
+  // Two pauses need another button than Retry: an open question, and a recovery with no way on.
+  const canRetry =
+    item.attention !== null &&
+    editPause === null &&
+    item.attention.kind !== "owner-question" &&
+    !item.deployRecovery?.capacityHold &&
+    item.deployRecovery?.targetBranch !== null &&
+    !holdVetoed;
   const canAcceptAsIs = canAcceptVibeItem(item);
   const effectiveAcceptHold = acceptHold !== undefined ? acceptHold : activationHold;
   const acceptHeld = isVibeItemAcceptHeld(item, effectiveAcceptHold);
@@ -2390,6 +2400,70 @@ export function VibeItemDetailPanel({
   );
   const steer = useVibeItemSteer({ item, environmentId, onSteer: handleSteerItem });
 
+  const attentionGuide = item.attention ? describeVibeAttention(item.attention, item) : null;
+  const attentionChat =
+    (attentionGuide?.chat &&
+      workflowChats.chats.find(({ role }) => role === attentionGuide.chat)) ??
+    workflowChats.primaryChat;
+  /** The button that answers the pause. `null`: none here, or none that helps in this state. */
+  const mainAction = (() => {
+    if (attentionGuide === null || editPause !== null) return null;
+    const { action, retryHelps } = attentionGuide;
+    const offered = {
+      retry: canRetry,
+      "open-chat": attentionChat !== null,
+      "choose-model": roleModelConfig !== undefined,
+      "stash-retry": canRetry,
+      requeue: vibeItemCanRequeue(item),
+      accept: canAcceptAsIs && !acceptHeld,
+      "undo-group": item.mergeGroup != null && onEditMergeGroup !== undefined,
+      "release-history": item.deployRecovery !== undefined && onOpenDeployHistory !== undefined,
+      // These have controls of their own below the sentence.
+      attest: false,
+      "inspect-changes": false,
+      none: false,
+    }[action];
+    if (offered) return action;
+    return canRetry && retryHelps ? "retry" : null;
+  })();
+  const stashRetryButton = (
+    <Button
+      type="button"
+      size="xs"
+      disabled={saving || Boolean(activationHold)}
+      title="Safely runs git stash push --include-untracked on the target checkout (restorable with git stash pop) and retries the merge."
+      onClick={() => void handleRetry({ stashTargetChanges: true })}
+    >
+      <ArchiveIcon className="size-3" />
+      Stash local changes &amp; retry
+    </Button>
+  );
+  const requeueButton = vibeItemCanRequeue(item) ? (
+    <Button
+      type="button"
+      size="xs"
+      variant={mainAction === "requeue" ? "default" : "outline"}
+      disabled={saving}
+      onClick={() => void handleRequeue()}
+    >
+      Move to end of queue
+    </Button>
+  ) : null;
+  const releaseHistoryButton =
+    item.deployRecovery && onOpenDeployHistory ? (
+      <Button
+        ref={deployHistoryButtonRef}
+        type="button"
+        size="xs"
+        {...(mainAction === "release-history"
+          ? {}
+          : { variant: "secondary" as const, className: detailActionNeutralClass })}
+        onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
+      >
+        {item.deployRecovery.capacityHold ? "View unresolved releases" : "Open Release History"}
+      </Button>
+    ) : null;
+
   // Once set, the section about it offers the changes.
   const canStartMergeAfter =
     onEditMergeAfter !== undefined &&
@@ -2646,76 +2720,50 @@ export function VibeItemDetailPanel({
                     : "border-amber-500/35 bg-amber-500/10",
               )}
             >
-              {editPause ? (
-                <div className="space-y-1 leading-relaxed text-amber-800 dark:text-amber-300">
-                  <h3 className="flex items-center gap-2 font-semibold">
-                    <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-                    {editPause.source === "release" ? "Release paused" : "Review paused"}
+              <div
+                data-testid={
+                  stalledEscalation && !editPause && !cancelled
+                    ? "vibe-detail-stalled-alert"
+                    : undefined
+                }
+                className={cn(
+                  "flex items-start gap-2 leading-snug",
+                  cancelled
+                    ? "text-muted-foreground"
+                    : stalledEscalation && !editPause
+                      ? "text-rose-900 dark:text-rose-100"
+                      : "text-amber-800 dark:text-amber-300",
+                )}
+              >
+                {cancelled ? null : (
+                  <AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
+                  <h3 data-testid="vibe-detail-attention" className="text-body font-semibold">
+                    {attentionGuide?.sentence}
                   </h3>
-                  <p>
-                    {editPause.verificationFailed === false
-                      ? `Files changed during the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
-                      : editPause.verificationFailed
-                        ? `The checkout could not be verified after the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
-                        : "The checkout changed or could not be verified. This item keeps its slot while you decide."}
-                  </p>
-                  {editPause.cancelling ? (
-                    <p className="text-foreground">
-                      Stopping the release turn before freeing the slot…
-                    </p>
-                  ) : (
-                    <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
-                      {currentDiff?.result
-                        ? `${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`
-                        : `Inspect checkout changes first to enable Resume anyway. ${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {stalledEscalation && !cancelled ? (
-                    <div
-                      data-testid="vibe-detail-stalled-alert"
-                      className="space-y-0.5 text-rose-800 dark:text-rose-200"
-                    >
-                      <h3 className="flex items-center gap-1.5 font-semibold">
-                        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-                        Worker stalled — needs your intervention
-                      </h3>
-                      <p className="text-caption leading-relaxed text-rose-800/90 dark:text-rose-200/90">
-                        {consecutiveInterrupts >= 2
-                          ? `The worker stopped ${consecutiveInterrupts} times in a row without making progress. Use Retry now to restart or inspect the worker chat.`
-                          : "The worker stopped repeatedly without making progress. Use Retry now to restart or inspect the worker chat."}
+                  {editPause ? (
+                    editPause.cancelling ? (
+                      <p className="leading-relaxed text-foreground">
+                        Stopping the release turn before freeing the slot…
                       </p>
-                    </div>
+                    ) : (
+                      <p
+                        id={`vibe-resume-hint-${item.itemId}`}
+                        className="leading-relaxed text-foreground"
+                      >
+                        {currentDiff?.result
+                          ? `${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`
+                          : `This ticket keeps its slot while you decide. Inspect checkout changes first to enable Resume anyway. ${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`}
+                      </p>
+                    )
+                  ) : stalledEscalation && !cancelled && consecutiveInterrupts >= 2 ? (
+                    <p className="leading-relaxed">
+                      {`It stopped ${consecutiveInterrupts} times in a row without making progress.`}
+                    </p>
                   ) : null}
-                  <div
-                    className={cn(
-                      "flex items-start gap-2 font-medium leading-snug",
-                      cancelled
-                        ? "text-muted-foreground"
-                        : stalledEscalation
-                          ? "text-rose-900 dark:text-rose-100"
-                          : "text-amber-800 dark:text-amber-300",
-                    )}
-                  >
-                    {cancelled || stalledEscalation ? null : (
-                      <AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                    )}
-                    <VibeCollapsibleText
-                      text={item.attention.message}
-                      expandLabel={
-                        item.attention.kind === "owner-question"
-                          ? "Show full question"
-                          : item.attention.kind === "owner-attestation"
-                            ? "Show full message"
-                            : "Show full error"
-                      }
-                      className="min-w-0 flex-1"
-                    />
-                  </div>
                 </div>
-              )}
+              </div>
               {item.attention.kind === "owner-attestation" ? (
                 <VibeOwnerAttestation
                   key={JSON.stringify([environmentId, item.itemId])}
@@ -2872,58 +2920,85 @@ export function VibeItemDetailPanel({
                     </p>
                   ) : null}
                 </>
-              ) : // An owner question clears itself once answered in its chat; a
-              // retry would only queue a prompt behind the open card.
-              item.attention.kind !== "owner-question" &&
-                !item.deployRecovery?.capacityHold &&
-                item.deployRecovery?.targetBranch !== null &&
-                !holdVetoed ? (
+              ) : canRetry || mainAction !== null ? (
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    ref={retryButton}
-                    disabled={saving || (mergeBlocked && Boolean(activationHold))}
-                    onClick={() => void handleRetry()}
-                  >
-                    <RotateCcwIcon className="size-3" />
-                    {mergeBlocked ||
-                    (item.attention.kind === "release-commit-blocked" &&
-                      item.releaseDecision === "approved")
-                      ? "Retry merge"
-                      : awaitsRedeploy
-                        ? "Retry deploy"
-                        : item.deployRecovery?.manual
-                          ? "Retry recovery"
-                          : item.attention.kind === "owner-attestation"
-                            ? "Send back to Builder"
-                            : "Retry now"}
-                  </Button>
-                  {item.attention.kind === "merge-blocked" &&
-                  isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
+                  {mainAction === "open-chat" && attentionChat ? (
                     <Button
-                      type="button"
                       size="xs"
-                      variant="outline"
-                      disabled={saving || Boolean(activationHold)}
-                      title="Safely runs git stash push --include-untracked on the target checkout (restorable with git stash pop) and retries the merge."
-                      onClick={() => void handleRetry({ stashTargetChanges: true })}
+                      render={
+                        <Link
+                          to="/$environmentId/$threadId"
+                          search={
+                            attentionChat.role === "builder"
+                              ? {}
+                              : { vibeParent: item.workerThreadId ?? undefined }
+                          }
+                          params={buildThreadRouteParams(
+                            scopeThreadRef(environmentId, attentionChat.threadId),
+                          )}
+                        />
+                      }
                     >
-                      <ArchiveIcon className="size-3" />
-                      Stash local changes &amp; retry
+                      {`Open ${attentionChat.label}`}
+                      <ExternalLinkIcon className="size-3" aria-hidden="true" />
                     </Button>
                   ) : null}
-                  {vibeItemCanRequeue(item) ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
+                  {mainAction === "choose-model" && roleModelConfig ? (
+                    <VibeItemRoleModelChip
+                      item={item}
+                      config={roleModelConfig}
+                      variant="action"
                       disabled={saving}
-                      onClick={() => void handleRequeue()}
+                    />
+                  ) : null}
+                  {mainAction === "accept" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={saving}
+                      onClick={() => setPendingAcceptReview("latest")}
                     >
-                      Move to end of queue
+                      <CheckCircle2Icon className="size-3" aria-hidden="true" />
+                      Accept this work…
                     </Button>
                   ) : null}
+                  {mainAction === "undo-group" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={saving}
+                      onClick={() => void handleClearMergeGroup()}
+                    >
+                      Undo merge group
+                    </Button>
+                  ) : null}
+                  {mainAction === "release-history" ? releaseHistoryButton : null}
+                  {mainAction === "stash-retry" ? stashRetryButton : null}
+                  {mainAction === "requeue" ? requeueButton : null}
+                  {canRetry ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={mainAction === "retry" ? "default" : "outline"}
+                      ref={retryButton}
+                      disabled={saving || (mergeBlocked && Boolean(activationHold))}
+                      onClick={() => void handleRetry()}
+                    >
+                      <RotateCcwIcon className="size-3" />
+                      {mergeBlocked ||
+                      (item.attention.kind === "release-commit-blocked" &&
+                        item.releaseDecision === "approved")
+                        ? "Retry merge"
+                        : awaitsRedeploy
+                          ? "Retry deploy"
+                          : item.deployRecovery?.manual
+                            ? "Retry recovery"
+                            : item.attention.kind === "owner-attestation"
+                              ? "Send back to Builder"
+                              : "Retry now"}
+                    </Button>
+                  ) : null}
+                  {mainAction === "requeue" ? null : requeueButton}
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
                     <p className="basis-full text-xs leading-relaxed text-muted-foreground">
@@ -2933,6 +3008,11 @@ export function VibeItemDetailPanel({
                   ) : null}
                 </div>
               ) : null}
+              <VibeTechnicalNote
+                key={`${item.itemId}:${item.attention.at}`}
+                text={item.attention.message}
+                label={item.attention.kind === "owner-question" ? "The question" : "Technical note"}
+              />
             </div>
           ) : null}
 
@@ -3449,20 +3529,7 @@ export function VibeItemDetailPanel({
                 <p className="text-xs leading-relaxed">{recoveryReason}</p>
               ) : null}
               <div className="flex flex-wrap items-center gap-1.5">
-                {onOpenDeployHistory ? (
-                  <Button
-                    ref={deployHistoryButtonRef}
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    className={detailActionNeutralClass}
-                    onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
-                  >
-                    {item.deployRecovery.capacityHold
-                      ? "View unresolved releases"
-                      : "Open Release History"}
-                  </Button>
-                ) : null}
+                {mainAction === "release-history" ? null : releaseHistoryButton}
                 {item.deployRecovery.deployThreadId && !item.deployRecovery.capacityHold ? (
                   <Button
                     size="xs"

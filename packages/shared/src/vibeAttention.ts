@@ -31,6 +31,8 @@ export interface VibeAttentionGuide {
   /** One plain sentence that says what the person has to do. Never holds an id, commit or path. */
   readonly sentence: string;
   readonly action: VibeAttentionAction;
+  /** The chat to open, where it is not the ticket's usual one. */
+  readonly chat?: "reviewer";
   /** False when a plain Retry would only bring the ticket back to the same pause. */
   readonly retryHelps: boolean;
 }
@@ -230,11 +232,14 @@ function describeReviewNotSubmitted(message: string): VibeAttentionGuide {
     );
   }
   if (/\bchat did not stop\b/u.test(message)) {
-    return guide(
-      "The chat of a cancelled review is still running, so stop it there, then retry.",
-      "open-chat",
-      RETRY_HELPS,
-    );
+    return {
+      ...guide(
+        "The chat of a cancelled review is still running, so stop it there, then retry.",
+        "open-chat",
+        RETRY_HELPS,
+      ),
+      ...(roleIn(message) === "Reviewer" ? { chat: "reviewer" as const } : {}),
+    };
   }
   if (/^(?:Cannot verify the inspection folder|Could not verify the checkout)/u.test(message)) {
     return guide(
@@ -382,6 +387,9 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
     case "review-not-submitted":
       return describeReviewNotSubmitted(message);
     case "reviewer-edited": {
+      if (attention.reviewerEditPause?.cancelling) {
+        return guide("You cancelled this check, so wait a moment while Solla stops it.", "none");
+      }
       const check =
         attention.reviewerEditPause?.source === "release" || /\brelease audit\b/u.test(message)
           ? "release check"

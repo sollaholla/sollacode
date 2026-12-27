@@ -2863,7 +2863,10 @@ describe("VibeScheduler in a folder project", () => {
       yield* drainSettled;
       const paused = yield* getItem(item.itemId);
       assert.strictEqual(paused.status, "needs-you");
-      assert.include(paused.attention?.message ?? "", "locale service");
+      assert.match(
+        paused.attention?.message ?? "",
+        /^Inspection blocked\. C1 \([^)]+\) · The locale service requires owner access$/u,
+      );
       assert.isNull(paused.activeReviewId);
       assert.strictEqual(paused.inspection?.retries, 0);
     }).pipe(Effect.provide(makeLayer(world)));
@@ -2892,7 +2895,7 @@ describe("VibeScheduler in a folder project", () => {
       assert.strictEqual(held.status, "working");
       assert.isNull(held.activeReviewId);
       assert.isNull(held.submittedAt);
-      assert.include(lastTurnStart(world).message.text, "C1 missing");
+      assert.match(lastTurnStart(world).message.text, /C1 \([^)]+\) missing/u);
       assert.strictEqual(held.inspection?.retries, 1);
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -26385,7 +26388,7 @@ describe("review loop stops", () => {
         assert.strictEqual(stopped.attention?.kind, "review-cap");
         const message = stopped.attention?.message ?? "";
         assert.include(message, "neither the verification runner nor attested CI is available");
-        assert.include(message, "C1 require execution proof");
+        assert.match(message, /C1 \([^)]+\) require execution proof/u);
         assert.include(message, "Accept the work manually, supply owner-side evidence");
         // No Builder round and no second review.
         assert.strictEqual(turnStarts(world).length, starts);

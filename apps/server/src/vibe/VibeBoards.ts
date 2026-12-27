@@ -7750,7 +7750,7 @@ export const make = Effect.gen(function* () {
             itemId: row.itemId,
             title: row.title,
             kind: row.attention.kind,
-            message: row.attention.message,
+            message: clip(row.attention.message, VIBE_NOTE_MAX_LENGTH),
             at: row.attention.at,
           })),
         ...(itemChatLinks ? { itemChatLinks } : {}),
@@ -13410,6 +13410,8 @@ export const make = Effect.gen(function* () {
         const retestPause = isVibeReleaseRetestPause(item.attention);
         const needsFullReview = retestPause || wasCommitBlocked;
         const stopMessage = item.attention.message;
+        // The whole note stays on the ticket until now; the Builder's prompt needs only its start.
+        const stopReason = clip(stopMessage, VIBE_NOTE_MAX_LENGTH);
         const failedMerge = (reviewedCommit: string | null): VibeMergeResolution => ({
           source: "merge-failed",
           targetBranch: item.releaseTargetBranch ?? vibeItemTargetBranch(item, null) ?? "main",
@@ -13449,12 +13451,12 @@ export const make = Effect.gen(function* () {
           : item.attention.kind === "reviewer-edit-cancelled"
             ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
             : item.attention.kind === "review-not-submitted"
-              ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
+              ? `The last review could not be used: ${stopReason} If the work is complete, verify it once more and submit it again.`
               : item.attention.kind === "owner-attestation"
                 ? "The review passed, but the owner sent the item back for another round instead of attesting its [owner] criteria. Read their latest notes for what to change. Owner attestations do not carry over to a new commit."
                 : isVerificationOnlyReviewCap
-                  ? `The owner retried this item after a verification-only review stop (${item.attention.message}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
-                  : `It stopped because: ${item.attention.message}`;
+                  ? `The owner retried this item after a verification-only review stop (${stopReason}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
+                  : `It stopped because: ${stopReason}`;
         const priorSteering = extractQueuedSteeringSection(item.resumeNote);
         // Only an interrupted review and a disk pause leave the hand-in ready to review
         // again. Any other stop needs its Builder.
@@ -13464,7 +13466,7 @@ export const make = Effect.gen(function* () {
           !migrateFolder &&
           (item.attention.kind === "review-not-submitted" || item.attention.kind === "low-disk");
         const reason = resolvingMerge
-          ? `Retried while finishing its merge. It stopped because: ${item.attention.message}`
+          ? `Retried while finishing its merge. It stopped because: ${stopReason}`
           : baseResumeNote;
         const resumeNote = priorSteering ? `${reason}\n\n${priorSteering}` : reason;
         const next: VibeItemRecord = {

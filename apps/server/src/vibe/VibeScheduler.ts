@@ -85,6 +85,7 @@ import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
+  criterionNames,
   evidencePrompt,
   ownerAttestationMessage,
   ownerCriteriaStatus,
@@ -807,6 +808,9 @@ const randomSuffix = () => NodeCrypto.randomBytes(4).toString("hex");
 const isoMs = (iso: string | null) => (iso === null ? null : Date.parse(iso));
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+
+/** Room for a pause's whole technical note. Its activity note and resume note are cut shorter. */
+const VIBE_ATTENTION_NOTE_MAX_LENGTH = 6_000;
 
 const isCommit = Schema.is(VibeDeployedCommit);
 
@@ -4109,7 +4113,7 @@ export const make = Effect.gen(function* () {
             submittedAt: null,
             submittedSummary: null,
             resumeNote:
-              reason +
+              clip(reason, VIBE_NOTE_MAX_LENGTH) +
               " Check inspection status. Reuse current proof, address only missing checks. If blocked, report why and stop.",
             updatedAt: now,
           }
@@ -4361,7 +4365,10 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "no-submit",
-            clip("Inspection blocked. " + status.blocked.join("\n"), 1600),
+            clip(
+              "Inspection blocked. " + status.blocked.map(criterionNames(item).lead).join("\n"),
+              VIBE_ATTENTION_NOTE_MAX_LENGTH,
+            ),
             { builderAttempt: true },
           );
           return;
@@ -4381,9 +4388,9 @@ export const make = Effect.gen(function* () {
             clip(
               "Review held. " +
                 (committed
-                  ? status.missing.join(", ")
+                  ? status.missing.map(criterionNames(item).lead).join(", ")
                   : "Commit the inspected files. The checkout differs from the review commit."),
-              1600,
+              VIBE_ATTENTION_NOTE_MAX_LENGTH,
             ),
           );
           return;
@@ -8188,7 +8195,10 @@ export const make = Effect.gen(function* () {
             yield* stopMember(
               member,
               "merge-blocked",
-              `${VIBE_RELEASE_RETEST_PREFIX} ${blockers.join(". ").slice(0, 1200)}`,
+              clip(
+                `${VIBE_RELEASE_RETEST_PREFIX} ${blockers.map(criterionNames(member).all).join(". ")}`,
+                VIBE_ATTENTION_NOTE_MAX_LENGTH,
+              ),
               { invalidateReviews: true },
             );
             return false;

@@ -420,6 +420,26 @@ describe("describeVibeAttention", () => {
     expect(describeVibeAttention(attention).sentence).toMatch(/^You cancelled this merge/u);
   });
 
+  it("asks for nothing more while a paused check is being cancelled", () => {
+    expect(
+      describeVibeAttention({
+        kind: "reviewer-edited",
+        message: "Files changed during the release audit.",
+        reviewerEditPause: { id: "pause", source: "release", cancelling: true },
+      }),
+    ).toMatchObject({ action: "none", retryHelps: false });
+  });
+
+  it("points at the chat that is still running", () => {
+    const stuck = (role: string) =>
+      describeVibeAttention({
+        kind: "review-not-submitted",
+        message: `The ${role} chat did not stop after its review was cancelled.`,
+      }).chat;
+    expect(stuck("Reviewer")).toBe("reviewer");
+    expect(stuck("Builder")).toBeUndefined();
+  });
+
   it("lets the ticket's own state decide a deploy recovery's answer", () => {
     const attention: VibeAttentionInput = { kind: "turn-failed", message: "boom" };
     const recovery = (patch: object) =>

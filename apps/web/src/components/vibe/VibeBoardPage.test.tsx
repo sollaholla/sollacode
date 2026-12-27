@@ -5059,7 +5059,7 @@ describe("VibeBoardPage", () => {
       expect(region?.textContent).toContain("Priority merge blocker · Fix release conflict");
       expect(region?.textContent).toContain("It stopped before landing and still holds the board.");
       expect(container.querySelector('[data-testid="vibe-queue-hold-reason"]')?.textContent).toBe(
-        "Stopped: The provider returned an error before the merge was resolved.",
+        "Stopped: The Builder ran into an error, so retry to let it carry on.",
       );
       const actions = container.querySelector('[data-testid="vibe-queue-hold-actions"]');
       expect(
@@ -8935,7 +8935,7 @@ describe("VibeBoardPage", () => {
           '[role="status"][aria-label="Board attention"]',
         );
         expect(attentionStatus?.textContent).toContain(
-          "The reviewer changed files it was only meant to read",
+          "Files changed during the review, so look at them and decide whether to go on.",
         );
         expect(attentionStatus?.textContent).toContain("Handle reviewer edit decision");
         const releaseStatus = releaseBanner!.querySelector(
@@ -9618,17 +9618,14 @@ describe("VibeBoardPage", () => {
               workerActivityState: "running",
               lastWorkerActivityAt: at(-1),
             },
-            makeItem("interrupted", "queued"),
+            {
+              ...makeItem("interrupted", "working"),
+              workerActivityState: "retrying",
+              consecutiveInterruptCount: 3,
+              lastWorkerActivityAt: at(-4),
+            },
           ],
-          notes: [
-            note("plain-1"),
-            note("interrupted", {
-              kind: "system",
-              text: "The worker was interrupted.",
-              repeatCount: 3,
-              lastOccurredAt: at(-4),
-            } as Partial<VibeNote>),
-          ],
+          notes: [note("plain-1")],
         }),
       );
       const board = await openBoard();
@@ -16975,7 +16972,9 @@ describe("VibeBoardPage", () => {
     try {
       await render();
       expect(container.textContent).toContain("Needs you");
-      expect(container.textContent).toContain('The Builder asked: "Keep the existing timeout?"');
+      expect(container.textContent).toContain(
+        "An agent has a question, so answer it in the ticket's chat.",
+      );
 
       const steerBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Steer Fix build-and-launch timing"]',
@@ -16995,7 +16994,7 @@ describe("VibeBoardPage", () => {
 
       expect(fixture.steerItem).toHaveBeenCalledTimes(1);
       expect(container.textContent).not.toContain(
-        'The Builder asked: "Keep the existing timeout?"',
+        "An agent has a question, so answer it in the ticket's chat.",
       );
       expect(container.textContent).toContain("Fix build-and-launch timing");
     } finally {
@@ -17637,6 +17636,124 @@ describe("VibeBoardPage", () => {
   );
 
   defineTest(
+    "browser geometry says on every card what to do or what is happening, in the same space",
+    async () => {
+      const at = new Date(fixture.nowMs - 60_000).toISOString();
+      const cleanup =
+        "Reviewer session interrupted. Interrupted jobs last observed as node (4711). No surviving processes. Partial logs and reports are evidence only.";
+      const note = (itemId: string, id: string, text: string): VibeNote => ({
+        noteId: id as VibeNoteId,
+        itemId: itemId as VibeItemId,
+        kind: "system",
+        text,
+        createdAt: at,
+      });
+      const working = (patch: Partial<VibeItem>): VibeItem => ({
+        ...makeItem("running", "working"),
+        workerActivityState: "running",
+        lastWorkerActivityAt: at,
+        ...patch,
+      });
+      const blocked: VibeItem = {
+        ...makeItem("blocked", "needs-you"),
+        attention: {
+          kind: "no-submit",
+          message: "Inspection blocked. C1 (The file opens) · no device at 0123456789abcdef",
+          at,
+        },
+      };
+      const edited: VibeItem = {
+        ...makeItem("edited", "needs-you"),
+        attention: { kind: "owner-attestation", message: "Review passed. Only C2 remains.", at },
+      };
+      const show = (item: VibeItem, notes: ReadonlyArray<VibeNote>) => {
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ status: "running", items: [item, blocked, edited], notes: [...notes] }),
+        );
+      };
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const card = (id: string) => container.querySelector<HTMLElement>(`#vibe-item-card-${id}`)!;
+      const states: ReadonlyArray<readonly [VibeItem, ReadonlyArray<VibeNote>, string]> = [
+        [working({}), [note("running", "n1", cleanup)], "The Builder is working on this ticket."],
+        [
+          working({}),
+          [
+            note(
+              "running",
+              "n1",
+              "Building the export dialog and checking that every layer keeps its name, its order and its blend mode when the file is opened again on another computer.",
+            ),
+            note("running", "n2", cleanup),
+          ],
+          "Building the export dialog",
+        ],
+        [
+          working({ workerActivityState: "retrying", consecutiveInterruptCount: 1 }),
+          [note("running", "n1", cleanup)],
+          "The Builder was interrupted and is starting again.",
+        ],
+        [
+          working({ workerActivityState: "retrying", consecutiveInterruptCount: 2 }),
+          [],
+          "Interrupted 2x, last 1m ago",
+        ],
+      ];
+      try {
+        const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+        if (page) await import("../../index.css");
+        for (const width of page ? [320, 430, 1280] : [1280]) {
+          if (page) await act(async () => page.viewport(width, 820));
+          const lane = async (name: RegExp) => {
+            if (page && width < 768) await act(async () => page.getByRole("tab", { name }).click());
+          };
+          const heights = new Set<number>();
+          for (const [item, notes, text] of states) {
+            show(item, notes);
+            await render();
+            await lane(/^In progress/);
+            expect(card("running").textContent).toContain(text);
+            expect(card("running").textContent).not.toContain("Interrupted jobs");
+            const line = card("running").querySelector<HTMLElement>(
+              '[data-testid="vibe-item-activity-running"], [data-testid="vibe-item-interrupt-rollup-running"]',
+            )!;
+            if (page) {
+              heights.add(Math.round(line.getBoundingClientRect().height));
+              expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth + 1);
+            }
+          }
+          // Whatever the text says, the cards below it stay where they are.
+          expect(heights.size).toBeLessThanOrEqual(1);
+
+          await lane(/^Needs you/);
+          expect(card("blocked").textContent).toContain(
+            "The Builder is stuck on a check, so open its chat to see what it needs.",
+          );
+          expect(card("blocked").textContent).not.toContain("Inspection blocked");
+          const sentence = card("blocked").querySelector<HTMLElement>(
+            '[data-testid="vibe-item-attention-blocked"]',
+          )!;
+          if (page) {
+            // Nothing of the sentence is cut off.
+            expect(sentence.scrollHeight).toBeLessThanOrEqual(sentence.clientHeight + 1);
+          }
+          // Retry would send the ticket back to the Builder, which is not what it needs.
+          expect(container.querySelector('button[aria-label="Retry Item blocked"]')).not.toBeNull();
+          expect(container.querySelector('button[aria-label="Retry Item edited"]')).toBeNull();
+          const banner = container.querySelector('[data-testid="vibe-board-attention-banner"]')!;
+          expect(banner.textContent).toContain("so open its chat to see what it needs.");
+          expect(banner.textContent).not.toContain("0123456789abcdef");
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest(
     "offers direct Retry once per request on Needs you cards with stale activity",
     async () => {
       const at = new Date(Date.now() - 18 * 60000).toISOString();
@@ -17671,7 +17788,10 @@ describe("VibeBoardPage", () => {
         let retry = retryButton();
         expect(retry.textContent).toBe("Retry");
         expect(container.textContent).not.toContain("Retrying");
-        expect(container.textContent).toContain("The agent's turn failed.");
+        expect(container.textContent).toContain(
+          "The Builder ran into an error, so retry to let it carry on.",
+        );
+        expect(container.textContent).not.toContain("The agent's turn failed.");
         if (page) {
           for (const width of [1280, 375]) {
             await act(async () => page.viewport(width, 820));
@@ -17746,8 +17866,9 @@ describe("VibeBoardPage", () => {
         consecutiveInterruptCount: 3,
         updatedAt: fourMinAgo,
         attention: {
-          kind: "dispatch-failed",
-          message: "Builder stopped 3 times without making progress.",
+          kind: "turn-failed",
+          message:
+            "Builder interrupted 3 consecutive times with no progress. Inspect the latest logs or click Retry to continue.",
           at: fourMinAgo,
         },
       };
@@ -17823,7 +17944,7 @@ describe("VibeBoardPage", () => {
             ?.textContent,
         ).toContain("3x interrupted");
         expect(container.querySelector('[data-stalled-alert="true"]')?.textContent).toContain(
-          "Builder stopped 3 times without making progress.",
+          "The Builder kept getting interrupted, so retry, or open its chat if it happens again.",
         );
 
         // Completed items never display live worker freshness clutter.
