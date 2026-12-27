@@ -285,6 +285,35 @@ describe("briefs without an acceptance section", () => {
   });
 });
 
+describe("a ticket from before these rules", () => {
+  it.each([
+    [
+      "nested and repeated sections",
+      "# Acceptance\n## Phone ##\n- [ ] Saves\n### [execution] Deep\n- Loads\n# Notes\nContext\n# Acceptance criteria\n1. Prints",
+      ["C1 Phone / Saves", "execution: C2 Phone / [execution] Deep / Loads", "C3 Prints"],
+    ],
+    [
+      "an inline criterion",
+      "Context\n## Acceptance: C4: [owner] Saves\n- Loads",
+      ["C1 C4: [owner] Saves"],
+    ],
+    [
+      "code blocks and empty items",
+      "## Acceptance\nExample:\n```\n- skipped\n```\n- [ ]\n-\n- [x] [owner] Looks right\n  on the phone",
+      ["C1 Example:", "owner: C2 [owner] Looks right", "C3 on the phone"],
+    ],
+    ["no section", "Must:\n- C2: Save\n  offline", ["C1 Must:", "C2 C2: Save", "C3 offline"]],
+    [
+      "a long brief",
+      `${"Background\n".repeat(40)}- [owner] Looks right\n- C2: [owner] Saves`,
+      ["C1 Drafts", "owner: C2 [owner] Looks right"],
+    ],
+    ["an empty brief", "", ["C1 Drafts"]],
+  ])("keeps its exact criteria for %s", (_, description, expected) => {
+    expect(read(description, { lineNumberedCriteria: true })).toEqual(expected);
+  });
+});
+
 it("gives familiar forms the same count and kinds as before", () => {
   for (const description of [
     section("- Saves", "- [execution] Loads", "- [inspection] Reads", "- [owner] Looks right"),
