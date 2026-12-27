@@ -104,7 +104,7 @@ If a builder keeps signing off with the same errors, Solla returns the work twic
 
 ## What a card tells you
 
-A card in **Needs you** starts with one plain sentence that says what you have to do, for example **Unsaved changes in the target folder block this merge, so stash them and retry.** The banner above the board, notifications, voice calls and the item's details use the same sentence. If Solla does not know why an item stopped, it says so and points you to the item's chat.
+A card in **Needs you** starts with one plain sentence that says what you have to do, for example **Unsaved changes in the target folder block this merge, so stash them and retry.** The banner above the board, notifications, voice calls and the item's details say the same. If Solla does not know why an item stopped, it says so and points you to the item's chat.
 
 Open the card for the rest:
 
@@ -112,7 +112,7 @@ Open the card for the rest:
 - **Technical note** holds the full original message. It is folded in under the sentence. Open it to read it, or select **Copy** to pass it on. Email addresses and private network addresses are hidden in both.
 - **Checks have a name.** Where a note mentions an acceptance check such as `C3`, the start of its text stands beside it. The numbers follow the order of the item's checks.
 
-When a Builder is stuck on a check, it can write the sentence itself. Solla uses it if it is short and plain. Otherwise you see the standard sentence, and the Builder's words are in the technical note.
+When a Builder is stuck on a check, it can write the sentence itself. Solla uses it if it is short and plain. Otherwise you see the standard sentence, and the Builder's words are in the technical note. Notifications always show the standard sentence, even when the card shows the Builder's own.
 
 The card has a **Retry** button only where retrying helps. If the item needs a decision first, open the card.
 

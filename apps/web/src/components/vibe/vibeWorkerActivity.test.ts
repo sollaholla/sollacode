@@ -116,7 +116,7 @@ describe("vibeWorkerActivity", () => {
         describeCard({ ...working, ...patch }, [cleanup])?.text;
       expect(text({})).toBe("The Builder is working on this ticket.");
       expect(text({ reviewRound: NonNegativeInt.make(2) })).toBe(
-        "The Builder is working on the findings of round 2.",
+        "The Builder is fixing round 2 findings.",
       );
       expect(text({ status: "reviewing", reviewRound: NonNegativeInt.make(2) })).toBe(
         "The Reviewer is checking round 2.",
@@ -148,7 +148,7 @@ describe("vibeWorkerActivity", () => {
         );
       expect(interrupted(1, "retrying")).toEqual({
         kind: "interruption",
-        text: "The Builder was interrupted and is starting again.",
+        text: "Interrupted, starting again.",
       });
       expect(interrupted(2, "retrying")).toEqual({
         kind: "interruption",

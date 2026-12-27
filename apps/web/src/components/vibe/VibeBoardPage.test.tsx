@@ -35,6 +35,7 @@ import {
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
+import { VIBE_ATTENTION_ASK_MAX_LENGTH } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -17704,12 +17705,24 @@ describe("VibeBoardPage", () => {
         [
           working({ workerActivityState: "retrying", consecutiveInterruptCount: 1 }),
           [note("running", "n1", cleanup)],
-          "The Builder was interrupted and is starting again.",
+          "Interrupted, starting again.",
         ],
         [
           working({ workerActivityState: "retrying", consecutiveInterruptCount: 2 }),
           [],
           "Interrupted 2x, last 1m ago",
+        ],
+        [
+          working({ workerActivityState: "running", consecutiveInterruptCount: 2 }),
+          [],
+          "Interrupted 2x, working again.",
+        ],
+        [working({ advisorThreadId: "advisor" as ThreadId }), [], "The Advisor is looking"],
+        [working({ reviewRound: 12 }), [], "The Builder is fixing round 12 findings."],
+        [
+          working({ mergeResolution: stoppedPriorityMerge().mergeResolution! }),
+          [],
+          "The Builder is preparing the merge.",
         ],
       ];
       try {
@@ -17733,6 +17746,10 @@ describe("VibeBoardPage", () => {
             if (page) {
               heights.add(Math.round(line.getBoundingClientRect().height));
               expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth + 1);
+              // An agent's own note may be cut. What Solla says itself fits.
+              const said = line.querySelector("p")!;
+              if (!text.startsWith("Building"))
+                expect(said.scrollHeight, text).toBeLessThanOrEqual(said.clientHeight + 1);
             }
           }
           // Whatever the text says, the cards below it stay where they are.
@@ -17756,6 +17773,78 @@ describe("VibeBoardPage", () => {
           const banner = container.querySelector('[data-testid="vibe-board-attention-banner"]')!;
           expect(banner.textContent).toContain("so open its chat to see what it needs.");
           expect(banner.textContent).not.toContain("0123456789abcdef");
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry cuts no sentence off in the board banner, the queue hold or the card",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const at = "2026-12-26T10:00:00.000Z";
+      const ask =
+        "Connect the test phone to this computer, unlock it, open the export screen, and confirm that the file opens, then retry.";
+      expect(ask).toHaveLength(VIBE_ATTENTION_ASK_MAX_LENGTH);
+      const pauses: ReadonlyArray<readonly [NonNullable<VibeItem["attention"]>, string]> = [
+        [
+          { kind: "turn-failed", message: "The fix is merged at 0123456789ab.", at },
+          "The fix is merged but could not be deployed, so fix the cause in the technical note and retry the deploy.",
+        ],
+        [
+          { kind: "review-commit-blocked", message: "Git refused the commit.", at },
+          "Solla could not save the checked files to Git, so fix the cause in the technical note, then retry.",
+        ],
+        [
+          { kind: "merge-blocked", message: "The release check of 3 tickets failed.", at },
+          "The release check found a problem in this merge group, so read it, then retry or undo the group.",
+        ],
+        [{ kind: "no-submit", message: "Inspection blocked. C1 · no device", at, ask }, ask],
+      ];
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const expectWhole = (selector: string, sentence: string) => {
+        const element = container.querySelector<HTMLElement>(selector)!;
+        expect(element.textContent).toContain(sentence);
+        expect(element.scrollHeight).toBeLessThanOrEqual(element.clientHeight + 1);
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+        // Block text can also be hidden by a parent that ends too early.
+        const strip = element.closest<HTMLElement>("[data-testid]")!;
+        expect(strip.scrollHeight).toBeLessThanOrEqual(strip.clientHeight + 1);
+      };
+      try {
+        for (const width of [320, 375, 430, 1280]) {
+          await act(async () => page.viewport(width, 820));
+          for (const [attention, sentence] of pauses) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                status: "running",
+                items: [{ ...makeItem("paused", "needs-you"), attention }],
+              }),
+            );
+            await render();
+            if (width < 768)
+              await act(async () => page.getByRole("tab", { name: /^Needs you/ }).click());
+            expectWhole(
+              '[data-testid="vibe-board-attention-banner"] [data-slot="vibe-board-strip-title"]',
+              sentence,
+            );
+            expectWhole('[data-testid="vibe-item-attention-paused"]', sentence);
+
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                items: [{ ...stoppedPriorityMerge(), attention }, makeItem("waiting", "queued")],
+              }),
+            );
+            await render();
+            expectWhole('[data-testid="vibe-queue-hold-reason"]', `Stopped: ${sentence}`);
+          }
         }
       } finally {
         await unmount();

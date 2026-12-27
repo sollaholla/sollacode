@@ -435,34 +435,26 @@ type VibeRunningItem = Pick<
 export const isVibeItemRunning = (item: Pick<VibeItem, "status">) =>
   item.status === "working" || item.status === "reviewing" || item.status === "merging";
 
-const workingRole = (item: Pick<VibeItem, "status" | "advisorThreadId">) =>
-  item.status === "merging"
-    ? "Release Agent"
-    : item.status === "reviewing"
-      ? "Reviewer"
-      : item.advisorThreadId
-        ? "Advisor"
-        : "Builder";
-
 /** Says that the role working now was cut off. Read from the ticket itself, never from its notes. */
 function describeInterruption(item: VibeRunningItem, nowMs: number): string | null {
   const retrying = item.workerActivityState === "retrying";
   const count = getConsecutiveInterruptCount(item);
   if (count < 2) {
-    return retrying ? `The ${workingRole(item)} was interrupted and is starting again.` : null;
+    return retrying ? "Interrupted, starting again." : null;
   }
   return retrying
     ? formatInterruptRollupSummary({ count, lastOccurredAt: item.lastWorkerActivityAt }, nowMs)
     : `Interrupted ${count}x, working again.`;
 }
 
+/** Short enough for the two lines of a narrow desktop column. */
 function describeStage(item: VibeRunningItem): string {
-  if (item.status === "merging") return "This ticket is on its way into the target branch.";
+  if (item.status === "merging") return "Merging into the target branch.";
   if (item.status === "reviewing") return `The Reviewer is checking round ${item.reviewRound}.`;
   if (item.advisorThreadId) return "The Advisor is looking at this ticket.";
-  if (item.mergeResolution) return "The Builder is getting this ticket ready to merge again.";
+  if (item.mergeResolution) return "The Builder is preparing the merge.";
   return item.reviewRound > 0
-    ? `The Builder is working on the findings of round ${item.reviewRound}.`
+    ? `The Builder is fixing round ${item.reviewRound} findings.`
     : "The Builder is working on this ticket.";
 }
 

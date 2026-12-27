@@ -7984,7 +7984,7 @@ export function VibeBoardPage({
                       acceptHoldMessage === null &&
                       blocker?.status === "needs-you" &&
                       blocker.attention ? (
-                        <div data-testid="vibe-queue-hold-reason" className="line-clamp-2">
+                        <div data-testid="vibe-queue-hold-reason">
                           <span className="font-medium">Stopped: </span>
                           {describeVibeAttention(blocker.attention, blocker).sentence}
                         </div>
@@ -8083,7 +8083,6 @@ export function VibeBoardPage({
                   icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
                   statusLabel="Board attention"
                   title={describeVibeAttention(leadAttention.attention, leadAttention).sentence}
-                  titleProps={{ className: "line-clamp-2" }}
                   detail={attentionDetail}
                   detailFullText={attentionDetail}
                   actions={
