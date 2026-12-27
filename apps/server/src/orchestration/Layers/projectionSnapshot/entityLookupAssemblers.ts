@@ -30,10 +30,10 @@ import type { SnapshotAssemblerDeps } from "./snapshotAssemblerShared.ts";
 export function makeEntityLookupAssemblers(
   deps: Pick<
     SnapshotAssemblerDeps,
-    "repositoryIdentityResolver" | "snapshotQueries" | "threadQueries"
+    "sql" | "repositoryIdentityResolver" | "snapshotQueries" | "threadQueries"
   >,
 ) {
-  const { repositoryIdentityResolver } = deps;
+  const { sql, repositoryIdentityResolver } = deps;
   const {
     listProjectionStateRows,
     readProjectionCounts,
@@ -345,6 +345,42 @@ export function makeEntityLookupAssemblers(
       } satisfies OrchestrationThreadShell);
     });
 
+  const getThreadLifecycleState: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadLifecycleState"]
+  > = (threadId) =>
+    Effect.gen(function* () {
+      const [row] = yield* sql<{
+        readonly archivedAt: string | null;
+        readonly deletedAt: string | null;
+      }>`
+        SELECT archived_at AS "archivedAt", deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${threadId}
+        LIMIT 1
+      `;
+      if (row) {
+        if (row.deletedAt !== null) return "deleted" as const;
+        if (row.archivedAt !== null) return "archived" as const;
+        return "active" as const;
+      }
+      const [deletedTombstone] = yield* sql<{ readonly present: number }>`
+        SELECT 1 AS "present"
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread'
+          AND stream_id = ${threadId}
+          AND event_type = 'thread.deleted'
+        LIMIT 1
+      `;
+      return deletedTombstone ? ("deleted" as const) : ("absent" as const);
+    }).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProjectionSnapshotQuery.getThreadLifecycleState:query",
+          "ProjectionSnapshotQuery.getThreadLifecycleState:decodeRow",
+        ),
+      ),
+    );
+
   return {
     getSnapshotSequence,
     getCounts,
@@ -355,5 +391,6 @@ export function makeEntityLookupAssemblers(
     getThreadCheckpointContext,
     getFullThreadDiffContext,
     getThreadShellById,
+    getThreadLifecycleState,
   };
 }

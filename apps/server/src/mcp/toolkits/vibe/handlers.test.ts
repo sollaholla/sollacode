@@ -3067,3 +3067,133 @@ it.effect("a chat that manages the board sets and undoes a merge group under its
     assert.lengthOf(calls, 2);
   }),
 );
+
+it.effect(
+  "vibe_board rejects mutating actions from archived threads and superseded project vibe-steer epochs",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const oldSteerId = ThreadId.make(`vibe-steer:${projectId}`);
+      const activeSteerId = ThreadId.make(`vibe-steer:${projectId}:e1`);
+      const archivedChatId = ThreadId.make("regular-chat-archived");
+      const createdTitles: Array<string> = [];
+      const lifecycleByThread = new Map<ThreadId, "active" | "archived" | "deleted" | "absent">([
+        [archivedChatId, "archived"],
+        [oldSteerId, "active"],
+        [activeSteerId, "active"],
+      ]);
+      let boardSteeringThreadId: ThreadId | null = activeSteerId;
+
+      const callAs = (callerThreadId: ThreadId, input: Parameters<typeof handleVibeBoard>[0]) =>
+        handleVibeBoard(input).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-test"),
+                threadId: callerThreadId,
+                providerSessionId: "session-test",
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                capabilities: new Set<McpInvocationContext.McpCapability>([
+                  "collaboration",
+                  "history",
+                ]),
+                issuedAt: 1_700_000_000_000,
+              }),
+              Layer.mock(ProjectionSnapshotQuery)({
+                getThreadLifecycleState: (id) =>
+                  Effect.succeed(lifecycleByThread.get(id) ?? "absent"),
+                getThreadShellById: (id) =>
+                  Effect.succeed(
+                    lifecycleByThread.get(id) === "active"
+                      ? Option.some({ projectId, archivedAt: null } as never)
+                      : Option.none(),
+                  ),
+              }),
+              Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              Layer.mock(VibeBoards)({
+                store: {
+                  getBoard: () =>
+                    Effect.succeed(
+                      Option.some({
+                        projectId,
+                        steeringThreadId: boardSteeringThreadId,
+                      } as never),
+                    ),
+                } as unknown as VibeBoardsShape["store"],
+                git: {} as VibeBoardsShape["git"],
+                createItem: (createInput) =>
+                  Effect.sync(() => {
+                    createdTitles.push(createInput.title);
+                    return {
+                      itemId: VibeItemId.make("item-steer-ok"),
+                      projectId,
+                      title: createInput.title,
+                      description: createInput.description,
+                      status: "queued",
+                    } as never;
+                  }),
+              }),
+            ),
+          ),
+        );
+
+      // 1. Archived thread cannot mutate the board.
+      const archivedError = yield* Effect.flip(
+        callAs(archivedChatId, {
+          action: "create_item",
+          projectId,
+          title: "Should be blocked",
+        }),
+      );
+      assert.strictEqual(archivedError._tag, "VibeToolError");
+      assert.include(archivedError.message, "archived");
+
+      // 2. Old project steering epoch superseded by an active newer board.steeringThreadId is rejected.
+      const supersededError = yield* Effect.flip(
+        callAs(oldSteerId, {
+          action: "create_item",
+          projectId,
+          title: "Stale steering mutation",
+        }),
+      );
+      assert.strictEqual(supersededError._tag, "VibeToolError");
+      assert.include(supersededError.message, "superseded");
+      assert.deepStrictEqual(createdTitles, []);
+
+      // 3. The active replacement steering epoch is permitted to mutate the board.
+      const allowed = yield* callAs(activeSteerId, {
+        action: "create_item",
+        projectId,
+        title: "Current steering mutation",
+      });
+      assert.strictEqual(allowed.action, "create_item");
+      assert.deepStrictEqual(createdTitles, ["Current steering mutation"]);
+
+      // 4. If the old steering epoch itself is archived, it is rejected as archived too.
+      lifecycleByThread.set(oldSteerId, "archived");
+      const archivedSteerError = yield* Effect.flip(
+        callAs(oldSteerId, {
+          action: "create_item",
+          projectId,
+          title: "Archived steering mutation",
+        }),
+      );
+      assert.strictEqual(archivedSteerError._tag, "VibeToolError");
+      assert.include(archivedSteerError.message, "archived");
+
+      // 5. If the replacement epoch is archived and the old epoch was explicitly restored, it is allowed.
+      lifecycleByThread.set(oldSteerId, "active");
+      lifecycleByThread.set(activeSteerId, "archived");
+      const restoredAllowed = yield* callAs(oldSteerId, {
+        action: "create_item",
+        projectId,
+        title: "Restored steering mutation",
+      });
+      assert.strictEqual(restoredAllowed.action, "create_item");
+      assert.deepStrictEqual(createdTitles, [
+        "Current steering mutation",
+        "Restored steering mutation",
+      ]);
+      boardSteeringThreadId = null;
+    }),
+);

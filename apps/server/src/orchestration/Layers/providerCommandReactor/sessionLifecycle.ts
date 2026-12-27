@@ -148,7 +148,7 @@ export function makeSessionLifecycle(
     tasks: ReturnType<typeof outstandingBackgroundTasks>,
   ) {
     if (tasks.length === 0) return;
-    const after = yield* resolveThread(threadId);
+    const after = yield* resolveThread(threadId, { includeArchived: true });
     const stillOpen = new Map(
       outstandingBackgroundTasks(after?.activities ?? []).map((task) => [task.taskId, task]),
     );
@@ -170,7 +170,7 @@ export function makeSessionLifecycle(
   const stopProviderSession = Effect.fn("stopProviderSession")(function* (
     input: Parameters<typeof providerService.stopSession>[0],
   ) {
-    const before = yield* resolveThread(input.threadId);
+    const before = yield* resolveThread(input.threadId, { includeArchived: true });
     const openTasks = outstandingBackgroundTasks(before?.activities ?? []);
     // Other providers can own remote or detached work. Their adapters must
     // report task completion themselves; closing a local handle is no proof.

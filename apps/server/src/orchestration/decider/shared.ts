@@ -258,12 +258,7 @@ export const planThreadArchives = Effect.fn("planThreadArchives")(function* ({
     readModel,
     decide,
     commands: threads
-      .filter(
-        (thread) =>
-          (thread.id !== command.threadId || scheduledSideChatCleanup === true) &&
-          thread.session !== null &&
-          thread.session.status !== "stopped",
-      )
+      .filter((thread) => thread.session !== null && thread.session.status !== "stopped")
       .map((thread) => ({
         type: "thread.session.stop",
         commandId: command.commandId,

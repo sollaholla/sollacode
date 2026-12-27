@@ -205,6 +205,76 @@ it.layer(NodeServices.layer)("decider deletion flows", (it) => {
     }),
   );
 
+  it.effect(
+    "emits thread.session-stop-requested before thread.archived for non-stopped target and side-chat sessions",
+    () =>
+      Effect.gen(function* () {
+        const seeded = yield* seedReadModel;
+        const parentId = asThreadId("thread-delete-1");
+        const sideChatId = asThreadId("thread-delete-2");
+        const makeSession = (threadId: ThreadId, status: "ready" | "running" | "stopped") => ({
+          threadId,
+          status,
+          providerName: "claudeAgent" as const,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "full-access" as const,
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:10.000Z",
+        });
+        const activeReadModel = {
+          ...seeded,
+          threads: seeded.threads.map((thread) =>
+            thread.id === parentId
+              ? { ...thread, session: makeSession(parentId, "ready") }
+              : {
+                  ...thread,
+                  isSideChat: true,
+                  sideChatParentThreadId: parentId,
+                  session: makeSession(sideChatId, "ready"),
+                },
+          ),
+        };
+        const decided = yield* decideOrchestrationCommand({
+          command: {
+            type: "thread.archive",
+            commandId: asCommandId("cmd-archive-with-live-sessions"),
+            threadId: parentId,
+          },
+          readModel: activeReadModel,
+        });
+        const events = Array.isArray(decided) ? decided : [decided];
+        expect(events.map((event) => [event.type, event.payload.threadId])).toEqual([
+          ["thread.session-stop-requested", sideChatId],
+          ["thread.session-stop-requested", parentId],
+          ["thread.archived", sideChatId],
+          ["thread.archived", parentId],
+        ]);
+
+        // Already-stopped sessions emit only thread.archived (no redundant stop).
+        const stoppedReadModel = {
+          ...seeded,
+          threads: seeded.threads.map((thread) =>
+            thread.id === parentId
+              ? { ...thread, session: makeSession(parentId, "stopped") }
+              : thread,
+          ),
+        };
+        const stoppedDecided = yield* decideOrchestrationCommand({
+          command: {
+            type: "thread.archive",
+            commandId: asCommandId("cmd-archive-already-stopped"),
+            threadId: parentId,
+          },
+          readModel: stoppedReadModel,
+        });
+        const stoppedEvents = Array.isArray(stoppedDecided) ? stoppedDecided : [stoppedDecided];
+        expect(stoppedEvents.map((event) => [event.type, event.payload.threadId])).toEqual([
+          ["thread.archived", parentId],
+        ]);
+      }),
+  );
+
   it.effect("rejects promotion of agent side chats, including deleted ones", () =>
     Effect.gen(function* () {
       const seeded = yield* seedReadModel;

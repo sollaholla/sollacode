@@ -644,32 +644,6 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
             threadId,
           })
           .pipe(Effect.mapError(failedTo("archiving the side chat")));
-        // The same cleanup a person's close gets: nothing keeps running behind it.
-        if (closing.session !== null && closing.session.status !== "stopped") {
-          yield* engine
-            .dispatch({
-              type: "thread.session.stop",
-              commandId: CommandId.make(yield* randomId),
-              threadId,
-              createdAt: DateTime.formatIso(yield* DateTime.now),
-            })
-            .pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("could not stop a closed side chat's session", {
-                  threadId,
-                  cause,
-                }),
-              ),
-            );
-        }
-        yield* terminalManager.close({ threadId }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("could not close a closed side chat's terminals", {
-              threadId,
-              cause,
-            }),
-          ),
-        );
       });
 
       if (threadId === invocation.threadId) {

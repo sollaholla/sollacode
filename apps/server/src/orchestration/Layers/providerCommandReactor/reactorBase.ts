@@ -551,12 +551,17 @@ export const makeProviderCommandReactorBase = () =>
      * spoke" walks, so a full window with no message of theirs in it (a long
      * autonomous run) falls back to the whole thread rather than miscount.
      */
-    const resolveThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const resolveThread = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      options?: { readonly includeArchived?: boolean },
+    ) {
+      const includeArchived = options?.includeArchived === true;
       const recent = yield* projectionSnapshotQuery
         .getThreadDetailById(threadId, {
           activityLimit: THREAD_DETAIL_SNAPSHOT_ACTIVITY_LIMIT,
           messageLimit: RESOLVE_THREAD_MESSAGE_LIMIT,
           includeQueuedHeldMessages: true,
+          ...(includeArchived ? { includeArchived: true } : {}),
         })
         .pipe(Effect.map(Option.getOrUndefined));
       if (
@@ -575,6 +580,7 @@ export const makeProviderCommandReactorBase = () =>
       return yield* projectionSnapshotQuery
         .getThreadDetailById(threadId, {
           activityLimit: THREAD_DETAIL_SNAPSHOT_ACTIVITY_LIMIT,
+          ...(includeArchived ? { includeArchived: true } : {}),
         })
         .pipe(Effect.map(Option.getOrUndefined));
     });

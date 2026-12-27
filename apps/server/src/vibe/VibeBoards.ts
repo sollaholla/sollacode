@@ -1917,13 +1917,20 @@ export const syncSharedWorkerActivity = Effect.fn("vibe.syncSharedWorkerActivity
 /** How long a prompt with no delivery record yet counts as on its way to the provider. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 
-export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
+export const vibeThreadHasActiveTurn = (
+  shell: OrchestrationThreadShell,
+  // @effect-diagnostics-next-line globalDate:off
+  nowMs: number = Date.now(),
+): boolean =>
   shell.archivedAt === null &&
   (shell.session?.status === "running" ||
     shell.session?.status === "starting" ||
     (shell.session?.activeTurnId ?? null) !== null ||
     shell.latestTurn?.state === "running" ||
-    (shell.pendingWork ?? null) !== null);
+    (shell.pendingWork ?? null) !== null ||
+    (shell.session?.status !== "error" &&
+      shell.session?.status !== "interrupted" &&
+      liveBackgroundTasks(shell, nowMs) !== null));
 
 /**
  * Whether an Auto-route chat has nothing running, queued or waiting on the person. A
@@ -1931,7 +1938,7 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
  */
 export const vibeIntakeChatIsIdle = (shell: OrchestrationThreadShell, nowMs: number): boolean =>
   !isThreadWorking(shell, nowMs) &&
-  !vibeThreadHasActiveTurn(shell) &&
+  !vibeThreadHasActiveTurn(shell, nowMs) &&
   !shell.hasPendingApprovals &&
   !shell.hasPendingUserInput &&
   !threadHasQueuedTurnStart(

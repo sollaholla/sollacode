@@ -931,3 +931,177 @@ it.effect("says why a snapshot has no browser to come from", () =>
     ]);
   }).pipe(Effect.provide(TestLayer)),
 );
+
+it.effect(
+  "rejects MCP HTTP calls for archived or deleted threads and allows fresh credentials after unarchive",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const archivedThreadId = ThreadId.make("vibe-steer:project-acme");
+        let threadState: "active" | "archived" | "deleted" = "active";
+        const tokens = new Map<string, McpInvocationContext.McpInvocationScope>();
+        let tokenCounter = 0;
+
+        const registry = McpSessionRegistry.McpSessionRegistry.of({
+          issue: (request) =>
+            Effect.sync(() => {
+              tokenCounter += 1;
+              const rawToken = `token-${tokenCounter}`;
+              const providerSessionId = `ps-${tokenCounter}`;
+              const capabilities = new Set(
+                request.capabilities ?? McpSessionRegistry.DEFAULT_MCP_CAPABILITIES,
+              );
+              tokens.set(rawToken, {
+                environmentId,
+                threadId: request.threadId,
+                providerSessionId,
+                providerInstanceId: request.providerInstanceId,
+                capabilities,
+                issuedAt: tokenCounter,
+              });
+              return {
+                config: {
+                  environmentId,
+                  threadId: request.threadId,
+                  providerSessionId,
+                  providerInstanceId: request.providerInstanceId,
+                  endpoint: "http://127.0.0.1/mcp",
+                  authorizationHeader: `Bearer ${rawToken}`,
+                  capabilities,
+                },
+              };
+            }),
+          resolve: (rawToken) => Effect.sync(() => tokens.get(rawToken)),
+          touch: () => Effect.void,
+          touchProviderSession: () => Effect.void,
+          setChatCapabilities: () => Effect.void,
+          noteToolsListed: () => Effect.void,
+          hasListedTools: () => Effect.succeed(false),
+          revokeProviderSession: () => Effect.void,
+          revokeThread: (id) =>
+            Effect.sync(() => {
+              for (const [key, scope] of tokens) {
+                if (scope.threadId === id) tokens.delete(key);
+              }
+            }),
+          revokeAll: Effect.sync(() => tokens.clear()),
+        });
+
+        const pingTool = Layer.effectDiscard(
+          Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            yield* server.addTool({
+              tool: new McpSchema.Tool({
+                name: "ping_tool",
+                inputSchema: { type: "object", properties: {} },
+              }),
+              annotations: Context.empty(),
+              handle: () =>
+                Effect.succeed(
+                  new McpSchema.CallToolResult({ content: [{ type: "text", text: "pong" }] }),
+                ),
+            });
+          }),
+        );
+
+        yield* HttpRouter.serve(
+          pingTool.pipe(
+            Layer.provideMerge(McpHttpServer.McpTransportLive),
+            Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+            Layer.provide(
+              Layer.mock(ProjectionSnapshotQuery)({
+                getThreadLifecycleState: () => Effect.succeed(threadState),
+              }),
+            ),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const post = (authHeader: string, body: string, sessionId?: string) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: authHeader,
+              ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+            },
+            body: HttpBody.text(body, "application/json"),
+          });
+
+        const firstCredential = yield* registry.issue({
+          threadId: archivedThreadId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        });
+        const init = yield* post(
+          firstCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-test","version":"1.0.0"}}}`,
+        );
+        expect(init.status).toBe(200);
+        const sessionId = init.headers["mcp-session-id"]!;
+
+        const activeCall = yield* post(
+          firstCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`,
+          sessionId,
+        );
+        expect(activeCall.status).toBe(200);
+        expect(yield* activeCall.text).toContain("pong");
+
+        // Archiving immediately locks out in-flight calls even before revokeThread drains,
+        // and evicts the credential from the registry.
+        threadState = "archived";
+        const archivedCall = yield* post(
+          firstCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`,
+          sessionId,
+        );
+        expect(archivedCall.status).toBe(401);
+        expect(yield* archivedCall.text).toContain("archived");
+        expect(
+          yield* registry.resolve(
+            firstCredential.config.authorizationHeader.slice("Bearer ".length),
+          ),
+        ).toBeUndefined();
+
+        // Deleted threads are rejected the same way.
+        const secondCredential = yield* registry.issue({
+          threadId: archivedThreadId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        });
+        threadState = "deleted";
+        const deletedCall = yield* post(
+          secondCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`,
+          sessionId,
+        );
+        expect(deletedCall.status).toBe(401);
+        expect(yield* deletedCall.text).toContain("deleted");
+
+        // Unarchiving + issuing a fresh credential works cleanly while the old credential stays dead.
+        threadState = "active";
+        const staleAfterUnarchive = yield* post(
+          firstCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`,
+          sessionId,
+        );
+        expect(staleAfterUnarchive.status).toBe(401);
+
+        const freshCredential = yield* registry.issue({
+          threadId: archivedThreadId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        });
+        const freshInit = yield* post(
+          freshCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":6,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-test","version":"1.0.0"}}}`,
+        );
+        expect(freshInit.status).toBe(200);
+        const freshCall = yield* post(
+          freshCredential.config.authorizationHeader,
+          `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`,
+          freshInit.headers["mcp-session-id"]!,
+        );
+        expect(freshCall.status).toBe(200);
+        expect(yield* freshCall.text).toContain("pong");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

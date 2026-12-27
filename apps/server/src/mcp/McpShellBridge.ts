@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { isVibeReviewThreadId } from "@t3tools/contracts";
+import { isVibeReviewThreadId, type ThreadId } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "./McpProviderSession.ts";
 import {
   MAX_TOOL_CALL_TIMEOUT_MS,
@@ -213,17 +213,28 @@ ${command} list${suffix}
  * instructions a provider already holds keep working after its session is
  * replaced and repeat as identical text.
  */
-export function mcpShellBridgePath(config: McpProviderSessionConfig, stateDir: string): string {
+export function mcpShellBridgePathForThread(threadId: ThreadId, stateDir: string): string {
   return NodePath.join(
     stateDir,
     "mcp-tools",
-    `thread-${config.threadId.replaceAll(/[^A-Za-z0-9_-]/g, "_")}.cjs`,
+    `thread-${threadId.replaceAll(/[^A-Za-z0-9_-]/g, "_")}.cjs`,
   );
+}
+
+export function mcpShellBridgePath(config: McpProviderSessionConfig, stateDir: string): string {
+  return mcpShellBridgePathForThread(config.threadId, stateDir);
+}
+
+export async function removeMcpShellBridgeForThread(
+  threadId: ThreadId,
+  stateDir: string,
+): Promise<void> {
+  await NodeFSP.rm(mcpShellBridgePathForThread(threadId, stateDir), { force: true });
 }
 
 export async function removeMcpShellBridge(
   config: McpProviderSessionConfig,
   stateDir: string,
 ): Promise<void> {
-  await NodeFSP.rm(mcpShellBridgePath(config, stateDir), { force: true });
+  await removeMcpShellBridgeForThread(config.threadId, stateDir);
 }

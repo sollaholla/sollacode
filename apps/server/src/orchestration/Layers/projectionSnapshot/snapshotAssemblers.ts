@@ -25,6 +25,7 @@ export function makeSnapshotAssemblers(deps: SnapshotAssemblerDeps) {
   });
 
   const entityLookups = makeEntityLookupAssemblers({
+    sql: deps.sql,
     repositoryIdentityResolver: deps.repositoryIdentityResolver,
     snapshotQueries: deps.snapshotQueries,
     threadQueries: deps.threadQueries,
@@ -46,6 +47,7 @@ export function makeSnapshotAssemblers(deps: SnapshotAssemblerDeps) {
     getThreadCheckpointContext: entityLookups.getThreadCheckpointContext,
     getFullThreadDiffContext: entityLookups.getFullThreadDiffContext,
     getThreadShellById: entityLookups.getThreadShellById,
+    getThreadLifecycleState: entityLookups.getThreadLifecycleState,
     getProjectStatisticsRows: projectStatistics.getProjectStatisticsRows,
   };
 }

@@ -974,9 +974,14 @@ export function makeApprovalAndForkHandlers(
     event: Extract<ProviderIntentEvent, { type: "thread.session-stop-requested" }>,
   ) {
     forceSendBursts.delete(String(event.payload.threadId));
-    if (isVibeDeployThreadId(event.payload.threadId)) {
+    if (
+      isVibeDeployThreadId(event.payload.threadId) &&
+      !event.commandId?.startsWith("vibe-rotate-deploy:")
+    ) {
       // Persist explicit cancellation BEFORE stopping the provider session so
       // startup recovery never reattaches or restarts a cancelled deploy.
+      // Rotating an idle saturated Deploy epoch (`vibe-rotate-deploy:*`) is
+      // not a deploy cancellation.
       yield* vibeStore
         .recordDeployStopIntent({
           threadId: event.payload.threadId,
@@ -985,8 +990,22 @@ export function makeApprovalAndForkHandlers(
         })
         .pipe(Effect.ignoreCause({ log: true }));
     }
-    const thread = yield* resolveThread(event.payload.threadId);
+    // Archiving emits `thread.session-stop-requested` and `thread.archived` in
+    // one transaction, so the thread is often already archived by the time
+    // this async reactor runs. Include archived rows so teardown never skips.
+    const thread = yield* resolveThread(event.payload.threadId, { includeArchived: true });
     if (!thread) {
+      // Even if the thread was deleted before this reactor drained, still stop
+      // any surviving provider process so it cannot outlive the chat.
+      yield* stopProviderSession({ threadId: event.payload.threadId }).pipe(
+        Effect.timeout("5 seconds"),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("provider session stop did not settle before the deadline", {
+            threadId: event.payload.threadId,
+            cause,
+          }),
+        ),
+      );
       return;
     }
 

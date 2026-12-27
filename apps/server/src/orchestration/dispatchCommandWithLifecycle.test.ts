@@ -38,7 +38,7 @@ import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 
 describe("HTTP orchestration dispatch lifecycle parity", () => {
   it.effect(
-    "queues commands through ServerRuntimeStartup and stops active session + closes terminals on thread.archive",
+    "queues commands through ServerRuntimeStartup and dispatches thread.archive without duplicate session stop or direct terminal close",
     () =>
       Effect.gen(function* () {
         const dispatched: Array<OrchestrationCommand> = [];
@@ -136,12 +136,9 @@ describe("HTTP orchestration dispatch lifecycle parity", () => {
               ),
             );
             expect(response.status).toBe(200);
-            expect(enqueueCount).toBe(2);
-            expect(dispatched.map((cmd) => cmd.type)).toEqual([
-              "thread.archive",
-              "thread.session.stop",
-            ]);
-            expect(closeTerminals).toHaveBeenCalledWith({ threadId });
+            expect(enqueueCount).toBe(1);
+            expect(dispatched.map((cmd) => cmd.type)).toEqual(["thread.archive"]);
+            expect(closeTerminals).not.toHaveBeenCalled();
           }),
           Effect.promise(() => app.dispose()),
         );

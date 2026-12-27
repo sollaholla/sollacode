@@ -16,6 +16,9 @@ import {
   checkpointRefPrefixForThread,
 } from "../../checkpointing/Utils.ts";
 import { ServerConfig } from "../../config.ts";
+import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import { removeMcpShellBridgeForThread } from "../../mcp/McpShellBridge.ts";
 import {
   listUnfinishedThreadDeletions,
   purgeDeletedThreadPersistence,
@@ -67,6 +70,31 @@ const make = Effect.gen(function* () {
   const pathOption = yield* Effect.serviceOption(Path.Path);
   const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
   const checkpointStoreOption = yield* Effect.serviceOption(CheckpointStore);
+  const mcpRegistryOption = yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry);
+
+  const revokeThreadMcpCredentials = (threadId: ThreadId) =>
+    logCleanupCauseUnlessInterrupted({
+      effect: (Option.isSome(mcpRegistryOption)
+        ? mcpRegistryOption.value.revokeThread(threadId)
+        : McpSessionRegistry.revokeActiveMcpThread(threadId)
+      ).pipe(
+        Effect.andThen(Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId))),
+      ),
+      message: "thread cleanup skipped MCP credential revocation",
+      threadId,
+    });
+
+  const removeThreadMcpShellBridge = (threadId: ThreadId) => {
+    if (Option.isNone(serverConfigOption)) {
+      return Effect.void;
+    }
+    const stateDir = serverConfigOption.value.stateDir;
+    return logCleanupCauseUnlessInterrupted({
+      effect: Effect.promise(() => removeMcpShellBridgeForThread(threadId, stateDir)),
+      message: "thread cleanup skipped MCP shell bridge removal",
+      threadId,
+    });
+  };
 
   const stopProviderSession = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
@@ -179,6 +207,8 @@ const make = Effect.gen(function* () {
     });
 
   const processThreadDeleted = Effect.fn("processThreadDeleted")(function* (threadId: ThreadId) {
+    yield* revokeThreadMcpCredentials(threadId);
+    yield* removeThreadMcpShellBridge(threadId);
     yield* stopProviderSession(threadId);
     yield* closeThreadTerminals(threadId);
     yield* deleteThreadArtifacts(threadId);
@@ -187,16 +217,37 @@ const make = Effect.gen(function* () {
     yield* purgeThreadPersistence(threadId);
   });
 
-  const closeArchivedSideChatTerminals = (threadId: ThreadId) =>
+  const revokeArchivedThreadMcpImmediately = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
       effect: projection
         .getThreadShellById(threadId)
         .pipe(
           Effect.flatMap((active) =>
-            Option.isNone(active) ? terminalManager.close({ threadId }) : Effect.void,
+            Option.isNone(active) ? revokeThreadMcpCredentials(threadId) : Effect.void,
           ),
         ),
-      message: "archive cleanup skipped closing side-chat terminals",
+      message: "archive cleanup skipped immediate MCP credential revocation",
+      threadId,
+    });
+
+  const cleanupArchivedThread = (threadId: ThreadId) =>
+    logCleanupCauseUnlessInterrupted({
+      effect: projection.getThreadShellById(threadId).pipe(
+        Effect.flatMap((active) =>
+          Option.isNone(active)
+            ? Effect.gen(function* () {
+                yield* revokeThreadMcpCredentials(threadId);
+                yield* removeThreadMcpShellBridge(threadId);
+                yield* logCleanupCauseUnlessInterrupted({
+                  effect: terminalManager.close({ threadId }),
+                  message: "archive cleanup skipped closing thread terminals",
+                  threadId,
+                });
+              })
+            : Effect.void,
+        ),
+      ),
+      message: "archive cleanup skipped archived thread teardown",
       threadId,
     });
 
@@ -214,18 +265,20 @@ const make = Effect.gen(function* () {
     );
 
   const worker = yield* makeThreadDeletionWorker(processThreadDeletedSafely);
-  const archiveWorker = yield* makeDrainableWorker(closeArchivedSideChatTerminals);
+  const archiveWorker = yield* makeDrainableWorker(cleanupArchivedThread);
 
   const start: ThreadDeletionReactorShape["start"] = Effect.fn("start")(function* () {
     yield* Effect.forkScoped(
       Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) => {
-        if (event.type === "thread.deleted") return worker.enqueue(event.payload.threadId);
-        if (
-          event.type === "thread.archived" &&
-          (event.payload.archivedWithParentThreadId !== undefined ||
-            event.payload.scheduledSideChatCleanup === true)
-        ) {
-          return archiveWorker.enqueue(event.payload.threadId);
+        if (event.type === "thread.deleted") {
+          return revokeThreadMcpCredentials(event.payload.threadId).pipe(
+            Effect.andThen(worker.enqueue(event.payload.threadId)),
+          );
+        }
+        if (event.type === "thread.archived") {
+          return revokeArchivedThreadMcpImmediately(event.payload.threadId).pipe(
+            Effect.andThen(archiveWorker.enqueue(event.payload.threadId)),
+          );
         }
         return Effect.void;
       }),

@@ -1150,4 +1150,78 @@ describe("VibeBoards board-level steering lifecycle", () => {
       );
     },
   );
+
+  it.effect(
+    "treats a saturated steering chat with live background tasks as busy instead of rotating it",
+    () => {
+      const world: TestWorld = {
+        commands: [],
+        shells: new Map(),
+        defaultModel: model,
+      };
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const nowMs = Date.parse("2026-12-15T10:05:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const sql = yield* SqlClient.SqlClient;
+        const boards = yield* VibeBoards;
+        const first = yield* boards.steerBoard({
+          projectId,
+          prompt: "Start background audit",
+        });
+
+        // Mark turn completed and saturate the turn count, while keeping a live background task.
+        const shell = world.shells.get(first.threadId)!;
+        world.shells.set(first.threadId, {
+          ...shell,
+          latestTurn: {
+            turnId: TurnId.make("turn-settled"),
+            state: "completed",
+            requestedAt: "2026-12-15T10:00:00.000Z",
+            startedAt: "2026-12-15T10:00:00.000Z",
+            completedAt: "2026-12-15T10:00:30.000Z",
+            assistantMessageId: null,
+          },
+          session: {
+            ...shell.session!,
+            status: "ready",
+            activeTurnId: null,
+          },
+          backgroundTasks: {
+            count: 1,
+            startedAt: "2026-12-15T10:00:25.000Z",
+            lastActivityAt: "2026-12-15T10:04:30.000Z",
+          },
+        });
+        for (let i = 0; i < 40; i += 1) {
+          yield* sql`
+            INSERT INTO projection_thread_messages
+              (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+            VALUES (
+              ${`steer-turn-${i}`},
+              ${first.threadId},
+              'user',
+              ${`Turn ${i}`},
+              0,
+              '2026-12-15T10:00:00.000Z',
+              '2026-12-15T10:00:00.000Z'
+            )
+          `;
+        }
+
+        const error = yield* Effect.flip(
+          boards.steerBoard({
+            projectId,
+            prompt: "Follow up while background task runs",
+          }),
+        );
+        assert.strictEqual(error._tag, "VibeInvalidRequestError");
+        assert.include(error.message, "already running");
+        assert.deepStrictEqual(
+          world.commands.filter((cmd) => cmd.type === "thread.archive"),
+          [],
+        );
+      }).pipe(Effect.provide(makeTestLayer(world)));
+    },
+  );
 });

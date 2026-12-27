@@ -114,6 +114,8 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
   const managedNativeEventLogger =
     options?.nativeEventLogger === undefined ? nativeEventLogger : undefined;
 
+  const spawnClaudeCodeProcess = options?.spawnClaudeCodeProcess ?? spawnClaudeProcessGroup;
+
   const createQuery =
     options?.createQuery ??
     (async (input: {
@@ -130,7 +132,7 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
         options:
           input.options.spawnClaudeCodeProcess !== undefined
             ? input.options
-            : { ...input.options, spawnClaudeCodeProcess: spawnClaudeProcessGroup },
+            : { ...input.options, spawnClaudeCodeProcess },
       });
       return warmQuery.query(input.prompt) as ClaudeQueryRuntime;
     });
@@ -308,6 +310,7 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
     claudeSdkExecutablePath,
     managedNativeEventLogger,
     createQuery,
+    spawnClaudeCodeProcess,
     createMcpProxy,
     materializeFork,
     sessions,

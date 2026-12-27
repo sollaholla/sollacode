@@ -26,8 +26,13 @@ import {
   type SharedReceiptKind,
 } from "../provider/sharedConversationRegistry.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
+import {
+  mcpServerInstructionsForScope,
+  TERMINAL_AGENT_PROVIDER_INSTANCE_ID,
+} from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { getActiveSharedToolResultStore } from "./SharedToolResultStore.ts";
 import { readToolCallLimits, toolCallDeadlineMs } from "./toolWaits.ts";
@@ -116,6 +121,37 @@ const unauthorized = HttpServerResponse.jsonUnsafe(
     headers: {
       "cache-control": "no-store",
       "www-authenticate": "Bearer",
+    },
+  },
+);
+
+const inactiveThreadResponse = (state: "archived" | "deleted") =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      error: "thread_inactive",
+      message:
+        state === "deleted"
+          ? "This chat has been deleted and can no longer call host MCP tools."
+          : "This chat has been archived and can no longer call host MCP tools.",
+    },
+    {
+      status: 401,
+      headers: {
+        "cache-control": "no-store",
+        "www-authenticate": "Bearer",
+      },
+    },
+  );
+
+const threadStateUnavailableResponse = HttpServerResponse.jsonUnsafe(
+  {
+    error: "thread_state_unavailable",
+    message: "Could not verify whether this chat is active.",
+  },
+  {
+    status: 503,
+    headers: {
+      "cache-control": "no-store",
     },
   },
 );
@@ -668,106 +704,184 @@ export const normalizeMcpHttpResponse = (
     : normalized;
 };
 
-const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
-  Effect.map(
-    (registry): McpAuthMiddleware =>
-      Effect.fn("McpHttpServer.authenticateRequest")(function* (httpEffect) {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const maxBodyBytes = yield* McpMaxBodyBytes;
-        const authorization = request.headers.authorization;
-        const token =
-          authorization?.startsWith("Bearer ") === true
-            ? authorization.slice("Bearer ".length).trim()
-            : "";
-        const resolved = yield* registry.resolve(token);
-        if (!resolved) {
-          // Without this the only symptom of a dead credential is the agent
-          // quietly losing the whole `t3-code` toolkit for the rest of its
-          // session, with nothing on the server to explain why.
-          yield* Effect.logWarning("rejected MCP request with an unusable credential", {
-            reason: token.length === 0 ? "missing_bearer_token" : "unknown_or_expired_token",
+function readOptionalMethod<T extends object, K extends keyof T>(
+  target: T | null | undefined,
+  key: K,
+): NonNullable<T[K]> | undefined {
+  if (!target) return undefined;
+  try {
+    const value = target[key];
+    return typeof value === "function" && !Effect.isEffect(value)
+      ? (value as NonNullable<T[K]>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const layerProjectionOption = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+  const checkThreadInactive = (
+    resolved: McpInvocationContext.McpInvocationScope,
+    projectionOption: Option.Option<ProjectionSnapshotQuery["Service"]>,
+  ): Effect.Effect<"archived" | "deleted" | null, ProjectionRepositoryError> => {
+    if (Option.isNone(projectionOption) || isSharedHost(resolved.threadId)) {
+      return Effect.succeed(null);
+    }
+    const projection = projectionOption.value;
+    const getLifecycleState = readOptionalMethod(projection, "getThreadLifecycleState");
+    if (getLifecycleState !== undefined) {
+      return getLifecycleState(resolved.threadId).pipe(
+        Effect.map((state) => (state === "archived" || state === "deleted" ? state : null)),
+      );
+    }
+    const getThreadShellById = readOptionalMethod(projection, "getThreadShellById");
+    if (getThreadShellById === undefined) {
+      return Effect.succeed(null);
+    }
+    const getThreadDetailById = readOptionalMethod(projection, "getThreadDetailById");
+    return Effect.gen(function* () {
+      const shell = yield* getThreadShellById(resolved.threadId);
+      if (Option.isSome(shell)) {
+        return shell.value.archivedAt != null ? ("archived" as const) : null;
+      }
+      if (getThreadDetailById !== undefined) {
+        const detail = yield* getThreadDetailById(resolved.threadId, {
+          activityLimit: 0,
+          messageLimit: 0,
+          includeArchived: true,
+        });
+        if (Option.isSome(detail)) {
+          return detail.value.archivedAt != null ? ("archived" as const) : null;
+        }
+      }
+      return resolved.providerInstanceId === TERMINAL_AGENT_PROVIDER_INSTANCE_ID
+        ? null
+        : ("archived" as const);
+    });
+  };
+
+  return Effect.fn("McpHttpServer.authenticateRequest")(function* (
+    httpEffect: AuthenticatedHttpEffect,
+  ) {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const maxBodyBytes = yield* McpMaxBodyBytes;
+    const authorization = request.headers.authorization;
+    const token =
+      authorization?.startsWith("Bearer ") === true
+        ? authorization.slice("Bearer ".length).trim()
+        : "";
+    const resolved = yield* registry.resolve(token);
+    if (!resolved) {
+      // Without this the only symptom of a dead credential is the agent
+      // quietly losing the whole `t3-code` toolkit for the rest of its
+      // session, with nothing on the server to explain why.
+      yield* Effect.logWarning("rejected MCP request with an unusable credential", {
+        reason: token.length === 0 ? "missing_bearer_token" : "unknown_or_expired_token",
+      });
+      return unauthorized;
+    }
+    const projectionOption = Option.isSome(layerProjectionOption)
+      ? layerProjectionOption
+      : yield* Effect.serviceOption(ProjectionSnapshotQuery);
+    const inactiveCheck = yield* checkThreadInactive(resolved, projectionOption).pipe(
+      Effect.result,
+    );
+    if (inactiveCheck._tag === "Failure") {
+      yield* Effect.logWarning(
+        "rejected MCP request because thread activity could not be verified",
+        {
+          threadId: resolved.threadId,
+          cause: inactiveCheck.failure,
+        },
+      );
+      return threadStateUnavailableResponse;
+    }
+    if (inactiveCheck.success !== null) {
+      yield* registry.revokeThread(resolved.threadId);
+      yield* Effect.logWarning("rejected MCP request for an inactive thread", {
+        threadId: resolved.threadId,
+        reason: inactiveCheck.success,
+      });
+      return inactiveThreadResponse(inactiveCheck.success);
+    }
+    // One credential serves connections with different limits (a provider's own client and
+    // the shell bridge), so each says its own on the request.
+    const { limitMs, usualMs } = readToolCallLimits(request.headers);
+    const invocation = limitMs === undefined ? resolved : { ...resolved, toolCallLimitMs: limitMs };
+
+    let requestedToolCalls: ReadonlyMap<string, string> = new Map();
+    // Read before the call runs: by the time it answers, the chat may be on its next request.
+    const requestId = getLiveSharedTurn(invocation.threadId)?.turnId ?? null;
+    let toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined;
+    let toolListRequested = false;
+    if (request.method === "POST") {
+      const declaredLength = request.headers["content-length"];
+      if (declaredLength !== undefined) {
+        const declaredBytes = Number(declaredLength);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
+          return mcpBodyTooLargeResponse(maxBodyBytes);
+        }
+      }
+      const rawBodyResult = yield* request.text.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
+        Effect.matchCauseEffect({
+          onFailure: (cause) =>
+            isMaxBodySizeCause(cause)
+              ? Effect.succeed({ _tag: "too-large" as const })
+              : Effect.failCause(cause).pipe(Effect.orDie),
+          onSuccess: (text) => Effect.succeed({ _tag: "ok" as const, text }),
+        }),
+      );
+      if (rawBodyResult._tag === "too-large") {
+        return mcpBodyTooLargeResponse(maxBodyBytes);
+      }
+      if (Buffer.byteLength(rawBodyResult.text, "utf8") > maxBodyBytes) {
+        return mcpBodyTooLargeResponse(maxBodyBytes);
+      }
+      const trimmedBody = rawBodyResult.text.trim();
+      if (trimmedBody.length > 0) {
+        const parsedResult = yield* decodeMcpJsonBody(trimmedBody).pipe(Effect.result);
+        if (parsedResult._tag === "Failure") {
+          return mcpMalformedJsonResponse;
+        }
+        toolCallsById = extractMcpToolCalls(parsedResult.success);
+        toolListRequested = requestsToolList(parsedResult.success);
+        requestedToolCalls = extractRequestedToolCalls(parsedResult.success);
+        for (const [callId, toolName] of requestedToolCalls) {
+          publishSharedThreadObservation(invocation.threadId, {
+            kind: "tool.started",
+            toolName,
+            callId,
+            requestId,
           });
-          return unauthorized;
         }
-        // One credential serves connections with different limits (a provider's own client and
-        // the shell bridge), so each says its own on the request.
-        const { limitMs, usualMs } = readToolCallLimits(request.headers);
-        const invocation =
-          limitMs === undefined ? resolved : { ...resolved, toolCallLimitMs: limitMs };
+      }
+    }
 
-        let requestedToolCalls: ReadonlyMap<string, string> = new Map();
-        // Read before the call runs: by the time it answers, the chat may be on its next request.
-        const requestId = getLiveSharedTurn(invocation.threadId)?.turnId ?? null;
-        let toolCallsById: ReadonlyMap<string | number, McpToolCallMetadata> | undefined;
-        let toolListRequested = false;
-        if (request.method === "POST") {
-          const declaredLength = request.headers["content-length"];
-          if (declaredLength !== undefined) {
-            const declaredBytes = Number(declaredLength);
-            if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
-              return mcpBodyTooLargeResponse(maxBodyBytes);
-            }
-          }
-          const rawBodyResult = yield* request.text.pipe(
-            Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
-            Effect.matchCauseEffect({
-              onFailure: (cause) =>
-                isMaxBodySizeCause(cause)
-                  ? Effect.succeed({ _tag: "too-large" as const })
-                  : Effect.failCause(cause).pipe(Effect.orDie),
-              onSuccess: (text) => Effect.succeed({ _tag: "ok" as const, text }),
-            }),
-          );
-          if (rawBodyResult._tag === "too-large") {
-            return mcpBodyTooLargeResponse(maxBodyBytes);
-          }
-          if (Buffer.byteLength(rawBodyResult.text, "utf8") > maxBodyBytes) {
-            return mcpBodyTooLargeResponse(maxBodyBytes);
-          }
-          const trimmedBody = rawBodyResult.text.trim();
-          if (trimmedBody.length > 0) {
-            const parsedResult = yield* decodeMcpJsonBody(trimmedBody).pipe(Effect.result);
-            if (parsedResult._tag === "Failure") {
-              return mcpMalformedJsonResponse;
-            }
-            toolCallsById = extractMcpToolCalls(parsedResult.success);
-            toolListRequested = requestsToolList(parsedResult.success);
-            requestedToolCalls = extractRequestedToolCalls(parsedResult.success);
-            for (const [callId, toolName] of requestedToolCalls) {
-              publishSharedThreadObservation(invocation.threadId, {
-                kind: "tool.started",
-                toolName,
-                callId,
-                requestId,
-              });
-            }
-          }
-        }
-
-        return yield* httpEffect.pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-          Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
-          // Before the map below, so a shared chat still sees the call finish.
-          endOverdueToolCall(usualMs, toolCallsById),
-          Effect.map((response) =>
-            normalizeMcpHttpResponse(
-              response,
-              invocation,
-              toolCallsById,
-              requestedToolCalls,
-              requestId,
-            ),
-          ),
-          Effect.tap((response) =>
-            toolListRequested && carriesToolList(response)
-              ? registry.noteToolsListed(resolved.providerSessionId)
-              : Effect.void,
-          ),
-        );
-      }),
-  ),
-  Effect.withSpan("McpHttpServer.makeAuthMiddleware"),
-);
+    return yield* httpEffect.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
+      // Before the map below, so a shared chat still sees the call finish.
+      endOverdueToolCall(usualMs, toolCallsById),
+      Effect.map((response) =>
+        normalizeMcpHttpResponse(
+          response,
+          invocation,
+          toolCallsById,
+          requestedToolCalls,
+          requestId,
+        ),
+      ),
+      Effect.tap((response) =>
+        toolListRequested && carriesToolList(response)
+          ? registry.noteToolsListed(resolved.providerSessionId)
+          : Effect.void,
+      ),
+    );
+  }) satisfies McpAuthMiddleware;
+}).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
 
 const McpAuthMiddlewareLive = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;

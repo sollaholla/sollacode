@@ -9412,7 +9412,11 @@ export const make = Effect.gen(function* () {
               break;
             }
             if (reusable.kind === "reuse-active") {
-              if (vibeThreadHasActiveTurn(reusable.shell)) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              if (
+                vibeThreadHasActiveTurn(reusable.shell, nowMs) ||
+                liveBackgroundTasks(reusable.shell, nowMs) !== null
+              ) {
                 break;
               }
               const userTurns = yield* store

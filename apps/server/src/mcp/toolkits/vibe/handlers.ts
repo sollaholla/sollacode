@@ -3,12 +3,14 @@ import {
   isVibeDeployThreadId,
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
+  isVibeSteerThreadId,
   isVibeWorkerThreadId,
   type EnvironmentId,
   NonNegativeInt,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  VIBE_STEER_THREAD_ID_PREFIX,
   type ModelSelection,
-  type ProjectId,
+  ProjectId,
   type ServerProvider,
   type ThreadId,
   type VibeItem,
@@ -81,6 +83,36 @@ const VIBE_ROLE_READONLY_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new S
   "preview_release",
   "release_history",
 ]);
+
+/** Read-only Vibe board actions that never mutate board state. */
+const VIBE_READONLY_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
+  ...VIBE_ROLE_READONLY_BOARD_ACTIONS,
+  "check_verification_config",
+]);
+
+function readOptionalMethod<T extends object, K extends keyof T>(
+  target: T | null | undefined,
+  key: K,
+): NonNullable<T[K]> | undefined {
+  if (!target) return undefined;
+  try {
+    const value = target[key];
+    return typeof value === "function" && !Effect.isEffect(value)
+      ? (value as NonNullable<T[K]>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseVibeSteerProjectIdFromThreadId(threadId: ThreadId): ProjectId | null {
+  if (!isVibeSteerThreadId(threadId)) return null;
+  const remainder = threadId.slice(VIBE_STEER_THREAD_ID_PREFIX.length);
+  if (remainder.length === 0) return null;
+  const separator = remainder.indexOf(":");
+  const candidate = separator === -1 ? remainder : remainder.slice(0, separator);
+  return candidate.length > 0 ? ProjectId.make(candidate) : null;
+}
 
 /** Actions a Vibe worker thread is allowed to call (read-only inspection, own durable jobs, or filing a separate follow-up bug). */
 const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
@@ -752,6 +784,126 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
 
   const boards = yield* VibeBoards;
   const mapErr = toToolError(threadId);
+
+  if (!VIBE_READONLY_BOARD_ACTIONS.has(input.action)) {
+    const projection = yield* ProjectionSnapshotQuery;
+    const getLifecycleState = readOptionalMethod(projection, "getThreadLifecycleState");
+    const getStoreThreadState = readOptionalMethod(boards.store, "getThreadState");
+    const getThreadShellById = readOptionalMethod(projection, "getThreadShellById");
+    const getThreadDetailById = readOptionalMethod(projection, "getThreadDetailById");
+    let callerLifecycle: "active" | "archived" | "deleted" | "absent" | null = null;
+    let callerProjectId: ProjectId | null = null;
+
+    if (getLifecycleState !== undefined) {
+      callerLifecycle = yield* getLifecycleState(threadId).pipe(Effect.mapError(mapErr));
+    } else if (getStoreThreadState !== undefined) {
+      callerLifecycle = yield* getStoreThreadState(threadId).pipe(Effect.mapError(mapErr));
+    } else if (getThreadShellById !== undefined) {
+      const shell = yield* getThreadShellById(threadId).pipe(Effect.mapError(mapErr));
+      if (Option.isSome(shell)) {
+        callerProjectId = shell.value.projectId;
+        callerLifecycle = shell.value.archivedAt != null ? "archived" : "active";
+      } else if (getThreadDetailById !== undefined) {
+        const detail = yield* getThreadDetailById(threadId, {
+          activityLimit: 0,
+          messageLimit: 0,
+          includeArchived: true,
+        }).pipe(Effect.mapError(mapErr));
+        if (Option.isSome(detail)) {
+          callerProjectId = detail.value.projectId;
+          callerLifecycle = detail.value.archivedAt != null ? "archived" : "active";
+        } else {
+          callerLifecycle = "absent";
+        }
+      } else {
+        callerLifecycle = "absent";
+      }
+    }
+
+    if (callerLifecycle === "archived") {
+      return yield* new VibeToolError({
+        threadId,
+        detail: "This chat has been archived and can no longer modify the Vibe board.",
+      });
+    }
+    if (callerLifecycle === "deleted") {
+      return yield* new VibeToolError({
+        threadId,
+        detail: "This chat has been deleted and can no longer modify the Vibe board.",
+      });
+    }
+    if (
+      callerLifecycle === "absent" &&
+      !isOrchestratorThreadId(threadId) &&
+      getLifecycleState === undefined &&
+      getStoreThreadState === undefined
+    ) {
+      return yield* new VibeToolError({
+        threadId,
+        detail: "This chat is no longer active and can no longer modify the Vibe board.",
+      });
+    }
+
+    if (isVibeSteerThreadId(threadId)) {
+      if (callerProjectId === null && getThreadShellById !== undefined) {
+        const shell = yield* getThreadShellById(threadId).pipe(
+          Effect.orElseSucceed(() => Option.none()),
+        );
+        if (Option.isSome(shell)) {
+          callerProjectId = shell.value.projectId;
+        }
+      }
+      const steerProjectId =
+        callerProjectId ?? parseVibeSteerProjectIdFromThreadId(threadId) ?? input.projectId ?? null;
+      if (steerProjectId !== null) {
+        let currentSteeringThreadId: ThreadId | null = null;
+        const getStoredBoard = readOptionalMethod(boards.store, "getBoard");
+        const getBoardSnapshot = readOptionalMethod(boards, "snapshot");
+        if (getStoredBoard !== undefined) {
+          const storedBoard = yield* getStoredBoard(steerProjectId).pipe(
+            Effect.orElseSucceed(() => Option.none()),
+          );
+          if (Option.isSome(storedBoard)) {
+            currentSteeringThreadId = storedBoard.value.steeringThreadId ?? null;
+          }
+        } else if (getBoardSnapshot !== undefined) {
+          const snapshot = yield* getBoardSnapshot(steerProjectId).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
+          );
+          if (snapshot !== null) {
+            currentSteeringThreadId = snapshot.steering?.threadId ?? null;
+          }
+        }
+        if (currentSteeringThreadId !== null && currentSteeringThreadId !== threadId) {
+          let replacementIsActive = false;
+          if (getLifecycleState !== undefined) {
+            replacementIsActive =
+              (yield* getLifecycleState(currentSteeringThreadId).pipe(
+                Effect.orElseSucceed(() => "absent" as const),
+              )) === "active";
+          } else if (getStoreThreadState !== undefined) {
+            replacementIsActive =
+              (yield* getStoreThreadState(currentSteeringThreadId).pipe(
+                Effect.orElseSucceed(() => "absent" as const),
+              )) === "active";
+          } else if (getThreadShellById !== undefined) {
+            const replacementShell = yield* getThreadShellById(currentSteeringThreadId).pipe(
+              Effect.orElseSucceed(() => Option.none()),
+            );
+            replacementIsActive =
+              Option.isSome(replacementShell) && replacementShell.value.archivedAt == null;
+          }
+          if (replacementIsActive) {
+            return yield* new VibeToolError({
+              threadId,
+              detail:
+                "This steering chat has been superseded by a newer active steering chat and can no longer modify the Vibe board.",
+            });
+          }
+        }
+      }
+    }
+  }
 
   switch (input.action) {
     case "check_verification_config": {

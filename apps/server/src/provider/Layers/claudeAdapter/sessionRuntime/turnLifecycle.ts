@@ -4,7 +4,11 @@
  *
  * @module claudeAdapter/sessionRuntime/turnLifecycle
  */
-import { type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  type SDKMessage,
+  type SDKResultMessage,
+  type SpawnedProcess,
+} from "@anthropic-ai/claude-agent-sdk";
 import {
   type EventId,
   type ProviderRuntimeEvent,
@@ -15,11 +19,17 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
+import {
+  forceTerminateSpawnedClaudeProcess,
+  requestGracefulStopSpawnedClaudeProcess,
+} from "../../../claudeProcessGroup.ts";
 import { claudeTurnUsage } from "../../../claudeTurnUsage.ts";
 import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../../Errors.ts";
 import { isProcessShuttingDown } from "../../../processShutdown.ts";
@@ -49,6 +59,27 @@ import {
   PROVIDER,
 } from "../types.ts";
 import type { ClaudeRuntimeEmitters } from "./runtimeEmitters.ts";
+
+const CLAUDE_STOP_TASKS_TIMEOUT = Duration.millis(1_500);
+const CLAUDE_PROCESS_EXIT_GRACE = Duration.millis(1_000);
+
+const waitForSpawnedProcessExit = (proc: SpawnedProcess): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    if (proc.exitCode !== null) {
+      resume(Effect.void);
+      return;
+    }
+    const onExit = () => resume(Effect.void);
+    const emitter = proc as SpawnedProcess & {
+      readonly off?: (event: "exit", listener: () => void) => void;
+      readonly removeListener?: (event: "exit", listener: () => void) => void;
+    };
+    proc.on("exit", onExit);
+    return Effect.sync(() => {
+      if (emitter.off) emitter.off("exit", onExit);
+      else emitter.removeListener?.("exit", onExit);
+    });
+  });
 
 export interface ClaudeTurnLifecycleDeps {
   readonly sessions: Map<ThreadId, ClaudeSessionContext>;
@@ -470,6 +501,36 @@ export function makeClaudeTurnLifecycle(deps: ClaudeTurnLifecycleDeps) {
     );
     context.pendingPromptAcceptances.clear();
 
+    // Best-effort bounded cancellation of open background tasks (monitors,
+    // subagents, backgrounded commands) before tearing down the CLI transport.
+    const stopTask = context.query.stopTask;
+    const openBackgroundTaskIds = Array.from(context.activeBackgroundTaskIds);
+    if (stopTask !== undefined && openBackgroundTaskIds.length > 0) {
+      yield* Effect.forEach(
+        openBackgroundTaskIds,
+        (taskId) =>
+          Effect.tryPromise({
+            try: () => stopTask.call(context.query, taskId),
+            catch: (cause) =>
+              new ProviderAdapterRequestError({
+                provider: PROVIDER,
+                method: "task/stop",
+                detail: toMessage(cause, "Failed to stop Claude background task."),
+                cause,
+              }),
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logDebug("claude.stop-session.stop-task-failed", {
+                threadId: context.session.threadId,
+                taskId,
+                cause: error,
+              }),
+            ),
+          ),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(Effect.timeoutOption(CLAUDE_STOP_TASKS_TIMEOUT), Effect.asVoid);
+    }
+
     const streamFiber = context.streamFiber;
     context.streamFiber = undefined;
     // Closing the SDK releases its pending iterator read. Joining the stream
@@ -515,6 +576,33 @@ export function makeClaudeTurnLifecycle(deps: ClaudeTurnLifecycleDeps) {
           Effect.logWarning("claude.mcp-bridge.close-failed", {
             threadId: context.session.threadId,
             cause,
+          }),
+        ),
+      );
+    }
+
+    // Ensure the spawned Claude CLI process tree does not outlive `query.close()`
+    // on Windows or POSIX when a background task or watcher keeps it alive.
+    const spawnedProcess = context.spawnedProcess;
+    if (spawnedProcess !== undefined && spawnedProcess.exitCode === null) {
+      yield* Effect.sync(() => {
+        requestGracefulStopSpawnedClaudeProcess(spawnedProcess);
+      }).pipe(
+        Effect.andThen(
+          waitForSpawnedProcessExit(spawnedProcess).pipe(
+            Effect.timeoutOption(CLAUDE_PROCESS_EXIT_GRACE),
+            Effect.flatMap((exited) =>
+              Option.isNone(exited) && spawnedProcess.exitCode === null
+                ? Effect.sync(() => {
+                    forceTerminateSpawnedClaudeProcess(spawnedProcess);
+                  })
+                : Effect.void,
+            ),
+          ),
+        ),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            forceTerminateSpawnedClaudeProcess(spawnedProcess);
           }),
         ),
       );

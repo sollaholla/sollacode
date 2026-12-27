@@ -8,6 +8,8 @@ import {
   type ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -87,13 +89,18 @@ export const sameVibeModelSelection = (left: ModelSelection, right: ModelSelecti
   left.model === right.model &&
   normalizeModelOptions(left.options) === normalizeModelOptions(right.options);
 
-const defaultIsShellBusy = (shell: OrchestrationThreadShell): boolean =>
+const defaultIsShellBusy = (
+  shell: OrchestrationThreadShell,
+  // @effect-diagnostics-next-line globalDate:off
+  nowMs: number = Date.now(),
+): boolean =>
   shell.archivedAt === null &&
   (shell.session?.status === "running" ||
     shell.session?.status === "starting" ||
     (shell.session?.activeTurnId ?? null) !== null ||
     shell.latestTurn?.state === "running" ||
-    (shell.pendingWork ?? null) !== null);
+    (shell.pendingWork ?? null) !== null ||
+    liveBackgroundTasks(shell, nowMs) !== null);
 
 /**
  * Returns the newest finite timestamp recorded on a thread shell's session or
@@ -166,9 +173,12 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
     readonly projections: Pick<ProjectionSnapshotQueryShape, "getThreadShellById">;
     readonly store: Pick<VibeStoreShape, "getThreadState" | "countThreadUserTurns">;
     readonly engine: Pick<OrchestrationEngineShape, "dispatch">;
-    readonly isBusy?: (shell: OrchestrationThreadShell) => boolean;
+    readonly isBusy?: (shell: OrchestrationThreadShell, nowMs: number) => boolean;
   }): Effect.fn.Return<ReusableProjectVibeThreadResolution> {
-    const isBusy = input.isBusy ?? defaultIsShellBusy;
+    const customIsBusy = input.isBusy ?? defaultIsShellBusy;
+    const isBusy = (shell: OrchestrationThreadShell, nowMs: number): boolean =>
+      customIsBusy(shell, nowMs) ||
+      (shell.archivedAt === null && liveBackgroundTasks(shell, nowMs) !== null);
     const getShell = (threadId: ThreadId) =>
       input.projections
         .getThreadShellById(threadId)
@@ -209,7 +219,8 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
       // chat first, or sent a message into it while it was archived.
       const shell = Option.getOrNull(yield* getShell(threadId));
       if (shell === null || shell.archivedAt !== null) return null;
-      return { kind: isBusy(shell) ? "busy" : "reuse", threadId, shell };
+      const nowMs = yield* Clock.currentTimeMillis;
+      return { kind: isBusy(shell, nowMs) ? "busy" : "reuse", threadId, shell };
     });
 
     const skippedPreferred = new Set<string>();
@@ -220,7 +231,8 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
         preferredShellOpt.value.archivedAt === null &&
         preferredShellOpt.value.projectId === input.projectId
       ) {
-        if (isBusy(preferredShellOpt.value)) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        if (isBusy(preferredShellOpt.value, nowMs)) {
           return {
             kind: "busy",
             threadId: input.preferredThreadId,
@@ -253,7 +265,8 @@ export const resolveReusableProjectVibeThread = Effect.fn("vibe.resolveReusableP
           newestArchived = candidateId;
           continue;
         }
-        if (isBusy(shell)) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        if (isBusy(shell, nowMs)) {
           return { kind: "busy", threadId: candidateId, shell };
         }
         const turns = yield* countTurns(candidateId);
