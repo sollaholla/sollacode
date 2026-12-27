@@ -6912,8 +6912,8 @@ describe("VibeBoardPage", () => {
         cleanupPanel!.querySelectorAll('[aria-label="Worktree disk usage"] summary'),
         (el) => el.textContent,
       );
-      expect(summaries).toContain("Empty checkoutProtected0 B");
-      expect(summaries).toContain("Current workProtected3.00 GB");
+      expect(summaries).toContain("Empty checkoutProtectedRemoving it frees 0 B");
+      expect(summaries).toContain("Current workProtectedRemoving it frees up to 3 GB");
       expect(dialog!.textContent).toContain(
         "Active work, deployments and Release History stay protected.",
       );
