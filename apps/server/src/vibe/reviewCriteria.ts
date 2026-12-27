@@ -325,6 +325,11 @@ export const briefNumbersCriteria = (item: Pick<CriteriaBrief, "title" | "descri
  * records name IDs from before briefs could number their own criteria.
  */
 export function reviewCriteria(item: CriteriaBrief) {
+  return readCriteria(item).map(({ id, text, required }) => ({ id, text, required }));
+}
+
+/** The criteria, each with its own words as `leaf`: no headings or lead-ins, no number in use. */
+export function readCriteria(item: CriteriaBrief) {
   if (item.lineNumberedCriteria) {
     const lines = briefLines(item.description);
     const section = lines.filter(({ inSection }) => inSection);
@@ -335,7 +340,7 @@ export function reviewCriteria(item: CriteriaBrief) {
         );
     return candidates.slice(0, VIBE_MAX_REVIEW_CHECKS).map(({ context, leaf }, index) => {
       const text = textOf(context, leaf);
-      return { id: `C${index + 1}`, text, required: requiredKind(text, item.title, leaf) };
+      return { id: `C${index + 1}`, text, leaf, required: requiredKind(text, item.title, leaf) };
     });
   }
   const { candidates, read, numbered } = readBrief(item);
@@ -344,6 +349,7 @@ export function reviewCriteria(item: CriteriaBrief) {
     return {
       id: numbered && own.id !== null ? own.id : `C${index + 1}`,
       text: textOf(context, numbered ? own.leaf : leaf),
+      leaf: numbered ? own.leaf : leaf,
       // Read behind the number either way, so "C2: [owner] …" is never left to a reviewer.
       required: requiredKind(textOf(context, own.leaf), item.title, own.leaf),
     };

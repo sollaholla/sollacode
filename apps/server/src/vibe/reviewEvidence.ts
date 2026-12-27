@@ -1,5 +1,5 @@
 import { readCi } from "./attestedCi.ts";
-import { type CriteriaBrief, reviewCriteria } from "./reviewCriteria.ts";
+import { type CriteriaBrief, readCriteria, reviewCriteria } from "./reviewCriteria.ts";
 import { reviewChoices } from "./reviewSubmission.ts";
 import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as NodeCrypto from "node:crypto";
@@ -31,6 +31,36 @@ type Round = Pick<
   "reviewId" | "reviewedCommit" | "workspaceFingerprint" | "targetGrade" | "fastMode"
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
+
+const namedCriterion = (id: string, leaf: string, max: number) =>
+  `${id} (${leaf.length > max ? `${leaf.slice(0, max - 1).trimEnd()}…` : leaf})`;
+
+const CRITERION_NAME_MAX_LENGTH = 60;
+
+/** Puts the start of a criterion's text beside its id, for messages a person reads. */
+export function criterionNames(item: Brief) {
+  const leaves = new Map(readCriteria(item).map(({ id, leaf }) => [id, leaf]));
+  const name = (id: string) => {
+    const leaf = leaves.get(id);
+    return leaf === undefined ? id : namedCriterion(id, leaf, CRITERION_NAME_MAX_LENGTH);
+  };
+  return {
+    name,
+    /** Names only the id a line opens with: ids further on may be the author's own numbering. */
+    lead: (line: string) => line.replace(/^C\d+(?=\s)/u, name),
+    /** Names each id once, in a line Solla wrote itself. */
+    all: (line: string) => {
+      // This one quotes the criterion already.
+      if (/^C\d+ has no result for /u.test(line)) return line;
+      const named = new Set<string>();
+      return line.replace(/\bC\d+(?=[\s,;]|$)/gu, (id) => {
+        if (named.has(id)) return id;
+        named.add(id);
+        return name(id);
+      });
+    },
+  };
+}
 
 /**
  * True when a passed review's proof only holds for its exact commit: `[owner]`
@@ -148,10 +178,7 @@ export function carriedOwnerAttestations(
 /** The Needs-you message for a passed review waiting on owner attestation. */
 export function ownerAttestationMessage(outstanding: ReadonlyArray<VibeOwnerCriterion>) {
   const named = outstanding
-    .map(({ criterion, text }) => {
-      const leaf = text.split(" / ").at(-1) ?? text;
-      return `${criterion} (${leaf.length > 120 ? `${leaf.slice(0, 119)}…` : leaf})`;
-    })
+    .map(({ criterion, text }) => namedCriterion(criterion, text.split(" / ").at(-1) ?? text, 120))
     .join("; ");
   const tail =
     ". Attest each one from this item with what you ran and the result, or choose Send back to Builder or Accept as-is.";
@@ -363,7 +390,7 @@ export function reviewBlockers(
   }
   if (!evidence || evidence.revision !== reviewRevision(item, review)) {
     return [
-      `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
+      `Missing or stale evidence for ${criteria.length === 1 ? "the acceptance check" : `all ${criteria.length} acceptance checks`} at ${reviewRevision(item, review)}`,
     ];
   }
   // Fast rounds are reviewed statically, so required runner commands do not gate them.
@@ -649,7 +676,9 @@ export function classifyVerificationOnlyFailure(input: {
     review.targetGrade,
     new Set(unavailableIds),
   );
-  const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
+  const names = criterionNames(item);
+  const criteriaLabel =
+    unresolvedIds.length > 0 ? unresolvedIds.map(names.name).join(", ") : "runtime criteria";
 
   if (!attestationAvailable && unavailableIds.length > 0 && !codeDefects) {
     return {

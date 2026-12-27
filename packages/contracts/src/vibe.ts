@@ -875,6 +875,8 @@ export const VibeAttention = Schema.Struct({
   resumeStatus: Schema.optionalKey(VibeAttentionResumeStatus),
   /** Who stopped the merge, on a `merge-blocked` pause someone caused on purpose. */
   stoppedBy: Schema.optionalKey(VibeActor),
+  /** The Builder's own plain sentence for the person, on a pause for a blocked check. */
+  ask: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type VibeAttention = typeof VibeAttention.Type;
 

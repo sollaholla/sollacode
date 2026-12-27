@@ -13,6 +13,7 @@ import {
   folderStamp,
   independentGuide,
   inspectionFor,
+  inspectionAsk,
   inspectionStatus,
   noVisibleChangeClaims,
   recordChecks,
@@ -352,6 +353,43 @@ describe("builder inspection", () => {
     ]) {
       expect(inspectionFor({ ...item, ...changes, inspection: state }).records).toHaveLength(0);
     }
+  });
+  it("passes on the Builder's own sentence for the owner when it covers every blocked check", () => {
+    const two = [criteria[0]!, { ...criteria[0]!, id: "C2" }];
+    const block = (state: Inspection, criterion: string, ask?: string) => {
+      const blockedCheck = {
+        ...check,
+        criterion,
+        status: "blocked" as const,
+        observed: "The preferences service is offline",
+        ...(ask === undefined ? {} : { ask }),
+      };
+      const input = { action: "record" as const, revision: "a", checks: [blockedCheck] };
+      return accepted(recordChecks(state, input, "a", two, "", NO_OWNER_CARDS));
+    };
+    const ask = "Start the preferences service, then retry.";
+
+    const without = block(empty, "C1");
+    // A check saved before the field existed keeps its token.
+    expect(without.records[0]).not.toHaveProperty("ask");
+    const one = block(empty, "C1", ask);
+    expect(one.records[0]!.token).not.toBe(without.records[0]!.token);
+
+    expect(inspectionAsk(empty)).toBeNull();
+    expect(inspectionAsk(without)).toBeNull();
+    expect(inspectionAsk(one)).toBe(ask);
+    expect(inspectionAsk(block(one, "C2", ask))).toBe(ask);
+    expect(inspectionAsk(block(one, "C2"))).toBeNull();
+    expect(inspectionAsk(block(one, "C2", "Connect a phone, then retry."))).toBeNull();
+    // Only what the Builder said last about a check counts, and only for the newest attempt.
+    expect(inspectionAsk(block(one, "C1"))).toBeNull();
+    const [row] = one.records;
+    expect(
+      inspectionAsk({
+        records: [row!, { ...row!, criterion: "C2", revision: "b", ask: "Plug it in." }],
+      }),
+    ).toBe("Plug it in.");
+    expect(inspectionAsk({ records: [row!, { ...row!, status: "passed" }] })).toBeNull();
   });
   it("retains the original failure through a block and a fix that fails again", () => {
     const failed = accepted(

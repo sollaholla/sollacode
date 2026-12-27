@@ -8,6 +8,7 @@ import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
+  criterionNames,
   outstandingOwnerCriteria,
   ownerAttestationMessage,
   ownerCriteriaStatus,
@@ -1366,6 +1367,72 @@ describe("criteria a brief numbers itself", () => {
     expect(releaseBlockers(reported, review)).toEqual([]);
     const { lineNumberedCriteria: _, ...renumbered } = reported;
     expect(releaseBlockers(renumbered, review)).toContain("Unknown or duplicate criterion");
+  });
+});
+
+describe("criterionNames", () => {
+  const selfNumbered = {
+    title: "Ship saved drafts",
+    description:
+      "## Acceptance\nFrom this ticket:\n- C2: Save works\n- C1: Load works\n  even when offline\n\nFrom the long scans:\n1. C3: Scan ends",
+  };
+  const long = "The export keeps every layer, its name and its order when the file is opened again";
+  const names = criterionNames({
+    title: "Acme export",
+    description: `## Acceptance\n### Desktop\n- The file opens / closes\n- ${long}`,
+  });
+
+  it("puts the start of the criterion's own line beside the id", () => {
+    expect(names.name("C1")).toBe("C1 (The file opens / closes)");
+    expect(names.name("C2")).toBe(
+      "C2 (The export keeps every layer, its name and its order when t…)",
+    );
+    expect(names.name("C9")).toBe("C9");
+  });
+
+  it("names only the leading id in a line that holds someone else's words", () => {
+    expect(names.lead("C1 · the brief calls this C2")).toBe(
+      "C1 (The file opens / closes) · the brief calls this C2",
+    );
+    expect(names.lead("No id here, not even C1")).toBe("No id here, not even C1");
+  });
+
+  it("names every id once in a line Solla wrote", () => {
+    const first = "C1 (The file opens / closes)";
+    expect(names.all("C1 cites a receipt bound to C2, not C1")).toBe(
+      `${first} cites a receipt bound to ${names.name("C2")}, not C1`,
+    );
+    const quoted = "C1 has no result for The file opens / closes";
+    expect(names.all(quoted)).toBe(quoted);
+  });
+
+  it("uses the brief's own numbers, without lead-in lines", () => {
+    const { name } = criterionNames(selfNumbered);
+    expect(name("C1")).toBe("C1 (Load works even when offline)");
+    expect(name("C2")).toBe("C2 (Save works)");
+    expect(name("C3")).toBe("C3 (Scan ends)");
+    expect(name("C4")).toBe("C4");
+  });
+
+  it("shows a label the brief wrote when positions are used", () => {
+    const { name } = criterionNames({
+      title: "Ship saved drafts",
+      description: "## Acceptance\n- C2: Save\n- Load",
+    });
+    expect(name("C1")).toBe("C1 (C2: Save)");
+    expect(name("C2")).toBe("C2 (Load)");
+  });
+
+  it("keeps the line-by-line names of a ticket from before briefs had their own numbers", () => {
+    const { name } = criterionNames({ ...selfNumbered, lineNumberedCriteria: true });
+    expect(["C1", "C2", "C3", "C4", "C5", "C6"].map(name)).toEqual([
+      "C1 (From this ticket:)",
+      "C2 (C2: Save works)",
+      "C3 (C1: Load works)",
+      "C4 (even when offline)",
+      "C5 (From the long scans:)",
+      "C6 (C3: Scan ends)",
+    ]);
   });
 });
 
