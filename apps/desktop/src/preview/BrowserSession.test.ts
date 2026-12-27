@@ -49,6 +49,7 @@ import * as NodePath from "node:path";
 
 import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { previewBrowserProfileScope } from "./browserProfileScope.ts";
 import { serializeDownloadAllowlist } from "./downloadApproval.ts";
 
 const testHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-browser-session-"));
@@ -470,6 +471,48 @@ describe("BrowserSession", () => {
       yield* browserSessions.setDownloadDirectory("scope-sweep", workspace);
       assert.isTrue(NodeFS.existsSync(stagedTo));
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps one computer's download folder out of another computer's profile", () =>
+    Effect.gen(function* () {
+      // Project and thread ids can match on two computers. The folder set for
+      // this one must not catch a download from the other, which sends none.
+      const environment = yield* DesktopEnvironment.DesktopEnvironment;
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const workspace = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.realpathSync(
+            NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-two-computers-")),
+          ),
+        ),
+        (directory) =>
+          Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+      );
+      const profile = { kind: "project", projectId: "p1" } as const;
+      const localScope = previewBrowserProfileScope("env-local", profile);
+      const remoteScope = previewBrowserProfileScope("env-remote", profile);
+      const directory = NodePath.join(workspace, "downloads");
+      yield* browserSessions.setDownloadDirectory(localScope, directory, "thread-1");
+      browserSessions.noteGuestThread(7, "thread-1");
+
+      const stagedFor = Effect.fn(function* (scope: string) {
+        const willDownload = yield* registerWillDownload(browserSessions, scope);
+        const item = makeDownloadItem("report.pdf", "https://files.example/report.pdf");
+        willDownload(item);
+        return NodePath.dirname(item.savedTo());
+      });
+      assert.strictEqual(
+        yield* stagedFor(localScope),
+        NodePath.join(directory, ".pending-approval"),
+      );
+      assert.strictEqual(
+        yield* stagedFor(remoteScope),
+        NodePath.join(
+          NodeFS.realpathSync(NodePath.join(environment.browserArtifactsDir, "downloads")),
+          ".pending-approval",
+        ),
+      );
+    }).pipe(Effect.provide(Layer.merge(layer, environmentLayer)), Effect.scoped),
   );
 
   it.effect("keeps nothing on disk when the user denies a download", () =>

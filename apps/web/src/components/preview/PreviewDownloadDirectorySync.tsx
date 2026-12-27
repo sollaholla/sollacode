@@ -3,6 +3,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useEffect, useMemo } from "react";
 
 import { useThreadShell } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import {
   browserProfileKey,
@@ -20,6 +21,10 @@ import { resolveThreadDownloadDirectory } from "./threadDownloadDirectory";
  * download lands in the app's artifacts folder, which is fine for a human who
  * can go find it and useless to an agent that wants to run the next command
  * against the file.
+ *
+ * Only for a thread on this computer. A path from another computer means
+ * nothing here: the desktop refuses it, or worse, it matches an unrelated
+ * folder and gets a downloads folder made inside it.
  */
 export function PreviewDownloadDirectorySync(props: {
   readonly environmentId: EnvironmentId;
@@ -29,6 +34,7 @@ export function PreviewDownloadDirectorySync(props: {
   readonly cwd: string | null;
 }) {
   const { environmentId, threadId, projectId, browserProfileThreadId, cwd } = props;
+  const runsOnThisComputer = usePrimaryEnvironmentId() === environmentId;
   const rootRef = useMemo(
     () => (browserProfileThreadId ? scopeThreadRef(environmentId, browserProfileThreadId) : null),
     [browserProfileThreadId, environmentId],
@@ -47,7 +53,7 @@ export function PreviewDownloadDirectorySync(props: {
         );
 
   useEffect(() => {
-    if (!canControlLocalPreviewGuest()) return;
+    if (!runsOnThisComputer || !canControlLocalPreviewGuest()) return;
     const directory = resolveThreadDownloadDirectory(cwd);
     // No workspace means no better answer than the desktop's own fallback.
     if (directory === null) return;
@@ -63,7 +69,7 @@ export function PreviewDownloadDirectorySync(props: {
       .catch((error: unknown) => {
         console.error("Could not point preview downloads at the workspace.", error);
       });
-  }, [environmentId, threadId, profileKey, cwd]);
+  }, [runsOnThisComputer, environmentId, threadId, profileKey, cwd]);
 
   return null;
 }
