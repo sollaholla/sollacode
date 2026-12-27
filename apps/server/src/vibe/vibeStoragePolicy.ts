@@ -100,3 +100,17 @@ export const worktreeReserveBytes = (
   policy: StoragePolicy | null,
   boardReserveBytes?: number | null,
 ) => Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0, boardReserveBytes ?? 0);
+
+/** Below this much free space (20 GiB) Solla starts to watch a worktree drive and clean up early. */
+export const VIBE_LOW_SPACE_BYTES = 20 * 1024 ** 3;
+const VIBE_LOW_SPACE_OVER_BYTES = 22 * 1024 ** 3;
+
+/**
+ * Whether the board should call a drive short of space. It takes a little more
+ * room to end than to start, so a drive near the limit does not flip back and
+ * forth. A failed reading (`null`) changes nothing.
+ */
+export const isDriveShort = (freeBytes: number | null, wasShort: boolean) =>
+  freeBytes === null
+    ? wasShort
+    : freeBytes < (wasShort ? VIBE_LOW_SPACE_OVER_BYTES : VIBE_LOW_SPACE_BYTES);

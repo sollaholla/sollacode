@@ -112,6 +112,7 @@ import {
   type VibeBoardSubscribeInput,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
+  type VibeFinishedWorktrees,
   type VibeItemSpaceWait,
   type VibeCleanupStorageInput,
   type VibeWorktreeRetentionInput,
@@ -147,6 +148,7 @@ import {
   type VibeItemSteerResult,
   type VibeItemUpdateInput,
   type VibeKeptWorktreeDetail,
+  type VibeKnownKeptWorktreeCause,
   type VibeNoteKind,
   type VibeOverview,
   type VibeOverviewStreamItem,
@@ -562,7 +564,7 @@ import { threadHasQueuedTurnStart } from "../orchestration/decider/shared.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { storagePolicy, worktreeReserveBytes } from "./vibeStoragePolicy.ts";
+import { isDriveShort, storagePolicy, worktreeReserveBytes } from "./vibeStoragePolicy.ts";
 import {
   manageSparse,
   journalPath,
@@ -574,6 +576,7 @@ import {
   allManagedWorktreesDirs,
   presentWorktreesDirs,
   checkProjectWorktreesDir,
+  destinationFreeBytes,
   holdsNoVibeWorktree,
   isWithinDirectory,
   matchingWorktreesDir,
@@ -593,6 +596,7 @@ import {
   repoVolumeRunsDirectory,
   worktreesFolderRunsDirectory,
   resolveVerificationRunsDirectory,
+  sameVolume,
 } from "./verification/runsDirectory.ts";
 import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
@@ -638,6 +642,8 @@ const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
 /** Sizes on cards: measured again when the item changed, or after this long anyway. */
 const WORKTREE_SIZE_MAX_AGE_MS = 6 * 60 * 60_000;
 const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
+/** How long a finished ticket's worktree may stay before the board mentions it. */
+const FINISHED_WORKTREE_GRACE_MS = 5 * 60_000;
 /** One maintenance pass starts no further measurement after this long. */
 const WORKTREE_SIZE_PASS_MS = 60_000;
 const WORKTREE_SIZE_TIMEOUT = "60 seconds";
@@ -1325,6 +1331,11 @@ export interface VibeBoardsShape {
   readonly clearStaleReviewRegistrations: Effect.Effect<void>;
   /** Measures parked worktrees whose size is unknown or old, a few at a time. */
   readonly refreshWorktreeSizes: Effect.Effect<void>;
+  /**
+   * Notes which finished tickets' worktrees use space that is running short, for
+   * the board to show. Reads free space and folder entries only, never sizes or Git.
+   */
+  readonly checkFinishedWorktrees: Effect.Effect<void>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
   /** Archives idle orphaned per-item Vibe threads whose owning item was deleted. */
   readonly archiveOrphanedItemThreads: (projectId?: ProjectId) => Effect.Effect<void>;
@@ -3772,7 +3783,23 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  /**
+   * Finished tickets' worktrees on drives that are short of space, by board and
+   * path. Kept between checks, so a cleanup pass does not make the line flicker.
+   */
+  let finishedWorktrees: ReadonlyMap<ProjectId, Map<string, VibeItemId>> = new Map();
   const cleanUpItemWorktreeBestEffort = (
+    ...[item, options]: Parameters<typeof attemptItemWorktreeCleanup>
+  ) =>
+    attemptItemWorktreeCleanup(item, options).pipe(
+      Effect.tap(({ worktreeRemoved }) =>
+        Effect.sync(() => {
+          if (worktreeRemoved && item.worktreePath)
+            finishedWorktrees.get(item.projectId)?.delete(item.worktreePath);
+        }),
+      ),
+    );
+  const attemptItemWorktreeCleanup = (
     item: CleanupCandidate,
     options?: {
       readonly clearItemRecord?: boolean;
@@ -7381,6 +7408,7 @@ export const make = Effect.gen(function* () {
       const cancelledAutoIntakeRuns = attachedAutoIntakeRuns.filter(
         (run) => run.status === "cancelled",
       );
+      const finishedTotal = totalFinishedWorktrees(projectId, items);
       return {
         board: effectiveBoard,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -7404,7 +7432,7 @@ export const make = Effect.gen(function* () {
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                 }
               : {}),
-            ...liveCheckoutFields(item),
+            ...liveCheckoutFields(item, finishedTotal),
             ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
               ? { releaseAuditRunning: true }
               : {}),
@@ -7463,6 +7491,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         availableBranches,
         keptWorktreeCount,
+        ...(finishedTotal === null ? {} : { finishedWorktrees: finishedTotal }),
         deviceHardware: getCachedVibeDeviceHardware(),
         ...(boardResources ? { hostResources: boardResources } : {}),
         ...(failedAutoIntakeRuns.length > 0 ? { autoIntakeRuns: failedAutoIntakeRuns } : {}),
@@ -8012,18 +8041,57 @@ export const make = Effect.gen(function* () {
       }
       return updated ? changed(projectId) : Effect.void;
     });
+  /** Waits for memory or a missing folder name no size, and freeing space ends neither. */
+  const isDiskWait = (wait: VibeItemSpaceWait) => wait.neededBytes !== null;
+  /** Null when space is not short or nothing finished uses it. */
+  const totalFinishedWorktrees = (
+    projectId: ProjectId,
+    items: ReadonlyArray<Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">> = [],
+  ): VibeFinishedWorktrees | null => {
+    const noted = finishedWorktrees.get(projectId);
+    if (noted === undefined || noted.size === 0) return null;
+    const current = new Map(items.map((item) => [item.itemId, item]));
+    // An item can leave Done, or lose its folder, between two checks.
+    const paths = [...noted].flatMap(([path, itemId]) => {
+      const item = current.get(itemId);
+      const moved = item && (item.status !== "done" || item.worktreePath !== path);
+      return moved ? [] : [path];
+    });
+    if (paths.length === 0) return null;
+    let bytes = 0;
+    let unmeasured = 0;
+    for (const path of paths) {
+      const size = worktreeSizes.get(path)?.bytes ?? null;
+      if (size === null) unmeasured += 1;
+      else bytes += size;
+    }
+    return {
+      count: NonNegativeInt.make(paths.length),
+      bytes: NonNegativeInt.make(bytes),
+      unmeasured: NonNegativeInt.make(unmeasured),
+    };
+  };
   /** What the server knows about an item's checkout beyond its saved record. */
   const liveCheckoutFields = (
     item: Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">,
+    finished: VibeFinishedWorktrees | null,
   ): Pick<VibeItem, "spaceWait" | "worktreeBytes"> => {
     const entry = spaceWaits.get(item.itemId);
+    const wait = entry?.stage === item.status ? entry.wait : null;
     // An agent at work changes the size all the time, so only parked items show it.
     const bytes =
       item.worktreePath && !vibeItemHoldsAgentSlot(item.status)
         ? (worktreeSizes.get(item.worktreePath)?.bytes ?? null)
         : null;
     return {
-      ...(entry?.stage === item.status ? { spaceWait: entry.wait } : {}),
+      ...(wait === null
+        ? {}
+        : {
+            spaceWait:
+              finished !== null && isDiskWait(wait)
+                ? { ...wait, finishedWorktrees: finished }
+                : wait,
+          }),
       ...(bytes === null ? {} : { worktreeBytes: NonNegativeInt.make(bytes) }),
     };
   };
@@ -14826,7 +14894,7 @@ export const make = Effect.gen(function* () {
       return {
         item: {
           ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait, mergeGroup),
-          ...liveCheckoutFields(item),
+          ...liveCheckoutFields(item, totalFinishedWorktrees(item.projectId)),
         },
         notes,
         reviews: reviews.map((review) => ({
@@ -15354,7 +15422,7 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: true }));
 
-  /** Last measured size of each parked worktree; `bytes` is null when it could not be measured. */
+  /** Last known size of each parked worktree; `bytes` is null when it was never measured. */
   const worktreeSizes = new Map<
     string,
     {
@@ -15365,15 +15433,39 @@ export const make = Effect.gen(function* () {
       readonly failures: number;
     }
   >();
-  const saveWorktreeSize = (worktreePath: string, bytes: number | null, updatedAt: string | null) =>
+  interface FinishedCheckout {
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly worktreePath: string;
+    /** Null once the ticket is cleared. */
+    readonly title: string | null;
+    /** The worktree folder it is in. */
+    readonly dir: string;
+    readonly completedAt: string | null;
+    readonly deployHeld: boolean;
+    readonly deleted: boolean;
+  }
+  const saveWorktreeSize = (
+    worktreePath: string,
+    bytes: number | null,
+    updatedAt: string | null,
+    failed = false,
+  ) =>
     Effect.map(Clock.currentTimeMillis, (atMs) => {
       const before = worktreeSizes.get(worktreePath);
-      const failures = bytes === null ? (before?.failures ?? 0) + 1 : 0;
+      const failures = failed ? (before?.failures ?? 0) + 1 : 0;
       worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt, failures });
       return (before?.bytes ?? null) !== bytes;
     });
+  /** Checkouts that tickets left when they were cleared or deleted. A reset one is not finished. */
+  const listLeftoverCheckouts = store
+    .listDeletedWorktrees()
+    .pipe(Effect.map((records) => records.filter((record) => record.reset !== true)));
   const refreshWorktreeSizes: VibeBoardsShape["refreshWorktreeSizes"] = Effect.gen(function* () {
-    const parked = yield* store.listParkedWorktrees();
+    const parked = [
+      ...(yield* store.listParkedWorktrees()),
+      ...(yield* listLeftoverCheckouts).map((record) => ({ ...record, updatedAt: null })),
+    ];
     const paths = new Set(parked.map((entry) => entry.worktreePath));
     for (const path of worktreeSizes.keys()) if (!paths.has(path)) worktreeSizes.delete(path);
     const startedMs = yield* Clock.currentTimeMillis;
@@ -15403,12 +15495,131 @@ export const make = Effect.gen(function* () {
           ? WORKTREE_SIZE_RETRY_TIMEOUT
           : WORKTREE_SIZE_TIMEOUT,
       );
-      if (yield* saveWorktreeSize(worktreePath, usage[0]?.bytes ?? null, updatedAt))
+      const measured = usage[0]?.bytes ?? null;
+      // Too slow or unreadable this time says nothing about the last known size.
+      const bytes =
+        measured === null && (yield* pathExistsOnDisk(worktreePath))
+          ? (worktreeSizes.get(worktreePath)?.bytes ?? null)
+          : measured;
+      if (yield* saveWorktreeSize(worktreePath, bytes, updatedAt, measured === null))
         updated.add(projectId);
       if ((yield* Clock.currentTimeMillis) - startedMs >= WORKTREE_SIZE_PASS_MS) break;
     }
     yield* Effect.forEach(updated, changed, { discard: true });
   }).pipe(Effect.ignoreCause({ log: true }));
+
+  /**
+   * Every finished ticket's checkout that is still on disk: Done ones, also
+   * while a deploy or chat holds them, and those left by cleared tickets.
+   */
+  const listFinishedCheckouts = (only?: ProjectId) =>
+    Effect.gen(function* () {
+      const dirs = yield* loadExistingManagedWorktreesDirs;
+      const windows = hostPlatform === "win32";
+      const dirOf = (path: string) => dirs.find((dir) => isWithinDirectory(path, dir, windows));
+      const found: FinishedCheckout[] = [];
+      for (const item of yield* store.listParkedWorktrees()) {
+        if (!item.finished || (only !== undefined && item.projectId !== only)) continue;
+        const dir = dirOf(item.worktreePath);
+        if (dir !== undefined && (yield* pathExistsOnDisk(item.worktreePath)))
+          found.push({ ...item, dir, deleted: false });
+      }
+      for (const record of yield* listLeftoverCheckouts) {
+        if (only !== undefined && record.projectId !== only) continue;
+        const dir = dirOf(record.worktreePath);
+        if (dir !== undefined && (yield* checkDeletion(record, true)) === "current")
+          found.push({
+            projectId: record.projectId,
+            itemId: record.itemId,
+            worktreePath: record.worktreePath,
+            title: null,
+            dir,
+            completedAt: null,
+            deployHeld: false,
+            deleted: true,
+          });
+      }
+      return found;
+    });
+  /** Finds what uses a finished checkout. Read once for all of them. */
+  const loadWorktreeHolders = Effect.gen(function* () {
+    const deploys = yield* store.listActiveDeploys();
+    const deploying = new Set(deploys.flatMap((release) => release.itemIds));
+    const matcher = (paths: ReadonlyArray<string>) =>
+      buildWorktreePathMatcher(new Set(paths), { matchDescendants: true });
+    const deployed = yield* matcher(deploys.flatMap((release) => release.workspaceRoot ?? []));
+    const chats = yield* Effect.forEach(yield* store.listActiveWorktreeChats(), (chat) =>
+      Effect.map(matcher([chat.worktreePath]), ({ matches }) => ({ ...chat, matches })),
+    );
+    return ({ itemId, worktreePath, deployHeld }: FinishedCheckout) =>
+      Effect.gen(function* () {
+        const cause = (known: VibeKnownKeptWorktreeCause) => ({ cause: known });
+        if (deploying.has(itemId) || (yield* deployed.matches(worktreePath)))
+          return cause("deploy");
+        if (deployHeld) return cause("failed-deploy");
+        const holding = yield* Effect.filter(chats, (chat) => chat.matches(worktreePath));
+        // A person has to close their own chat, so that one is worth naming first.
+        const own = holding.find((chat) => !chat.helper);
+        if (own) return { ...cause("chat"), chatTitle: own.title };
+        return cause(holding.length > 0 ? "helper-chat" : "unknown");
+      });
+  });
+  /** Worktree folders on a drive that ran short and has not recovered yet. */
+  let shortWorktreesDirs: ReadonlySet<string> = new Set();
+  /** Boards where a ticket waits for disk space, with the folder their new worktrees go to. */
+  const loadDiskWaitFolders = Effect.gen(function* () {
+    const waiting = new Set<ProjectId>();
+    for (const { projectId, wait } of spaceWaits.values())
+      if (isDiskWait(wait)) waiting.add(projectId);
+    const primary = Option.isSome(serverConfig) ? serverConfig.value.worktreesDir : null;
+    const folders = new Map<ProjectId, string>();
+    for (const projectId of waiting) {
+      const board = Option.getOrNull(yield* store.getBoard(projectId));
+      const folder = board?.worktreesDir ?? primary;
+      if (folder) folders.set(projectId, folder);
+    }
+    return folders;
+  });
+  const checkFinishedWorktrees: VibeBoardsShape["checkFinishedWorktrees"] = Effect.gen(
+    function* () {
+      const dirs = yield* loadExistingManagedWorktreesDirs;
+      const short = new Set<string>();
+      for (const dir of dirs)
+        if (isDriveShort(yield* destinationFreeBytes(dir), shortWorktreesDirs.has(dir)))
+          short.add(dir);
+      shortWorktreesDirs = short;
+      const waitFolders = yield* loadDiskWaitFolders;
+      const found = new Map<ProjectId, Map<string, VibeItemId>>();
+      if (short.size > 0 || waitFolders.size > 0) {
+        const windows = hostPlatform === "win32";
+        // One that just landed gets its first cleanup before anyone is told.
+        const settledBefore = (yield* Clock.currentTimeMillis) - FINISHED_WORKTREE_GRACE_MS;
+        for (const checkout of yield* listFinishedCheckouts()) {
+          const { projectId, worktreePath, itemId, dir, completedAt } = checkout;
+          const waitFolder = waitFolders.get(projectId);
+          const isShort =
+            short.has(dir) ||
+            (waitFolder !== undefined &&
+              (waitFolder === dir || sameVolume(waitFolder, dir, windows) === true));
+          if (!isShort || (completedAt !== null && Date.parse(completedAt) > settledBefore))
+            continue;
+          const paths = found.get(projectId) ?? new Map<string, VibeItemId>();
+          found.set(projectId, paths.set(worktreePath, itemId));
+        }
+      }
+      const before = finishedWorktrees;
+      finishedWorktrees = found;
+      const samePaths = (projectId: ProjectId) => {
+        const [old, next] = [before.get(projectId), found.get(projectId)];
+        return (
+          (old?.size ?? 0) === (next?.size ?? 0) &&
+          [...(next?.keys() ?? [])].every((path) => old?.has(path))
+        );
+      };
+      for (const projectId of new Set([...before.keys(), ...found.keys()]))
+        if (!samePaths(projectId)) yield* changed(projectId);
+    },
+  ).pipe(Effect.ignoreCause({ log: true }));
 
   const cleanupWorktrees: VibeBoardsShape["cleanupStorage"] = (input) =>
     Effect.gen(function* () {
@@ -15486,6 +15697,9 @@ export const make = Effect.gen(function* () {
         }
         return current;
       });
+      // Cleanup and discard both skip an item while one of its jobs runs, or
+      // while that can't be told.
+      const jobHolds = yield* durableJobHolds(projectId).pipe(Effect.orElseSucceed(() => null));
       const inspectCandidate = (item: CleanupCandidate) =>
         Effect.gen(function* () {
           if (
@@ -15554,13 +15768,29 @@ export const make = Effect.gen(function* () {
               if (!matchesRemnant) return null;
             }
           }
+          const jobHeld = jobHolds === null || jobHolds.has(item.itemId);
           const removableCleanly = !!(
             !item.keepWorktree &&
+            !jobHeld &&
             verified &&
             inspection?.removableCleanly &&
             policy.eligible
           );
-          const canDiscard = !!(!item.keepWorktree && ownerVerified && inspection?.discard);
+          const canDiscard = !!(
+            !item.keepWorktree &&
+            !jobHeld &&
+            ownerVerified &&
+            inspection?.discard
+          );
+          const cause: VibeKnownKeptWorktreeCause = item.keepWorktree
+            ? "keep-worktree"
+            : jobHeld
+              ? jobHolds === null
+                ? "unknown"
+                : "background-job"
+              : isManaged && !policy.eligible
+                ? "no-merge-record"
+                : (inspection?.cause ?? "unknown");
           const leftByReset = deleted && item.reset === true;
           const title = leftByReset
             ? yield* store.getItem(item.itemId).pipe(
@@ -15580,12 +15810,15 @@ export const make = Effect.gen(function* () {
             branch: item.branch,
             mergedCommit: deleted ? null : item.mergedCommit,
             reason: inspection?.reason ?? (removableCleanly ? null : ("remove-failed" as const)),
+            ...(removableCleanly ? {} : { cause }),
             detail:
               item.keepWorktree && inspection?.removableCleanly
                 ? "Kept by request. Turn off Keep worktree to allow automatic cleanup."
-                : !inspection || (inspection.removableCleanly && !removableCleanly)
-                  ? "Could not verify worktree ownership and release."
-                  : inspection.detail,
+                : cause === "background-job"
+                  ? "A background verification job of this ticket still uses it."
+                  : !inspection || (inspection.removableCleanly && !removableCleanly)
+                    ? "Could not verify worktree ownership and release."
+                    : inspection.detail,
             discardable: canDiscard,
             ...(canDiscard && inspection?.discard
               ? { discardToken: inspection.discard.token }
@@ -15909,9 +16142,6 @@ export const make = Effect.gen(function* () {
           "needs-you",
         ])
         .pipe(Effect.mapError(storeFailure("listing protected worktrees")));
-      const done = yield* store
-        .listDoneItemsWithWorktrees(projectId)
-        .pipe(Effect.mapError(storeFailure("listing retained worktrees")));
       const rows = new Map<
         string,
         Omit<NonNullable<VibeStorageCleanupResult["usage"]>[number], "bytes">
@@ -15924,9 +16154,28 @@ export const make = Effect.gen(function* () {
         });
       }
       const managedDirs = yield* loadManagedWorktreesDirs;
-      for (const item of [...done, ...active]) {
+      // Finished checkouts the inspection skipped, because something still uses them.
+      const skipped = yield* listFinishedCheckouts(projectId).pipe(
+        Effect.map((checkouts) => checkouts.filter(({ worktreePath }) => !rows.has(worktreePath))),
+        Effect.mapError(storeFailure("listing retained worktrees")),
+      );
+      if (skipped.length > 0) {
+        const holderOf = yield* loadWorktreeHolders.pipe(
+          Effect.mapError(storeFailure("reading what uses the retained worktrees")),
+        );
+        for (const checkout of skipped) {
+          const { worktreePath, title, deleted } = checkout;
+          rows.set(worktreePath, {
+            worktreePath,
+            ...(deleted ? {} : { itemId: checkout.itemId }),
+            title,
+            state: "protected",
+            ...(yield* holderOf(checkout)),
+          });
+        }
+      }
+      for (const item of active) {
         if (!item.worktreePath || !isManagedCheckout(item, managedDirs)) continue;
-        if (item.status === "done" && rows.has(item.worktreePath)) continue;
         rows.set(item.worktreePath, {
           worktreePath: item.worktreePath,
           itemId: item.itemId,
@@ -21552,6 +21801,7 @@ export const make = Effect.gen(function* () {
     setWorktreeRetention,
     clearStaleReviewRegistrations,
     refreshWorktreeSizes,
+    checkFinishedWorktrees,
     clearThreadWorktreePath,
     archiveOrphanedItemThreads,
     withInFlightWorktree,

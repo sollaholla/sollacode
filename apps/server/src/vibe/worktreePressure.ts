@@ -14,9 +14,9 @@ import * as Option from "effect/Option";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProviderServiceShape } from "../provider/Services/ProviderService.ts";
 import { destinationFreeBytes, measureWorktrees } from "./vibeStorage.ts";
+import { VIBE_LOW_SPACE_BYTES } from "./vibeStoragePolicy.ts";
 
 const GiB = 1024 ** 3;
-const warningBytes = 20 * GiB;
 
 export const builderStorageGuidance = [
   "Check free space before large writes. At milestones and handoff, stop your finished watchers. Within existing permissions, remove your own obsolete generated outputs by exact path without asking.",
@@ -110,7 +110,7 @@ export function makeWorktreePressureCheck(
   });
   return Effect.gen(function* () {
     const free = yield* readFree(directory);
-    if (free === null || free >= warningBytes) {
+    if (free === null || free >= VIBE_LOW_SPACE_BYTES) {
       observations.clear();
       return;
     }
@@ -153,7 +153,7 @@ export function makeWorktreePressureCheck(
       );
       if (!capabilities || capabilities.liveSteering === "unsupported") continue;
       const latest = yield* readFree(directory);
-      if (latest === null || latest >= warningBytes) break;
+      if (latest === null || latest >= VIBE_LOW_SPACE_BYTES) break;
       yield* providers
         .sendTurn({
           threadId: session.threadId,

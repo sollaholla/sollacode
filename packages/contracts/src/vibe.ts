@@ -1228,6 +1228,16 @@ export type VibeWorkerActivityState = typeof VibeWorkerActivityState.Type;
 
 export const VIBE_NOTE_RECENT_TIMESTAMPS_MAX = 10;
 
+/** Worktrees that finished tickets of one board still have on a drive that is short of space. */
+export const VibeFinishedWorktrees = Schema.Struct({
+  count: NonNegativeInt,
+  /** Total of the sizes that are known. */
+  bytes: NonNegativeInt,
+  /** How many of `count` have no known size, and so are missing from `bytes`. */
+  unmeasured: NonNegativeInt,
+});
+export type VibeFinishedWorktrees = typeof VibeFinishedWorktrees.Type;
+
 /**
  * Why an item's worktree has not been created yet. `null` numbers were not
  * measured, or do not apply because the folder itself is unavailable.
@@ -1236,6 +1246,8 @@ export const VibeItemSpaceWait = Schema.Struct({
   message: Schema.String,
   neededBytes: Schema.NullOr(NonNegativeInt),
   freeBytes: Schema.NullOr(NonNegativeInt),
+  /** Only on a wait for disk space, when finished tickets use some of it. */
+  finishedWorktrees: Schema.optionalKey(VibeFinishedWorktrees),
 });
 export type VibeItemSpaceWait = typeof VibeItemSpaceWait.Type;
 
@@ -1774,6 +1786,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   ),
   /** Done items on this board that still have a worktree path waiting on cleanup. */
   keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  /** Omitted while there is enough room, or nothing finished is using it. */
+  finishedWorktrees: Schema.optionalKey(VibeFinishedWorktrees),
   /** Host-wide lease status for resources configured on this board (omitted when none configured). */
   hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceState)),
   /** Read-only summary of the target execution device's hardware for peak usage estimation. */
@@ -2580,6 +2594,47 @@ export const VibeKeptWorktreeReason = Schema.Literals([
 ]);
 export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
 
+export const VIBE_KNOWN_KEPT_WORKTREE_CAUSES = [
+  /** The owner switched Keep worktree on. */
+  "keep-worktree",
+  /** A sparse checkout or hidden index flags, whoever set them. */
+  "git-flags",
+  /** Submodules, an unfinished merge or rebase, or recovery data. */
+  "git-state",
+  "git-lock",
+  "sensitive-files",
+  /** Commits that are not on the target branch, such as ones added after landing. */
+  "unlanded-commits",
+  "local-changes",
+  /** Git does not list the folder, or something else is checked out in it. */
+  "unrecognized-folder",
+  /** The drive or folder that held it is away. */
+  "folder-unavailable",
+  /** It moved or was busy while being checked. The next pass looks again. */
+  "rechecking",
+  /** A queued or running deploy. */
+  "deploy",
+  /** A failed deploy that has not been retried or abandoned. */
+  "failed-deploy",
+  "background-job",
+  /** One of the ticket's own chats, which close by themselves. */
+  "helper-chat",
+  /** Any other chat that is open in the folder. */
+  "chat",
+  /** Finished without a recorded merge, so nothing shows that its work landed. */
+  "no-merge-record",
+  /** The server could not tell. */
+  "unknown",
+] as const;
+export type VibeKnownKeptWorktreeCause = (typeof VIBE_KNOWN_KEPT_WORKTREE_CAUSES)[number];
+export type VibeKeptWorktreeCause = VibeKnownKeptWorktreeCause | (string & {});
+
+/**
+ * What keeps a finished worktree on disk, in more detail than
+ * `VibeKeptWorktreeReason`. Any string decodes, so a newer server can add one.
+ */
+export const VibeKeptWorktreeCause: Schema.Codec<VibeKeptWorktreeCause, string> = Schema.String;
+
 export const VibeKeptWorktreeDetail = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString),
@@ -2598,6 +2653,8 @@ export const VibeKeptWorktreeDetail = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   mergedCommit: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(VibeKeptWorktreeReason),
+  /** Omitted for a checkout that cleanup can remove, and by older servers. */
+  cause: Schema.optionalKey(VibeKeptWorktreeCause),
   detail: Schema.String,
   /** Whether this worktree is clean and safe for automatic removal right now. */
   removableCleanly: Schema.Boolean,
@@ -2650,6 +2707,10 @@ export const VibeStorageCleanupResult = Schema.Struct({
         title: Schema.NullOr(Schema.String),
         bytes: Schema.NullOr(NonNegativeInt),
         state: Schema.Literals(["protected", "clean", "review", "unverified"]),
+        /** Set for finished tickets' checkouts that cleanup skips. */
+        cause: Schema.optionalKey(VibeKeptWorktreeCause),
+        /** The open chat that holds it, for the `chat` cause. */
+        chatTitle: Schema.optionalKey(Schema.String),
       }),
     ),
   ),

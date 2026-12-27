@@ -9,6 +9,7 @@ import {
   type VibeItemId,
   type VibeKeptWorktreeDetail,
   type VibeKeptWorktreeReason,
+  type VibeKnownKeptWorktreeCause,
   type VibeReleaseChangedFile,
   type VibeReleaseCommit,
   type VibeReleaseFileStatus,
@@ -4533,6 +4534,8 @@ export interface VibeWorktreeCleanupInspection {
   /** The checkout folder is gone while its parent folder is present. */
   readonly checkoutMissing?: boolean;
   readonly reason: VibeKeptWorktreeReason | null;
+  /** What keeps it, set where that is decided. Null when cleanup can remove it. */
+  readonly cause: VibeKnownKeptWorktreeCause | null;
   readonly ignoredFileCount?: number;
   readonly discard?: { readonly token: string; readonly head: string };
   readonly detail: string;
@@ -4582,6 +4585,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         ...inspection,
         removableCleanly: false,
         reason: "remove-failed",
+        cause: "rechecking",
         detail: "The checkout changed or cache activity could not be ruled out. Cleanup deferred.",
       };
     }
@@ -4627,9 +4631,13 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
     const resolvedWorktree = NodePath.resolve(input.worktree);
     if (resolvedWorktree === resolvedRoot) return null;
 
-    const uncertain = (detail: string): PreparedCleanup => ({
+    const uncertain = (
+      detail: string,
+      cause: VibeKnownKeptWorktreeCause = "unknown",
+    ): PreparedCleanup => ({
       removableCleanly: false,
       reason: "remove-failed",
+      cause,
       detail,
       dirtyFiles: [],
       dirtyFileCount: 0,
@@ -4655,6 +4663,7 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
       if (entries._tag === "Failure") {
         return uncertain(
           "Temporary file lock or permissions prevented inspecting leftover worktree directory. Cleanup will retry automatically.",
+          "rechecking",
         );
       }
       if (entries.success.length > 0) {
@@ -4694,6 +4703,7 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
           return {
             removableCleanly: false,
             reason: "unmerged-commits",
+            cause: "unlanded-commits",
             detail: `Branch has commits not yet merged into ${targetBranch ?? "HEAD"}.`,
             dirtyFiles: [],
             dirtyFileCount: 0,
@@ -4728,12 +4738,14 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
     if (sensitiveCheck._tag === "Failure") {
       return uncertain(
         "Temporary file lock or unreadable directory prevented inspecting leftover worktree. Cleanup will retry automatically.",
+        "rechecking",
       );
     }
     if (sensitiveCheck.success.length > 0) {
       return {
         removableCleanly: false,
         reason: "uncommitted-changes",
+        cause: "sensitive-files",
         detail:
           "Sensitive local files (such as .env or credentials) are preserved from automatic cleanup.",
         dirtyFiles: [...sensitiveCheck.success],
@@ -4773,6 +4785,7 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
       ...(forceBranchHead ? { forceBranchHead } : {}),
       removableCleanly: true,
       reason: null,
+      cause: null,
       detail:
         "Interrupted removal of a finished Vibe checkout. Cleanup finishes removing this automatically.",
       dirtyFiles: [],
@@ -5113,9 +5126,13 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
       return null;
     }
 
-    const uncertain = (detail: string): PreparedCleanup => ({
+    const uncertain = (
+      detail: string,
+      cause: VibeKnownKeptWorktreeCause = "unknown",
+    ): PreparedCleanup => ({
       removableCleanly: false,
       reason: "remove-failed",
+      cause,
       detail,
       dirtyFiles: [],
       dirtyFileCount: 0,
@@ -5126,13 +5143,17 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
       return {
         removableCleanly: false,
         reason: "unregistered",
+        cause: "unrecognized-folder",
         detail: UNREGISTERED_FOREIGN_DETAIL,
         dirtyFiles: [],
         dirtyFileCount: 0,
       };
     }
     if (dotGit.kind === "unreadable") {
-      return uncertain("Could not read the checkout's .git entry. Cleanup will retry.");
+      return uncertain(
+        "Could not read the checkout's .git entry. Cleanup will retry.",
+        "rechecking",
+      );
     }
     const common = yield* git.run(input.root, [
       "rev-parse",
@@ -5141,18 +5162,21 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
     ]);
     const commonDir = firstLine(common.stdout);
     if (common.exitCode !== 0 || !NodePath.isAbsolute(commonDir)) {
-      return uncertain("Could not read the repository's Git directory. Cleanup will retry.");
+      return uncertain(
+        "Could not read the repository's Git directory. Cleanup will retry.",
+        "rechecking",
+      );
     }
     const listed = yield* git.run(input.root, ["worktree", "list", "--porcelain", "-z"]);
     if (listed.exitCode !== 0 || listed.stdoutTruncated) {
-      return uncertain("Could not read Git's worktree list. Cleanup will retry.");
+      return uncertain("Could not read Git's worktree list. Cleanup will retry.", "rechecking");
     }
     for (const registration of parseWorktreeRegistrations(listed.stdout)) {
       if (
         registration.lockReason !== null &&
         (yield* canonicalizeMaybeMissingPath(registration.path)) === realKey
       ) {
-        return uncertain("Git still holds a lock on this checkout's old registration.");
+        return uncertain("Git still holds a lock on this checkout's old registration.", "git-lock");
       }
     }
     if (!(yield* input.stillInactive)) return uncertain("Could not verify inactivity.");
@@ -5321,6 +5345,7 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
         confirm: confirmWith(true),
         removableCleanly: true,
         reason: null,
+        cause: null,
         detail:
           "No longer registered with Git, and every file matches the shipped commit. Cleanup removes this automatically.",
         dirtyFiles: [],
@@ -5353,6 +5378,7 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
         confirm: confirmWith(false),
         removableCleanly: false,
         reason: "remove-failed",
+        cause: "unknown",
         detail:
           "No longer registered with Git, and its files could not be compared with the shipped commit. Cleanup retries automatically, or discard it after checking the folder.",
         dirtyFiles: [],
@@ -5383,6 +5409,12 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
       confirm: confirmWith(false),
       removableCleanly: false,
       reason: "uncommitted-changes",
+      cause:
+        sensitive.length > 0
+          ? "sensitive-files"
+          : differing > 0
+            ? "local-changes"
+            : "unlanded-commits",
       ...(comparison.ignored.length > 0 ? { ignoredFileCount: comparison.ignored.length } : {}),
       detail,
       dirtyFiles: [...sensitive, ...comparison.unique, ...ignoredSample].slice(
@@ -5412,6 +5444,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return {
         removableCleanly: false,
         reason: "unregistered",
+        cause: parentPresent ? "rechecking" : "folder-unavailable",
         ...(parentPresent ? { checkoutMissing: true } : {}),
         detail: parentPresent
           ? "The checkout folder is already gone. Cleanup clears its record."
@@ -5453,6 +5486,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return {
         removableCleanly: false,
         reason: "unregistered",
+        cause: "unrecognized-folder",
         detail:
           "No longer registered as a Git worktree of this repository, and no shipped commit proves its contents. Cleanup leaves it in place.",
         dirtyFiles: [],
@@ -5460,9 +5494,13 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       };
     }
 
-    const uncertain = (detail: string): VibeWorktreeCleanupInspection => ({
+    const uncertain = (
+      detail: string,
+      cause: VibeKnownKeptWorktreeCause = "unknown",
+    ): VibeWorktreeCleanupInspection => ({
       removableCleanly: false,
       reason: "remove-failed",
+      cause,
       detail,
       dirtyFiles: [],
       dirtyFileCount: 0,
@@ -5505,15 +5543,19 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         Effect.orElseSucceed(() => null),
       );
       if (!adminCheck) return uncertain("Could not inspect worktree metadata.");
-      if (adminCheck.locked) return uncertain(adminCheck.detail);
-      if ((yield* identity) !== before) return uncertain("Checkout changed during inspection.");
+      if (adminCheck.locked) return uncertain(adminCheck.detail, "git-lock");
+      if ((yield* identity) !== before)
+        return uncertain("Checkout changed during inspection.", "rechecking");
       const ref = yield* git.run(input.worktree, ["symbolic-ref", "--quiet", "HEAD"]);
       if (
         !input.branch?.startsWith("vibe/") ||
         ref.exitCode !== 0 ||
         ref.stdout.trim() !== `refs/heads/${input.branch}`
       ) {
-        return uncertain("Checkout no longer matches the recorded Vibe branch.");
+        return uncertain(
+          "Checkout no longer matches the recorded Vibe branch.",
+          "unrecognized-folder",
+        );
       }
     }
     if (input.requireMergedAncestor === true) {
@@ -5529,6 +5571,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         return {
           removableCleanly: false,
           reason: "remove-failed",
+          cause: "unknown",
           detail: "Could not verify the worktree HEAD commit.",
           dirtyFiles: [],
           dirtyFileCount: 0,
@@ -5565,6 +5608,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return {
         removableCleanly: false,
         reason: "remove-failed",
+        cause: "unknown",
         detail: `Could not inspect Git status: ${brief(status)}`,
         dirtyFiles: [],
         dirtyFileCount: 0,
@@ -5638,7 +5682,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         input.requireMergedAncestor
       ) {
         if ((yield* checkoutIdentity(input.worktree, checkout.admin)) !== checkout.identity)
-          return uncertain("Checkout changed during inspection.");
+          return uncertain("Checkout changed during inspection.", "rechecking");
         const expectedDigest = adminCheck.digest;
         const token = NodeCrypto.createHash("sha256")
           .update(
@@ -5680,6 +5724,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return {
         removableCleanly: false,
         reason: "remove-failed",
+        cause: indexCheck.ok ? "git-state" : "git-flags",
         ...(discard && confirmDiscard ? { discard, confirm: confirmDiscard } : {}),
         ...(ignored > 0 ? { ignoredFileCount: ignored } : {}),
         detail,
@@ -5694,6 +5739,8 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       ignoredLines.length + unstagedDeletionLines.length === dirtyLines.length &&
       (unstagedDeletionLines.length === 0 || Boolean(input.shippedCommit));
     let cacheRefusal = "";
+    /** Why an otherwise removable checkout was refused, when that is not the change itself. */
+    let refusalCause: VibeKnownKeptWorktreeCause | null = null;
     const verifyShippedAncestry = Effect.gen(function* () {
       if (!initialHead) return false;
       const shipped = input.shippedCommit ?? null;
@@ -5732,15 +5779,17 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           : { _tag: "Success" as const, success: [] as ReadonlyArray<string> };
       if (sensitiveCheck._tag === "Failure") {
         cacheRefusal = "Ignored paths could not be inspected safely for sensitive files.";
+        refusalCause = "unknown";
       } else if (sensitiveCheck.success.length > 0) {
         cacheRefusal =
           "Sensitive local files (such as .env or credentials) are preserved from automatic cleanup.";
+        refusalCause = "sensitive-files";
       } else {
         if (!(yield* verifyShippedAncestry)) {
           return uncertain("Could not verify the shipped commit against this checkout and target.");
         }
         if (!(yield* statusMatches)) {
-          return uncertain("Checkout changed during inspection. Cleanup deferred.");
+          return uncertain("Checkout changed during inspection. Cleanup deferred.", "rechecking");
         }
         return {
           confirm,
@@ -5752,6 +5801,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
             : {}),
           removableCleanly: true,
           reason: null,
+          cause: null,
           detail: unmerged
             ? "Finished Vibe checkout with superseded commits or build artifacts. Cleanup removes this automatically."
             : "Finished Vibe checkout with build artifacts or generated edits. Cleanup removes this automatically.",
@@ -5783,7 +5833,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         // Reject changes during potentially slow per-file reviews before
         // taking the board lock. The locked check still runs independently.
         if (!(yield* statusMatches))
-          return uncertain("Checkout changed during inspection. Cleanup deferred.");
+          return uncertain("Checkout changed during inspection. Cleanup deferred.", "rechecking");
         return {
           confirm: Effect.gen(function* () {
             if (!(yield* Effect.tryPromise(review).pipe(Effect.orElseSucceed(() => false))))
@@ -5795,6 +5845,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           ...(unstagedDeletionLines.length > 0 ? { requiresForce: true } : {}),
           removableCleanly: true,
           reason: null,
+          cause: null,
           detail:
             unstagedDeletionLines.length > 0
               ? "Interrupted removal of a shipped checkout (no local edits or untracked files). Cleanup finishes removing this automatically."
@@ -5809,7 +5860,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
     let discard: VibeWorktreeCleanupInspection["discard"];
     if (checkout && initialHead && input.requireMergedAncestor && (unmerged || dirtyLines.length)) {
       if ((yield* checkoutIdentity(input.worktree, checkout.admin)) !== checkout.identity)
-        return uncertain("Checkout changed during inspection.");
+        return uncertain("Checkout changed during inspection.", "rechecking");
       const token = NodeCrypto.createHash("sha256")
         .update(
           [
@@ -5848,6 +5899,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return {
         removableCleanly: false,
         reason: unmerged ? "unmerged-commits" : "uncommitted-changes",
+        cause: refusalCause ?? (unmerged ? "unlanded-commits" : "local-changes"),
         ...(discard ? { discard, confirm } : {}),
         ignoredFileCount: ignored,
         detail: [
@@ -5870,6 +5922,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       ...(initialHead ? { initialHead } : {}),
       removableCleanly: true,
       reason: null,
+      cause: null,
       detail: "Clean and safe to remove.",
       dirtyFiles: [],
       dirtyFileCount: 0,
@@ -6319,6 +6372,7 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
       Effect.orElseSucceed(() => ({
         removableCleanly: false,
         reason: "remove-failed" as const,
+        cause: "unknown" as const,
         detail: "Could not inspect orphaned worktree directory.",
         dirtyFiles: [] as ReadonlyArray<string>,
         dirtyFileCount: 0,
@@ -6343,6 +6397,7 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
       branch,
       mergedCommit: null,
       reason,
+      ...(removableCleanly ? {} : { cause: inspection.cause ?? "unknown" }),
       detail,
       removableCleanly,
       ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
