@@ -19,7 +19,7 @@ describe("recoveryRedeployNote", () => {
       refused: [],
     });
     expect(note).toBe(
-      "This board deploys manually. Cleared the deploy alert for v3.0.0. Deploy when you are ready — retrying v3.0.0 deploys the current tip of main (including this fix), not the failed commit. If a tag for v3.0.0 was already published, deploy a newer release or use Deploy workspace instead.",
+      "This board deploys manually. Cleared the deploy alert for v3.0.0. Deploy when you are ready — retrying v3.0.0 deploys the current tip of main (including this fix), not the failed commit. If a tag for v3.0.0 was already published, deploy a newer merge or use Deploy workspace instead.",
     );
   });
 
@@ -39,7 +39,7 @@ describe("recoveryRedeployNote", () => {
       refused: [],
     });
     expect(branchless).toBe(
-      "This board deploys manually. Cleared the deploy alerts for release 12345678 and release 87654321. Deploy when you are ready — retrying release 12345678 deploys the current workspace HEAD, not the failed commit. If a tag for release 12345678 was already published, deploy a newer release or use Deploy workspace instead.",
+      "This board deploys manually. Cleared the deploy alerts for release 12345678 and release 87654321. Deploy when you are ready — retrying release 12345678 deploys the current workspace HEAD, not the failed commit. If a tag for release 12345678 was already published, deploy a newer merge or use Deploy workspace instead.",
     );
 
     const ownRelease = recoveryRedeployNote({

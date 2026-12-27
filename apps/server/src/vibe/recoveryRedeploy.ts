@@ -85,7 +85,7 @@ const manualTargetNote = (target: ManualRecoveryRedeployTarget): string => {
   if (target.shippedReleaseLabel) {
     return `Cleared the ${alertNoun} for ${names(target.clearedLabels)}. Deploy ${target.shippedReleaseLabel} when you are ready — it deploys ${commitTarget}${withFix}.`;
   }
-  return `Cleared the ${alertNoun} for ${names(target.clearedLabels)}. Deploy when you are ready — retrying ${target.releaseLabel} deploys ${commitTarget}${withFix}, not the failed commit. If a tag for ${target.releaseLabel} was already published, deploy a newer release or use Deploy workspace instead.`;
+  return `Cleared the ${alertNoun} for ${names(target.clearedLabels)}. Deploy when you are ready — retrying ${target.releaseLabel} deploys ${commitTarget}${withFix}, not the failed commit. If a tag for ${target.releaseLabel} was already published, deploy a newer merge or use Deploy workspace instead.`;
 };
 
 /** A failed release still waiting for a deploy: not abandoned, and not replaced by another. */

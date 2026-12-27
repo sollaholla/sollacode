@@ -4600,7 +4600,7 @@ describe("VibeScheduler in a git project", () => {
             (n) =>
               n.itemId === cleanItem.itemId &&
               n.text.includes("Zero-drift fast-forward") &&
-              n.text.includes("skipped redundant Release Agent audit"),
+              n.text.includes("skipped redundant Merge Agent audit"),
           ),
         );
         const cleanRelease = snap1.recentReleases.find((r) => r.itemIds.includes(cleanItem.itemId));

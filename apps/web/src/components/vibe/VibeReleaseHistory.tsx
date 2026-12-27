@@ -247,10 +247,10 @@ export function ReleaseHistoryRow({
     };
   }, []);
   const releaseLabel = entry.releaseVersion
-    ? `release ${entry.releaseVersion}`
+    ? `merge ${entry.releaseVersion}`
     : entry.itemTitles[0]
-      ? `release containing ${redactSensitiveTextInline(entry.itemTitles[0])}`
-      : `release from ${formattedTime}`;
+      ? `merge containing ${redactSensitiveTextInline(entry.itemTitles[0])}`
+      : `merge from ${formattedTime}`;
 
   const clearDeployAlert = async () => {
     if (!onAcknowledgeDeployFailure || pendingRef.current) return;
@@ -399,7 +399,7 @@ export function ReleaseHistoryRow({
                 ? "Cancelled (superseded)"
                 : entry.status === "changes-requested"
                   ? "Changes requested"
-                  : "Shipping…"}
+                  : "Merging…"}
           </span>
           {deployBadge ||
           (blockedByNewerDeploy &&
@@ -452,7 +452,7 @@ export function ReleaseHistoryRow({
               ? "Workspace deploy"
               : entry.autoApproved
                 ? "Auto-merged"
-                : "Manual release"}
+                : "Manual merge"}
           </span>
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-caption text-muted-foreground">
@@ -528,7 +528,7 @@ export function ReleaseHistoryRow({
       {entry.pendingAutoDeploy && onCancelAutoDeploy ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-muted-foreground">
-            The approved deployment will queue when this release finishes shipping.
+            The approved deployment will queue when this merge finishes.
           </p>
           <Button
             type="button"
@@ -578,7 +578,7 @@ export function ReleaseHistoryRow({
       {entry.deployStatus === "queued" && entry.deployNotBefore ? (
         <div className="text-caption text-muted-foreground">
           {blockedByNewerDeploy ? (
-            "Waiting on a newer queued release"
+            "Waiting on a newer queued merge"
           ) : (
             <>
               Eligible after{" "}
@@ -617,7 +617,7 @@ export function ReleaseHistoryRow({
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
           {onViewDetails ? (
             <Button type="button" size="xs" variant="outline" onClick={onViewDetails}>
-              View release details
+              View merge details
             </Button>
           ) : null}
           {onOpenThread && releaseChats && releaseChats.length > 0
@@ -630,15 +630,15 @@ export function ReleaseHistoryRow({
                   className="max-w-full min-w-0 shrink"
                   aria-label={
                     releaseChats.length > 1
-                      ? `Open Release chat for ${redactSensitiveTextInline(chat.itemTitle)}`
-                      : "Open Release chat"
+                      ? `Open Merge chat for ${redactSensitiveTextInline(chat.itemTitle)}`
+                      : "Open Merge chat"
                   }
                   onClick={() => onOpenThread(chat.releaseThreadId)}
                 >
                   <VibeRoleChatButtonContent role="release">
                     {releaseChats.length > 1
-                      ? `Release chat · ${redactSensitiveTextInline(chat.itemTitle)}`
-                      : "Open Release chat"}
+                      ? `Merge chat · ${redactSensitiveTextInline(chat.itemTitle)}`
+                      : "Open Merge chat"}
                   </VibeRoleChatButtonContent>
                 </Button>
               ))
@@ -1027,13 +1027,13 @@ function PageNavigation({
   newer,
   older,
 }: {
-  readonly noun: "releases" | "attempts";
+  readonly noun: "merges" | "attempts";
   readonly newer?: (() => void) | undefined;
   readonly older?: (() => void) | undefined;
 }) {
   return (
     <nav
-      aria-label={noun === "releases" ? "Release history pages" : "Deploy attempt pages"}
+      aria-label={noun === "merges" ? "Merge history pages" : "Deploy attempt pages"}
       className={cn(
         "flex-wrap justify-end gap-1.5",
         newer || older ? "flex" : "hidden focus-within:flex",
@@ -1166,7 +1166,7 @@ export function VibeReleaseHistoryPages({
       {releases.map((entry) => renderRelease(entry, pageFallback))}
       {AsyncResult.isFailure(result) ? (
         <Button size="xs" variant="outline" onClick={() => refresh()}>
-          Reload {failuresOnly ? "deploy failures" : "release history"}
+          Reload {failuresOnly ? "deploy failures" : "merge history"}
         </Button>
       ) : releases.length === 0 ? (
         <div
@@ -1178,21 +1178,21 @@ export function VibeReleaseHistoryPages({
           </div>
           <div className="text-xs font-semibold text-foreground">
             {!page
-              ? "Loading releases…"
+              ? "Loading merges…"
               : failuresOnly
                 ? "No deploy failures on this page."
-                : "No releases shipped yet."}
+                : "No merges yet."}
           </div>
           {page && !failuresOnly ? (
             <p className="mx-auto mt-1 max-w-md text-caption leading-relaxed text-muted-foreground">
-              Shipped releases and workspace deployments appear here with their deploy status and
+              Completed merges and workspace deployments appear here with their deploy status and
               logs.
             </p>
           ) : null}
         </div>
       ) : null}
       <PageNavigation
-        noun="releases"
+        noun="merges"
         newer={before ? () => setCursors(cursors.slice(0, -1)) : undefined}
         older={next ? () => setCursors([...cursors, next]) : undefined}
       />

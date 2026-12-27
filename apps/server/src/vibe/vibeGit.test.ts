@@ -4841,7 +4841,7 @@ describe("unregistered shipped checkouts", () => {
       expect(inspected.reason).toBe("uncommitted-changes");
       expect(inspected.cause).toBe("local-changes");
       // A deleted tracked file loses nothing: only the edit and the new file count.
-      expect(inspected.detail).toContain("2 files or folders differ from the shipped commit");
+      expect(inspected.detail).toContain("2 files or folders differ from the merged commit");
       expect(inspected.dirtyFiles).toEqual(
         expect.arrayContaining(["feature.txt", "notes.txt", "Ignored · node_modules/"]),
       );

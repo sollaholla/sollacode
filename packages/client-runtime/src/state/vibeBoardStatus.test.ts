@@ -285,7 +285,7 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
           activeDeployCount: 1,
         }),
       ),
-    ).toBe("Deploying — 1 release deployment queued or running");
+    ).toBe("Deploying — 1 deployment queued or running");
 
     expect(
       formatVibeBoardDisplayStatusTitle(
@@ -295,7 +295,7 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
           activeDeployCount: 1,
         }),
       ),
-    ).toBe("Deploying — 1 release deployment queued or running, 2 active agents running");
+    ).toBe("Deploying — 1 deployment queued or running, 2 active agents running");
 
     expect(
       formatVibeBoardDisplayStatusTitle(
@@ -305,7 +305,7 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
           activeDeployCount: 2,
         }),
       ),
-    ).toBe("Deploying — 2 release deployments queued or running (board is paused)");
+    ).toBe("Deploying — 2 deployments queued or running (board is paused)");
 
     expect(
       formatVibeBoardDisplayStatusTitle(
@@ -316,7 +316,7 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
         }),
       ),
     ).toBe(
-      "Deploying — 1 release deployment queued or running (board is paused — 1 active agent finishing)",
+      "Deploying — 1 deployment queued or running (board is paused — 1 active agent finishing)",
     );
 
     expect(
@@ -506,7 +506,7 @@ describe("vibeOverviewPriorityRank", () => {
     expect(heldOverPaused.kind).toBe("held");
     expect(heldOverPaused.label).toBe("Board held");
     expect(formatVibeBoardDisplayStatusTitle(heldOverPaused)).toBe(
-      "Board held · Deploy failed · Manual deploys · 3 uncertified releases",
+      "Board held · Deploy failed · Manual deploys · 3 uncertified merges",
     );
 
     const heldRank = vibeOverviewPriorityRank({

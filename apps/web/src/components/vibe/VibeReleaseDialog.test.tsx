@@ -368,9 +368,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         );
       });
       const box = (title: string) =>
-        document.body.querySelector<HTMLInputElement>(
-          `[aria-label="Include ${title} in release"]`,
-        )!;
+        document.body.querySelector<HTMLInputElement>(`[aria-label="Include ${title} in merge"]`)!;
       const chosen = () =>
         ["Add shared schema", "Show the field", "Tidy the footer"].map(
           (title) => box(title).checked,
@@ -381,7 +379,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => box("Add shared schema").click());
       expect(chosen()).toEqual([true, true, true]);
       const together = [...document.body.querySelectorAll("button")].filter(
-        (button) => button.textContent === "Ship together",
+        (button) => button.textContent === "Merge together",
       );
       expect(together).toHaveLength(2);
       await act(async () => together[1]!.click());
@@ -1010,14 +1008,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(deployTab?.textContent).toContain("Failed: 1");
       expect(tabPanel?.textContent).toContain("Clear an alert for everyone on this board.");
       expect(
-        tabPanel?.querySelector('[aria-label="Clear deploy alert for release v2.0.0"]'),
+        tabPanel?.querySelector('[aria-label="Clear deploy alert for merge v2.0.0"]'),
       ).toBeTruthy();
 
-      // Release approval toggle is hidden on the Deploy tab, while header Refresh stays consistent.
+      // Merge approval toggle is hidden on the Deploy tab, while header Refresh stays consistent.
       expect(
-        document.body.querySelector("[role='group'][aria-label='Release approval mode']"),
+        document.body.querySelector("[role='group'][aria-label='Merge approval mode']"),
       ).toBeNull();
-      expect(document.body.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      expect(document.body.querySelector("button[aria-label='Refresh Merge']")).not.toBeNull();
       expect(document.body.textContent).not.toContain("Refresh diff");
 
       // Toggling Auto-deploy mode calls updateBoard (Auto-deploy left, Manual deploy right).
@@ -1192,7 +1190,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           .click(),
       );
       const clearAlert = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Clear deploy alert for release v2.0.0"]',
+        'button[aria-label="Clear deploy alert for merge v2.0.0"]',
       )!;
       expect(document.body.textContent).toContain("a".repeat(40));
       const otherControls = [...document.querySelectorAll("button")];
@@ -1493,7 +1491,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(tab("Deploy").querySelector('[title="Deploys in progress"] svg')).toBeTruthy();
       expect(tab("Deploy").querySelector('[title="Failed deploys"] svg')).toBeTruthy();
       await activate(tab("History"));
-      await activate(button("Older releases"));
+      await activate(button("Older merges"));
       expect(document.body.textContent).toContain("Latest deploy timed out");
       expect(document.body.textContent).not.toContain("work@example.com");
       expect(document.body.textContent).not.toContain("staging.acme.internal");
@@ -1504,7 +1502,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(inspectItem).toHaveBeenCalledWith("item-1");
 
       await act(async () => registry.set(firstPage, AsyncResult.initial()));
-      const newerReleases = button("Newer releases");
+      const newerReleases = button("Newer merges");
       await activate(newerReleases);
       expect(document.activeElement).toBe(newerReleases);
       expect(newerReleases.getAttribute("aria-disabled")).toBe("true");
@@ -1512,7 +1510,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         registry.set(firstPage, AsyncResult.success({ releases: [newest], next })),
       );
       expect(document.activeElement).toBe(newerReleases);
-      await activate(button("Older releases"));
+      await activate(button("Older merges"));
 
       await activate(button("Previous deploy attempts"));
       await activate(button("Older attempts"));
@@ -1573,7 +1571,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       // The older page still reports the failure when the live retry is pinned.
       await activate(tab("History"));
       expect(document.body.textContent).not.toContain("abc12345");
-      await activate(button("Older releases"));
+      await activate(button("Older merges"));
       const rows = document.querySelectorAll('[data-slot="release-history-row"]');
       expect(rows).toHaveLength(1);
       const pinned = rows[0]!;
@@ -1683,7 +1681,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const releasePanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(releasePanel).not.toBeNull();
       const approvalGroup = releasePanel!.querySelector<HTMLElement>(
-        "[role='group'][aria-label='Release approval mode']",
+        "[role='group'][aria-label='Merge approval mode']",
       );
       expect(approvalGroup).not.toBeNull();
       const approvalButtons = Array.from(
@@ -1692,7 +1690,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(approvalButtons).toHaveLength(2);
       const [autoMergeBtn, manualReleaseBtn] = approvalButtons;
       expect(autoMergeBtn?.textContent).toContain("Auto-merge");
-      expect(manualReleaseBtn?.textContent).toContain("Manual release");
+      expect(manualReleaseBtn?.textContent).toContain("Manual merge");
       expect(autoMergeBtn?.getAttribute("aria-pressed")).toBe("false");
       expect(manualReleaseBtn?.getAttribute("aria-pressed")).toBe("true");
       expect(autoMergeBtn?.querySelector("span.truncate")).not.toBeNull();
@@ -1700,15 +1698,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(autoMergeBtn?.className).not.toContain("pointer-coarse:min-h-11");
       expect(manualReleaseBtn?.className).not.toContain("pointer-coarse:min-h-11");
 
-      // 1c. Release and Deploy tabs both expose unified accessible non-color-only mode chips.
+      // 1c. Merge and Deploy tabs both expose unified accessible non-color-only mode chips.
       const releaseTabInitial = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
-      ).find((el) => el.textContent?.includes("Release"));
+      ).find((el) => el.textContent?.includes("Merge"));
       const releaseModeChip = releaseTabInitial?.querySelector<HTMLElement>(
         "[data-slot='tab-mode-chip']",
       );
       expect(releaseModeChip?.getAttribute("data-mode")).toBe("manual");
-      expect(releaseModeChip?.textContent).toBe("Manual release");
+      expect(releaseModeChip?.textContent).toBe("Manual merge");
       expect(releaseModeChip?.querySelector("span")?.className).toContain("max-md:sr-only");
 
       const deployTabInitial = Array.from(
@@ -2042,8 +2040,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(panel?.textContent).toContain("def5678");
       expect(panel?.textContent).toContain("Registry returned 503 for v1.0.0.");
       expect(panel?.textContent).not.toContain("v2.0.0");
-      expect(panel?.textContent).toContain("Show all releases");
-      // Hydrated multi-item overflow release preserves item links and Release chat buttons past item 1.
+      expect(panel?.textContent).toContain("Show all merges");
+      // Hydrated multi-item overflow release preserves item links and Merge chat buttons past item 1.
       const secondItemButton = Array.from(
         panel!.querySelectorAll<HTMLButtonElement>("button"),
       ).find((button) => button.textContent?.includes("Second older change"));
@@ -2054,7 +2052,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(inspectItem).toHaveBeenCalledWith(olderItemTwoId);
       const releaseChatButtons = Array.from(
         panel!.querySelectorAll<HTMLButtonElement>("button"),
-      ).filter((button) => button.textContent?.includes("Release chat"));
+      ).filter((button) => button.textContent?.includes("Merge chat"));
       expect(releaseChatButtons).toHaveLength(2);
       await act(async () => {
         releaseChatButtons[1]!.click();
@@ -2084,17 +2082,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const showAllButton = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.includes("Back to unresolved releases"));
+      ).find((button) => button.textContent?.includes("Back to unresolved merges"));
       expect(showAllButton).toBeDefined();
       await act(async () => {
         showAllButton!.click();
       });
       const filteredPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(filteredPanel?.textContent).toContain("v1.0.0");
-      expect(filteredPanel?.textContent).toContain("View release details");
+      expect(filteredPanel?.textContent).toContain("View merge details");
       expect(filteredPanel?.textContent).not.toContain("v2.0.0");
 
-      // Full top-20 History rows already render inline details and do not show a redundant View release details button.
+      // Full top-20 History rows already render inline details and do not show a redundant View merge details button.
       await act(async () => {
         root.render(
           <TooltipProvider>
@@ -2114,7 +2112,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const fullHistoryPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(fullHistoryPanel?.textContent).toContain("v2.0.0");
-      expect(fullHistoryPanel?.textContent).not.toContain("View release details");
+      expect(fullHistoryPanel?.textContent).not.toContain("View merge details");
     } finally {
       await act(async () => {
         root.unmount();
@@ -2977,8 +2975,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         panel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
       );
       const heldRow = rows.find((row) => row.textContent?.includes("v1.4.0"))!;
-      expect(heldRow.textContent).toContain("Manual release");
-      expect(heldRow.textContent).toContain("View release details");
+      expect(heldRow.textContent).toContain("Manual merge");
+      expect(heldRow.textContent).toContain("View merge details");
       expect(heldRow.textContent).not.toContain("Workspace deploy");
       const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
       expect(workspaceRow.textContent).toContain("Workspace deploy");
@@ -3130,7 +3128,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
 
       const approvalGroup = document.body.querySelector<HTMLElement>(
-        "[role='group'][aria-label='Release approval mode']",
+        "[role='group'][aria-label='Merge approval mode']",
       );
       expect(approvalGroup).not.toBeNull();
       const [autoMergeBtn, manualReleaseBtn] = Array.from(
@@ -3138,12 +3136,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       expect(autoMergeBtn?.textContent).toContain("Auto-merge");
       expect(autoMergeBtn?.getAttribute("aria-pressed")).toBe("true");
-      expect(manualReleaseBtn?.textContent).toContain("Manual release");
+      expect(manualReleaseBtn?.textContent).toContain("Manual merge");
       expect(manualReleaseBtn?.getAttribute("aria-pressed")).toBe("false");
 
       const currentPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(currentPanel?.textContent).toContain("Auto-merge (default) is active");
-      expect(currentPanel?.textContent).toContain("Switch to Manual release anytime");
+      expect(currentPanel?.textContent).toContain("Switch to Manual merge anytime");
 
       const dialogFooter = document.body.querySelector<HTMLElement>("[data-slot='dialog-footer']");
       expect(dialogFooter?.textContent).toContain("Auto-merge (default)");
@@ -3157,19 +3155,19 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         historyTab!.click();
       });
       const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
-      expect(historyPanel?.textContent).toContain("No releases shipped yet.");
+      expect(historyPanel?.textContent).toContain("No merges yet.");
       expect(historyPanel?.textContent).not.toContain("once approved and merged");
 
-      // Return to Current tab so Release approval toggle is visible, then click Manual release.
+      // Return to Current tab so Merge approval toggle is visible, then click Manual merge.
       const currentTab = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
-      ).find((el) => el.textContent?.includes("Release"));
+      ).find((el) => el.textContent?.includes("Merge"));
       await act(async () => {
         currentTab!.click();
       });
       const toggleButtonsAfterReturn = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>(
-          "[role='group'][aria-label='Release approval mode'] button",
+          "[role='group'][aria-label='Merge approval mode'] button",
         ),
       );
       const toastSpy = vi.spyOn(toastManager, "add");
@@ -3184,9 +3182,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         expect(toastSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "success",
-            title: "Manual release enabled",
+            title: "Manual merge enabled",
             description:
-              "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
+              "Staged items stay on their worktrees in the Staged lane until you merge them.",
           }),
         );
       } finally {
@@ -3906,7 +3904,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         expect(active()?.textContent).toContain("v1.1.0");
         expect(active()?.nextElementSibling?.getAttribute("aria-label")).toBe("Deploy failures");
         const recent = document.querySelector(
-          'section[aria-label="Recent deployments and releases"]',
+          'section[aria-label="Recent deployments and merges"]',
         )!;
         expect(recent.textContent).toContain("v3.0.4");
         expect(recent.textContent).not.toContain("v3.0.5");
@@ -4111,7 +4109,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(disabledAuto?.textContent?.trim()).toBe("Auto-deploy");
       expect(disabledAuto?.disabled).toBe(true);
       expect(disabledAuto?.className).toContain("disabled:opacity-45");
-      expect(disabledAuto?.getAttribute("title")).toContain("matches the Release repository");
+      expect(disabledAuto?.getAttribute("title")).toContain("matches the Merge repository");
     } finally {
       await act(async () => {
         root.unmount();
@@ -4176,7 +4174,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const [releaseTab, deployTab, historyTab] = tabs;
 
       // Tab labels and unified mode/count chips across all 3 tabs.
-      expect(releaseTab?.textContent).toContain("Release");
+      expect(releaseTab?.textContent).toContain("Merge");
       const releaseChip = releaseTab?.querySelector<HTMLElement>("[data-slot='tab-mode-chip']");
       expect(releaseChip?.getAttribute("data-mode")).toBe("auto");
       expect(releaseChip?.textContent).toBe("Auto-merge");
@@ -4193,7 +4191,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(historyTab?.querySelector("[data-slot='tab-count-chip']")?.textContent).toContain("1");
 
       // Refresh stays anchored in DialogHeader across all 3 tabs, and mode toggles live inside tabpanel settings.
-      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Merge']")).not.toBeNull();
       expect(dialogHeader.querySelector("[role='group']")).toBeNull();
 
       const releaseSettings = document.body.querySelector<HTMLElement>(
@@ -4202,22 +4200,22 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(releaseSettings).not.toBeNull();
       const releaseModeButtons = Array.from(
         releaseSettings!.querySelectorAll<HTMLButtonElement>(
-          "[role='group'][aria-label='Release approval mode'] button",
+          "[role='group'][aria-label='Merge approval mode'] button",
         ),
       );
       expect(releaseModeButtons.map((b) => b.textContent?.trim())).toEqual([
         "Auto-merge",
-        "Manual release",
+        "Manual merge",
       ]);
       expect(releaseModeButtons[0]?.querySelector("svg")).not.toBeNull();
       expect(releaseModeButtons[1]?.querySelector("svg")).not.toBeNull();
 
       // Switch to Deploy tab: Refresh remains in header, primary action card sits above Deploy settings,
-      // and Deploy mode toggle matches Release ordering (Auto left, Manual right).
+      // and Deploy mode toggle matches Merge ordering (Auto left, Manual right).
       await act(async () => {
         deployTab!.click();
       });
-      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Merge']")).not.toBeNull();
       const deployPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
       const primaryAction = deployPanel.querySelector<HTMLElement>(
         "[data-slot='deploy-primary-action']",
@@ -4256,9 +4254,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => {
         historyTab!.click();
       });
-      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Merge']")).not.toBeNull();
       const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
-      expect(historyPanel.textContent).toContain("Release history");
+      expect(historyPanel.textContent).toContain("Merge History");
       expect(historyPanel.textContent).toContain("Auto-merged");
       expect(historyPanel.textContent).toContain("Auto-deploy pending");
       expect(historyPanel.textContent).toContain("Cancel auto-deploy");
@@ -4476,24 +4474,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(buttons.map((b) => b.textContent?.trim())).toEqual([
         "Builder chat",
         "Review chat R1",
-        "Release chat",
+        "Merge chat",
         "Deploy chat",
       ]);
 
       await act(async () => {
-        buttons.find((b) => b.textContent?.includes("Release chat"))!.click();
+        buttons.find((b) => b.textContent?.includes("Merge chat"))!.click();
       });
       expect(openedThreads).toEqual(["vibe-release:ship-1"]);
       expect(onOpenChange).toHaveBeenCalledWith(false);
 
-      // Switch to History tab and verify direct Release chat link sits alongside Deploy chat.
+      // Switch to History tab and verify direct Merge chat link sits alongside Deploy chat.
       const historyTab = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
       ).find((tab) => tab.textContent?.includes("History"))!;
       await act(async () => historyTab.click());
       const releaseHistoryChatBtn = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.trim() === "Open Release chat");
+      ).find((button) => button.textContent?.trim() === "Open Merge chat");
       expect(releaseHistoryChatBtn).toBeDefined();
       const deployHistoryChatBtn = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button"),
@@ -4700,7 +4698,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 
           const releaseChatButtons = Array.from(
-            row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open Release chat for "]'),
+            row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open Merge chat for "]'),
           );
           expect(releaseChatButtons).toHaveLength(2);
           for (const button of releaseChatButtons) {
@@ -4740,7 +4738,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   );
 
   defineTest.runIf(inBrowser)(
-    "lines Open Release chat and Open Deploy chat up as matching buttons in light and dark",
+    "lines Open Merge chat and Open Deploy chat up as matching buttons in light and dark",
     async () => {
       await import("../../index.css");
       const { page } = await import("vite-plus/test/browser");
@@ -4781,7 +4779,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           for (const isDark of [false, true]) {
             document.documentElement.classList.toggle("dark", isDark);
             const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
-            const release = buttons.find((b) => b.textContent?.trim() === "Open Release chat")!;
+            const release = buttons.find((b) => b.textContent?.trim() === "Open Merge chat")!;
             const deploy = buttons.find((b) => b.textContent?.trim() === "Open Deploy chat")!;
             expectRoleChatButtonLayout(release, "lucide-rocket");
             expectRoleChatButtonLayout(deploy, "lucide-cloud-upload");
@@ -4885,7 +4883,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const releaseToggle = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
-      ).find((button) => button.textContent?.includes("Release settings"))!;
+      ).find((button) => button.textContent?.includes("Merge settings"))!;
       expect(releaseToggle.getAttribute("aria-expanded")).toBe("false");
       await act(async () => releaseToggle.click());
       expect(releaseToggle.getAttribute("aria-expanded")).toBe("true");
@@ -4911,7 +4909,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const reopenedReleaseToggle = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
-      ).find((button) => button.textContent?.includes("Release settings"))!;
+      ).find((button) => button.textContent?.includes("Merge settings"))!;
       expect(reopenedReleaseToggle.getAttribute("aria-expanded")).toBe("false");
 
       const reopenedDeployTab = Array.from(
@@ -5016,7 +5014,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       expect(deployNowButton).toBeDefined();
 
-      expect(olderRow!.textContent).toContain("Waiting on a newer queued release");
+      expect(olderRow!.textContent).toContain("Waiting on a newer queued merge");
       expect(olderRow!.textContent).not.toContain("Eligible after");
       expect(
         Array.from(olderRow!.querySelectorAll("button")).find(

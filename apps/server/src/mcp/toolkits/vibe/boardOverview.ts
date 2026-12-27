@@ -191,7 +191,7 @@ export function describeVibeItemWait(
     case "ready-to-release":
       if (item.mergeAfter) return shorten(describeMergeAfter(item, item.mergeAfter));
       if (isVibeWaitingForMergeGroup(item)) return shorten(describeVibeMergeGroup(item));
-      return item.releaseApprovedAt ? "Its release to start" : "Release approval";
+      return item.releaseApprovedAt ? "Its merge to start" : "Merge approval";
   }
   if (isVibeItemWaiting(item)) return describeItemWait(item);
   if (item.spaceWait) return shorten(item.spaceWait.message);

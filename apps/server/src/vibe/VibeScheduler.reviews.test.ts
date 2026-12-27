@@ -2469,7 +2469,7 @@ describe("inline item steering (steerItem)", () => {
         const stagedErr = yield* Effect.flip(
           boards.steerItem({ itemId: item.itemId, message: "Tweak copy" }),
         );
-        assert.include(stagedErr.message, "staged in Release cannot be steered");
+        assert.include(stagedErr.message, "staged for Merge cannot be steered");
 
         // Actively merging -> rejected so builder doesn't race with merge/audit.
         yield* store.saveItem({ ...record, status: "merging" });
@@ -3356,7 +3356,7 @@ describe("fast (expedited) mode", () => {
       const auditing = yield* getItem(item.itemId);
       assert.ok(auditing.releaseThreadId);
       const releasePrompt = lastTurnStart(world).message.text;
-      assert.include(releasePrompt, "3. Fast release:");
+      assert.include(releasePrompt, "3. Fast merge audit:");
       assert.notInclude(releasePrompt, "Run targeted checks/tests if needed");
 
       yield* boards.submitReleaseDecision({
@@ -3545,7 +3545,7 @@ describe("VibeScheduler on a busy computer", () => {
         const blocked = yield* getItem(itemId);
         assert.strictEqual(blocked.status, "needs-you");
         assert.strictEqual(blocked.attention?.kind, "merge-blocked");
-        assert.include(blocked.attention?.message ?? "", "Retest before release.");
+        assert.include(blocked.attention?.message ?? "", "Retest before merge.");
         assert.include(blocked.attention?.message ?? "", "Required runner check unit");
         assert.strictEqual(mainHead(world), before);
       }),

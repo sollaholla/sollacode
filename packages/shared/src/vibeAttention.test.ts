@@ -52,7 +52,7 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "setup-failed",
-    "There is no model configured for the Release Agent. Choose one in the board's settings.",
+    "There is no model configured for the Merge Agent. Choose one in the board's settings.",
     "retry",
     /board's settings/u,
     true,
@@ -75,7 +75,7 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "usage-limit",
-    "Release Agent paused on provider usage limit: 429",
+    "Merge Agent paused on provider usage limit: 429",
     "retry",
     /board's settings/u,
     true,
@@ -88,7 +88,7 @@ const CASES: ReadonlyArray<Case> = [
     true,
   ],
   ["turn-failed", "Reviewer turn failed: overloaded", "retry", /retry the review/u, true],
-  ["turn-failed", "Release Agent turn failed: overloaded", "retry", /retry the merge/u, true],
+  ["turn-failed", "Merge Agent turn failed: overloaded", "retry", /retry the merge/u, true],
   [
     "turn-failed",
     "Reviewer turn failed: OAuth token expired. Please log in again.",
@@ -119,28 +119,28 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "turn-failed",
-    "Handle the failures from Release History, then Abandon deploy & delete this alert.",
+    "Handle the failures from Merge History, then Abandon deploy & delete this alert.",
     "release-history",
-    /Release History/u,
+    /Merge History/u,
     false,
   ],
   [
     "turn-failed",
     "Vibe requires a Git target branch before recovery can run.",
     "release-history",
-    /Release History/u,
+    /Merge History/u,
     false,
   ],
   [
     "turn-failed",
-    "Deploy failed due to authentication or permissions. Fix credentials/permissions and retry deploy in Release History.",
+    "Deploy failed due to authentication or permissions. Fix credentials/permissions and retry deploy in Merge History.",
     "release-history",
     /sign-in or permission/u,
     false,
   ],
   [
     "turn-failed",
-    "The merged fix was deployed, but that deploy failed too. Inspect the latest failure in Release History.",
+    "The merged fix was deployed, but that deploy failed too. Inspect the latest failure in Merge History.",
     "release-history",
     /failed again/u,
     true,
@@ -175,9 +175,9 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "stopped",
-    "Release Agent chat was stopped before submitting a decision.",
+    "Merge Agent chat was stopped before submitting a decision.",
     "retry",
-    /release check was stopped/u,
+    /merge check was stopped/u,
     true,
   ],
   [
@@ -225,7 +225,7 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "review-not-submitted",
-    "Release Agent finished without submitting a release decision, even after a reminder.",
+    "Merge Agent finished without submitting a merge decision, even after a reminder.",
     "retry",
     /retry the merge/u,
     true,
@@ -239,9 +239,9 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "reviewer-edited",
-    "The checkout could not be verified after the release audit. Inspect it before deciding whether to continue.",
+    "The checkout could not be verified after the merge audit. Inspect it before deciding whether to continue.",
     "inspect-changes",
-    /could not check the files after the release check/u,
+    /could not check the files after the merge check/u,
     false,
   ],
   [
@@ -333,7 +333,7 @@ const CASES: ReadonlyArray<Case> = [
   ],
   [
     "merge-blocked",
-    'The release check of "A" and "B" together found a problem: it crashes. Nothing landed.',
+    'The merge check of "A" and "B" together found a problem: it crashes. Nothing landed.',
     "retry",
     /merge group/u,
     true,
@@ -466,6 +466,85 @@ describe("describeVibeAttention", () => {
   it("still answers for a kind from a newer version", () => {
     const attention = { kind: "from-the-future", message: "x" } as unknown as VibeAttentionInput;
     expect(describeVibeAttention(attention).sentence).toMatch(/does not know .*open its chat/u);
+  });
+
+  it("classifies both new Merge and legacy persisted Release messages consistently", () => {
+    const pairs: ReadonlyArray<readonly [VibeAttentionKind, string, string]> = [
+      [
+        "setup-failed",
+        "There is no model configured for the Merge Agent. Choose one in the board's settings.",
+        "There is no model configured for the Release Agent. Choose one in the board's settings.",
+      ],
+      [
+        "usage-limit",
+        "Merge Agent paused on provider usage limit: 429",
+        "Release Agent paused on provider usage limit: 429",
+      ],
+      [
+        "turn-failed",
+        "Merge Agent turn failed: overloaded",
+        "Release Agent turn failed: overloaded",
+      ],
+      [
+        "turn-failed",
+        "Merge Agent turn failed: OAuth token expired. Please log in again.",
+        "Release Agent turn failed: OAuth token expired. Please log in again.",
+      ],
+      [
+        "turn-failed",
+        "Handle the failures from Merge History, then Abandon deploy & delete this alert.",
+        "Handle the failures from Release History, then Abandon deploy & delete this alert.",
+      ],
+      [
+        "turn-failed",
+        "A merge containing only recovery work failed to deploy. Inspect the latest failure in Merge History.",
+        "A release containing only recovery work failed to deploy. Inspect the latest failure in Release History.",
+      ],
+      [
+        "stopped",
+        "Merge Agent chat was stopped before submitting a decision.",
+        "Release Agent chat was stopped before submitting a decision.",
+      ],
+      [
+        "review-not-submitted",
+        "Merge Agent finished without submitting a merge decision, even after a reminder.",
+        "Release Agent finished without submitting a release decision, even after a reminder.",
+      ],
+      [
+        "reviewer-edited",
+        "The checkout could not be verified after the merge audit. Inspect it before deciding whether to continue.",
+        "The checkout could not be verified after the release audit. Inspect it before deciding whether to continue.",
+      ],
+      [
+        "merge-blocked",
+        'The merge check of "A" and "B" together found a problem: it crashes. Nothing landed.',
+        'The release check of "A" and "B" together found a problem: it crashes. Nothing landed.',
+      ],
+      [
+        "merge-blocked",
+        "Retest before merge. C2 needs an independent passing check",
+        "Retest before release. C2 needs an independent passing check",
+      ],
+    ];
+
+    for (const [kind, mergeMessage, legacyReleaseMessage] of pairs) {
+      const fromMerge = describeVibeAttention({ kind, message: mergeMessage });
+      const fromLegacy = describeVibeAttention({ kind, message: legacyReleaseMessage });
+      expect(fromLegacy, `${kind}: ${legacyReleaseMessage}`).toEqual(fromMerge);
+      expect(fromMerge.sentence).not.toMatch(/\bRelease\b/u);
+    }
+
+    expect(
+      describeVibeAttention({
+        kind: "reviewer-edited",
+        message: "The Merge Agent changed files in the worktree during audit.",
+      }).sentence,
+    ).toBe(
+      describeVibeAttention({
+        kind: "reviewer-edited",
+        message: "The Release Agent changed files in the worktree during audit.",
+      }).sentence,
+    );
   });
 });
 

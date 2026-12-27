@@ -90,7 +90,7 @@ export function VibeRepositoryPicker({
                 <p>
                   {deploy
                     ? gitRepoPath === null
-                      ? "Follows Release repository or project folder"
+                      ? "Follows Merge repository or project folder"
                       : "Selected deployment folder"
                     : gitRepoPath === null
                       ? "Detected from project folder"
@@ -109,7 +109,7 @@ export function VibeRepositoryPicker({
             ) : (
               <p>
                 <RedactedInlineText
-                  text={reason ?? "Select a Git repository to enable worktree releases."}
+                  text={reason ?? "Select a Git repository to enable worktree merges."}
                 />
               </p>
             )}
@@ -126,7 +126,7 @@ export function VibeRepositoryPicker({
               if (!busy) void select(null, false);
             }}
           >
-            {deploy ? "Use Release default" : "Use project default"}
+            {deploy ? "Use Merge default" : "Use project default"}
           </Button>
         ) : null}
       </div>
@@ -193,7 +193,7 @@ export function VibeRepositoryPicker({
       {stagedElsewhere > 0 ? (
         <p className="mt-3 text-xs text-muted-foreground">
           {stagedElsewhere} {stagedElsewhere === 1 ? "item is" : "items are"} staged in other
-          repositories. Select the original repository to ship those items.
+          repositories. Select the original repository to merge those items.
         </p>
       ) : null}
       {suggestions.length > 0 ? (

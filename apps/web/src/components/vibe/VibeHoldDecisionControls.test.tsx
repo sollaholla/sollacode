@@ -125,7 +125,7 @@ describe("VibeHoldDecisionControls", () => {
     // Keyboard users land inside the confirmation, not behind it.
     expect(dialog()?.contains(document.activeElement)).toBe(true);
     expect(dialog()?.textContent).toContain(
-      "Other items can start, accept and ship while “Resolve failed deploy for v2.3.0” stays on the board, marked Hold vetoed. Running items carry on.",
+      "Other items can start, accept and merge while “Resolve failed deploy for v2.3.0” stays on the board, marked Hold vetoed. Running items carry on.",
     );
 
     const confirm = document.querySelector<HTMLButtonElement>('[data-testid="vibe-hold-confirm"]')!;
@@ -258,7 +258,7 @@ describe("VibeHoldDecisionControls", () => {
     expect(labels(container)).toEqual(["Veto hold", "Cancel blocker"]);
     await click(button("Cancel blocker"));
     expect(dialog()?.textContent).toContain("Remove this capacity hold?");
-    expect(dialog()?.textContent).toContain("failed deploys stay in Release History");
+    expect(dialog()?.textContent).toContain("failed deploys stay in Merge History");
     await unmount();
   });
 
@@ -332,7 +332,7 @@ describe("VibeHoldDecisionControls", () => {
       await click(button("Cancel blocker"));
       expect(dialog()?.textContent).toContain("stops being a priority merge");
       expect(dialog()?.textContent).toContain("goes through a normal build round");
-      expect(dialog()?.textContent).not.toContain("Release History");
+      expect(dialog()?.textContent).not.toContain("Merge History");
       await unmount();
     });
 

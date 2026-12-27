@@ -157,7 +157,7 @@ describe("why a worktree is kept", () => {
   it("sends a failed deploy to the ticket, where deleting it is what lets go", () => {
     const { why, next } = keptWorktreeReason("failed-deploy", plain);
     expect(next).toContain("open it and choose Delete item");
-    expect(why + next).not.toMatch(/Release History|[Rr]etry|[Aa]bandon/u);
+    expect(why + next).not.toMatch(/Merge History|[Rr]etry|[Aa]bandon/u);
   });
 
   it("names the chat to close", () => {

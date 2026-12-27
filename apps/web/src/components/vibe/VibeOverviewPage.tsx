@@ -710,8 +710,7 @@ function VibeProjectCard({
           />
           <span>
             {displayStatus.activeDeployCount}{" "}
-            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
-            in progress
+            {displayStatus.activeDeployCount === 1 ? "deployment" : "deployments"} in progress
             {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
           </span>
         </div>

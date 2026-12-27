@@ -327,12 +327,12 @@ describe("vibe columns", () => {
     expect(
       hold({ status: "needs-you", deployRecovery: { ...deployRecovery, capacityHold: true } }),
     ).toBe(
-      "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete. New starts and merges wait until you do.",
+      "It has no recovery to run. Investigate the failures in Merge History, then Cancel blocker to leave them open, or Abandon deploy & delete. New starts and merges wait until you do.",
     );
     expect(
       hold({ status: "queued", deployRecovery: { ...deployRecovery, targetBranch: null } }),
     ).toBe(
-      "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold. New starts and merges wait until you do.",
+      "Merge History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold. New starts and merges wait until you do.",
     );
     expect(formatVibeHeldMergeWait({ title: "Fix auth race", status: "needs-you" })).toBe(
       'waiting for priority item "Fix auth race", which stopped and needs you. Open it to retry, or decide on its hold',
@@ -2163,8 +2163,8 @@ describe("resolveVibeThreadRole", () => {
     });
     expect(resolveVibeThreadRole("vibe-release:abc")).toEqual({
       role: "release",
-      label: "Release chat",
-      shortLabel: "Release",
+      label: "Merge chat",
+      shortLabel: "Merge",
     });
     expect(resolveVibeThreadRole("vibe-deploy:abc")).toEqual({
       role: "deploy",
@@ -2496,8 +2496,15 @@ describe("unknown future VibeItemStatus fallbacks", () => {
       targetBranch: "main",
     });
     expect(manualWorktreeOutcome.destinationSummary).toBe(
-      "Stages on vibe/demo-feature in the Staged lane (Ready to release) until you ship into main from Release.",
+      "Stages on vibe/demo-feature in the Staged lane (Ready to merge) until you merge into main from Merge.",
     );
+    expect(formatVibeItemStatusLabel("ready-to-release")).toBe("Ready to merge");
+    expect(
+      isVibeReleaseRetestPause({ kind: "merge-blocked", message: "Retest before merge. C1" }),
+    ).toBe(true);
+    expect(
+      isVibeReleaseRetestPause({ kind: "merge-blocked", message: "Retest before release. C1" }),
+    ).toBe(true);
   });
 
   it("blocks direct Accept and review-round acceptance for unrecognized future statuses", () => {

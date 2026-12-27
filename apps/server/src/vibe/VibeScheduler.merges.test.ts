@@ -901,7 +901,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             text.startsWith("Still merging:"),
           );
           assert.deepStrictEqual(notes, [
-            'Still merging: the shared Release Agent chat is auditing "Audit holder" first.',
+            'Still merging: the shared Merge Agent chat is auditing "Audit holder" first.',
           ]);
 
           yield* TestClock.adjust(Duration.millis(VIBE_MERGE_STALL_MS + 60_000));

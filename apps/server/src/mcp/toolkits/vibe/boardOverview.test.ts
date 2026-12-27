@@ -448,7 +448,7 @@ describe("what a row says an item is waiting on", () => {
       { spaceWait: { message: "Needs 5 GB free.", neededBytes: null, freeBytes: null } },
       "Needs 5 GB free.",
     ],
-    ["approval", { status: "ready-to-release" }, "Release approval"],
+    ["approval", { status: "ready-to-release" }, "Merge approval"],
     [
       "its merge hold",
       {
@@ -512,9 +512,9 @@ describe("what a row says an item is waiting on", () => {
           setAt: at,
         },
       },
-      "Release approval",
+      "Merge approval",
     ],
-    ["its release", { status: "ready-to-release", releaseApprovedAt: at }, "Its release to start"],
+    ["its merge", { status: "ready-to-release", releaseApprovedAt: at }, "Its merge to start"],
     [
       "its next run",
       { schedule: daily, nextRunAt: "2026-12-11T09:00:00.000Z" },

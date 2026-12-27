@@ -111,7 +111,7 @@ function EnvironmentVibeNotificationWatcher({
           projectTitle,
           isUsage: false,
           isDeployFailure: true,
-          title: failure.releaseVersion ? `Release ${failure.releaseVersion}` : "Release deploy",
+          title: failure.releaseVersion ? `Merge ${failure.releaseVersion}` : "Deploy",
           message: redactSensitiveTextInline(failure.error),
         });
       }

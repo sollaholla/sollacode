@@ -108,7 +108,7 @@ describe("ChatHeader", () => {
     ["vibe-item:item-1", "Builder chat"],
     ["vibe-review:item-1", "Review chat"],
     ["vibe-advisor:item-1", "Advisor chat"],
-    ["vibe-release:item-1", "Release chat"],
+    ["vibe-release:item-1", "Merge chat"],
     ["vibe-deploy:release-1", "Deploy chat"],
     ["vibe-intake:run-1", "Auto-route chat"],
     ["vibe-tag:run-1", "Auto-tag chat"],

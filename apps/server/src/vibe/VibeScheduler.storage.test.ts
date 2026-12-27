@@ -2592,7 +2592,7 @@ describe("VibeBoards", () => {
         assert.strictEqual(dirtyRow?.reason, "uncommitted-changes");
         assert.strictEqual(dirtyRow?.discardable, true);
         assert.include(dirtyRow?.dirtyFiles ?? [], "notes.txt");
-        assert.include(dirtyRow?.detail ?? "", "differs from the shipped commit");
+        assert.include(dirtyRow?.detail ?? "", "differs from the merged commit");
         assert.isUndefined(rowFor(gone.path));
         assert.isFalse((inventory.keptDetails ?? []).some((row) => row.reason === "unregistered"));
 

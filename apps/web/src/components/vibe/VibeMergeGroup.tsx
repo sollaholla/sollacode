@@ -208,7 +208,7 @@ export function VibeMergeGroupSection({
             They are checked as one combined state and land in one step, or none lands.{" "}
             {releaseApproval === "auto"
               ? "Once all have passed, they merge by themselves."
-              : "Once all have passed, you ship them together."}
+              : "Once all have passed, you merge them together."}
           </p>
         </div>
       </div>
@@ -397,7 +397,7 @@ export function VibeMergeGroupDialog({
             <p className={VIBE_FIELD_HELPER_CLASS}>
               Each ticket is still built and reviewed on its own. One that passes first waits in
               Staged without using an agent slot.
-              {releaseApproval === "manual" ? " Shipping them still needs your approval." : null}
+              {releaseApproval === "manual" ? " Merging them still needs your approval." : null}
             </p>
             <p
               ref={errorRef}

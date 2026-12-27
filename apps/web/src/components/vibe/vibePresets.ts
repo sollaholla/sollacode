@@ -270,7 +270,7 @@ export function buildVibeRolePresets(
     if (!picked) continue;
 
     const codex = entry.driverKind === "codex";
-    const reviewRoles = codex ? "Reviewer, Release & Deploy" : "Reviewer & Release";
+    const reviewRoles = codex ? "Reviewer, Merge & Deploy" : "Reviewer & Merge";
     presets.push({
       id: entry.instanceId,
       label: presetLabelForEntry(entry),

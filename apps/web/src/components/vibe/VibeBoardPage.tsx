@@ -988,6 +988,7 @@ function RoleModelCard({
   environmentId,
   environmentLabel,
   role,
+  dataRole,
   subtitle,
   icon,
   accentClassName,
@@ -1017,6 +1018,7 @@ function RoleModelCard({
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string | undefined;
   readonly role: string;
+  readonly dataRole?: string;
   readonly subtitle: string;
   readonly icon: ReactNode;
   readonly accentClassName: string;
@@ -1086,7 +1088,7 @@ function RoleModelCard({
   return (
     <div
       data-slot="vibe-role-model-card"
-      data-role={role.toLowerCase()}
+      data-role={dataRole ?? role.toLowerCase()}
       className={cn(
         "flex min-w-0 flex-col gap-1.5 rounded-xl border px-2.5 py-2 shadow-2xs transition-colors",
         isDirty
@@ -1590,7 +1592,7 @@ function VibeItemCard({
             )}
           >
             <RocketIcon className="size-2.5 shrink-0" />
-            Ready to release
+            Ready to merge
           </span>
         ) : item.status === "merging" || mergeHeld ? (
           mergeHoldTooltip ? (
@@ -1610,7 +1612,7 @@ function VibeItemCard({
                 "shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300",
               )}
             >
-              {item.releaseThreadId ? "Release audit…" : "Merging…"}
+              {item.releaseThreadId ? "Merge audit…" : "Merging…"}
             </span>
           )
         ) : (item.status === "working" || item.status === "reviewing") &&
@@ -3393,7 +3395,7 @@ export function VibeBoardPage({
           description:
             removedWorktrees < entries.length
               ? "Some worktrees were skipped. Review the refreshed details before confirming again."
-              : "Merged commits in your Git repository and Release History remain intact.",
+              : "Merged commits in your Git repository and Merge History remain intact.",
         });
       } finally {
         setDiscardingWorktree(false);
@@ -4057,7 +4059,7 @@ export function VibeBoardPage({
         readonly deployModelSelection?: ModelSelection | null;
       },
       options?: {
-        readonly notifyRole?: "Release Agent" | "Deploy Agent";
+        readonly notifyRole?: "Merge Agent" | "Deploy Agent";
         readonly refreshReleasePreview?: boolean;
       },
     ) => {
@@ -4161,7 +4163,7 @@ export function VibeBoardPage({
                 envProviders,
               ),
             },
-            { notifyRole: "Release Agent" },
+            { notifyRole: "Merge Agent" },
           );
           break;
         }
@@ -4263,7 +4265,7 @@ export function VibeBoardPage({
           : target === "reviewer"
             ? "Reviewer"
             : target === "release" || target === "releaseDialog"
-              ? "Release"
+              ? "Merge"
               : target === "deploy" || target === "deployDialog"
                 ? "Deploy"
                 : target === "autoIntake"
@@ -5237,16 +5239,16 @@ export function VibeBoardPage({
   const autoDeployInactive = deployMode === "auto" && !canAutoDeploy;
   const deployToggleDisabled = updatingDeployMode || (deployMode === "manual" && !canAutoDeploy);
   const deployModeTooltip = autoDeployInactive
-    ? "Auto-deploy is inactive because the deployment directory differs from the Release repository. Click to switch to Manual deploy."
+    ? "Auto-deploy is inactive because the deployment directory differs from the Merge repository. Click to switch to Manual deploy."
     : !canAutoDeploy
-      ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
+      ? "Auto-deploy takes effect when the deployment directory matches the Merge repository."
       : deployMode === "auto"
         ? deployConfigured
-          ? "Auto-deploy is on: shipped releases automatically launch the Deploy Agent. Click for manual deploy."
-          : "Auto-deploy is on: shipped releases automatically launch the Deploy Agent once deploy instructions are configured in Release → Deploy. Click for manual deploy."
+          ? "Auto-deploy is on: completed merges automatically launch the Deploy Agent. Click for manual deploy."
+          : "Auto-deploy is on: completed merges automatically launch the Deploy Agent once deploy instructions are configured in Merge → Deploy. Click for manual deploy."
         : deployConfigured
-          ? "Manual deploy: shipped releases wait until you click Deploy. Click to enable auto-deploy."
-          : "Manual deploy: shipped releases wait until you deploy them on demand. Configure deploy instructions in Release → Deploy or click to enable auto-deploy.";
+          ? "Manual deploy: completed merges wait until you click Deploy. Click to enable auto-deploy."
+          : "Manual deploy: completed merges wait until you deploy them on demand. Configure deploy instructions in Merge → Deploy or click to enable auto-deploy.";
   // Every non-deploy hold is a priority merge, whether it is running or stopped.
   const isPriorityMergeBlocker = blocker !== undefined && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
@@ -6498,14 +6500,14 @@ export function VibeBoardPage({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not ship release",
+            title: "Could not start merge",
             description: failure instanceof Error ? failure.message : String(failure),
             ...showHeld,
           });
         } else {
           toastManager.add({
             type: "success",
-            title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
+            title: `Merging ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
             description: [
               "Merging sequentially with automatic conflict resolution.",
               describeVibeHeldItems(heldItems, timestampFormat),
@@ -6648,7 +6650,7 @@ export function VibeBoardPage({
 
   const mobileMenuAttentionNotes = [
     failedDeployCount > 0 ? "deploy failed" : null,
-    readyToReleaseItems.length > 0 ? `${readyToReleaseItems.length} ready to release` : null,
+    readyToReleaseItems.length > 0 ? `${readyToReleaseItems.length} ready to merge` : null,
     dirtyRoleCount > 0
       ? `${dirtyRoleCount} unsaved model ${dirtyRoleCount === 1 ? "change" : "changes"}`
       : null,
@@ -6970,7 +6972,7 @@ export function VibeBoardPage({
                               className="size-3.5 shrink-0 text-muted-foreground"
                               aria-hidden="true"
                             />
-                            <span>Release</span>
+                            <span>Merge</span>
                           </span>
                           <span className="flex shrink-0 items-center gap-1">
                             {failedDeployCount > 0 ? (
@@ -7272,7 +7274,7 @@ export function VibeBoardPage({
                     onClick={() => openReleaseDialog()}
                   >
                     <RocketIcon className="size-3.5" />
-                    Release
+                    Merge
                     {failedDeployCount > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-micro font-semibold leading-none text-white">
                         Deploy failed
@@ -7435,7 +7437,7 @@ export function VibeBoardPage({
                       {reviewerDiffersFromBuilder ? reviewerSummaryLabel : "Same as Builder"}
                     </div>
                     <div>
-                      <span className="font-medium">Release:</span>{" "}
+                      <span className="font-medium">Merge:</span>{" "}
                       {roleLabel(effectiveReleaseSelection)}
                     </div>
                     <div>
@@ -7892,7 +7894,8 @@ export function VibeBoardPage({
                 <RoleModelCard
                   environmentId={environmentId}
                   environmentLabel={boardEnvironmentLabel ?? undefined}
-                  role="Release"
+                  role="Merge"
+                  dataRole="release"
                   subtitle="Audits final merges, conflicts & version tags"
                   icon={<RocketIcon className="size-3.5" />}
                   accentClassName="border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400"
@@ -7900,7 +7903,7 @@ export function VibeBoardPage({
                   draftSelection={draftRelease}
                   fallbackSelection={effectiveReviewerSelection}
                   defaultTag="Same as Reviewer"
-                  resetLabel="Reset Release Agent to match Reviewer model"
+                  resetLabel="Reset Merge Agent to match Reviewer model"
                   resetIcon="reset"
                   applying={applyingModels}
                   instanceEntries={instanceEntries}
@@ -7932,14 +7935,14 @@ export function VibeBoardPage({
                   environmentId={environmentId}
                   environmentLabel={boardEnvironmentLabel ?? undefined}
                   role="Deploy"
-                  subtitle="Runs workspace and release deployments"
+                  subtitle="Runs workspace and merge deployments"
                   icon={<CloudUploadIcon className="size-3.5" />}
                   accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
                   savedSelection={board.deployModelSelection ?? null}
                   draftSelection={draftDeploy}
                   fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
-                  defaultTag="Same as Release"
-                  resetLabel="Reset Deploy Agent to match Release model"
+                  defaultTag="Same as Merge"
+                  resetLabel="Reset Deploy Agent to match Merge model"
                   resetIcon="reset"
                   applying={applyingModels}
                   instanceEntries={instanceEntries}
@@ -8218,17 +8221,17 @@ export function VibeBoardPage({
                   data-testid="vibe-board-release-banner"
                   tone="emerald"
                   icon={<RocketIcon aria-hidden="true" className="size-4" />}
-                  statusLabel="Ready to release"
+                  statusLabel="Ready to merge"
                   title={
                     readyToReleaseItems.length === 1
                       ? readyToReleaseItems[0]?.skipReview
-                        ? "Review skipped and ready to ship."
-                        : "Passed review and ready to ship."
+                        ? "Review skipped and ready to merge."
+                        : "Passed review and ready to merge."
                       : readyToReleaseItems.every((entry) => entry.skipReview === true)
-                        ? `${readyToReleaseItems.length} items skipped review and are ready to ship.`
+                        ? `${readyToReleaseItems.length} items skipped review and are ready to merge.`
                         : readyToReleaseItems.some((entry) => entry.skipReview === true)
-                          ? `${readyToReleaseItems.length} items are staged and ready to ship.`
-                          : `${readyToReleaseItems.length} items passed review and are ready to ship.`
+                          ? `${readyToReleaseItems.length} items are staged and ready to merge.`
+                          : `${readyToReleaseItems.length} items passed review and are ready to merge.`
                   }
                   detail={soleReadyTitle}
                   detailFullText={soleReadyTitle}
@@ -8251,7 +8254,7 @@ export function VibeBoardPage({
                         onClick={() => void handleQuickShipAll()}
                       >
                         <RocketIcon aria-hidden="true" className="size-3" />
-                        {quickShipping ? "Shipping…" : "Approve & Ship"}
+                        {quickShipping ? "Merging…" : "Approve & Merge"}
                       </Button>
                     </VibeBoardStripActions>
                   }
@@ -9251,12 +9254,12 @@ export function VibeBoardPage({
                                   ) : (
                                     <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
                                   )}
-                                  {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
+                                  {releaseApproval === "auto" ? "Auto-merge" : "Manual merge"}
                                 </TooltipTrigger>
                                 <TooltipPopup>
                                   {releaseApproval === "auto"
-                                    ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
-                                    : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                    ? "Auto-merge (default): Staged items enter the Merge workflow automatically. Click to hold Staged items on their worktrees until you merge."
+                                    : "Manual merge: Staged items stay on their worktrees until you merge them. Click to auto-merge."}
                                 </TooltipPopup>
                               </Tooltip>
                               <Tooltip>
@@ -9296,7 +9299,7 @@ export function VibeBoardPage({
                               <button
                                 type="button"
                                 onClick={() => openReleaseDialog("current")}
-                                title="Configure target merge branch and ship Release"
+                                title="Configure target merge branch and merge"
                                 className={cn(
                                   "relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-micro text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
                                   VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
@@ -9575,12 +9578,12 @@ export function VibeBoardPage({
                               icon={<LayersIcon className="size-4" />}
                               title={
                                 columns.shippedArchive.length > 0
-                                  ? "All staged items shipped"
+                                  ? "All staged items merged"
                                   : "Nothing staged yet"
                               }
                               description={
                                 snapshot?.usesWorktrees
-                                  ? "Passed items stay here on their worktrees until Release merges and archives them."
+                                  ? "Passed items stay here on their worktrees until Merge lands and archives them."
                                   : "Items land here after meeting your target grade or being accepted."
                               }
                             />
@@ -9606,8 +9609,8 @@ export function VibeBoardPage({
                                     <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
                                     <span className="truncate">
                                       {query
-                                        ? `${shown.length} of ${columns.shippedArchive.length} shipped`
-                                        : `Shipped archive (${columns.shippedArchive.length})`}
+                                        ? `${shown.length} of ${columns.shippedArchive.length} merged`
+                                        : `Merged archive (${columns.shippedArchive.length})`}
                                     </span>
                                   </span>
                                   {query ? null : (
@@ -10043,7 +10046,7 @@ export function VibeBoardPage({
                       className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
                       aria-hidden="true"
                     />
-                    Active work, deployments and Release History stay protected.
+                    Active work, deployments and Merge History stay protected.
                   </DialogDescription>
                 </DialogHeader>
                 <DialogPanel className="space-y-4">
@@ -10259,8 +10262,8 @@ export function VibeBoardPage({
                               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-caption">
                                 <span className="min-w-0 text-destructive">
                                   Discard local files, including ignored files, and unmerged commits
-                                  in all {shippedEntries.length} shipped worktrees? Merged commits
-                                  in Git remain intact.
+                                  in all {shippedEntries.length} merged worktrees? Merged commits in
+                                  Git remain intact.
                                 </span>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <Button
@@ -10281,7 +10284,7 @@ export function VibeBoardPage({
                                   >
                                     {discardingWorktree
                                       ? "Discarding…"
-                                      : `Discard ${shippedEntries.length} shipped`}
+                                      : `Discard ${shippedEntries.length} merged`}
                                   </Button>
                                 </div>
                               </div>
@@ -10298,7 +10301,7 @@ export function VibeBoardPage({
                                   disabled={busy}
                                   onClick={() => setConfirmDiscardWorktree(shippedKey)}
                                 >
-                                  Discard all {shippedEntries.length} shipped worktrees…
+                                  Discard all {shippedEntries.length} merged worktrees…
                                 </Button>
                               </div>
                             )
@@ -10651,7 +10654,7 @@ export function VibeBoardPage({
                                     ? `${describeVibeMergeHold({ ...result.value, mergeAfter: result.value.mergeAfter }, timestampFormat)}.`
                                     : isVibeWaitingForMergeGroup(result.value)
                                       ? `${describeVibeMergeGroup(result.value)}.`
-                                      : "Staged in Release for final shipping."
+                                      : "Staged in Merge until approved."
                                   : "Moved to Staged.",
                           });
                         }

@@ -87,7 +87,7 @@ function decisionConsequence(
   if (!item.deployRecovery && !item.mergePriority && !vetoed) {
     return [
       `${title} stops finishing only its merge and goes back to a normal build round at the end of the queue.`,
-      "Its worktree, chat and review history are kept; the Release Agent's verdict and its release approval are dropped.",
+      "Its worktree, chat and review history are kept; the Merge Agent's verdict and its merge approval are dropped.",
     ];
   }
   if (!item.deployRecovery) {
@@ -107,12 +107,12 @@ function decisionConsequence(
       case "cancel":
         return [
           `${title} stops being a priority merge and no longer holds the board. It becomes an ordinary item at the end of the queue.`,
-          "Its worktree, chat and review history are kept, but the Release Agent's verdict is dropped, so it goes through a normal build round. Delete the item afterwards if you do not want it to run.",
+          "Its worktree, chat and review history are kept, but the Merge Agent's verdict is dropped, so it goes through a normal build round. Delete the item afterwards if you do not want it to run.",
         ];
       case "veto":
         return [
-          `Other items can start, accept and ship while ${title} stays on the board, marked Hold vetoed.`,
-          "Nothing starts it automatically until you escalate or reinstate it. A newer Release Agent send-back brings the hold back.",
+          `Other items can start, accept and merge while ${title} stays on the board, marked Hold vetoed.`,
+          "Nothing starts it automatically until you escalate or reinstate it. A newer Merge Agent send-back brings the hold back.",
         ];
       case "reinstate":
         return [
@@ -139,16 +139,16 @@ function decisionConsequence(
       return capacityHold
         ? [
             `Removes ${title} from the board, so new starts and merges can go ahead. Running items carry on.`,
-            "The failed deploys stay in Release History for you to retry or acknowledge.",
+            "The failed deploys stay in Merge History for you to retry or acknowledge.",
           ]
         : [
             `${title} stops being a deploy recovery and no longer holds the board. It becomes an ordinary item at the end of the queue.`,
             "New starts and merges can go ahead, and running items carry on.",
-            "Its worktree, chat and review history are kept. The failed deploy stays in Release History; delete the item afterwards if you do not want it to run.",
+            "Its worktree, chat and review history are kept. The failed deploy stays in Merge History; delete the item afterwards if you do not want it to run.",
           ];
     case "veto":
       return [
-        `Other items can start, accept and ship while ${title} stays on the board, marked Hold vetoed. Running items carry on.`,
+        `Other items can start, accept and merge while ${title} stays on the board, marked Hold vetoed. Running items carry on.`,
         "Nothing starts it automatically until you escalate or reinstate it. A newer failure of this deploy brings the hold back.",
       ];
     case "reinstate":

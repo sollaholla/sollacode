@@ -603,7 +603,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
   it("cancels the exact release pause and exposes Retry now after the board updates", async () => {
     const { container, rerender, unmount } = await renderPanel({ item: pausedItem("release") });
     try {
-      expect(container.textContent).toContain("during the release check, so look at");
+      expect(container.textContent).toContain("during the merge check, so look at");
       await act(async () => button(container, "Cancel").click());
       expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
         environmentId: ENV_ID,
@@ -972,15 +972,15 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       },
       {
         item: { ...pausedItem("release"), releaseDecision: "approved" },
-        expectedHint: "finishes merging the approved release",
+        expectedHint: "finishes merging the approved changes",
       },
       {
         item: { ...pausedItem("release"), releaseDecision: "changes-requested" },
-        expectedHint: "sends the release feedback to the Builder",
+        expectedHint: "sends the merge feedback to the Builder",
       },
       {
         item: { ...pausedItem("release"), releaseDecision: null },
-        expectedHint: "restarts the release audit",
+        expectedHint: "restarts the merge audit",
       },
     ];
     for (const testCase of cases) {
@@ -1118,7 +1118,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     });
     try {
       const inspect = [...container.querySelectorAll("button")].find(
-        (button) => button.textContent?.trim() === "Inspect diff in Release",
+        (button) => button.textContent?.trim() === "Inspect diff in Merge",
       );
       expect(inspect).toBeDefined();
       await act(async () => inspect?.click());
@@ -1174,7 +1174,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       expect(removeRoadBtn).not.toBeNull();
       expect(removeRoadBtn?.classList.contains("size-4")).toBe(true);
       expect(removeRoadBtn?.classList.contains("size-11")).toBe(false);
-      for (const label of ["Add image", "Delete item", "Approve & Ship"]) {
+      for (const label of ["Add image", "Delete item", "Approve & Merge"]) {
         const btn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((el) =>
           el.textContent?.includes(label),
         );
@@ -2650,7 +2650,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
       const historyButton = Array.from(
         recoverySection?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-      ).find((button) => button.textContent?.includes("Open Release History"));
+      ).find((button) => button.textContent?.includes("Open Merge History"));
       expect(historyButton).toBeDefined();
       await act(async () => {
         historyButton!.click();
@@ -2679,7 +2679,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       const recoverySection = capacity.container.querySelector(
         'section[aria-label="Deploy recovery"]',
       );
-      expect(recoverySection?.textContent).toContain("View unresolved releases");
+      expect(recoverySection?.textContent).toContain("View unresolved merges");
       expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
     } finally {
       await capacity.unmount();
@@ -3417,7 +3417,7 @@ describe("VibeItemDetailPanel review cards", () => {
     try {
       const reviewsSection = findReviewsSection(panel.container);
       expect(reviewsSection.textContent).toContain(
-        "Reviews from before or at a merge conflict, deploy error, or failed release check cannot be accepted.",
+        "Reviews from before or at a merge conflict, deploy error, or failed merge check cannot be accepted.",
       );
       const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
       expect(cards).toHaveLength(5);
@@ -3858,7 +3858,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       );
       const historyButton = recoverySection?.querySelector<HTMLButtonElement>("button");
       const deployChatLink = recoverySection?.querySelector<HTMLAnchorElement>("a");
-      expect(historyButton?.textContent?.trim()).toBe("Open Release History");
+      expect(historyButton?.textContent?.trim()).toBe("Open Merge History");
       expect(deployChatLink?.textContent?.trim()).toBe("Open Deploy chat");
       expectUnifiedCompactButtonControl(historyButton!);
       expectUnifiedCompactButtonControl(deployChatLink!);
@@ -4150,7 +4150,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(manualAcceptPanel).not.toBeNull();
       expect(dialog!.textContent).toContain("Stops this item's active Builder turn");
       expect(manualAcceptPanel!.textContent).toContain(
-        "Stages on vibe/demo-feature in the Staged lane (Ready to release) until you ship into release/v2 from Release.",
+        "Stages on vibe/demo-feature in the Staged lane (Ready to merge) until you merge into release/v2 from Merge.",
       );
       expect(manualAcceptPanel!.textContent).toContain(
         "Safe for the board: 2 active deployments and other queued items will not be interrupted.",
@@ -4325,7 +4325,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         "Builder chat",
         "Advisor chat",
         "Review chat R2",
-        "Release chat",
+        "Merge chat",
         "Deploy chat",
       ]);
 
@@ -4699,7 +4699,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         expect(section.textContent).toContain("Set by you.");
         expect(section.textContent).toContain(outcome);
         expect(section.querySelector("button")).toBeNull();
-        expect(panel.container.textContent).not.toContain("Ready to release");
+        expect(panel.container.textContent).not.toContain("Ready to merge");
       } finally {
         await panel.unmount();
       }
@@ -4851,10 +4851,10 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(section.textContent).toContain("Add shared schemaNot ready yet");
       expect(section.textContent).not.toContain("Show the new field");
       expect(section.textContent).toContain("Set by you.");
-      expect(section.textContent).toContain("you ship them together");
+      expect(section.textContent).toContain("you merge them together");
       expect(panel.container.textContent).toContain("Waits for its group");
-      expect(panel.container.textContent).not.toContain("Ready to release");
-      expect(button("Ship together")).toBeUndefined();
+      expect(panel.container.textContent).not.toContain("Ready to merge");
+      expect(button("Merge together")).toBeUndefined();
       // The owner can point at this one when the combined check failed.
       fixture.rejectReleaseItem.mockResolvedValueOnce({
         _tag: "Failure",
@@ -4871,15 +4871,15 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(section.textContent).toContain("Add shared schemaReady");
       fixture.shipRelease.mockResolvedValueOnce({
         _tag: "Failure",
-        cause: Cause.fail(new Error("Ship the whole group, or undo the group first.")),
+        cause: Cause.fail(new Error("Merge the whole group, or undo the group first.")),
       });
-      await act(async () => button("Ship together")!.click());
+      await act(async () => button("Merge together")!.click());
       expect(fixture.shipRelease).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
         input: expect.objectContaining({ itemIds: [ITEM_ID, mate] }),
       });
       expect(panel.container.textContent).toContain(
-        "Ship the whole group, or undo the group first.",
+        "Merge the whole group, or undo the group first.",
       );
       await act(async () => button("Undo group")!.click());
       expect(fixture.clearMergeGroup).toHaveBeenLastCalledWith({
@@ -5498,7 +5498,7 @@ describe("VibeItemDetailPanel footer Delete", () => {
       expect(retry.disabled).toBe(false);
       expect(document.activeElement).toBe(retry);
 
-      await click(findButton(alert as HTMLElement, "Open Release History"));
+      await click(findButton(alert as HTMLElement, "Open Merge History"));
       expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
 
       // Cancel closes the confirmation and clears the stale rejection.
@@ -5693,7 +5693,7 @@ describe("VibeItemDetailPanel merge resolution", () => {
     const section = document.querySelector(`[data-testid="vibe-merge-resolution-${ITEM_ID}"]`);
     expect(section?.getAttribute("aria-label")).toBe("Merge resolution");
     expect(section?.textContent).toContain(
-      "Sent back by the Release Agent to finish its merge into main.",
+      "Sent back by the Merge Agent to finish its merge into main.",
     );
     expect(section?.textContent).toContain("It holds the board until it lands.");
     expect(section?.textContent).toContain(
@@ -6105,12 +6105,12 @@ describe("VibeItemDetailPanel answer to a pause", () => {
     );
     try {
       const history = [...container.querySelectorAll("button")].filter(
-        (button) => button.textContent?.trim() === "Open Release History",
+        (button) => button.textContent?.trim() === "Open Merge History",
       );
       expect(history).toHaveLength(1);
       expect(answers(container)).toEqual({
-        all: ["Open Release History"],
-        main: ["Open Release History"],
+        all: ["Open Merge History"],
+        main: ["Open Merge History"],
       });
       await act(async () => history[0]!.click());
       expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
