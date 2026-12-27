@@ -42,12 +42,12 @@ For visual work, keep the item open to watch **Verification screenshots** update
 
 ### Searching a lane
 
-Select the magnifying glass at the top of a lane to search only that lane. The board shows the matching tickets with the best match first, marks what matched in their titles, and counts them, such as **4 of 82**.
+Every lane has a search bar at the top. Type in it to search only that lane. The board shows the matching tickets with the best match first, marks what matched in their titles, and counts them, such as **4 of 82**.
 
 - The search covers titles, descriptions, tags, type, priority and ticket IDs. Type several words in any order to narrow it down: `high login` finds high-priority tickets about login.
 - Small typos and shortened words still match, such as `serach` or `srch` for "search". In descriptions, only typos are forgiven.
 - In **Staged**, the search also looks through the shipped archive and opens it for you.
-- Select **×** or press Escape to clear the search, and again to close it. When nothing matches, **Clear search** brings the whole lane back. Each lane keeps its own search until you open another board.
+- Select **×** or press Escape to clear the search. In an empty search bar, Escape leaves the bar. When nothing matches, **Clear search** brings the whole lane back. Each lane keeps its own search until you open another board.
 - A ticket whose steer box is open, or holds a note you haven't sent, stays at the end of the list, so the note isn't lost.
 
 While **Queue** is searched, cards can't be dragged, because the order on screen is not the queue's order. **Start** still works, and on a phone the card's menu still has **Move to top** and **Move to bottom**, which count the whole queue.

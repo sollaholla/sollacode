@@ -12,7 +12,6 @@ import {
   useContext,
   useDeferredValue,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -20,25 +19,17 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { flushSync } from "react-dom";
 
 import { useIsomorphicLayoutEffect } from "../../hooks/useLatestRef";
-import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ColumnEmptyState } from "./VibeColumnEmptyState";
 
-/** The search bar's own state. It changes with every key, so only the bar and its button read it. */
+/** The search bar's own state. It changes with every key, so only the bar reads it. */
 interface LaneSearchBar {
   readonly lane: string;
-  readonly fieldId: string;
-  readonly open: boolean;
   readonly text: string;
   readonly inputRef: RefObject<HTMLInputElement | null>;
-  readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly setText: (text: string) => void;
-  readonly show: () => void;
-  readonly close: () => void;
 }
 
 /** What the lane shows for the search. It follows the typing in the background. */
@@ -86,7 +77,6 @@ function LaneSearchProvider({
   tagStyles,
   children,
 }: SearchableLaneProps & { readonly children: ReactNode }) {
-  const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const query = useDeferredValue(text);
   const [kept, setKeptItems] = useState(NONE_KEPT);
@@ -99,31 +89,8 @@ function LaneSearchProvider({
     });
   }, []);
   const inputRef = useRef<HTMLInputElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const fieldId = useId();
 
-  const bar = useMemo<LaneSearchBar>(
-    () => ({
-      lane,
-      fieldId,
-      open,
-      text,
-      inputRef,
-      triggerRef,
-      setText,
-      show: () => {
-        // iOS only opens the keyboard when the focus moves inside the tap itself.
-        flushSync(() => setOpen(true));
-        inputRef.current?.focus();
-      },
-      close: () => {
-        setText("");
-        setOpen(false);
-        triggerRef.current?.focus();
-      },
-    }),
-    [fieldId, lane, open, text],
-  );
+  const bar = useMemo<LaneSearchBar>(() => ({ lane, text, inputRef, setText }), [lane, text]);
   const matches = useMemo(
     () => searchVibeTickets(searchItems, query, tagStyles),
     [query, searchItems, tagStyles],
@@ -188,56 +155,25 @@ export function VibeLaneBody(props: ComponentProps<"div">) {
   return <div {...props} ref={bodyRef} />;
 }
 
-/** Opens and closes the lane's search bar. Keeps its space in an empty lane, so headers line up. */
-export function VibeLaneSearchButton({ className }: { readonly className?: string }) {
-  const { lane, fieldId, open, triggerRef, show, close } = useLaneSearchBar();
-  const { total } = useLaneSearchResults();
-  const label = `Search ${lane}`;
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            ref={triggerRef}
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={label}
-            aria-expanded={open}
-            aria-controls={open ? fieldId : undefined}
-            className={cn(
-              // Taller than the lane name beside it, and lane headers line up across the board.
-              "text-muted-foreground hover:text-foreground max-sm:size-6 md:-my-1",
-              open && "bg-muted/80 text-foreground",
-              total === 0 && !open && "invisible",
-              className,
-            )}
-            onClick={open ? close : show}
-          />
-        }
-      >
-        <SearchIcon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup>{open ? "Close search" : label}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
-/** The lane's search bar. It takes a row of its own in a wrapping lane header while it is open. */
+/**
+ * The lane's search bar. In a wrapping lane header it takes a row of its own under the lane's name,
+ * or on a phone, which shows no name there, the rest of the first row.
+ */
 export function VibeLaneSearchField() {
-  const { lane, fieldId, open, text, inputRef, setText, close } = useLaneSearchBar();
+  const { lane, text, inputRef, setText } = useLaneSearchBar();
   const { matches, total, clear } = useLaneSearchResults();
-  if (!open) return null;
-  const clearOrClose = text === "" ? close : clear;
   return (
     <div
-      id={fieldId}
       role="search"
       aria-label={`Search ${lane}`}
       data-slot="vibe-lane-search"
-      className="flex h-7 min-w-0 basis-full items-center gap-1.5 rounded-lg border border-input/80 bg-background/90 pr-0.5 pl-2 shadow-xs/4 transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/24 dark:bg-input/32"
+      className="relative flex h-7 min-w-0 flex-1 flex-nowrap items-center gap-1.5 rounded-lg border border-input/80 bg-background/90 pr-0.5 shadow-xs/4 transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/24 md:basis-full dark:bg-input/32"
     >
-      <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      {/* On top of the input, so that a tap on the icon starts typing too. */}
+      <SearchIcon
+        className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
+        aria-hidden="true"
+      />
       <input
         ref={inputRef}
         type="search"
@@ -253,11 +189,16 @@ export function VibeLaneSearchField() {
         onKeyDown={(event) => {
           // Escape also ends an unfinished character in a Japanese or Chinese keyboard.
           if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          // With nothing to clear, Escape leaves the bar and still reaches the rest of the board.
+          if (text === "") {
+            event.currentTarget.blur();
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
-          clearOrClose();
+          clear();
         }}
-        className="h-full min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground/75 md:text-xs pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+        className="h-full min-w-0 flex-1 rounded-[inherit] bg-transparent pl-7 text-base text-foreground outline-none placeholder:text-muted-foreground/75 md:text-xs pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
       />
       <span
         role="status"
@@ -270,16 +211,18 @@ export function VibeLaneSearchField() {
           </>
         ) : null}
       </span>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={text === "" ? "Close search" : "Clear search"}
-        className="size-6 text-muted-foreground hover:text-foreground"
-        onClick={clearOrClose}
-      >
-        <XIcon className="size-3.5" />
-      </Button>
+      {text === "" ? null : (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Clear search"
+          className="size-6 text-muted-foreground hover:text-foreground"
+          onClick={clear}
+        >
+          <XIcon className="size-3.5" />
+        </Button>
+      )}
     </div>
   );
 }

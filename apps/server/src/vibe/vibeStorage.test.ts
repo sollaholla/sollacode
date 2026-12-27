@@ -13,6 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
 import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
+import { walkFolder } from "../project/ProjectFolderUsage.ts";
 import {
   allManagedWorktreesDirs,
   checkBackupWorktreesDir,
@@ -720,12 +721,20 @@ describe("room that other checkouts were promised", () => {
       const other = openSpaceClaim();
       const ask = { root: "/repos/acme", directory: "/ssd/trees", branch: "main", reserve };
       assert.isNull(yield* budget({ ...ask, claim: other }));
-      // A folder to measure, so every poll looks at how far the other checkout is.
+      // A non-empty folder to measure, so every poll walks it and subtracts what is on disk.
+      NodeFS.writeFileSync(NodePath.join(scratch, "partial.bin"), Buffer.alloc(64 * 1024, 1));
+      const written = (yield* walkFolder({
+        root: scratch,
+        skip: [],
+        known: [],
+        measure: (yield* HostProcessPlatform) === "win32" ? "apparent" : "allocated",
+      })).bytes;
+      assert.isAbove(written, 0);
       other.writesTo(scratch);
       const { records, traced } = yield* recordServerTrace;
       for (let poll = 0; poll < 5; poll += 1) {
         const pause = yield* traced(budget({ ...ask, polling: true }));
-        assert.strictEqual(pause?.promisedBytes, 23 * GiB + buffer);
+        assert.strictEqual(pause?.promisedBytes, 23 * GiB + buffer - written);
         yield* TestClock.adjust("10 seconds");
       }
       assert.deepStrictEqual(

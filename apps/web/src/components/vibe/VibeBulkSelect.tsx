@@ -131,7 +131,7 @@ export function VibeBulkSelectToggle({
       onClick={() => (active ? bulk.exit() : bulk.enter(lane))}
     >
       <ListChecksIcon className="size-3.5" aria-hidden="true" />
-      {/* Most phones need the room for the lane's own switches and its search. */}
+      {/* Most phones need the room for the lane's search bar beside it. */}
       <span className="max-[399px]:hidden md:hidden">Select</span>
     </Button>
   );

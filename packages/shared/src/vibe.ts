@@ -3705,12 +3705,13 @@ export function sumVibeWorktreeSpace(
     else privateBytes += size.privateBytes;
   }
   const partial = unknown > 0;
+  const noneMeasured = sizes.length > 0 && unmeasured >= sizes.length;
   return {
     count: sizes.length,
     bytes,
     unmeasured,
     // Next to nothing from the known ones says nothing about the others.
-    ...(partial && privateBytes < MiB ? {} : { privateBytes }),
+    ...(noneMeasured || (partial && privateBytes < MiB) ? {} : { privateBytes }),
     ...(partial ? { partial } : {}),
   };
 }

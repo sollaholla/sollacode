@@ -3071,6 +3071,9 @@ describe("worktree space wording", () => {
     expect(tinyKnownPlusUnknown.privateBytes).toBeUndefined();
     expect(describeVibeWorktreeFreed(tinyKnownPlusUnknown).amount).toBe("up to 30 GB");
 
+    const allUnmeasured = sumVibeWorktreeSpace([{ bytes: null }, { bytes: null }]);
+    expect(allUnmeasured).toEqual({ count: 2, bytes: 0, unmeasured: 2 });
+
     const withUnmeasured = sumVibeWorktreeSpace([
       { bytes: 75 * GB, privateBytes: 11 * GB },
       { bytes: null },
