@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodeChildProcess from "node:child_process";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import { driveOf, listSpacePromises, openSpaceClaim } from "./spacePromises.ts";
 import type { VibeGitRunner } from "./vibeGit.ts";
 import {
   checkFiles,
@@ -130,7 +131,7 @@ it.effect(
           sparse: { repository: root, thresholdBytes: 1, drop: ["assets"] },
         };
         const manage = (
-          action: "retain" | "restore" = "retain",
+          action: "retain" | "restore" | "probe" = "retain",
           target = t,
           confirm = true,
           config: typeof policy | null = policy,
@@ -229,6 +230,34 @@ it.effect(
         expect((yield* manage("restore", t, true, null, Number.MAX_SAFE_INTEGER)).kind).toBe(
           "low-disk",
         );
+        const drive = yield* Effect.promise(() => driveOf(path));
+        const other = openSpaceClaim();
+        other.take(drive, 2 ** 52);
+        for (const action of ["probe", "restore"] as const) {
+          const waiting = yield* manage(action, t, true, null);
+          expect(waiting.kind).toBe("low-disk");
+          expect(waiting.message).toContain("Another checkout that is still being created");
+        }
+        other.release();
+        expect((yield* manage("probe", t, true, null)).kind).toBe("full");
+        expect(listSpacePromises(drive)()).toBe(0);
+        // A real restore holds its room while it works, here until it is told to stop.
+        let held = 0;
+        const stopped = yield* manageSparse(
+          git,
+          t,
+          null,
+          1,
+          "restore",
+          "",
+          Effect.sync(() => {
+            held = listSpacePromises(drive)();
+            return false;
+          }),
+        );
+        expect(stopped.message).toContain("ownership");
+        expect(held).toBe(journal!.bytes + 256 * 1024 ** 2);
+        expect(listSpacePromises(drive)()).toBe(0);
         const saveIdentity = (identity: string) =>
           NodeFS.writeFileSync(log, JSON.stringify({ ...journal, identity }));
         // Another inode is another checkout; a new device number is only a restart.

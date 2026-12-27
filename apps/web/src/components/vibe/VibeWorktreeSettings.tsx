@@ -49,8 +49,12 @@ export function formatVibeSpaceWait(wait: NonNullable<VibeItem["spaceWait"]>): s
   if (wait.neededBytes === null) return wait.message;
   const free =
     wait.freeBytes === null ? "free space unknown" : `${formatBytes(wait.freeBytes)} free`;
+  const promised =
+    wait.promisedBytes === undefined
+      ? ""
+      : `, ${formatBytes(wait.promisedBytes)} of it for another checkout`;
   return withVibeFinishedWorktrees(
-    `Waiting for disk space: needs ${formatBytes(wait.neededBytes)}, ${free}`,
+    `Waiting for disk space: needs ${formatBytes(wait.neededBytes)}, ${free}${promised}`,
     wait,
   );
 }

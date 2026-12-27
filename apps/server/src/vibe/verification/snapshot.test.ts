@@ -8,6 +8,12 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 
+import {
+  clearSpacePromises,
+  driveOf,
+  listSpacePromises,
+  openSpaceClaim,
+} from "../spacePromises.ts";
 import { isWindows, sha256Hex } from "./files.ts";
 import {
   type ReceiptCommits,
@@ -172,7 +178,9 @@ describe("snapshots", () => {
     const plan = await planSnapshot(source(), identity, undefined, limits);
     const out = NodePath.join(root, "out");
     NodeFS.mkdirSync(out);
-    checkDiskBudget(out, plan, 0);
+    const claim = openSpaceClaim();
+    checkDiskBudget(out, plan, 0, { drive: await driveOf(out), claim });
+    claim.release();
     await writeSnapshot(source(), identity, plan, out);
     NodeAssert.equal(
       NodeFS.readFileSync(NodePath.join(out, "src/app.py"), "utf8"),
@@ -245,10 +253,41 @@ describe("snapshots", () => {
       /larger than its limit/u,
     );
     const plan = await planSnapshot(source(), small, undefined, limits);
+    const space = { drive: await driveOf(root), claim: openSpaceClaim() };
     NodeAssert.throws(
-      () => checkDiskBudget(root, plan, Number.MAX_SAFE_INTEGER),
-      /not enough free disk space \(need .* GiB, have .* GiB\)/u,
+      () => checkDiskBudget(root, plan, Number.MAX_SAFE_INTEGER, space),
+      /not enough free disk space \(need [\d.]+ GiB, have [\d.]+ GiB\)/u,
     );
+    NodeAssert.equal(listSpacePromises(space.drive)(), 0);
+  });
+
+  it("counts what other checkouts still have to write, and keeps its own room from them", async () => {
+    write("a.bin", "a".repeat(3000));
+    const identity = await resolveCommit(source(), commit());
+    const plan = await planSnapshot(source(), identity, undefined, limits);
+    const drive = await driveOf(root);
+    const claim = openSpaceClaim();
+    const other = openSpaceClaim();
+    const moreThanAnyDrive = 2 ** 52;
+    try {
+      other.take("another drive", moreThanAnyDrive);
+      checkDiskBudget(root, plan, 0, { drive, claim });
+      const promised = listSpacePromises(drive)();
+      NodeAssert.ok(promised > plan.bytes, String(promised));
+
+      other.take(drive, moreThanAnyDrive);
+      const late = { drive, claim: openSpaceClaim() };
+      NodeAssert.throws(
+        () => checkDiskBudget(root, plan, 0, late),
+        /not enough free disk space \(need .* GiB, have .* GiB, but another checkout that is still being created needs .* GiB of it\)/u,
+      );
+      other.release();
+      NodeAssert.equal(listSpacePromises(drive)(), promised);
+      checkDiskBudget(root, plan, 0, late);
+      late.claim.release();
+    } finally {
+      clearSpacePromises();
+    }
   });
 
   it("materializes intra-repo file symlinks, skips intra-repo directory/dangling links and ad-hoc submodules, and still refuses escaping symlinks", async () => {

@@ -639,7 +639,7 @@ The owner's choice on a deploy-recovery or merge-priority item that holds a Vibe
 
 #### Space wait
 
-Why a Vibe item, or its review, has not started: its new worktree does not fit on the target drive, or the project's own worktree folder is missing (`VibeItem.spaceWait`: message, `neededBytes`, `freeBytes`). It is live state the scheduler sets, not a status, so the item stays queued or in review and starts by itself. The project's folder and extra reserve are `worktreesDir` and `worktreeReserveBytes` on the board. Sizing and folder checks live in [vibeStorage.ts](../../apps/server/src/vibe/vibeStorage.ts). See [vibe.md](../user/vibe.md).
+Why a Vibe item, or its review, has not started: its new worktree does not fit on the target drive, or the project's own worktree folder is missing (`VibeItem.spaceWait`: message, `neededBytes`, `freeBytes`, and `promisedBytes` when only the room promised to other checkouts still being written is in the way, see [spacePromises.ts](../../apps/server/src/vibe/spacePromises.ts)). It is live state the scheduler sets, not a status, so the item stays queued or in review and starts by itself. The project's folder and extra reserve are `worktreesDir` and `worktreeReserveBytes` on the board. Sizing and folder checks live in [vibeStorage.ts](../../apps/server/src/vibe/vibeStorage.ts). See [vibe.md](../user/vibe.md).
 
 #### Wait (`VibeItem.wait`)
 

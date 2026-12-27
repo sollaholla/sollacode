@@ -13,6 +13,7 @@ import {
   systemRoot,
 } from "./files.ts";
 import { abortsWindowsPath } from "../../pathSecurity.ts";
+import { type SpaceClaim, listSpacePromises } from "../spacePromises.ts";
 import { PathCollisions, foldedPath, isUnderRoot, repoPathProblem } from "./repoPaths.ts";
 
 /**
@@ -891,18 +892,33 @@ export async function planSnapshot(
 
 const formatGiB = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
 
-/** Refuses a snapshot that would leave less than `reserve` bytes free. */
-export function checkDiskBudget(directory: string, plan: SnapshotPlan, reserve: number) {
+/**
+ * Refuses a snapshot that would leave less than `reserve` bytes free beside what
+ * other checkouts on `drive` still have to write. One that fits is promised to
+ * `claim`.
+ */
+export function checkDiskBudget(
+  directory: string,
+  plan: SnapshotPlan,
+  reserve: number,
+  { drive, claim }: { readonly drive: string; readonly claim: SpaceClaim },
+) {
+  const promised = listSpacePromises(drive, claim)();
   const stats = NodeFS.statfsSync(directory);
   const free = stats.bavail * stats.bsize;
   // Allocation slack: a block per file is charged on top of the content.
   const needed = plan.bytes + plan.entries.length * stats.bsize;
   const required = needed + reserve;
-  if (free < required) {
+  if (free - promised < required) {
+    const others =
+      free < required
+        ? ""
+        : `, but another checkout that is still being created needs ${formatGiB(promised)} of it`;
     throw new SnapshotRefused(
-      `not enough free disk space (need ${formatGiB(required)}, have ${formatGiB(free)})`,
+      `not enough free disk space (need ${formatGiB(required)}, have ${formatGiB(free)}${others})`,
     );
   }
+  claim.take(drive, needed);
 }
 
 /**

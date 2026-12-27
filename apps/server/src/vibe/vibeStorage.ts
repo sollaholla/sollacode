@@ -18,6 +18,14 @@ import { formatBytes } from "@t3tools/shared/formatBytes";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import type { ProjectWorktreeFolders } from "../persistence/ProjectWorktreeFolders.ts";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
+import {
+  driveOf,
+  listSpacePromises,
+  nearestExistingPath,
+  openSpaceClaim,
+  unmeasuredSpacePromises,
+  type SpaceClaim,
+} from "./spacePromises.ts";
 import { sameVolume } from "./verification/runsDirectory.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -655,6 +663,11 @@ export interface WorktreePause {
   readonly message: string;
   readonly neededBytes: number | null;
   readonly freeBytes: number | null;
+  /**
+   * The part of `freeBytes` that other checkouts still have to write. Set only
+   * when the worktree would fit without them.
+   */
+  readonly promisedBytes?: number;
 }
 
 export type WorktreeDestinationChoice =
@@ -737,6 +750,8 @@ export const selectProjectWorktreeDestination = (input: {
   readonly reserve: number;
   readonly strict?: boolean;
   readonly polling?: boolean;
+  /** Promised the room when the worktree fits. A check without one promises nothing. */
+  readonly claim?: SpaceClaim | undefined;
   readonly budget: ReturnType<typeof makeWorktreeBudget>;
   readonly resolveOptions?: ResolveBackupWorktreesDirOptions;
   readonly probe?: (directory: string) => Effect.Effect<WorktreeRootProbeResult, never, never>;
@@ -767,6 +782,7 @@ export const selectProjectWorktreeDestination = (input: {
       reserve: input.reserve,
       strict: input.strict ?? false,
       polling: input.polling ?? false,
+      claim: input.claim,
       onMeasuredFree: (free) => {
         freeBytes = free;
       },
@@ -800,6 +816,8 @@ export const selectWorktreeDestination = (input: {
   readonly strict?: boolean;
   readonly polling?: boolean;
   readonly overflowHeadroomBytes?: number;
+  /** Promised the room in the chosen folder. A check without one promises nothing. */
+  readonly claim?: SpaceClaim | undefined;
   readonly budget: ReturnType<typeof makeWorktreeBudget>;
   readonly readFree?: typeof destinationFreeBytes;
   readonly probe?: (directory: string) => Effect.Effect<WorktreeRootProbeResult, never, never>;
@@ -808,6 +826,7 @@ export const selectWorktreeDestination = (input: {
     const readFree = input.readFree ?? destinationFreeBytes;
     const primaryBucket = worktreeDiskDirectory(input.primaryWorktreesDir, input.root);
     let measuredPrimaryFree: number | null | undefined;
+    let primaryPromised = 0;
     const primaryPause = yield* input.budget({
       root: input.root,
       directory: primaryBucket,
@@ -815,8 +834,10 @@ export const selectWorktreeDestination = (input: {
       reserve: input.reserve,
       ...(input.strict !== undefined ? { strict: input.strict } : {}),
       ...(input.polling !== undefined ? { polling: input.polling } : {}),
-      onMeasuredFree: (freeBytes) => {
+      claim: input.claim,
+      onMeasuredFree: (freeBytes, promisedBytes) => {
         measuredPrimaryFree = freeBytes;
+        primaryPromised = promisedBytes;
       },
     });
     const primaryFree =
@@ -826,7 +847,8 @@ export const selectWorktreeDestination = (input: {
       (input.reserve > 0 ? Math.max(input.reserve * 2.5, VIBE_OVERFLOW_HEADROOM_BYTES) : 0);
     const shouldTryBackup =
       input.backupWorktreesDir !== null &&
-      (primaryPause !== null || (primaryFree !== null && primaryFree < overflowThreshold));
+      (primaryPause !== null ||
+        (primaryFree !== null && primaryFree - primaryPromised < overflowThreshold));
 
     let backupReason: string | null = null;
     if (shouldTryBackup && input.backupWorktreesDir !== null) {
@@ -843,6 +865,7 @@ export const selectWorktreeDestination = (input: {
           reserve: input.reserve,
           ...(input.strict !== undefined ? { strict: input.strict } : {}),
           ...(input.polling !== undefined ? { polling: input.polling } : {}),
+          claim: input.claim,
           onMeasuredFree: (freeBytes) => {
             measuredBackupFree = freeBytes;
           },
@@ -856,6 +879,25 @@ export const selectWorktreeDestination = (input: {
             overflowed: true,
             freeBytes: backupFree ?? probed.freeBytes,
             backupReason: null,
+          };
+        }
+        if (
+          primaryPause !== null &&
+          primaryPause.promisedBytes === undefined &&
+          backupPause.promisedBytes !== undefined
+        ) {
+          // Only another checkout is in the way on the backup drive, so that is
+          // the wait that ends by itself, and the one the owner should see.
+          const primaryProblem =
+            primaryPause.neededBytes === null || primaryPause.freeBytes === null
+              ? "cannot be used now"
+              : `is too full, with ${formatBytes(primaryPause.freeBytes)} free`;
+          return {
+            ok: false as const,
+            pause: {
+              ...backupPause,
+              message: `${backupPause.message} (This is about the backup worktrees folder, because the default worktree drive ${primaryProblem}.)`,
+            },
           };
         }
         backupReason = backupPause.message;
@@ -877,8 +919,9 @@ export const selectWorktreeDestination = (input: {
     // With no backup configured and the repository on a different volume that
     // still has room, the pause names the exact setting and path that fixes
     // it, so the owner (or an agent acting for them) can apply it in one step.
+    // Waiting for another checkout to finish is no reason to change a setting.
     let repoVolumeHint = "";
-    if (input.backupWorktreesDir === null) {
+    if (input.backupWorktreesDir === null && primaryPause.promisedBytes === undefined) {
       const hostPlatformOpt = yield* Effect.serviceOption(HostProcessPlatform);
       const platform = Option.getOrElse(
         hostPlatformOpt,
@@ -915,28 +958,101 @@ export const selectWorktreeDestination = (input: {
 // dangling symlink is different: never substitute the source repository.
 export const destinationFreeBytes = (directory: string) =>
   Effect.tryPromise(async () => {
-    let path = NodePath.resolve(directory);
-    for (;;) {
-      try {
-        await NodeFSP.lstat(path);
-        break;
-      } catch (error) {
-        const parent = NodePath.dirname(path);
-        if (
-          parent === path ||
-          !(error instanceof Error && "code" in error && error.code === "ENOENT")
-        )
-          throw error;
-        path = parent;
-      }
-    }
-    const stats = await NodeFSP.statfs(path);
+    const stats = await NodeFSP.statfs(await nearestExistingPath(directory));
     const free = stats.bavail * stats.bsize;
     return Number.isFinite(free) && free >= 0 && stats.bsize > 0 ? free : null;
   }).pipe(
     Effect.timeout(Duration.seconds(15)),
     Effect.orElseSucceed(() => null),
   );
+
+/** The drive a checkout in `directory` is written to, or `null` when it cannot be told. */
+const destinationDrive = (directory: string) =>
+  Effect.tryPromise(() => driveOf(directory)).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => null),
+  );
+
+/** A claim on disk space that is given back when the scope ends, however it ends. */
+export const scopedSpaceClaim = Effect.acquireRelease(Effect.sync(openSpaceClaim), (claim) =>
+  Effect.sync(claim.release),
+);
+
+/** How long a space check waits to learn how far other checkouts are. */
+const WRITTEN_WALK_TIMEOUT = Duration.seconds(5);
+
+/**
+ * Measures how much of the other checkouts promised room on `drive` is on disk
+ * by now. One that takes too long keeps its last known size.
+ */
+export const measureWrittenPromises = Effect.fn("Vibe.measureWrittenPromises")(function* (
+  drive: string,
+  except?: SpaceClaim,
+) {
+  const due = unmeasuredSpacePromises(drive, yield* Clock.currentTimeMillis, except);
+  if (due.length === 0) return;
+  const measure = (yield* HostProcessPlatform) === "win32" ? "apparent" : "allocated";
+  yield* Effect.forEach(
+    due,
+    ({ path, setWritten }) =>
+      walkFolder({ root: path, skip: [], known: [], measure }).pipe(
+        Semaphore.withPermits(walkers, 1),
+        Effect.tap(({ bytes }) => Effect.sync(() => setWritten(bytes))),
+        // Not there yet, or unreadable: nothing is known to be written.
+        Effect.ignore,
+      ),
+    { concurrency: "unbounded", discard: true },
+  ).pipe(Effect.timeoutOption(WRITTEN_WALK_TIMEOUT));
+});
+
+/** What a drive showed: its free space, and what other checkouts there still have to write. */
+interface SpaceReading {
+  readonly drive: string | null;
+  readonly free: number | null;
+  readonly promised: () => number;
+}
+
+/** The space check behind every checkout. It counts what other checkouts were promised as used. */
+export const makeSpaceCheck = (readFree = destinationFreeBytes, readDrive = destinationDrive) => {
+  const read = (directory: string, claim?: SpaceClaim): Effect.Effect<SpaceReading> =>
+    Effect.gen(function* () {
+      const drive = yield* readDrive(directory);
+      if (drive === null) return { drive, free: null, promised: () => 0 };
+      const promised = listSpacePromises(drive, claim);
+      return { drive, free: yield* readFree(directory), promised };
+    });
+  /**
+   * Whether `required` bytes are free beside the promises. If so, `claim` is
+   * promised `checkoutBytes` of them at once.
+   */
+  const decide = Effect.fn("Vibe.decideSpace")(function* (input: {
+    readonly directory: string;
+    readonly reading: SpaceReading;
+    readonly required: number;
+    readonly checkoutBytes: number;
+    readonly claim?: SpaceClaim | undefined;
+  }) {
+    const { directory, required, claim } = input;
+    let { reading } = input;
+    if (
+      reading.drive !== null &&
+      reading.free !== null &&
+      reading.free >= required &&
+      reading.free - reading.promised() < required
+    ) {
+      // Only the other checkouts are in the way, and part of them may be written by now.
+      yield* measureWrittenPromises(reading.drive, claim);
+      reading = yield* read(directory, claim);
+    }
+    // No other check may run between adding up the promises and making this one.
+    const { drive, free } = reading;
+    const promised = reading.promised();
+    const fits = free !== null && free - promised >= required;
+    if (fits && drive !== null) claim?.take(drive, input.checkoutBytes);
+    return { fits, free, promised };
+  });
+  return { read, decide };
+};
 
 // Leave room to finish writes and avoid restarting a large build as soon as it stops.
 export function builderDiskPause(free: number | null, reserve: number, running: boolean) {
@@ -1057,8 +1173,12 @@ export function makeWorktreeBudget(
   git: Pick<VibeGitRunner, "run">,
   readFree = destinationFreeBytes,
   checkoutSize = makeCheckoutMeasure(git),
+  readDrive = destinationDrive,
 ) {
-  // Cache immutable trees only. No walks of existing checkouts or dependencies.
+  const space = makeSpaceCheck(readFree, readDrive);
+  // Cache immutable trees only. No walks of dependencies, and none of other
+  // checkouts except a short one of those still being written, when only they
+  // keep this one from fitting.
   const sizes = new Map<string, number>();
   // An oversized tree or an unavailable object must not trigger another full
   // listing on each scheduler wake. Manual Retry always bypasses this delay.
@@ -1146,7 +1266,9 @@ export function makeWorktreeBudget(
     reserve: number;
     strict?: boolean;
     polling?: boolean;
-    onMeasuredFree?: (freeBytes: number | null) => void;
+    /** Promised the room when the checkout fits. A check without one promises nothing. */
+    claim?: SpaceClaim | undefined;
+    onMeasuredFree?: (freeBytes: number | null, promisedBytes: number) => void;
   }) {
     if (input.reserve === 0) return null;
     const resume = "Vibe starts it automatically when there is room.";
@@ -1162,8 +1284,9 @@ export function makeWorktreeBudget(
       neededBytes: Number.isSafeInteger(neededBytes) ? neededBytes : null,
       freeBytes,
     });
-    const free = yield* readFree(input.directory);
-    input.onMeasuredFree?.(free);
+    const first = yield* space.read(input.directory, input.claim);
+    const { free } = first;
+    input.onMeasuredFree?.(free, first.promised());
     if (free === null)
       return paused(
         "space",
@@ -1199,21 +1322,37 @@ export function makeWorktreeBudget(
         ? GiB
         : Math.max(estimated.bytes ?? 0, onDisk.bytes ?? 0);
     const required = input.reserve + WORKTREE_BUFFER_BYTES + checkout;
-    // Only re-probe free space when an estimate ran a slow uncached walk.
-    const latest = estimated.fromCache && !onDisk.waited ? free : yield* readFree(input.directory);
-    input.onMeasuredFree?.(latest);
-    if (latest !== null && latest >= required) return null;
-    return paused(
+    const {
+      fits,
+      free: latest,
+      promised,
+    } = yield* space.decide({
+      directory: input.directory,
+      // Only re-probe free space when an estimate ran a slow uncached walk.
+      reading:
+        estimated.fromCache && !onDisk.waited
+          ? first
+          : yield* space.read(input.directory, input.claim),
+      required,
+      checkoutBytes: checkout + WORKTREE_BUFFER_BYTES,
+      claim: input.claim,
+    });
+    input.onMeasuredFree?.(latest, promised);
+    if (fits) return null;
+    const heldByOthers = latest !== null && latest >= required;
+    const pause = paused(
       "space",
-      `Waiting for disk space. A new worktree needs ${formatBytes(required)} free, including the checkout (${formatBytes(checkout)}), a 256 MB buffer and the ${formatBytes(input.reserve)} reserve. ${latest === null ? "Free space is unknown" : `${formatBytes(latest)} is free`} on the worktree drive. ${resume}`,
+      `Waiting for disk space. A new worktree needs ${formatBytes(required)} free, including the checkout (${formatBytes(checkout)}), a 256 MB buffer and the ${formatBytes(input.reserve)} reserve. ${latest === null ? "Free space is unknown" : `${formatBytes(latest)} is free`} on the worktree drive${heldByOthers ? `, but another checkout that is still being created needs ${formatBytes(promised)} of it` : ""}. ${resume}`,
       required,
       latest,
     );
+    return heldByOthers ? { ...pause, promisedBytes: promised } : pause;
   });
 }
 
-// Keep potentially expensive walks out of the checkout semaphore. All clients
-// share two workers and a single deadline per inspection.
+// Keep potentially expensive walks out of the checkout semaphore; only the
+// space check's own walk, which is cut off after a few seconds, may run inside
+// it. All clients share two workers and a single deadline per inspection.
 const walkers = Semaphore.makeUnsafe(2);
 type UsageRow = NonNullable<VibeStorageCleanupResult["usage"]>[number];
 export const measureWorktrees = Effect.fn("Vibe.measureWorktrees")(function* (

@@ -5,8 +5,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import * as Effect from "effect/Effect";
 
-import type { WorktreePause } from "../vibeStorage.ts";
+import { driveOf, openSpaceClaim, type SpaceClaim } from "../spacePromises.ts";
+import { measureWrittenPromises, type WorktreePause } from "../vibeStorage.ts";
 import {
   type VerificationCommand,
   type VerificationProject,
@@ -173,6 +175,8 @@ export interface RunRequest {
   readonly checkRoom?: (input: {
     readonly directory: string;
     readonly reserveBytes: number;
+    /** Promised the room when the checkout fits; the run gives it back. */
+    readonly claim: SpaceClaim;
     readonly signal?: AbortSignal;
   }) => Promise<WorktreePause | null>;
   /** Optional validated repo-relative subdirectory inside the snapshot. */
@@ -596,11 +600,15 @@ async function reapRunLeftovers(
 }
 
 /** Why a run's own checkout was not created, with the numbers when they are known. */
-const noRoomReason = ({ kind, message, neededBytes, freeBytes }: WorktreePause) => {
+const noRoomReason = ({ kind, message, neededBytes, freeBytes, promisedBytes }: WorktreePause) => {
   if (kind === "config") return message;
-  return neededBytes === null || freeBytes === null
-    ? "insufficient disk space information: the space this run needs, or what is free on its drive, could not be measured. Run it again shortly"
-    : `free disk space is below the reserve plus this run's checkout: it needs ${formatBytes(neededBytes)} free and ${formatBytes(freeBytes)} is free. Run it again when there is room`;
+  if (neededBytes === null || freeBytes === null)
+    return "insufficient disk space information: the space this run needs, or what is free on its drive, could not be measured. Run it again shortly";
+  const others =
+    promisedBytes === undefined
+      ? ""
+      : `, but another checkout that is still being created needs ${formatBytes(promisedBytes)} of it`;
+  return `free disk space is below the reserve plus this run's checkout: it needs ${formatBytes(neededBytes)} free and ${formatBytes(freeBytes)} is free${others}. Run it again when there is room`;
 };
 
 /**
@@ -638,6 +646,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
   const interrupted = () => finish("interrupted", "the run was stopped");
   if (stopped()) return interrupted();
   if (command.unsupported) return finish("unsupported", command.unsupported);
+  // Holds the room for this run's checkout from the space check until the
+  // checkout is written. What the command writes later is not promised.
+  const claim = openSpaceClaim();
 
   if (request.executionMode === "host-worktree") {
     const limits = limitsFor(project);
@@ -662,6 +673,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
           ? await request.checkRoom({
               directory: runsRoot,
               reserveBytes: Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0),
+              claim,
               ...(signal ? { signal } : {}),
             })
           : { kind: "space" as const, message: "", neededBytes: null, freeBytes: null };
@@ -704,6 +716,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       // is killed or times out leaves that lock behind, so the registration
       // must be deregistered in the cleanup below even when the add failed.
       worktreeCreated = true;
+      claim.writesTo(layout.work);
       const worktreeAdd = await runProcess({
         program: project.git.path,
         args: [
@@ -731,6 +744,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
         maxOutputBytes: 1024 * 1024,
         ...(signal ? { signal } : {}),
       });
+      claim.release();
       if (stopped()) return interrupted();
       if (worktreeAdd.exitCode !== 0) {
         const detail = tail(worktreeAdd.stderr).trim().split(/\r?\n/u).slice(-3).join(" ").trim();
@@ -918,6 +932,8 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
+      // Before the cleanup, which can take minutes.
+      claim.release();
       // End anything still holding the run directories before deregistering
       // and removing them: open handles make both fail on Windows.
       await reapRunLeftovers([layoutBase?.root ?? null, hostTmp]).catch(() => []);
@@ -1008,16 +1024,17 @@ export async function runVerification(request: RunRequest): Promise<Verification
     runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
     activeRunPaths.add(runRoot);
     const reserveBytes = Math.max(limits.diskReserveBytes, request.reserveBytes ?? 0);
+    const space = { drive: await driveOf(runRoot), claim };
     try {
-      checkDiskBudget(runRoot, plan, reserveBytes);
+      checkDiskBudget(runRoot, plan, reserveBytes, space);
     } catch (error) {
-      if (error instanceof SnapshotRefused && request.onLowDisk) {
-        await request.onLowDisk().catch(() => undefined);
-        if (stopped()) return interrupted();
-        checkDiskBudget(runRoot, plan, reserveBytes);
-      } else {
-        throw error;
-      }
+      if (!(error instanceof SnapshotRefused)) throw error;
+      await request.onLowDisk?.().catch(() => undefined);
+      if (stopped()) return interrupted();
+      // Part of what is in the way may be written by now.
+      await Effect.runPromise(measureWrittenPromises(space.drive, claim));
+      if (stopped()) return interrupted();
+      checkDiskBudget(runRoot, plan, reserveBytes, space);
     }
     runTmp =
       createRunTempDirectory(runsRoot, {
@@ -1045,7 +1062,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
     };
     saveReceipt(request.store, receipt);
     if (stopped()) return interrupted();
+    claim.writesTo(layout.work);
     await writeSnapshot(project, identity, plan, layout.work, signal);
+    claim.release();
     prepareRunDirectories(layout);
 
     const linkedNodeModules = request.linkNodeModules
@@ -1171,6 +1190,8 @@ export async function runVerification(request: RunRequest): Promise<Verification
         : "the run could not complete",
     );
   } finally {
+    // Before the cleanup, which can take minutes.
+    claim.release();
     // End anything still holding the run directories, then remove them. Off
     // the event loop: the command decides how much there is to delete.
     await reapRunLeftovers([runRoot, runTmp]).catch(() => []);
