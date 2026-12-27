@@ -240,6 +240,16 @@ describe("formatVibeSpaceWait", () => {
     ).toBe("Waiting for disk space: needs 14.0 GB, free space unknown");
     expect(
       formatVibeSpaceWait({
+        message: "Long text",
+        neededBytes: bytes(28),
+        freeBytes: bytes(40),
+        promisedBytes: bytes(23),
+      }),
+    ).toBe(
+      "Waiting for disk space: needs 28.0 GB, 40.0 GB free, 23.0 GB of it for another checkout",
+    );
+    expect(
+      formatVibeSpaceWait({
         message: "The worktree folder is missing.",
         neededBytes: null,
         freeBytes: null,

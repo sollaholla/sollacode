@@ -205,6 +205,7 @@ import {
   worktreeReserveBytes,
 } from "./vibeStoragePolicy.ts";
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
+import type { SpaceClaim } from "./spacePromises.ts";
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { markPollChanged } from "../observability/routinePollSpans.ts";
@@ -257,6 +258,7 @@ import {
   type WorktreePause,
   makeCheckoutMeasure,
   makeWorktreeBudget,
+  scopedSpaceClaim,
   POLLED_GIT_RETRY_MS,
   matchingWorktreesDir,
   resolveBackupWorktreesDir,
@@ -447,6 +449,7 @@ type VibeMergeWaitReason =
   | "held-by-blocker"
   | "pending-interrupts"
   | "release-thread-busy"
+  | "space-promised"
   | "no-project-context";
 
 /**
@@ -1043,12 +1046,16 @@ export const make = Effect.gen(function* () {
         useBackup: board?.useBackupWorktrees !== false,
       })),
     );
-  /** Picks the folder for a new checkout, or says why it has to wait. */
+  /**
+   * Picks the folder for a new checkout, or says why it has to wait. The room
+   * goes to `claim`; without one this only looks, and promises nothing.
+   */
   const chooseWorktreeDestination = (
     root: string,
     branch: string,
     project: ProjectId,
-    polling = false,
+    polling: boolean,
+    claim?: SpaceClaim,
   ): Effect.Effect<WorktreeDestinationChoice> =>
     Effect.gen(function* () {
       const policy = storagePolicy(project);
@@ -1072,6 +1079,7 @@ export const make = Effect.gen(function* () {
         reserve: worktreeReserveBytes(policy, settings.reserveBytes),
         strict: !!policy,
         polling,
+        claim,
       };
       if (Option.isNone(serverConfig)) {
         const pause = yield* budget({ ...request, directory: root });
@@ -1109,14 +1117,19 @@ export const make = Effect.gen(function* () {
     });
   /**
    * Picks the folder for a checkout that is created right after, under the
-   * disk lock. A backup folder is recorded first, so its worktrees stay known
-   * whatever happens to the setting.
+   * disk lock. `claim` holds the room until the checkout is written. A backup
+   * folder is recorded first, so its worktrees stay known whatever happens to
+   * the setting.
    */
   const claimWorktreeDestination = (
-    ...request: Parameters<typeof chooseWorktreeDestination>
+    root: string,
+    branch: string,
+    project: ProjectId,
+    claim: SpaceClaim,
+    polling = false,
   ): Effect.Effect<WorktreeDestinationChoice> =>
     Effect.gen(function* () {
-      const destination = yield* chooseWorktreeDestination(...request);
+      const destination = yield* chooseWorktreeDestination(root, branch, project, polling, claim);
       if (!destination.ok || !destination.overflowed) return destination;
       const remembered = yield* boards.rememberBackupWorktreesDir(destination.worktreesDir);
       return remembered
@@ -1146,6 +1159,8 @@ export const make = Effect.gen(function* () {
     readonly branch: string;
     readonly project: ProjectId;
     readonly polling?: boolean;
+    /** Promised the room by a restore that starts right after. */
+    readonly claim?: SpaceClaim;
   }): Effect.Effect<WorktreePause | null> =>
     Effect.gen(function* () {
       const policy = storagePolicy(input.project);
@@ -1176,6 +1191,7 @@ export const make = Effect.gen(function* () {
         reserve: worktreeReserveBytes(policy, settings.reserveBytes),
         strict: !!policy,
         polling: input.polling ?? false,
+        claim: input.claim,
       });
     });
   /** Runs a poll's disk check, which one stuck drive must not hold up. `null` when it timed out. */
@@ -2290,10 +2306,12 @@ export const make = Effect.gen(function* () {
         }
       }
       const attempt = Effect.gen(function* () {
+        const claim = yield* scopedSpaceClaim;
         const target = yield* claimWorktreeDestination(
           repositoryRoot,
           commit,
           item.projectId,
+          claim,
           true,
         );
         if (!target.ok) return wait(target.pause);
@@ -2317,6 +2335,7 @@ export const make = Effect.gen(function* () {
           });
           return wait(reviewSpacePause(path, repositoryRoot, full, before.worktreeFree));
         }
+        claim.writesTo(path);
         const prepared = yield* boards.withInFlightWorktree(
           { worktreePath: path, branch: null },
           prepareVibeReviewWorktree(boards.git, { ...checkout, worktreePath: path }),
@@ -2339,7 +2358,7 @@ export const make = Effect.gen(function* () {
         };
         state.full.set(path, filled);
         return wait(reviewSpacePause(path, repositoryRoot, filled, after.worktreeFree), true);
-      }).pipe(withWorktreeDisk);
+      }).pipe(Effect.scoped, withWorktreeDisk);
       let result = yield* attempt;
       if (result.kind === "waiting" && result.pause.kind === "space") {
         // The first wait clears old checkouts at once; later ones keep to the usual pace.
@@ -3600,10 +3619,12 @@ export const make = Effect.gen(function* () {
               : undefined;
             if (startCommit === null)
               return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
+            const claim = yield* scopedSpaceClaim;
             const destination = yield* claimWorktreeDestination(
               context.workspaceRoot,
               startCommit ?? effectiveBaseBranch,
               item.projectId,
+              claim,
             );
             if (!destination.ok) return { kind: "paused" as const, pause: destination.pause };
             const expectedWorktreePath = Option.isSome(serverConfig)
@@ -3628,6 +3649,7 @@ export const make = Effect.gen(function* () {
                     freeBytes: destination.freeBytes,
                   });
                 }
+                if (expectedWorktreePath) claim.writesTo(expectedWorktreePath);
                 const created = yield* boards.git
                   .createWorktree({
                     cwd: context.workspaceRoot,
@@ -3681,7 +3703,7 @@ export const make = Effect.gen(function* () {
                 return { kind: "saved" as const, item: saved };
               }),
             );
-          }).pipe(withWorktreeDisk);
+          }).pipe(Effect.scoped, withWorktreeDisk);
           let setupResult = yield* attemptWorktreeSetup;
           if (setupResult.kind === "paused") {
             const reclaimed = yield* reclaimStorageUnderPressure({ force: true });
@@ -5385,11 +5407,13 @@ export const make = Effect.gen(function* () {
           const tip = storagePolicy(item.projectId)
             ? yield* localBranchHead(boards.git, root, branch)
             : null;
+          const claim = yield* scopedSpaceClaim;
           const pause = yield* checkRestoreSpace({
             root,
             worktreePath: path,
             branch: tip ?? item.baseBranch ?? branch,
             project: item.projectId,
+            claim,
           });
           if (pause) {
             yield* boards.pauseBuilderForDisk(item, pause.message);
@@ -5410,6 +5434,7 @@ export const make = Effect.gen(function* () {
               : null,
           );
           if (!saved) return null;
+          claim.writesTo(path);
           const restored = yield* restoreMissingVibeWorktree(
             boards.git,
             root,
@@ -5422,6 +5447,7 @@ export const make = Effect.gen(function* () {
         }),
       )
       .pipe(
+        Effect.scoped,
         withWorktreeDisk,
         Effect.orElseSucceed(() => ({ saved: item, restored: false })),
       );
@@ -8475,7 +8501,7 @@ export const make = Effect.gen(function* () {
       const buildGroupCandidate = Effect.fn("VibeScheduler.buildGroupCandidate")(function* (
         group: MergeGroupState,
         commits: VibeMergeGroupCandidate["members"],
-      ): Effect.fn.Return<VibeMergeGroupCandidate | null, VibeError> {
+      ): Effect.fn.Return<VibeMergeGroupCandidate | null, VibeError, Scope.Scope> {
         const built = yield* buildVibeGroupCandidate(boards.git, {
           root: repositoryRoot,
           targetBranch,
@@ -8535,12 +8561,23 @@ export const make = Effect.gen(function* () {
           );
           return null;
         }
+        const claim = yield* scopedSpaceClaim;
         const target = yield* claimWorktreeDestination(
           repositoryRoot,
           result.commit,
           item.projectId,
+          claim,
           true,
         );
+        if (!target.ok && target.pause.promisedBytes !== undefined) {
+          // Over once the other checkout is written, so there is nothing for the owner to do.
+          yield* waitToMerge(
+            item,
+            "space-promised",
+            "another checkout that is still being created needs the free disk space",
+          );
+          return null;
+        }
         if (!target.ok) {
           yield* needsYou(item, "low-disk", target.pause.message, { resumeStatus: "merging" });
           return null;
@@ -8565,13 +8602,17 @@ export const make = Effect.gen(function* () {
           { worktreePath: checkout, branch: null },
           Effect.gen(function* () {
             const prepared = yield* withWorktreeDisk(
-              prepareVibeReviewWorktree(boards.git, {
-                repositoryRoot,
-                worktreePath: checkout,
-                commit: result.commit,
-                linkNodeModulesFrom: repositoryRoot,
+              Effect.suspend(() => {
+                claim.writesTo(checkout);
+                return prepareVibeReviewWorktree(boards.git, {
+                  repositoryRoot,
+                  worktreePath: checkout,
+                  commit: result.commit,
+                  linkNodeModulesFrom: repositoryRoot,
+                });
               }),
             );
+            claim.release();
             return prepared.ok
               ? yield* boards.saveGroupCandidate(group.group.groupId, candidate)
               : prepared;
@@ -8594,7 +8635,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(item, "merge-blocked", outcome.detail);
         }
         return null;
-      });
+      }, Effect.scoped);
 
       /** Commits what each ticket's agent left behind and reads what the group will land. */
       const collectGroupCommits = Effect.fn("VibeScheduler.collectGroupCommits")(function* () {

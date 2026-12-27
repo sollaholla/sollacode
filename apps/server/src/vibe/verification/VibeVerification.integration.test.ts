@@ -1,18 +1,32 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off preferSchemaOverJson:off - Runs VibeVerification end to end against a throwaway Git repository.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
+import {
+  clearSpacePromises,
+  driveOf,
+  listSpacePromises,
+  openSpaceClaim,
+} from "../spacePromises.ts";
 import type { VibeGitRunner } from "../vibeGit.ts";
-import { clearCheckoutSizes, makeCheckoutMeasure } from "../vibeStorage.ts";
+import {
+  clearCheckoutSizes,
+  isLowDiskErrorText,
+  makeCheckoutMeasure,
+  makeWorktreeBudget,
+} from "../vibeStorage.ts";
 import { minWorktreeFreeDiskBytes } from "../vibeStoragePolicy.ts";
 import { VERIFICATION_CONFIG_FILE, type VerificationProject } from "./config.ts";
 import { sha256Hex } from "./files.ts";
@@ -176,6 +190,42 @@ it.effect(
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 
+/** Connects to the port it is given and goes on once the test hangs up. Also works as a Git filter. */
+const WAIT_SCRIPT = [
+  'import net from "node:net";',
+  'const socket = net.connect(Number(process.argv[2]), "127.0.0.1");',
+  'socket.on("error", () => process.exit(1));',
+  'socket.on("close", () => process.stdin.pipe(process.stdout));',
+  "socket.resume();",
+].join("\n");
+
+/** Tells the test that `WAIT_SCRIPT` got there, and keeps it waiting until `open`. */
+const makeGate = Effect.acquireRelease(
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const waiting = new Set<NodeNet.Socket>();
+    const server = NodeNet.createServer((socket) => {
+      waiting.add(socket);
+      socket.on("error", () => undefined);
+      Deferred.doneUnsafe(reached, Effect.void);
+    });
+    yield* Effect.callback<void>((resume) => {
+      server.listen(0, "127.0.0.1", () => resume(Effect.void));
+    });
+    const open = Effect.sync(() => {
+      for (const socket of waiting) socket.destroy();
+      waiting.clear();
+    });
+    const { port } = server.address() as NodeNet.AddressInfo;
+    return { port, reached: Deferred.await(reached), open, server };
+  }),
+  ({ open, server }) =>
+    Effect.andThen(
+      open,
+      Effect.sync(() => server.close()),
+    ),
+);
+
 /** A repository whose checkout takes 8 MiB on disk, of which Git's own sizes show almost nothing. */
 const withRoomCheck = <A, E>(
   body: (world: {
@@ -184,8 +234,11 @@ const withRoomCheck = <A, E>(
     readonly listings: () => number;
     readonly reclaims: () => number;
     readonly set: (next: { free?: number; reserve?: number | null; reclaimed?: number }) => void;
+    /** Makes every checkout of the repository wait in the middle for a gate's port. */
+    readonly holdCheckouts: (port: number) => void;
     readonly check: (
       name: string,
+      script?: string,
     ) => Effect.Effect<{ readonly status: string; readonly reason?: string | undefined }>;
   }) => Effect.Effect<A, E>,
 ) =>
@@ -203,6 +256,8 @@ const withRoomCheck = <A, E>(
       runGit(target, "init", "-q", "-b", "main");
       NodeFS.writeFileSync(NodePath.join(target, "model.bin"), "pointer\n");
       NodeFS.writeFileSync(NodePath.join(target, "ok.mjs"), "process.exit(0);\n");
+      NodeFS.writeFileSync(NodePath.join(target, "wait.mjs"), WAIT_SCRIPT);
+      NodeFS.writeFileSync(NodePath.join(target, ".gitattributes"), "model.bin filter=hold\n");
       runGit(target, "add", "-A");
       runGit(target, "commit", "-q", "-m", "base");
       NodeFS.writeFileSync(NodePath.join(target, "model.bin"), Buffer.alloc(8 * MiB));
@@ -257,8 +312,9 @@ const withRoomCheck = <A, E>(
           ),
         ),
       );
-      // Nothing is measured yet, as right after Solla starts.
+      // Nothing is measured or promised yet, as right after Solla starts.
       clearCheckoutSizes();
+      clearSpacePromises();
       yield* Effect.gen(function* () {
         const verification = yield* VibeVerification;
         yield* body({
@@ -269,10 +325,16 @@ const withRoomCheck = <A, E>(
           set: (next) => {
             state = { ...state, reclaimed: undefined, ...next };
           },
-          check: (name) =>
+          holdCheckouts: (port) => {
+            const quoted = [process.execPath, NodePath.join(target, "wait.mjs")].map(
+              (part) => `"${part.replaceAll("\\", "/")}"`,
+            );
+            runGit(target, "config", "filter.hold.smudge", `${quoted.join(" ")} ${port}`);
+          },
+          check: (name, script = "ok.mjs") =>
             verification
               .runAdHoc("vibe-review:i-room" as never, {
-                argv: [NodeFS.realpathSync.native(process.execPath), "ok.mjs", name],
+                argv: [NodeFS.realpathSync.native(process.execPath), script, name],
                 criteria: ["C1"],
                 waitSeconds: 60,
               })
@@ -346,6 +408,126 @@ it.effect(
         NodeAssert.equal(passed.status, "passed", passed.reason);
       }),
     ),
+  120_000,
+);
+
+/** Room for one 8 MiB checkout beside the reserve and Git's buffer, but not for two. */
+const ROOM_FOR_ONE = minWorktreeFreeDiskBytes() + GiB / 4 + 12 * MiB;
+
+it.effect(
+  "keeps a run's room while its checkout is written, so a new worktree waits for the rest",
+  () =>
+    withRoomCheck(({ repo, git, set, holdCheckouts, check }) =>
+      Effect.gen(function* () {
+        const gate = yield* makeGate;
+        holdCheckouts(gate.port);
+        set({ free: ROOM_FOR_ONE });
+        const worktree = makeWorktreeBudget(git, () => Effect.succeed(ROOM_FOR_ONE))({
+          root: repo,
+          directory: NodePath.dirname(repo),
+          branch: "main",
+          reserve: minWorktreeFreeDiskBytes(),
+        });
+        NodeAssert.equal(yield* worktree, null);
+
+        const run = yield* Effect.forkChild(check("held"));
+        yield* gate.reached;
+        // Git is in the middle of the run's checkout, and the drive still shows the same room.
+        const pause = yield* worktree;
+        yield* gate.open;
+        const receipt = yield* Fiber.join(run);
+        NodeAssert.equal(receipt.status, "passed", receipt.reason);
+        NodeAssert.equal(pause?.kind, "space");
+        NodeAssert.match(pause?.message ?? "", /another checkout/u);
+
+        NodeAssert.equal(yield* worktree, null);
+      }).pipe(Effect.scoped),
+    ),
+  120_000,
+);
+
+/** What all checkouts together were promised on the drive holding `path`. */
+const promisedAt = (path: string) =>
+  Effect.promise(async () => listSpacePromises(await driveOf(path))());
+
+it.effect(
+  "refuses a run while a new worktree is being written, and says so",
+  () =>
+    withRoomCheck(({ repo, git, reclaims, set, check }) =>
+      Effect.gen(function* () {
+        set({ free: ROOM_FOR_ONE });
+        const claim = openSpaceClaim();
+        const pause = yield* makeWorktreeBudget(git, () => Effect.succeed(ROOM_FOR_ONE))({
+          root: repo,
+          directory: NodePath.dirname(repo),
+          branch: "main",
+          reserve: minWorktreeFreeDiskBytes(),
+          claim,
+        });
+        NodeAssert.equal(pause, null);
+
+        const refused = yield* check("refused");
+        NodeAssert.equal(refused.status, "unsupported");
+        NodeAssert.match(
+          refused.reason ?? "",
+          /it needs 5\.26 GB free and 5\.26 GB is free, but another checkout that is still being created needs 264 MB of it/u,
+        );
+        NodeAssert.equal(isLowDiskErrorText(refused.reason), true);
+        NodeAssert.equal(reclaims(), 1);
+
+        claim.release();
+        const passed = yield* check("refused");
+        NodeAssert.equal(passed.status, "passed", passed.reason);
+        NodeAssert.equal(yield* promisedAt(repo), 0);
+      }),
+    ),
+  120_000,
+);
+
+it.effect(
+  "gives a run's room back once its checkout is written or has failed, not when the run ends",
+  () =>
+    withRoomCheck(({ repo, set, holdCheckouts, check }) =>
+      Effect.gen(function* () {
+        const gate = yield* makeGate;
+        set({ free: ROOM_FOR_ONE });
+        const run = yield* Effect.forkChild(check(String(gate.port), "wait.mjs"));
+        yield* gate.reached;
+        // The command is running now, for as long as it likes.
+        NodeAssert.equal(yield* promisedAt(repo), 0);
+        yield* gate.open;
+        const receipt = yield* Fiber.join(run);
+        NodeAssert.equal(receipt.status, "passed", receipt.reason);
+
+        // Nothing listens on this port, so the filter fails and Git gives up.
+        holdCheckouts(1);
+        runGit(repo, "config", "filter.hold.required", "true");
+        const failed = yield* check("broken");
+        NodeAssert.equal(failed.status, "failed");
+        NodeAssert.match(failed.reason ?? "", /could not create verification worktree/u);
+        NodeAssert.equal(yield* promisedAt(repo), 0);
+      }).pipe(Effect.scoped),
+    ),
+  120_000,
+);
+
+it.effect(
+  "gives a run's room back when Solla stops it in the middle of its checkout",
+  () =>
+    Effect.gen(function* () {
+      const gate = yield* makeGate;
+      yield* withRoomCheck(({ repo, set, holdCheckouts, check }) =>
+        Effect.gen(function* () {
+          holdCheckouts(gate.port);
+          set({ free: ROOM_FOR_ONE });
+          yield* Effect.forkChild(check("stopped"));
+          yield* gate.reached;
+          NodeAssert.ok((yield* promisedAt(repo)) > 256 * MiB);
+        }),
+      );
+      // The gate is still closed: only the stop can have ended the run.
+      NodeAssert.equal(yield* promisedAt(NodeOS.homedir()), 0);
+    }).pipe(Effect.scoped),
   120_000,
 );
 

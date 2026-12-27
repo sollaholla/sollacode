@@ -1092,9 +1092,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
         commit: string,
         strict: boolean,
       ): NonNullable<Parameters<typeof runVerification>[0]["checkRoom"]> =>
-      ({ directory, reserveBytes, signal }) =>
+      ({ directory, reserveBytes, claim, signal }) =>
         Effect.runPromiseWith(services)(
-          budget({ root, directory, branch: commit, reserve: reserveBytes, strict }),
+          budget({ root, directory, branch: commit, reserve: reserveBytes, strict, claim }),
           signal ? { signal } : undefined,
         );
     /** Where runs of a project go and the free space it keeps there: its own settings when it has them. */

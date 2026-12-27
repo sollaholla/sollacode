@@ -245,6 +245,27 @@ describe("Vibe low-disk detection, safe host cache sweeping, and stage-preservin
         assert.isTrue(isLowDiskErrorText(blockedReceipt.reason));
         assert.include(blockedReceipt.reason ?? "", "it needs 33.0 GB free and 6.00 GB is free");
 
+        // Another checkout has the room: said in words, and still recognised as low disk.
+        const promisedReceipt = yield* Effect.promise(() =>
+          runVerification({
+            ...request,
+            receiptId: "1".repeat(32),
+            checkRoom: async () => ({
+              kind: "space",
+              message: "",
+              neededBytes: 28 * GiB,
+              freeBytes: 40 * GiB,
+              promisedBytes: 23 * GiB,
+            }),
+          }),
+        );
+        assert.equal(promisedReceipt.status, "unsupported");
+        assert.isTrue(isLowDiskErrorText(promisedReceipt.reason));
+        assert.include(
+          promisedReceipt.reason ?? "",
+          "it needs 28.0 GB free and 40.0 GB is free, but another checkout that is still being created needs 23.0 GB of it",
+        );
+
         // Nobody said whether it fits: that is not the same as fitting.
         const { checkRoom: _checkRoom, ...unchecked } = request;
         const uncheckedReceipt = yield* Effect.promise(() =>

@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import { it } from "vite-plus/test";
 import { isForbiddenWorkspaceRootPath } from "@t3tools/shared/fileView";
 
+import { driveOf, listSpacePromises, openSpaceClaim } from "../spacePromises.ts";
 import type { VerificationProject } from "./config.ts";
 import { isWindows, sha256Hex } from "./files.ts";
 import {
@@ -148,6 +149,17 @@ it.skipIf(!codex)(
         await receiptProves(store, passed, { commit, commandHash: passed.commandHash }),
         true,
       );
+
+      // Its own room is given back, and room another checkout was promised is not used.
+      const drive = await driveOf(root);
+      NodeAssert.equal(listSpacePromises(drive)(), 0);
+      const other = openSpaceClaim();
+      other.take(drive, 2 ** 52);
+      const crowded = await run("writes-result");
+      other.release();
+      NodeAssert.equal(crowded.status, "unsupported");
+      NodeAssert.match(crowded.reason ?? "", /another checkout that is still being created/u);
+      NodeAssert.equal(listSpacePromises(drive)(), 0);
 
       const insideDir = (candidate: string, parent: string) => {
         const a = isWindows

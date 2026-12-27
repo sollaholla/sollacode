@@ -8,8 +8,9 @@ import { identityWithoutDevice } from "./fileIdentity.ts";
 import type { VibeGitRunner } from "./vibeGit.ts";
 import { isValidVibeBranchName } from "./vibeGit.ts";
 import { literalPath, type StoragePolicy } from "./vibeStoragePolicy.ts";
-import { destinationFreeBytes } from "./vibeStorage.ts";
+import { makeSpaceCheck, scopedSpaceClaim } from "./vibeStorage.ts";
 
+const space = makeSpaceCheck();
 const limit = 16 * 1024 ** 2;
 const maxEntries = 200_000;
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -504,15 +505,33 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
       if (journal.itemId !== t.itemId) return result("blocked", "Journal belongs to another item.");
       if (action === "retain" && journal.phase === "retained")
         return result("retained", "Already sparse.");
-      const needed = journal.bytes + reserve + 256 * 1024 ** 2;
-      const free = yield* destinationFreeBytes(t.path);
-      if (free === null || free < needed)
-        return result(
-          "low-disk",
+      const checkoutBytes = journal.bytes + 256 * 1024 ** 2;
+      const needed = checkoutBytes + reserve;
+      // Only a real restore is promised the room. The other files are there
+      // already, so what is written cannot be told apart: all of it counts.
+      const claim = action === "probe" ? undefined : yield* scopedSpaceClaim;
+      const checkSpace = Effect.gen(function* () {
+        const reading = yield* space.read(t.path, claim);
+        const { fits, free } = yield* space.decide({
+          directory: t.path,
+          reading,
+          required: needed,
+          checkoutBytes,
+          claim,
+        });
+        if (fits) return null;
+        return (
           "Restore needs " +
-            needed +
-            " bytes including reserve. Free space and Retry. Vibe will retry automatically.",
+          needed +
+          " bytes including reserve. " +
+          (free !== null && free >= needed
+            ? "Another checkout that is still being created needs part of the free space. "
+            : "") +
+          "Free space and Retry."
         );
+      });
+      const noRoom = yield* checkSpace;
+      if (noRoom !== null) return result("low-disk", noRoom + " Vibe will retry automatically.");
       if (action === "probe") return result("full", "");
       const recovery = journal.phase !== "retained";
       const verified = yield* verify(git, t, true, recovery ? new Set(journal.files) : undefined);
@@ -528,11 +547,8 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
         return result("blocked", "Unexpected sparse entries.");
       yield* Effect.tryPromise(() => checkFiles(t, journal.files, recovery ? "recover" : "absent"));
       if (!(yield* confirm)) return result("blocked", "Worktree ownership changed.");
-      if (((yield* destinationFreeBytes(t.path)) ?? 0) < needed)
-        return result(
-          "low-disk",
-          "Restore needs " + needed + " bytes including reserve. Free space and Retry.",
-        );
+      const roomGone = yield* checkSpace;
+      if (roomGone !== null) return result("low-disk", roomGone);
       yield* Effect.tryPromise(() => writeJournal(file, { ...journal, phase: "restoring" }));
       yield* run(git, t.path, ["sparse-checkout", "disable"]);
       if (
@@ -639,4 +655,5 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
       ),
     ),
   ),
+  Effect.scoped,
 );

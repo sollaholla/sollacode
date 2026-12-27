@@ -1238,6 +1238,11 @@ export const VibeItemSpaceWait = Schema.Struct({
   message: Schema.String,
   neededBytes: Schema.NullOr(NonNegativeInt),
   freeBytes: Schema.NullOr(NonNegativeInt),
+  /**
+   * The part of `freeBytes` that other checkouts still have to write. Set only
+   * when the worktree would fit without them.
+   */
+  promisedBytes: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeItemSpaceWait = typeof VibeItemSpaceWait.Type;
 

@@ -8,6 +8,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
 
@@ -29,11 +30,13 @@ import {
   readBackupWorktreesStatus,
   resolveBackupWorktreesDir,
   resolveProjectWorktreesDir,
+  scopedSpaceClaim,
   selectProjectWorktreeDestination,
   selectWorktreeDestination,
   type WorktreeRootProbeResult,
 } from "./vibeStorage.ts";
 
+import { clearSpacePromises, listSpacePromises, openSpaceClaim } from "./spacePromises.ts";
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 
 const GiB = 1024 ** 3;
@@ -553,6 +556,228 @@ describe("vibeStorage backup worktrees", () => {
         assert.strictEqual(second.ok, true);
         assert.strictEqual(readFreeCalls, 1);
       }),
+  );
+});
+
+describe("room that other checkouts were promised", () => {
+  const MiB = 1024 ** 2;
+  const buffer = 256 * MiB;
+  const reserve = 5 * GiB;
+  let scratch: string;
+
+  beforeEach(() => {
+    clearSpacePromises();
+    scratch = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-promise-test-")),
+    );
+  });
+
+  afterEach(() => {
+    clearSpacePromises();
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /** Drives are the first folder of a path. Every checkout there takes `checkout` bytes. */
+  const makeDrives = (checkout: number, free: Record<string, number>) => {
+    const driveIn = (directory: string) => directory.split("/")[1]!;
+    const git = {
+      run: () => Effect.succeed({ exitCode: 1, stdout: "", stderr: "" }),
+    };
+    const readFree = (directory: string) => Effect.sync(() => free[driveIn(directory)] ?? null);
+    const budget = makeWorktreeBudget(
+      git,
+      readFree,
+      () => Effect.succeed({ ready: true, bytes: checkout, waited: false }),
+      (directory) => Effect.succeed(driveIn(directory)),
+    );
+    const check = (directory: string, claim?: ReturnType<typeof openSpaceClaim>) =>
+      budget({ root: "/repos/acme", directory, branch: "main", reserve, claim });
+    return { budget, readFree, check };
+  };
+
+  it.effect("lets only one of two checkouts through when there is room for one", () =>
+    Effect.gen(function* () {
+      const { check } = makeDrives(23 * GiB, { ssd: 40 * GiB });
+      const claims = [openSpaceClaim(), openSpaceClaim()];
+      const pauses = yield* Effect.forEach(claims, (claim) => check("/ssd/trees", claim), {
+        concurrency: "unbounded",
+      });
+      const winner = pauses.indexOf(null);
+      assert.notStrictEqual(winner, -1);
+      const pause = pauses[1 - winner];
+      assert.strictEqual(pause?.kind, "space");
+      assert.strictEqual(pause?.freeBytes, 40 * GiB);
+      assert.strictEqual(pause?.promisedBytes, 23 * GiB + buffer);
+      assert.include(
+        pause?.message ?? "",
+        "40.0 GB is free on the worktree drive, but another checkout that is still being created needs 23.3 GB of it.",
+      );
+
+      // Asking again keeps the room, and giving it back lets the other one in.
+      assert.isNull(yield* check("/ssd/trees", claims[winner]));
+      assert.isNotNull(yield* check("/ssd/trees", claims[1 - winner]));
+      claims[winner]?.release();
+      assert.isNull(yield* check("/ssd/trees", claims[1 - winner]));
+    }),
+  );
+
+  it.effect("starts both when both fit, and never counts one drive against another", () =>
+    Effect.gen(function* () {
+      const { check } = makeDrives(23 * GiB, { ssd: 52 * GiB, usb: 29 * GiB });
+      assert.isNull(yield* check("/ssd/trees", openSpaceClaim()));
+      assert.isNull(yield* check("/usb/trees", openSpaceClaim()));
+      assert.isNull(yield* check("/ssd/runs", openSpaceClaim()));
+      assert.isNotNull(yield* check("/ssd/trees", openSpaceClaim()));
+      assert.isNotNull(yield* check("/usb/trees", openSpaceClaim()));
+    }),
+  );
+
+  it.effect("promises nothing to a poll, or to a checkout that does not fit", () =>
+    Effect.gen(function* () {
+      const { check } = makeDrives(23 * GiB, { ssd: 40 * GiB, usb: 20 * GiB });
+      assert.isNull(yield* check("/ssd/trees"));
+      assert.isNull(yield* check("/ssd/trees"));
+      assert.strictEqual(listSpacePromises("ssd")(), 0);
+
+      const claim = openSpaceClaim();
+      const pause = yield* check("/usb/trees", claim);
+      assert.strictEqual(listSpacePromises("usb")(), 0);
+      // Nobody else is in the way here, so nobody is blamed.
+      assert.isFalse("promisedBytes" in (pause ?? {}));
+      assert.notInclude(pause?.message ?? "", "another checkout");
+    }),
+  );
+
+  it.effect("waits when it cannot tell which drive a folder is on", () =>
+    Effect.gen(function* () {
+      const budget = makeWorktreeBudget(
+        { run: () => Effect.succeed({ exitCode: 1, stdout: "", stderr: "" }) },
+        () => Effect.succeed(100 * GiB),
+        () => Effect.succeed({ ready: true, bytes: MiB, waited: false }),
+        () => Effect.succeed(null),
+      );
+      const pause = yield* budget({
+        root: "/repos/acme",
+        directory: "/ssd/trees",
+        branch: "main",
+        reserve,
+      });
+      assert.include(pause?.message ?? "", "cannot measure free space");
+    }),
+  );
+
+  it.effect("no longer counts what the other checkout has written", () =>
+    Effect.gen(function* () {
+      const checkout = 8 * MiB;
+      const forBoth = reserve + 2 * (checkout + buffer) + MiB;
+      const free: Record<string, number> = { ssd: forBoth };
+      const { check } = makeDrives(checkout, free);
+      const first = openSpaceClaim();
+      assert.isNull(yield* check("/ssd/trees", first));
+      const tree = NodePath.join(scratch, "tree");
+      first.writesTo(tree);
+      // Git has not made the folder yet.
+      free.ssd = forBoth - 2 * MiB;
+      assert.isNotNull(yield* check("/ssd/trees"));
+
+      NodeFS.mkdirSync(tree);
+      NodeFS.writeFileSync(NodePath.join(tree, "level.bin"), Buffer.alloc(6 * MiB, 1));
+      free.ssd = forBoth - 6 * MiB;
+      yield* TestClock.adjust("10 seconds");
+      assert.isNull(yield* check("/ssd/trees"));
+      assert.isAtMost(listSpacePromises("ssd")(), checkout + buffer - 6 * MiB);
+    }),
+  );
+
+  it.effect("counts a checkout that ends while free space is being read", () =>
+    Effect.gen(function* () {
+      const other = openSpaceClaim();
+      other.take("ssd", 23 * GiB + buffer);
+      const readings = [40 * GiB, 17 * GiB];
+      const budget = makeWorktreeBudget(
+        { run: () => Effect.succeed({ exitCode: 1, stdout: "", stderr: "" }) },
+        // The first reading is from before the other checkout wrote its last files.
+        () =>
+          Effect.sync(() => {
+            other.release();
+            return readings.shift() ?? null;
+          }),
+        () => Effect.succeed({ ready: true, bytes: 23 * GiB, waited: false }),
+        () => Effect.succeed("ssd"),
+      );
+      const pause = yield* budget({
+        root: "/repos/acme",
+        directory: "/ssd/trees",
+        branch: "main",
+        reserve,
+        claim: openSpaceClaim(),
+      });
+      assert.strictEqual(pause?.freeBytes, 17 * GiB);
+      assert.strictEqual(listSpacePromises("ssd")(), 0);
+    }),
+  );
+
+  it.effect("gives the room back when a checkout is stopped or takes too long", () =>
+    Effect.gen(function* () {
+      const { check } = makeDrives(23 * GiB, { ssd: 40 * GiB });
+      const checkoutThatHangs = Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const checkout = Effect.gen(function* () {
+          assert.isNull(yield* check("/ssd/trees", yield* scopedSpaceClaim));
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never;
+        }).pipe(Effect.scoped);
+        return { checkout, started };
+      });
+
+      const stopped = yield* checkoutThatHangs;
+      const fiber = yield* Effect.forkChild(stopped.checkout);
+      yield* Deferred.await(stopped.started);
+      assert.isNotNull(yield* check("/ssd/trees"));
+      yield* Fiber.interrupt(fiber);
+      assert.strictEqual(listSpacePromises("ssd")(), 0);
+
+      const slow = yield* checkoutThatHangs;
+      const timed = yield* Effect.forkChild(slow.checkout.pipe(Effect.timeoutOption("1 minute")));
+      yield* Deferred.await(slow.started);
+      assert.isNotNull(yield* check("/ssd/trees"));
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(timed);
+      assert.isNull(yield* check("/ssd/trees"));
+    }),
+  );
+
+  it.effect("goes to the backup drive when other checkouts leave too little headroom", () =>
+    Effect.gen(function* () {
+      const { budget, readFree } = makeDrives(10 * GiB, { ssd: 40 * GiB, usb: 100 * GiB });
+      const choose = (claim?: ReturnType<typeof openSpaceClaim>) =>
+        selectWorktreeDestination({
+          root: "/repos/acme",
+          branch: "main",
+          primaryWorktreesDir: "/ssd/trees",
+          backupWorktreesDir: "/usb/trees",
+          reserve,
+          budget,
+          readFree,
+          probe: (path) => Effect.succeed({ usable: true, path, freeBytes: null }),
+          ...(claim ? { claim } : {}),
+        });
+      const first = openSpaceClaim();
+      const primary = yield* choose(first);
+      assert.isTrue(primary.ok && !primary.overflowed);
+      assert.strictEqual(listSpacePromises("ssd")(), 10 * GiB + buffer);
+
+      // 40 GB are free, but 10 of them are taken: 29.8 is above the limit of 25, 19.5 is not.
+      const second = openSpaceClaim();
+      assert.isTrue(yield* Effect.map(choose(second), (it) => it.ok && !it.overflowed));
+      const third = openSpaceClaim();
+      const backup = yield* choose(third);
+      assert.isTrue(backup.ok && backup.overflowed);
+      // It fitted on both drives and holds room only where it goes.
+      assert.strictEqual(listSpacePromises("ssd")(), 2 * (10 * GiB + buffer));
+      assert.strictEqual(listSpacePromises("usb")(), 10 * GiB + buffer);
+      assert.strictEqual(backup.ok && backup.freeBytes, 100 * GiB);
+    }),
   );
 });
 

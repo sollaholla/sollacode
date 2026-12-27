@@ -7982,6 +7982,7 @@ export const make = Effect.gen(function* () {
     return (
       rounded(current.neededBytes) !== rounded(next.neededBytes) ||
       rounded(current.freeBytes) !== rounded(next.freeBytes) ||
+      rounded(current.promisedBytes ?? null) !== rounded(next.promisedBytes ?? null) ||
       (next.neededBytes === null && current.message !== next.message)
     );
   };
@@ -8001,6 +8002,9 @@ export const make = Effect.gen(function* () {
         message: wait.message,
         neededBytes: wait.neededBytes === null ? null : NonNegativeInt.make(wait.neededBytes),
         freeBytes: wait.freeBytes === null ? null : NonNegativeInt.make(wait.freeBytes),
+        ...(wait.promisedBytes === undefined
+          ? {}
+          : { promisedBytes: NonNegativeInt.make(wait.promisedBytes) }),
       },
     });
     return true;

@@ -83,6 +83,7 @@ import {
   reviewRevision,
   VERIFICATION_ONLY_TAG,
 } from "./reviewEvidence.ts";
+import { driveOf, listSpacePromises, openSpaceClaim } from "./spacePromises.ts";
 import { journalPath } from "./vibeSparse.ts";
 import {
   RUNNER_GATE_TIMEOUT_MS,
@@ -9796,9 +9797,19 @@ for (const locked of [false, true]) {
         }
         if (locked) gitOutput(world.workspaceRoot, "worktree", "lock", worktreePath);
         NodeFS.renameSync(worktreePath, worktreePath + "-offline");
+        const drive = yield* Effect.promise(() => driveOf(worktreePath));
+        const promised = () => listSpacePromises(drive)();
+        const during: number[] = [];
+        const run = boards.git.run;
+        vi.spyOn(boards.git, "run").mockImplementation((cwd, args, options) => {
+          if (args[0] === "worktree" && args[1] === "add") during.push(promised());
+          return run(cwd, args, options);
+        });
         yield* boards.retryItem(itemId, "front");
         yield* scheduler.drain;
         yield* scheduler.drain;
+        // The restored checkout holds its room only while Git writes it.
+        assert.strictEqual(promised(), 0);
         const current = yield* getItem(itemId);
         assert.strictEqual(current.workerThreadId, threadId);
         if (locked) {
@@ -9807,6 +9818,8 @@ for (const locked of [false, true]) {
           assert.isFalse(NodeFS.existsSync(worktreePath));
           return;
         }
+        assert.lengthOf(during, 1);
+        assert.isAbove(during[0]!, 256 * 1024 ** 2);
         assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "committed");
         assert.strictEqual(gitOutput(worktreePath, "branch", "--show-current"), first.branch);
         assert.lengthOf(turnStarts(world), 4);
@@ -18183,6 +18196,86 @@ describe("VibeBoards", () => {
     });
     return { added, spy };
   };
+
+  projectFolderTest(
+    "promises room to Builder and review checkouts only while Git writes them",
+    ({ world, repo }) => {
+      const { restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const drive = yield* Effect.promise(() => driveOf(repo));
+        const promised = () => listSpacePromises(drive)();
+        const during: number[] = [];
+        const create = boards.git.createWorktree;
+        let refuse = true;
+        vi.spyOn(boards.git, "createWorktree").mockImplementation((input) =>
+          Effect.suspend(() => {
+            during.push(promised());
+            return create(refuse ? { ...input, startCommit: "0".repeat(40) } : input);
+          }),
+        );
+        watchReviewCheckouts(boards, () => {
+          during.push(promised());
+          return null;
+        });
+
+        const failed = yield* boards.createItem({ projectId, title: "Fails", description: "" });
+        yield* (yield* VibeScheduler).drain;
+        assert.strictEqual((yield* getItem(failed.itemId)).status, "needs-you");
+        assert.strictEqual(promised(), 0);
+
+        refuse = false;
+        const item = yield* startItem(world, "Builds");
+        assert.ok(item.worktreePath);
+        assert.strictEqual(promised(), 0);
+        yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(promised(), 0);
+        assert.lengthOf(during, 3);
+        for (const bytes of during) assert.isAbove(bytes, GIB / 4);
+      }).pipe(Effect.ensuring(restore));
+    },
+  );
+
+  projectFolderTest(
+    "waits for room another checkout was promised, names it on the card, and starts by itself",
+    ({ world, repo }) => {
+      const { restore } = fakeFreeSpace(100 * GIB);
+      const other = openSpaceClaim();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const drive = yield* Effect.promise(() => driveOf(repo));
+        const item = yield* startItem(world, "Needs review");
+
+        other.take(drive, 98 * GIB);
+        const queued = yield* boards.createItem({ projectId, title: "Queued", description: "" });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        for (const itemId of [queued.itemId, item.itemId]) {
+          const wait = yield* spaceWaitOf(itemId);
+          assert.strictEqual(wait?.promisedBytes, 98 * GIB);
+          assert.strictEqual(wait?.freeBytes, 100 * GIB);
+          assert.include(wait?.message ?? "", "another checkout that is still being created");
+          assert.isNull((yield* getItem(itemId)).attention);
+        }
+        assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
+        assert.isFalse(world.shells.has(review.reviewerThreadId));
+
+        // The card follows when the other checkout needs less.
+        other.take(drive, 96 * GIB);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* spaceWaitOf(queued.itemId))?.promisedBytes, 96 * GIB);
+
+        other.release();
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        assert.isUndefined(yield* spaceWaitOf(queued.itemId));
+        assert.isUndefined(yield* spaceWaitOf(item.itemId));
+        assert.ok((yield* getItem(queued.itemId)).worktreePath);
+        assert.isTrue(world.shells.has(review.reviewerThreadId));
+      }).pipe(Effect.ensuring(Effect.andThen(Effect.sync(other.release), restore)));
+    },
+  );
 
   /** What a stopped `git worktree add` leaves: the right commit, few files, Git's own lock. */
   const leavePartialCheckout = (repo: string, path: string, commit: string) => {
@@ -34895,6 +34988,52 @@ describe("VibeScheduler merges held on purpose", () => {
         }),
       ),
   );
+
+  it.effect("merge group: waits calmly for room another checkout was promised", () => {
+    const other = openSpaceClaim();
+    return heldMerges("auto", (world, boot) =>
+      boot(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+          const drive = yield* Effect.promise(() => driveOf(world.workspaceRoot));
+          const promised = () => listSpacePromises(drive)();
+          const ids = yield* groupedPair(world);
+          yield* passReview(world, ids.first);
+          const review = yield* handInAndOpenReview(world, ids.second);
+          other.take(drive, 2 ** 52);
+          yield* gradeAndSettle(world, review, passingGrades);
+          for (let poll = 0; poll < 3; poll += 1) {
+            yield* passes;
+            yield* TestClock.adjust("1 minute");
+            const lead = yield* getItem(ids.first);
+            assert.strictEqual(lead.status, "merging");
+            assert.isNull(lead.attention);
+          }
+          assert.isNull(yield* candidateOf);
+          const notes = (yield* notesOf(ids.first)).join("\n");
+          assert.include(notes, "Still merging: another checkout that is still being created");
+          assert.notInclude(notes, "Needs you");
+
+          other.release();
+          const during: number[] = [];
+          const run = boards.git.run;
+          vi.spyOn(boards.git, "run").mockImplementation((cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") during.push(promised());
+            return run(cwd, args, options);
+          });
+          yield* passes;
+          yield* scheduler.drain;
+          yield* auditedLead(ids.first);
+          assert.isNotNull(yield* candidateOf);
+          assert.lengthOf(during, 1);
+          assert.isAbove(during[0]!, 256 * 1024 ** 2);
+          assert.strictEqual(promised(), 0);
+        }),
+      ),
+    ).pipe(Effect.ensuring(Effect.sync(other.release)));
+  });
 
   it.effect("merge group: a failed check sends the ticket at fault back and lands nothing", () =>
     heldMerges("auto", (world, boot) =>
