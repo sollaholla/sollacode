@@ -33,6 +33,7 @@ import {
   selectWorktreeDestination,
   type WorktreeRootProbeResult,
 } from "./vibeStorage.ts";
+import { isDriveShort } from "./vibeStoragePolicy.ts";
 
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
 
@@ -1116,4 +1117,16 @@ describe("polling the size of a new checkout", () => {
       assert.isNull(yield* checkoutLinkStamp(linked));
     }),
   );
+});
+
+describe("isDriveShort", () => {
+  it("takes more room to end than to start, and a failed reading changes nothing", () => {
+    const gib = 1024 ** 3;
+    assert.isTrue(isDriveShort(20 * gib - 1, false));
+    assert.isFalse(isDriveShort(20 * gib, false));
+    assert.isTrue(isDriveShort(22 * gib - 1, true));
+    assert.isFalse(isDriveShort(22 * gib, true));
+    assert.isTrue(isDriveShort(null, true));
+    assert.isFalse(isDriveShort(null, false));
+  });
 });

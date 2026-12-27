@@ -281,6 +281,7 @@ export function vibeBoardSettingsReply(snapshot: VibeBoardSnapshot): VibeBoardTo
     ...(snapshot.failedDeployCount ? { failedDeployCount: snapshot.failedDeployCount } : {}),
     ...(snapshot.activeDeployCount ? { activeDeployCount: snapshot.activeDeployCount } : {}),
     ...(snapshot.keptWorktreeCount ? { keptWorktreeCount: snapshot.keptWorktreeCount } : {}),
+    ...(snapshot.finishedWorktrees ? { finishedWorktrees: snapshot.finishedWorktrees } : {}),
     ...(snapshot.schedulerStall ? { schedulerStall: snapshot.schedulerStall } : {}),
   };
   return leases.length === 0

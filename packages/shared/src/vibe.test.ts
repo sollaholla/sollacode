@@ -28,6 +28,7 @@ import {
   canAcceptVibeItem,
   compareVibeReleaseOrder,
   describeVibeAcceptOutcome,
+  describeVibeFinishedWorktrees,
   describeVibeStuckWait,
   findNewerActiveDeploy,
   findNewerActiveDeployFromMap,
@@ -2965,5 +2966,31 @@ describe("priority resource allocation order", () => {
     expect(vibeAllocationOutranks(rank(true), rank(true))).toBe(false);
     expect(vibeAllocationOutranks(rank(true, "low"), rank(true, "high"))).toBe(false);
     expect(vibeAllocationOutranks(rank(false, "blocker"), rank(false, "low"))).toBe(false);
+  });
+});
+
+describe("describeVibeFinishedWorktrees", () => {
+  const GB = 1024 ** 3;
+  const line = (count: number, gb: number, unmeasured = 0) =>
+    describeVibeFinishedWorktrees({ count, bytes: gb * GB, unmeasured });
+
+  it("gives the number of tickets and their total size", () => {
+    expect(line(3, 52)).toBe("3 finished tickets still use 52 GB here");
+    expect(line(1, 4.5)).toBe("1 finished ticket still uses 4.50 GB here");
+  });
+
+  it("says when sizes are missing from the total", () => {
+    expect(line(3, 40, 1)).toBe(
+      "3 finished tickets still use at least 40 GB here. 1 size isn't known yet.",
+    );
+    expect(line(4, 40, 2)).toBe(
+      "4 finished tickets still use at least 40 GB here. 2 sizes aren't known yet.",
+    );
+    expect(line(3, 0, 3)).toBe(
+      "3 finished tickets still have worktrees here. Their sizes aren't known yet.",
+    );
+    expect(line(1, 0, 1)).toBe(
+      "1 finished ticket still has a worktree here. Its size isn't known yet.",
+    );
   });
 });

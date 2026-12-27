@@ -203,6 +203,7 @@ import {
   storagePolicy,
   minWorktreeFreeDiskBytes,
   parsePositiveIntEnv,
+  VIBE_LOW_SPACE_BYTES,
   worktreeReserveBytes,
 } from "./vibeStoragePolicy.ts";
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
@@ -488,8 +489,6 @@ export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.t
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 /** Periodic background maintenance interval for retrying worktree cleanup and archiving old settled Vibe threads. */
 const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1_000;
-/** Proactive worktree cleanup threshold (20 GiB) matching the pressure monitor. */
-const VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES = 20 * 1024 ** 3;
 /** Settled legacy Auto-tag (`vibe-tag:`) threads auto-archive after 24 hours. */
 const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 /** Settled finished Vibe item/review/advisor/deploy/rotated-release threads auto-archive after 7 days. */
@@ -13864,6 +13863,7 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.ignoreCause({ log: false }));
       }
       yield* boards.refreshWorktreeSizes;
+      yield* boards.checkFinishedWorktrees;
     },
   ).pipe(
     Effect.catchCause((cause) =>
@@ -14027,11 +14027,12 @@ export const make = Effect.gen(function* () {
         const monitorAndReclaim = Effect.gen(function* () {
           for (const dir of yield* loadExistingManagedWorktreesDirs) {
             const free = yield* destinationFreeBytes(dir);
-            if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
+            if (free !== null && free < VIBE_LOW_SPACE_BYTES) {
               yield* reclaimStorageUnderPressure();
             }
             yield* monitorFor(dir);
           }
+          yield* boards.checkFinishedWorktrees;
         });
         yield* Effect.forkScoped(
           monitorAndReclaim.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),

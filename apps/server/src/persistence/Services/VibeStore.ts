@@ -253,6 +253,21 @@ export interface DeletedWorktree {
   readonly checkoutId: string;
 }
 
+/** An item's worktree while no agent works in it. */
+export interface ParkedWorktree {
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly worktreePath: string;
+  readonly updatedAt: string;
+  /** The item is Done. */
+  readonly finished: boolean;
+  readonly completedAt: string | null;
+  /** A failed deploy waits for this item, whatever became of the item itself. */
+  readonly deployHeld: boolean;
+  readonly keepWorktree: boolean;
+}
+
 /** A hidden Git ref holding work that a reset removed from an item's checkout. */
 export interface VibeSavedWork {
   readonly ref: string;
@@ -914,13 +929,9 @@ export interface VibeStoreShape {
   readonly forgetBackupWorktreesDir: (
     path: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  /** Worktrees of items no agent is working on, for measuring their size. */
+  /** Worktrees of items no agent is working on, including finished ones a deploy holds. */
   readonly listParkedWorktrees: () => Effect.Effect<
-    ReadonlyArray<{
-      readonly projectId: ProjectId;
-      readonly worktreePath: string;
-      readonly updatedAt: string;
-    }>,
+    ReadonlyArray<ParkedWorktree>,
     ProjectionRepositoryError
   >;
   /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
@@ -944,6 +955,21 @@ export interface VibeStoreShape {
   /** Paths held by live sessions or open threads, excluding idle finished Vibe helpers. */
   readonly listActiveThreadWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * The chats behind `listActiveThreadWorktreePaths`. `helper` marks a finished
+   * item's own Builder, Reviewer, Advisor or Release chat, and `awaitsPerson` one
+   * with an open question or approval.
+   */
+  readonly listActiveWorktreeChats: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly worktreePath: string;
+      readonly title: string;
+      readonly helper: boolean;
+      readonly running: boolean;
+      readonly awaitsPerson: boolean;
+    }>,
     ProjectionRepositoryError
   >;
   /** Done items eligible to clear on a board (never includes items holding active deploy holds). */

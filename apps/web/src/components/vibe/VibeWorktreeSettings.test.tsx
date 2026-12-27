@@ -23,6 +23,7 @@ import {
   formatVibeSpaceWait,
   parseReserveGb,
   VibeWorktreeSettings,
+  withVibeFinishedWorktrees,
 } from "./VibeWorktreeSettings";
 
 const ENV_ID = EnvironmentId.make("env-1");
@@ -245,6 +246,26 @@ describe("formatVibeSpaceWait", () => {
         freeBytes: null,
       }),
     ).toBe("The worktree folder is missing.");
+  });
+
+  it("adds what finished tickets still use", () => {
+    const bytes = (gb: number) => NonNegativeInt.make(gb * GB);
+    const wait = {
+      message: "It starts by itself when there is room.",
+      neededBytes: bytes(14),
+      freeBytes: bytes(9),
+      finishedWorktrees: {
+        count: NonNegativeInt.make(3),
+        bytes: bytes(52),
+        unmeasured: NonNegativeInt.make(0),
+      },
+    };
+    expect(formatVibeSpaceWait(wait)).toBe(
+      "Waiting for disk space: needs 14.0 GB, 9.00 GB free. 3 finished tickets still use 52 GB here.",
+    );
+    expect(withVibeFinishedWorktrees(wait.message, wait)).toBe(
+      "It starts by itself when there is room. 3 finished tickets still use 52 GB here.",
+    );
   });
 });
 

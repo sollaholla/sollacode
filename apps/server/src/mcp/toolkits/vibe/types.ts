@@ -41,6 +41,7 @@ import {
   VibePreInstallDrainMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
+  VibeFinishedWorktrees,
   VibeGrade,
   VibeHostResourceConfig,
   VibeHostResourceMode,
@@ -952,6 +953,8 @@ export const VibeBoardToolBoard = Schema.Struct({
   failedDeployCount: Schema.optionalKey(NonNegativeInt),
   activeDeployCount: Schema.optionalKey(NonNegativeInt),
   keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  /** Set while space is short and finished tickets still have worktrees on that drive. */
+  finishedWorktrees: Schema.optionalKey(VibeFinishedWorktrees),
   schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   /** Leases held, then waited for, on this board's host resources, for `revoke_resource_lease`. */
   resourceLeases: Schema.optionalKey(

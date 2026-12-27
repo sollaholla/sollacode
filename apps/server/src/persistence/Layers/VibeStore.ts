@@ -1279,6 +1279,37 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
       )`;
 
+    // The chats of finished items, for telling them apart from chats a person opened.
+    const withItemHelperChats = sql`WITH finished AS (
+          SELECT item_id, project_id, worktree_path, worker_thread_id, advisor_thread_id, release_thread_id
+          FROM vibe_items WHERE status = 'done' AND worktree_path IS NOT NULL
+        ), helpers(thread_id) AS (
+          SELECT worker_thread_id FROM finished UNION ALL
+          SELECT advisor_thread_id FROM finished UNION ALL
+          SELECT release_thread_id FROM finished UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
+          SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
+          WHERE r.status != 'running'
+        )`;
+    const isItemHelperChat = sql`(t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
+                OR EXISTS (
+                  SELECT 1 FROM vibe_deleted_worktrees d, json_tree(d.helper_ids) j
+                  WHERE d.worktree_path = t.worktree_path AND j.atom = t.thread_id
+                ))`;
+    // Needs `withItemHelperChats` in front.
+    const chatsHoldingWorktrees = sql`
+        FROM projection_threads AS t
+        LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
+        WHERE t.deleted_at IS NULL AND t.worktree_path IS NOT NULL
+          AND (
+            s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
+            OR (t.archived_at IS NULL AND NOT (
+              ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
+              AND ${isItemHelperChat}
+            ))
+          )`;
+
     // A deleted item's checkout is up for cleanup once no item uses it. After a reset
     // the item lives on, so only its current folder and branch still protect a checkout.
     const ownerReleasedCheckout = sql`NOT EXISTS (SELECT 1 FROM vibe_items i
@@ -3643,20 +3674,39 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listParkedWorktrees: () =>
         sql<{
           readonly projectId: string;
+          readonly itemId: string;
+          readonly title: string;
           readonly worktreePath: string;
           readonly updatedAt: string;
+          readonly finished: number;
+          readonly completedAt: string | null;
+          readonly deployHeld: number;
+          readonly keepWorktree: number;
         }>`
         SELECT
           project_id AS "projectId",
+          item_id AS "itemId",
+          title,
           worktree_path AS "worktreePath",
-          updated_at AS "updatedAt"
+          updated_at AS "updatedAt",
+          status = 'done' AS "finished",
+          completed_at AS "completedAt",
+          item_id IN (SELECT item_id FROM vibe_deploy_holds) AS "deployHeld",
+          keep_worktree AS "keepWorktree"
         FROM vibe_items
         WHERE worktree_path IS NOT NULL
           AND status NOT IN ('working', 'reviewing', 'merging')
         ORDER BY updated_at DESC, item_id
       `.pipe(
           Effect.map((rows) =>
-            rows.map((row) => ({ ...row, projectId: ProjectId.make(row.projectId) })),
+            rows.map((row) => ({
+              ...row,
+              projectId: ProjectId.make(row.projectId),
+              itemId: VibeItemId.make(row.itemId),
+              finished: !!row.finished,
+              deployHeld: !!row.deployHeld,
+              keepWorktree: !!row.keepWorktree,
+            })),
           ),
           Effect.mapError(mapStoreError("VibeStore.listParkedWorktrees")),
         ),
@@ -3694,36 +3744,36 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       listActiveThreadWorktreePaths: () =>
         sql<{ readonly worktreePath: string }>`
-        WITH finished AS (
-          SELECT item_id, project_id, worktree_path, worker_thread_id, advisor_thread_id, release_thread_id
-          FROM vibe_items WHERE status = 'done' AND worktree_path IS NOT NULL
-        ), helpers(thread_id) AS (
-          SELECT worker_thread_id FROM finished UNION ALL
-          SELECT advisor_thread_id FROM finished UNION ALL
-          SELECT release_thread_id FROM finished UNION ALL
-          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
-          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
-          SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
-          WHERE r.status != 'running'
-        )
-        SELECT DISTINCT t.worktree_path AS "worktreePath"
-        FROM projection_threads AS t
-        LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
-        WHERE t.deleted_at IS NULL AND t.worktree_path IS NOT NULL
-          AND (
-            s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
-            OR (t.archived_at IS NULL AND NOT (
-              ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
-              AND (t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
-                OR EXISTS (
-                  SELECT 1 FROM vibe_deleted_worktrees d, json_tree(d.helper_ids) j
-                  WHERE d.worktree_path = t.worktree_path AND j.atom = t.thread_id
-                ))
-            ))
-          )
+        ${withItemHelperChats}
+        SELECT DISTINCT t.worktree_path AS "worktreePath" ${chatsHoldingWorktrees}
       `.pipe(
           Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
           Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
+        ),
+      listActiveWorktreeChats: () =>
+        sql<{
+          readonly worktreePath: string;
+          readonly title: string;
+          readonly helper: number;
+          readonly running: number;
+          readonly awaitsPerson: number;
+        }>`
+        ${withItemHelperChats}
+        SELECT t.worktree_path AS "worktreePath", t.title, ${isItemHelperChat} AS "helper",
+          COALESCE(s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL, 0) AS "running",
+          t.pending_approval_count + t.pending_user_input_count > 0 AS "awaitsPerson"
+        ${chatsHoldingWorktrees}
+        ORDER BY t.thread_id
+      `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              helper: !!row.helper,
+              running: !!row.running,
+              awaitsPerson: !!row.awaitsPerson,
+            })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listActiveWorktreeChats")),
         ),
       listDoneItemsForClear: (projectId, completedBeforeIso) =>
         (completedBeforeIso === undefined

@@ -38,6 +38,7 @@ import {
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
+  type VibeFinishedWorktrees,
   type VibeGrade,
   type VibeHostResourceConfig,
   type VibeHostResourceMode,
@@ -65,6 +66,7 @@ import {
 } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
 
+import { formatBytes } from "./formatBytes.ts";
 import {
   hasVibePriorityAllocation,
   isVibeItemHeldBySchedule,
@@ -3663,4 +3665,21 @@ const VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES = [
 
 export function isVibeAutomatedPromptMessageId(messageId: string): boolean {
   return VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+}
+
+/** One plain line on how much room finished tickets' worktrees take, for the board and waiting tickets. */
+export function describeVibeFinishedWorktrees(finished: VibeFinishedWorktrees): string {
+  const { count, unmeasured } = finished;
+  const one = count === 1;
+  const size = formatBytes(finished.bytes).replace(/\.0+(?= )/u, "");
+  const tickets = `${count} finished ${one ? "ticket" : "tickets"} still`;
+  if (unmeasured >= count)
+    return one
+      ? `${tickets} has a worktree here. Its size isn't known yet.`
+      : `${tickets} have worktrees here. Their sizes aren't known yet.`;
+  const use = `${tickets} ${one ? "uses" : "use"}`;
+  if (unmeasured === 0) return `${use} ${size} here`;
+  return `${use} at least ${size} here. ${unmeasured} ${
+    unmeasured === 1 ? "size isn't" : "sizes aren't"
+  } known yet.`;
 }
