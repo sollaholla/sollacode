@@ -37,7 +37,7 @@ Tracked files accounted for 8 MiB of roughly 8.1 MiB per checkout. The previous 
 
 ### Reproduce the workload
 
-1. Use the real Git fixture in `VibeScheduler.test.ts` with a private temporary directory for the repository, managed worktrees, server state and temp files. Commit one small text file and 512 files of 16 KiB each. Leave four linked worktrees with an untracked file each under the managed repository bucket.
+1. Use the real Git fixture in `VibeScheduler.test-fixture.ts` with a private temporary directory for the repository, managed worktrees, server state and temp files. Commit one small text file and 512 files of 16 KiB each. Leave four linked worktrees with an untracked file each under the managed repository bucket.
 2. Record the fixture's initial `du -sk` and real free bytes from `statfs` using `bavail * bsize`. Set the board limit to six. Simulate 5 GiB plus 276 MiB available to the scheduler, subtracting the fixture's growth at every probe. Keep real capacity readings separate. Start Git Trace2 event logging outside the fixture.
 3. Queue six items. Enable automatic dequeue and drain the scheduler. In each working checkout write a 1 MiB temporary file, run Git status and remove that file. Record allocation and real free bytes. Return each working item to the queue, delete the item and run maintenance after each deletion. Measure again. Repeat until all six have run.
 4. Sum Trace2 data values for keys containing `lstat`. Check the four dirty worktrees survived and remove only the disposable fixture.
