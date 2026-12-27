@@ -481,6 +481,7 @@ const ItemDbRow = Schema.Struct({
   resumeReviewId: Schema.NullOr(VibeReviewId),
   briefChangedAt: Schema.NullOr(IsoDateTime),
   restartCutAt: Schema.NullOr(IsoDateTime),
+  preemptedAt: Schema.NullOr(IsoDateTime),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,
@@ -938,6 +939,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     submittedAt: row.submittedAt,
     ...(row.resumeReviewId ? { resumeReviewId: row.resumeReviewId } : {}),
     ...(row.restartCutAt ? { restartCutAt: row.restartCutAt } : {}),
+    ...(row.preemptedAt ? { preemptedAt: row.preemptedAt } : {}),
     ...(row.briefChangedAt ? { briefChangedAt: row.briefChangedAt } : {}),
     advisorPromptMessageId: row.advisorPromptMessageId,
     advisorPromptDispatchedAt: row.advisorPromptDispatchedAt,
@@ -1017,6 +1019,7 @@ const ITEM_COLUMNS = `
   submitted_at AS "submittedAt",
   resume_review_id AS "resumeReviewId",
   restart_cut_at AS "restartCutAt",
+  preempted_at AS "preemptedAt",
   brief_changed_at AS "briefChangedAt",
   advisor_prompt_message_id AS "advisorPromptMessageId",
   advisor_prompt_dispatched_at AS "advisorPromptDispatchedAt",
@@ -2083,6 +2086,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           item.status === "needs-you" || item.status === "queued"
             ? (item.restartCutAt ?? null)
             : null,
+        // Only auto-resumes while still waiting in the queue after priority preemption.
+        preemptedAt: item.status === "queued" ? (item.preemptedAt ?? null) : null,
         advisorPromptMessageId: item.advisorPromptMessageId,
         advisorPromptDispatchedAt: item.advisorPromptDispatchedAt,
         advisorPromptAttempts: item.advisorPromptAttempts,
@@ -2148,7 +2153,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             item_id, project_id, title, description, deploy_recovery_json, merge_resolution_json, status, position, worker_thread_id,
             advisor_thread_id, workspace_kind, branch, base_branch, worktree_path, review_round,
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
-            prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at, resume_review_id, brief_changed_at, restart_cut_at,
+            prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at, resume_review_id, brief_changed_at, restart_cut_at, preempted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, attention_resume_status, reviewer_edit_pause_json, merge_stopped_by_json,
             release_audit_json, inspection_json, review_acknowledgment_json, merged_commit,
@@ -2169,7 +2174,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.reviewRoundLimit}, ${values.reviewInvalidatedThroughRound}, ${values.activeReviewId}, ${values.promptSeq},
             ${values.promptText}, ${values.promptMessageId}, ${values.promptDispatchedAt},
             ${values.promptAttempts}, ${values.resumeNote}, ${values.submittedSummary},
-            ${values.submittedAt}, ${values.resumeReviewId}, ${values.briefChangedAt}, ${values.restartCutAt}, ${values.advisorPromptMessageId},
+            ${values.submittedAt}, ${values.resumeReviewId}, ${values.briefChangedAt}, ${values.restartCutAt}, ${values.preemptedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
             ${values.attentionAt}, ${values.attentionResumeStatus}, ${values.reviewerEditPause}, ${values.mergeStoppedBy}, ${values.releaseAudit}, ${values.inspection}, ${values.reviewAcknowledgment},
@@ -2216,6 +2221,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             submitted_at = ${values.submittedAt},
             resume_review_id = ${values.resumeReviewId},
             restart_cut_at = ${values.restartCutAt},
+            preempted_at = ${values.preemptedAt},
             brief_changed_at = ${values.briefChangedAt},
             advisor_prompt_message_id = ${values.advisorPromptMessageId},
             advisor_prompt_dispatched_at = ${values.advisorPromptDispatchedAt},
@@ -3307,8 +3313,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.listProjectsWithWaitingItems")),
         ),
-      nextQueuedItemId: (projectId, nowIso, skip) =>
-        sql<{ itemId: VibeItemId }>`
+      nextQueuedItemId: (projectId, nowIso, skip, options) => {
+        const preemptedFilter =
+          options?.onlyPreempted === true ? sql`AND preempted_at IS NOT NULL` : sql``;
+        return sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"
         FROM (
           SELECT item_id, 0 AS rank FROM (
@@ -3318,6 +3326,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               AND merge_priority = 1
               AND NOT ${sql.literal(MERGE_HELD)}
               AND NOT ${sql.literal(HAS_WAIT)}
+              ${preemptedFilter}
               AND (
                 started_at IS NOT NULL
                 OR worker_thread_id IS NOT NULL
@@ -3338,6 +3347,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               AND ${notHoldVetoed}
               AND NOT ${sql.literal(CONTAINED)}
               AND NOT ${sql.literal(HAS_WAIT)}
+              ${preemptedFilter}
               AND item_id NOT IN (SELECT value FROM json_each(${JSON.stringify([...(skip ?? [])])}))
               AND (
                 started_at IS NOT NULL
@@ -3359,6 +3369,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => rows[0]?.itemId ?? null),
           Effect.mapError(mapStoreError("VibeStore.nextQueuedItemId")),
+        );
+      },
+      clearProjectPreemptedResume: (projectId) =>
+        sql`
+        UPDATE vibe_items
+        SET preempted_at = NULL
+        WHERE project_id = ${projectId} AND preempted_at IS NOT NULL
+      `.pipe(
+          Effect.asVoid,
+          Effect.mapError(mapStoreError("VibeStore.clearProjectPreemptedResume")),
         ),
       listDueScheduledItems: (nowIso) =>
         listDueScheduledItemRows(nowIso).pipe(

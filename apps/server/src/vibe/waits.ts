@@ -262,7 +262,7 @@ export const parkForWait = (input: {
     const running = item.status === "working" && by.kind !== "builder";
     const parked: VibeItemRecord =
       item.status === "queued"
-        ? { ...item, updatedAt: now }
+        ? { ...item, preemptedAt: null, updatedAt: now }
         : {
             ...item,
             status: "waiting-merge",

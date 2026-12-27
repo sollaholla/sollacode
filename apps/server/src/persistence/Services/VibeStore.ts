@@ -188,6 +188,13 @@ export const VibeItemRecord = Schema.Struct({
    * started. Dropped once it runs again.
    */
   restartCutAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /**
+   * When priority resource allocation paused this active item back into the queue.
+   * Lets the scheduler resume it automatically once capacity is free, even on a
+   * Manual dequeue board. Dropped once it leaves the queue or the owner stops, moves,
+   * resets, or pauses the board.
+   */
+  preemptedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   advisorPromptMessageId: Schema.NullOr(MessageId),
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,
@@ -746,12 +753,18 @@ export interface VibeStoreShape {
    * Holds go first, then tickets with priority resource allocation, then work a restart cut
    * short, each by ticket priority and position.
    * `skip` never hides a merge-priority item: a hold keeps holding the board.
+   * When `onlyPreempted` is true, only queued items paused for priority preemption match.
    */
   readonly nextQueuedItemId: (
     projectId: ProjectId,
     nowIso: string,
     skip?: ReadonlySet<VibeItemId>,
+    options?: { readonly onlyPreempted?: boolean },
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  /** Clears automatic preemption-resume state for every queued item on a board. */
+  readonly clearProjectPreemptedResume: (
+    projectId: ProjectId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
   readonly listDueScheduledItems: (
     nowIso: string,

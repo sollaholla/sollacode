@@ -10564,11 +10564,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
           const { projectId } = board;
-          if (
-            board.status !== "running" ||
-            (board.autoDequeue === false &&
-              ![...spaceRetries.values()].some((retry) => retry.projectId === projectId))
-          ) {
+          if (board.status !== "running") {
             yield* boards.syncQueuedSpaceWaits(projectId, new Map());
             continue;
           }
@@ -10590,7 +10586,9 @@ export const make = Effect.gen(function* () {
           const nowText = yield* nowIso;
           const startable = queued.filter(
             (item) =>
-              (board.autoDequeue !== false || spaceRetries.has(item.itemId)) &&
+              (board.autoDequeue !== false ||
+                spaceRetries.has(item.itemId) ||
+                item.preemptedAt != null) &&
               !vibeItemHoldVetoed(item) &&
               (item.startedAt !== null ||
                 item.workerThreadId !== null ||
@@ -10793,16 +10791,17 @@ export const make = Effect.gen(function* () {
 
         const boardById = new Map(candidates.map((board) => [board.projectId, board]));
         /**
-         * Whether the scheduler may pause work on a board, because it can also start it again
-         * by itself. Tickets in a plain folder share its files, so pausing one halfway would
-         * hand its unfinished edits to the next.
+         * Whether the scheduler may pause work on a board: running worktree boards without a
+         * hold, pending interrupts, or a usage-limit pause. Paused items on Manual dequeue boards
+         * record preemption-resume state so they resume automatically once capacity is free.
+         * Tickets in a plain folder share its files, so pausing one halfway would hand its
+         * unfinished edits to the next.
          */
         const mayPauseOn = (projectId: ProjectId) =>
           Effect.gen(function* () {
             const board = boardById.get(projectId);
             if (
               board === undefined ||
-              board.autoDequeue === false ||
               liveProjects.get(projectId) !== true ||
               usageLimitedBoards.has(projectId)
             )
@@ -10830,7 +10829,6 @@ export const make = Effect.gen(function* () {
         /** The item `run` may replace when there is no free slot for it, or `null`. */
         const swapFor = (run: VibeItemRecord, board: VibeStoredBoard) =>
           Effect.gen(function* () {
-            if (!(yield* mayPauseOn(board.projectId))) return null;
             // A full board needs one of its own slots; a full host can give up any.
             const projectIds = boardHasRoom(board, run) ? boardById.keys() : [board.projectId];
             return (yield* pausableFor(run, projectIds))[0] ?? null;
@@ -10859,6 +10857,7 @@ export const make = Effect.gen(function* () {
               item: swapOut,
               now,
               reviewReason: `Interrupted so a ${priorityKind(item)} ticket could start in its slot.`,
+              priorityPreemption: true,
             });
           });
         const finishStart = (item: VibeItemRecord, noteText: string, swap: Swap | null) =>
@@ -11103,11 +11102,9 @@ export const make = Effect.gen(function* () {
                 takeBack.push(use);
             }
             const holders = new Map(line.holders.map((use) => [use.itemId, use]));
-            const pausable = (yield* mayPauseOn(run.projectId))
-              ? (yield* pausableFor(run, boardById.keys())).filter(
-                  (item) => !paused.has(item.itemId),
-                )
-              : [];
+            const pausable = (yield* pausableFor(run, boardById.keys())).filter(
+              (item) => !paused.has(item.itemId),
+            );
             const plan = planDeviceHandover(needs, left, [
               ...takeBack,
               ...pausable.flatMap((item) => holders.get(item.itemId) ?? []),
@@ -11146,6 +11143,7 @@ export const make = Effect.gen(function* () {
                         item: holder,
                         now,
                         reviewReason: `Interrupted so a ${priorityKind(run)} ticket could use ${names}.`,
+                        priorityPreemption: true,
                       }),
                     );
                     continue;
@@ -11198,8 +11196,9 @@ export const make = Effect.gen(function* () {
         });
 
         // First, tickets with priority allocation, across all boards by ticket priority. When
-        // no slot is free, one may take the slot of an item it outranks. A hold, a paused or
-        // Manual board and a computer short of memory still come before them.
+        // no slot is free, one may take the slot of an item it outranks. A hold, a paused board
+        // and a computer short of memory still come before them; untouched queued tickets on a
+        // Manual board still wait for an explicit Start.
         const tried = new Set<VibeItemId>();
         /** The best allocated ticket on a board that is ready to go, or `null`. */
         const allocatedLead = (board: VibeStoredBoard) =>
@@ -11238,34 +11237,41 @@ export const make = Effect.gen(function* () {
             for (const waiter of yield* store.listReadyMergeWaiters(projectId)) {
               if (yield* isUntried(waiter.itemId)) offer(yield* mergeLead(waiter));
             }
-            if (board.autoDequeue !== false) {
-              const skip = new Set([
-                ...waitingForSpace,
-                ...tried,
-                ...(yield* Ref.get(inFlightItems)),
-              ]);
-              let next: VibeItemRecord | null = null;
-              do {
-                const nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, skip);
-                next = nextId === null ? null : Option.getOrNull(yield* store.getItem(nextId));
-                if (next) skip.add(next.itemId);
-              } while (
-                next !== null &&
-                hasVibePriorityAllocation(next) &&
-                (next.status !== "queued" || isVibeContained(next) || mustWaitForSpace(next))
+            const queuedOptions =
+              board.autoDequeue === false ? ({ onlyPreempted: true } as const) : undefined;
+            const skip = new Set([
+              ...waitingForSpace,
+              ...tried,
+              ...(yield* Ref.get(inFlightItems)),
+            ]);
+            let next: VibeItemRecord | null = null;
+            do {
+              const nextId = yield* store.nextQueuedItemId(
+                projectId,
+                yield* nowIso,
+                skip,
+                queuedOptions,
               );
-              if (next !== null && hasVibePriorityAllocation(next)) {
-                const queued = next;
-                offer({
-                  item: queued,
-                  start: (swapOut) =>
-                    startQueued(
-                      queued,
-                      swapOut,
-                      `${priorityLabel(queued)}: started ahead of the queue.`,
-                    ),
-                });
-              }
+              next = nextId === null ? null : Option.getOrNull(yield* store.getItem(nextId));
+              if (next) skip.add(next.itemId);
+            } while (
+              next !== null &&
+              hasVibePriorityAllocation(next) &&
+              (next.status !== "queued" || isVibeContained(next) || mustWaitForSpace(next))
+            );
+            if (next !== null && hasVibePriorityAllocation(next)) {
+              const queued = next;
+              offer({
+                item: queued,
+                start: (swapOut) =>
+                  startQueued(
+                    queued,
+                    swapOut,
+                    queued.preemptedAt != null
+                      ? null
+                      : `${priorityLabel(queued)}: started ahead of the queue.`,
+                  ),
+              });
             }
             return best as Lead | null;
           });
@@ -11375,17 +11381,38 @@ export const make = Effect.gen(function* () {
             )
               continue;
             if (memoryHeld()) continue;
-            // On a manual board only items the owner already started may go on by themselves.
-            const nextId = manualBoard
-              ? ([...spaceRetries].find(
+            // On a manual board only items the owner already started (space-wait retries or
+            // holders paused for priority preemption) may resume by themselves.
+            let nextId: VibeItemId | null;
+            if (manualBoard) {
+              const spaceRetryId =
+                [...spaceRetries].find(
                   ([itemId, retry]) =>
                     retry.manual &&
                     retry.projectId === projectId &&
                     !waitingForSpace.has(itemId) &&
                     (gate.blockerId === null || gate.blockerId === itemId),
-                )?.[0] ?? null)
-              : (gate.blockerId ??
-                (yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace)));
+                )?.[0] ?? null;
+              if (spaceRetryId !== null) {
+                nextId = spaceRetryId;
+              } else {
+                const preemptedId = yield* store.nextQueuedItemId(
+                  projectId,
+                  yield* nowIso,
+                  waitingForSpace,
+                  { onlyPreempted: true },
+                );
+                nextId =
+                  preemptedId !== null &&
+                  (gate.blockerId === null || gate.blockerId === preemptedId)
+                    ? preemptedId
+                    : null;
+              }
+            } else {
+              nextId =
+                gate.blockerId ??
+                (yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace));
+            }
             if (nextId === null) continue;
             const next = Option.getOrNull(yield* store.getItem(nextId));
             if (next === null || next.status !== "queued" || isVibeContained(next)) continue;

@@ -1305,6 +1305,8 @@ export interface VibeBoardsShape {
     readonly now: string;
     readonly position?: number;
     readonly reviewReason: string;
+    /** True when priority resource allocation paused this item, so it auto-resumes on Manual boards. */
+    readonly priorityPreemption?: boolean;
   }) => Effect.Effect<
     { readonly returned: VibeItemRecord; readonly threadIds: ReadonlyArray<ThreadId> },
     ProjectionRepositoryError
@@ -2112,6 +2114,7 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
     ...item,
     ...scheduleUpdates,
     status: "working",
+    preemptedAt: null,
     startedAt: item.startedAt ?? now,
     promptMessageId: item.resumeNote || vibeReviewIsNext(item) ? item.promptMessageId : null,
     workerActivityState: "running",
@@ -2803,7 +2806,7 @@ const pauseRefusal = (replaceItem: VibeItemRecord): string | null => {
  * Stricter than an owner's own swap: it also leaves alone any item its release already
  * touched, a reviewer edit the owner accepted, and folder items, whose half-done edits the
  * next ticket would inherit. `busy` items are in the middle of a scheduler step. The caller
- * passes only items whose boards can start them again.
+ * passes only items on running worktree boards without holds, interrupts, or usage limits.
  */
 export const listPriorityPauseOrder = (
   run: VibeItemRecord,
@@ -10326,6 +10329,12 @@ export const make = Effect.gen(function* () {
               ? currentIndex === allQueued.length - 1
               : allQueued[currentIndex + 1]?.itemId === input.beforeItemId);
           if (alreadyInPlace) {
+            if (item.preemptedAt != null) {
+              const now = yield* nowIso;
+              const next: VibeItemRecord = { ...item, preemptedAt: null, updatedAt: now };
+              yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
+              return { next, returningToQueue: false };
+            }
             return { next: item, returningToQueue: false };
           }
         }
@@ -10419,6 +10428,7 @@ export const make = Effect.gen(function* () {
                     ...resumableReview(item, reviewCancelled),
                     status: "queued",
                     position,
+                    preemptedAt: null,
                     attention: null,
                     reviewRoundLimit: limitWithoutCancelledRound(item, reviewCancelled),
                     resumeNote: (() => {
@@ -10433,8 +10443,8 @@ export const make = Effect.gen(function* () {
                     })(),
                     updatedAt: now,
                   }
-                : // Placed by hand, so an earlier restart no longer decides its turn.
-                  { ...item, position, restartCutAt: null, updatedAt: now };
+                : // Placed by hand, so an earlier restart or preemption no longer decides its turn.
+                  { ...item, position, restartCutAt: null, preemptedAt: null, updatedAt: now };
 
               yield* store.saveItem(next);
               if (cancellingRelease) {
@@ -10460,6 +10470,7 @@ export const make = Effect.gen(function* () {
                   // so the scheduler doesn't immediately reclaim the exact same item with a
                   // confusing resume prompt.
                   yield* store.saveBoard({ ...board, status: "paused", updatedAt: now });
+                  yield* store.clearProjectPreemptedResume(item.projectId);
                   pausedBoard = true;
                 }
               }
@@ -11813,7 +11824,7 @@ export const make = Effect.gen(function* () {
               const next =
                 item.status === "needs-you"
                   ? yield* parkMerge(item, now)
-                  : { ...item, updatedAt: now };
+                  : { ...item, preemptedAt: null, updatedAt: now };
               yield* store.saveItem(next);
               yield* store.setMergeAfter(itemId, mergeAfter);
               yield* addLeaseSystemNote(item, note);
@@ -13164,6 +13175,7 @@ export const make = Effect.gen(function* () {
         submittedSummary: null,
         attention: null,
         restartCutAt: null,
+        preemptedAt: null,
         workspaceKind: null,
         repositoryRoot: null,
         branch: null,
@@ -13570,6 +13582,7 @@ export const make = Effect.gen(function* () {
       ...(mergeAfter === null ? {} : { mergeAfter }),
       status: "queued",
       position: placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1,
+      preemptedAt: null,
       attention: null,
       workerActivityState: "queued",
       lastWorkerActivityAt: now,
@@ -13922,6 +13935,7 @@ export const make = Effect.gen(function* () {
           ...(resumesReview ? {} : { resumeReviewId: null }),
           status: "queued",
           position,
+          preemptedAt: null,
           ...(placement === "end" ? { restartCutAt: null } : {}),
           attention: null,
           ...(wasCommitBlocked || migrateFolder
@@ -14011,7 +14025,7 @@ export const make = Effect.gen(function* () {
 
   const returnSwappedItem: VibeBoardsShape["returnSwappedItem"] = Effect.fn(
     "VibeBoards.returnSwappedItem",
-  )(function* ({ item, now, position, reviewReason }) {
+  )(function* ({ item, now, position, reviewReason, priorityPreemption }) {
     const threadIds = [item.advisorThreadId, item.workerThreadId].filter((id) => id !== null);
     let reviewCancelled = false;
     if (item.status === "reviewing" && item.activeReviewId !== null) {
@@ -14038,6 +14052,7 @@ export const make = Effect.gen(function* () {
       ...CLEARED_RELEASE_AUDIT_FIELDS,
       ...resumableReview(item, reviewCancelled),
       status: "queued",
+      preemptedAt: priorityPreemption ? IsoDateTime.make(now) : null,
       position:
         position ??
         aheadOfOrdinaryWork(queue, Date.parse(now), item)?.position ??
@@ -19669,6 +19684,7 @@ export const make = Effect.gen(function* () {
             : CLEARED_RELEASE_AUDIT_FIELDS),
         ...resumableReview(item, reviewCancelled),
         status: options.lowDisk ? "needs-you" : "queued",
+        preemptedAt: null,
         attention: options.lowDisk
           ? { kind: "low-disk", message: options.activity, at: now }
           : options.boardPause
@@ -19772,6 +19788,7 @@ export const make = Effect.gen(function* () {
       }
     }
     yield* store.clearDeployDrain(projectId);
+    yield* store.clearProjectPreemptedResume(projectId);
     return stopped.map(({ after }) => after.itemId);
   });
 

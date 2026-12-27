@@ -3370,6 +3370,182 @@ describe("VibeScheduler in a git project", () => {
       );
     });
 
+    it.effect(
+      "preempts and auto-resumes displaced holders on a Manual dequeue board without starting untouched queued tickets",
+      () => {
+        const world = newWorld();
+        return withRepository(
+          world,
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({ projectId, autoDequeue: false, maxConcurrentAgents: 1 });
+
+            // Untouched queued tickets (ordinary and Goes first) must wait for explicit Start.
+            const untouchedOrdinary = yield* queueItem("Untouched ordinary");
+            const untouchedPriority = yield* queueAllocated("Untouched goes first", {
+              priority: "blocker",
+            });
+            yield* drain;
+            assert.strictEqual(yield* statusOf(untouchedOrdinary.itemId), "queued");
+            assert.strictEqual(yield* statusOf(untouchedPriority.itemId), "queued");
+
+            // Owner starts a Goes first ticket; it waits on a merge, freeing the single slot.
+            const waiting = yield* queueAllocated("Waiting goes first", { priority: "high" });
+            yield* boards.startItem(waiting.itemId);
+            yield* drain;
+            const startedWaiting = yield* getItem(waiting.itemId);
+            const threadId = startedWaiting.workerThreadId!;
+            const target = yield* queueItem("Merge target");
+            yield* boards.requestMergeWait({ threadId, targetItemId: target.itemId });
+            yield* settleTurn(world, {
+              threadId,
+              messageId: startedWaiting.promptMessageId!,
+              state: "completed",
+            });
+            yield* drain;
+            assert.strictEqual(yield* statusOf(waiting.itemId), "waiting-merge");
+
+            // Owner manually starts an ordinary ticket in the freed slot.
+            const holder = yield* queueItem("Manual ordinary holder");
+            yield* boards.startItem(holder.itemId);
+            yield* drain;
+            assert.strictEqual(yield* statusOf(holder.itemId), "working");
+
+            // When the merge target lands, the waiting Goes first ticket preempts the holder.
+            yield* boards.store.saveItem({
+              ...(yield* getItem(target.itemId)),
+              status: "done",
+              mergedCommit: "abc1234",
+              completedAt: DateTime.formatIso(yield* DateTime.now),
+            });
+            yield* boards.reconcileMergeWaits(projectId);
+            yield* drain;
+            assert.strictEqual(yield* statusOf(waiting.itemId), "working");
+            assert.strictEqual(yield* statusOf(holder.itemId), "queued");
+            assert.ok((yield* getItem(holder.itemId)).preemptedAt);
+            assert.isTrue(
+              (yield* noteTexts(holder.itemId)).some(
+                (text) =>
+                  text.startsWith("Paused and returned to the front of the queue") &&
+                  text.includes('"Waiting goes first"') &&
+                  text.includes("resumes when a slot opens"),
+              ),
+            );
+            assert.strictEqual(yield* statusOf(untouchedOrdinary.itemId), "queued");
+            assert.strictEqual(yield* statusOf(untouchedPriority.itemId), "queued");
+
+            // When the Goes first ticket finishes, ONLY the displaced holder resumes automatically.
+            yield* boards.store.saveItem({
+              ...(yield* getItem(waiting.itemId)),
+              status: "done",
+            });
+            yield* drain;
+            assert.strictEqual(yield* statusOf(holder.itemId), "working");
+            assert.isUndefined((yield* getItem(holder.itemId)).preemptedAt);
+            assert.strictEqual(yield* statusOf(untouchedOrdinary.itemId), "queued");
+            assert.strictEqual(yield* statusOf(untouchedPriority.itemId), "queued");
+          }),
+        );
+      },
+    );
+
+    it.effect(
+      "does not auto-resume a manually swapped item and clears preemption-resume on owner move or board pause",
+      () => {
+        const world = newWorld();
+        return withRepository(
+          world,
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({ projectId, autoDequeue: false, maxConcurrentAgents: 1 });
+
+            // Explicit owner swap on a Manual board must NOT record preemptedAt or auto-resume.
+            const first = yield* queueItem("First");
+            const second = yield* queueItem("Second");
+            yield* boards.startItem(first.itemId);
+            yield* drain;
+            yield* boards.startItem(second.itemId, { replaceItemId: first.itemId });
+            assert.strictEqual(yield* statusOf(first.itemId), "queued");
+            assert.isUndefined((yield* getItem(first.itemId)).preemptedAt);
+            yield* boards.store.saveItem({ ...(yield* getItem(second.itemId)), status: "done" });
+            yield* drain;
+            assert.strictEqual(yield* statusOf(first.itemId), "queued");
+
+            // Calling moveItem when alreadyInPlace (sole queued item) clears preemptedAt.
+            const sole = yield* queueItem("Sole preempted");
+            yield* boards.store.deleteItem(first.itemId);
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.store.saveItem({
+              ...(yield* getItem(sole.itemId)),
+              preemptedAt: now,
+            });
+            assert.strictEqual((yield* getItem(sole.itemId)).preemptedAt, now);
+            yield* boards.moveItem({ itemId: sole.itemId, beforeItemId: null });
+            assert.isUndefined((yield* getItem(sole.itemId)).preemptedAt);
+            yield* drain;
+            assert.strictEqual(yield* statusOf(sole.itemId), "queued");
+
+            // Pausing the board clears preemptedAt so unpausing a Manual board does not auto-resume.
+            yield* boards.store.saveItem({
+              ...(yield* getItem(sole.itemId)),
+              preemptedAt: now,
+            });
+            yield* boards.updateBoard({ projectId, status: "paused" });
+            assert.isUndefined((yield* getItem(sole.itemId)).preemptedAt);
+            yield* boards.updateBoard({ projectId, status: "running" });
+            yield* drain;
+            assert.strictEqual(yield* statusOf(sole.itemId), "queued");
+          }),
+        );
+      },
+    );
+
+    it.effect(
+      "respects memory-shortage holds before auto-resuming a displaced holder on a Manual board",
+      () => {
+        const world = newWorld();
+        return withRepository(
+          world,
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            yield* boards.updateBoard({ projectId, autoDequeue: false, maxConcurrentAgents: 2 });
+            const running = yield* queueItem("Running");
+            yield* boards.startItem(running.itemId);
+            yield* drain;
+            const displaced = yield* queueItem("Displaced");
+            const untouched = yield* queueItem("Untouched");
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.store.saveItem({
+              ...(yield* getItem(displaced.itemId)),
+              startedAt: now,
+              preemptedAt: now,
+            });
+
+            world.hostMemory = { freePercent: 5, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            yield* drain;
+            assert.strictEqual(yield* statusOf(displaced.itemId), "queued");
+            assert.strictEqual(yield* statusOf(untouched.itemId), "queued");
+            const snapLow = yield* boards.snapshot(projectId);
+            assert.include(
+              snapLow.items.find((entry) => entry.itemId === displaced.itemId)?.spaceWait
+                ?.message ?? "",
+              "low on memory",
+            );
+            assert.isUndefined(
+              snapLow.items.find((entry) => entry.itemId === untouched.itemId)?.spaceWait,
+            );
+
+            world.hostMemory = { freePercent: 60, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            yield* drain;
+            assert.strictEqual(yield* statusOf(displaced.itemId), "working");
+            assert.strictEqual(yield* statusOf(untouched.itemId), "queued");
+          }),
+        );
+      },
+    );
+
     it("steps allocated merges by ticket priority, after one that has the Release Agent", () => {
       const merge = (id: string, patch: Partial<VibeItemRecord>) =>
         ({

@@ -4072,6 +4072,485 @@ describe("Turning device resources on and off", () => {
       }),
   );
 
+  onDevice(
+    "preempts an ordinary GPU holder on a Manual dequeue board for a Goes first Blocker on-demand lease, waits for shutdown, and auto-resumes only the displaced holder",
+    ["GPU"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        yield* boards.updateBoard({
+          projectId: projectA,
+          autoDequeue: false,
+          maxConcurrentAgents: NonNegativeInt.make(4),
+        });
+
+        // Ticket A (Goes first, High) holds GPU 40%.
+        const ticketA = yield* device.add(projectA, "Priority High holder");
+        yield* allocate(device, ticketA, "high");
+        yield* boards.startItem(ticketA.itemId);
+        yield* drain;
+        const threadA = yield* device.thread(ticketA);
+        const leaseA = yield* callResourceLease(threadA, {
+          action: "request",
+          resource: "GPU",
+          amount: 40,
+        });
+        assert.equal(leaseA.result.status, "granted");
+
+        // Ticket B (ordinary, High) holds GPU 45% with a stubborn tracked process (total 85% <= 90%).
+        const ticketB = yield* device.add(projectA, "Ordinary GPU holder", needs(["GPU", 45]));
+        yield* boards.updateItem({ itemId: ticketB.itemId, priority: "high" });
+        yield* boards.startItem(ticketB.itemId);
+        yield* drain;
+        const threadB = yield* device.thread(ticketB);
+        yield* store.processes!.start(threadB, dirs.rootA);
+        yield* store.processes!.finishLaunch(threadB);
+        ownedCommand({ command: "gpu-job", args: [], shell: false }, { SOLLA_THREAD_ID: threadB });
+        const tokenB = currentSession(threadB)!;
+        world.liveProcesses.set(tokenB, [
+          { pid: 7201, group: 7201, session: 7201, started: "500", executable: "gpu-job" },
+        ]);
+        world.stubbornTokens.add(tokenB);
+        const leaseB = yield* callResourceLease(threadB, {
+          action: "request",
+          resource: "GPU",
+          amount: 45,
+        });
+        assert.equal(leaseB.result.status, "granted");
+
+        // Ticket C (Goes first, Blocker) requests GPU 50% on-demand and enters waiting-resource.
+        const ticketC = yield* device.add(projectA, "Blocker GPU waiter");
+        yield* allocate(device, ticketC, "blocker");
+        yield* boards.startItem(ticketC.itemId);
+        yield* drain;
+        const threadC = yield* device.thread(ticketC);
+        const leaseC = yield* callResourceLease(threadC, {
+          action: "request",
+          resource: "GPU",
+          amount: 50,
+        });
+        assert.equal(leaseC.result.status, "waiting");
+        finishWorkerTurn(world, threadC);
+
+        // Unrelated untouched tickets in Queue (both ordinary and Goes first) must stay queued.
+        const untouchedOrdinary = yield* device.add(projectA, "Untouched queued ordinary");
+        const untouchedPriority = yield* device.add(projectA, "Untouched queued goes first");
+        yield* allocate(device, untouchedPriority, "blocker");
+
+        // Pausing ONLY ordinary Ticket B frees 45% (40% + 50% = 90% <= 90%), leaving Ticket A running.
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(ticketA), "working");
+        assert.equal(yield* status(ticketB), "queued");
+        assert.ok((yield* device.row(ticketB)).preemptedAt);
+        assert.equal(interrupts(world), 1);
+        assert.isTrue(world.stopCalls.includes(tokenB));
+        // While Ticket B's tracked process is still shutting down, GPU is never double-booked.
+        assert.deepEqual(yield* device.leases(ticketB), ["GPU 45 held"]);
+        assert.deepEqual(yield* device.leases(ticketC), ["GPU 50 waiting"]);
+        assert.equal(yield* device.used("GPU"), 85);
+        assert.equal(yield* status(ticketC), "waiting-resource");
+        assert.equal(yield* status(untouchedOrdinary), "queued");
+        assert.equal(yield* status(untouchedPriority), "queued");
+
+        // Once Ticket B's process exits, Ticket C acquires GPU 50% and resumes.
+        world.stubbornTokens.delete(tokenB);
+        world.liveProcesses.delete(tokenB);
+        yield* store.processes!.sweep;
+        yield* drain;
+        assert.equal(yield* status(ticketA), "working");
+        assert.equal(yield* status(ticketC), "working");
+        assert.deepEqual(yield* device.leases(ticketC), ["GPU 50 held"]);
+        assert.equal(yield* device.used("GPU"), 90);
+        // Ticket B automatically tries to resume and queues for its GPU 45% without touching unrelated items.
+        assert.equal(yield* status(ticketB), "waiting-resource");
+        assert.equal(yield* status(untouchedOrdinary), "queued");
+        assert.equal(yield* status(untouchedPriority), "queued");
+        assert.isTrue(
+          (yield* notesOf(device, ticketB)).some(
+            (text) =>
+              text.startsWith("Paused and returned to the front of the queue") &&
+              text.includes('"Blocker GPU waiter"') &&
+              text.includes('"GPU"') &&
+              text.includes("resumes when a slot and its device resource(s) are free"),
+          ),
+        );
+        assert.isTrue(
+          (yield* notesOf(device, ticketC)).some(
+            (text) =>
+              text.startsWith("Priority allocation") && text.includes('"Ordinary GPU holder"'),
+          ),
+        );
+
+        // Once Ticket C finishes and frees GPU 50%, displaced Ticket B resumes automatically.
+        finishWorkerTurn(world, threadC);
+        yield* store.saveItem({ ...(yield* device.row(ticketC)), status: "done" });
+        yield* drain;
+        assert.equal(yield* status(ticketB), "working");
+        assert.deepEqual(yield* device.leases(ticketB), ["GPU 45 held"]);
+        assert.isUndefined((yield* device.row(ticketB)).preemptedAt);
+        assert.equal(yield* status(untouchedOrdinary), "queued");
+        assert.equal(yield* status(untouchedPriority), "queued");
+      }),
+  );
+
+  onDevice(
+    "preempts device resources across Manual and Auto boards in both directions without auto-starting untouched Manual items",
+    ["GPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        // Board A is Manual dequeue; Board B is Auto-dequeue.
+        yield* boards.updateBoard({
+          projectId: projectA,
+          autoDequeue: false,
+          maxConcurrentAgents: NonNegativeInt.make(4),
+        });
+        yield* boards.updateBoard({
+          projectId: projectB,
+          autoDequeue: true,
+          maxConcurrentAgents: NonNegativeInt.make(4),
+        });
+
+        const manualUntouched = yield* device.add(projectA, "Manual untouched");
+
+        // Direction 1: Manual board Goes first waiter preempts Auto board ordinary holder.
+        const autoHolder = yield* device.add(projectB, "Auto GPU holder", needs(["GPU", 60]));
+        yield* drain;
+        assert.equal(yield* status(autoHolder), "working");
+        assert.deepEqual(yield* device.leases(autoHolder), ["GPU 60 held"]);
+
+        const manualUrgent = yield* device.add(projectA, "Manual goes first");
+        yield* allocate(device, manualUrgent, "blocker");
+        yield* boards.startItem(manualUrgent.itemId);
+        yield* drain;
+        const manualUrgentThread = yield* device.thread(manualUrgent);
+        const askedManual = yield* callResourceLease(manualUrgentThread, {
+          action: "request",
+          resource: "GPU",
+          amount: 60,
+        });
+        assert.equal(askedManual.result.status, "waiting");
+        finishWorkerTurn(world, manualUrgentThread);
+
+        yield* drain;
+        assert.equal(yield* status(manualUrgent), "working");
+        assert.deepEqual(yield* device.leases(manualUrgent), ["GPU 60 held"]);
+        assert.equal(yield* status(autoHolder), "waiting-resource");
+        assert.equal(yield* status(manualUntouched), "queued");
+
+        finishWorkerTurn(world, manualUrgentThread);
+        yield* store.saveItem({ ...(yield* device.row(manualUrgent)), status: "done" });
+        yield* drain;
+        assert.equal(yield* status(autoHolder), "working");
+        assert.deepEqual(yield* device.leases(autoHolder), ["GPU 60 held"]);
+        assert.equal(yield* status(manualUntouched), "queued");
+
+        // Clear Board B before testing the reverse direction.
+        yield* store.saveItem({ ...(yield* device.row(autoHolder)), status: "done" });
+        yield* drain;
+
+        // Direction 2: Auto board Goes first waiter preempts Manual board ordinary holder.
+        const manualHolder = yield* device.add(projectA, "Manual GPU holder", needs(["GPU", 60]));
+        yield* boards.startItem(manualHolder.itemId);
+        yield* drain;
+        const manualHolderThread = yield* device.thread(manualHolder);
+        const heldManual = yield* callResourceLease(manualHolderThread, {
+          action: "request",
+          resource: "GPU",
+          amount: 60,
+        });
+        assert.equal(heldManual.result.status, "granted");
+
+        const autoUrgent = yield* device.add(projectB, "Auto goes first", needs(["GPU", 60]));
+        yield* allocate(device, autoUrgent, "blocker");
+        yield* drain;
+        assert.equal(yield* status(autoUrgent), "working");
+        assert.deepEqual(yield* device.leases(autoUrgent), ["GPU 60 held"]);
+        assert.equal(yield* status(manualHolder), "waiting-resource");
+        assert.equal(yield* status(manualUntouched), "queued");
+
+        // Once the Auto Goes first ticket finishes, the displaced Manual holder resumes automatically.
+        finishWorkerTurn(world, yield* device.thread(autoUrgent));
+        yield* store.saveItem({ ...(yield* device.row(autoUrgent)), status: "done" });
+        yield* drain;
+        assert.equal(yield* status(manualHolder), "working");
+        assert.deepEqual(yield* device.leases(manualHolder), ["GPU 60 held"]);
+        assert.equal(yield* status(manualUntouched), "queued");
+      }),
+  );
+
+  it.effect(
+    "lets a waiting Goes first ticket on a folder-mode board preempt a worktree board holder while never pausing a folder-mode holder",
+    () =>
+      Effect.gen(function* () {
+        const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-folder-preempt-"));
+        const folderRoot = NodePath.join(base, "acme-folder");
+        const repoRoot = NodePath.join(base, "acme-worktree");
+        initRepo(folderRoot);
+        // Detached HEAD keeps the board in folder mode without auto-bootstrapping worktrees.
+        NodeChildProcess.execFileSync("git", ["checkout", "--detach", "HEAD"], { cwd: folderRoot });
+        initRepo(repoRoot);
+        try {
+          const world = makeWorld(folderRoot, repoRoot);
+          yield* setup(world, ["GPU"]).pipe(
+            Effect.flatMap((device) =>
+              Effect.gen(function* () {
+                const { boards, store, drain, status } = device;
+                yield* boards.updateBoard({
+                  projectId: projectA,
+                  autoDequeue: false,
+                  maxConcurrentAgents: NonNegativeInt.make(1),
+                });
+                yield* boards.updateBoard({
+                  projectId: projectB,
+                  autoDequeue: false,
+                  maxConcurrentAgents: NonNegativeInt.make(2),
+                });
+
+                // Worktree board (Manual) holds GPU 60%; folder-mode Goes first ticket requests GPU 60%.
+                const worktreeHolder = yield* device.add(
+                  projectB,
+                  "Worktree GPU holder",
+                  needs(["GPU", 60]),
+                );
+                const worktreeUntouched = yield* device.add(projectB, "Worktree untouched");
+                yield* boards.startItem(worktreeHolder.itemId);
+                yield* drain;
+                const worktreeHolderThread = yield* device.thread(worktreeHolder);
+                assert.equal(
+                  (yield* callResourceLease(worktreeHolderThread, {
+                    action: "request",
+                    resource: "GPU",
+                    amount: 60,
+                  })).result.status,
+                  "granted",
+                );
+
+                const folderUrgent = yield* device.add(projectA, "Folder goes first");
+                yield* allocate(device, folderUrgent, "blocker");
+                yield* boards.startItem(folderUrgent.itemId);
+                yield* drain;
+                const folderUrgentThread = yield* device.thread(folderUrgent);
+                assert.equal(
+                  (yield* callResourceLease(folderUrgentThread, {
+                    action: "request",
+                    resource: "GPU",
+                    amount: 60,
+                  })).result.status,
+                  "waiting",
+                );
+                finishWorkerTurn(world, folderUrgentThread);
+
+                // Folder board has a free slot now, so it preempts the worktree holder on projectB.
+                yield* drain;
+                assert.equal(yield* status(folderUrgent), "working");
+                assert.equal((yield* device.row(folderUrgent)).workspaceKind, "folder");
+                assert.deepEqual(yield* device.leases(folderUrgent), ["GPU 60 held"]);
+                assert.equal(yield* status(worktreeHolder), "waiting-resource");
+                assert.equal(yield* status(worktreeUntouched), "queued");
+
+                // Finish folderUrgent -> displaced Manual worktree holder auto-resumes.
+                finishWorkerTurn(world, folderUrgentThread);
+                yield* store.saveItem({ ...(yield* device.row(folderUrgent)), status: "done" });
+                yield* drain;
+                assert.equal(yield* status(worktreeHolder), "working");
+                assert.equal(yield* status(worktreeUntouched), "queued");
+                yield* store.saveItem({ ...(yield* device.row(worktreeHolder)), status: "done" });
+                yield* drain;
+
+                // Safety boundary: a folder-mode holder is NEVER paused for a worktree Goes first ticket.
+                const folderHolder = yield* device.add(projectA, "Folder ordinary holder");
+                yield* boards.startItem(folderHolder.itemId);
+                yield* drain;
+                const folderHolderThread = yield* device.thread(folderHolder);
+                assert.equal(
+                  (yield* callResourceLease(folderHolderThread, {
+                    action: "request",
+                    resource: "GPU",
+                    amount: 60,
+                  })).result.status,
+                  "granted",
+                );
+
+                const worktreeUrgent = yield* device.add(
+                  projectB,
+                  "Worktree goes first",
+                  needs(["GPU", 60]),
+                );
+                yield* allocate(device, worktreeUrgent, "blocker");
+                yield* boards.updateBoard({ projectId: projectB, autoDequeue: true });
+                const interruptsBefore = interrupts(world);
+                yield* drain;
+                yield* drain;
+                assert.equal(yield* status(folderHolder), "working");
+                assert.equal((yield* device.row(folderHolder)).workspaceKind, "folder");
+                assert.equal(yield* status(worktreeUrgent), "waiting-resource");
+                assert.equal(interrupts(world), interruptsBefore);
+              }),
+            ),
+            Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-folder" })),
+          );
+        } finally {
+          NodeFS.rmSync(base, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "persists a displaced Manual-board holder's auto-resume across a scheduler restart and clears it on explicit owner move or stop",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const databasePath = NodePath.join(dirs.base, "manual-preempt-restart.sqlite");
+          const layer = (runtimeEpoch: string) =>
+            buildServerLayer({ world, databasePath, runtimeEpoch });
+
+          // Phase 1: preempt an ordinary holder on a 1-slot Manual board so it waits in Queue.
+          const { holderId, urgentId, untouchedId } = yield* Effect.gen(function* () {
+            const device = yield* setup(world, ["GPU"]);
+            const { boards, drain, status } = device;
+            yield* boards.updateBoard({
+              projectId: projectA,
+              autoDequeue: false,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+
+            const holder = yield* device.add(projectA, "Displaced across restart");
+            const untouched = yield* device.add(projectA, "Untouched across restart");
+            yield* boards.startItem(holder.itemId);
+            yield* drain;
+            const holderThread = yield* device.thread(holder);
+            assert.equal(
+              (yield* callResourceLease(holderThread, {
+                action: "request",
+                resource: "GPU",
+                amount: 60,
+              })).result.status,
+              "granted",
+            );
+
+            const urgent = yield* device.add(projectA, "Restart blocker");
+            yield* allocate(device, urgent, "blocker");
+            yield* boards.startItem(urgent.itemId);
+            yield* drain;
+            const urgentThread = yield* device.thread(urgent);
+            assert.equal(
+              (yield* callResourceLease(urgentThread, {
+                action: "request",
+                resource: "GPU",
+                amount: 60,
+              })).result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, urgentThread);
+
+            // Narrow to 1 slot so holder stays queued with durable preemptedAt while urgent runs.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+            });
+            yield* drain;
+            assert.equal(yield* status(urgent), "working");
+            assert.equal(yield* status(holder), "queued");
+            assert.ok((yield* device.row(holder)).preemptedAt);
+            assert.equal(yield* status(untouched), "queued");
+            assert.isUndefined((yield* device.row(untouched)).preemptedAt);
+
+            return {
+              holderId: holder.itemId,
+              urgentId: urgent.itemId,
+              untouchedId: untouched.itemId,
+            };
+          }).pipe(Effect.provide(layer("epoch-before")));
+
+          // Phase 2: restart scheduler & boards against the same SQLite DB; holder must auto-resume.
+          yield* Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const store = yield* VibeStore;
+            const scheduler = yield* VibeScheduler;
+            const row = (itemId: VibeItemId) =>
+              store.getItem(itemId).pipe(Effect.map(Option.getOrThrow));
+
+            assert.ok((yield* row(holderId)).preemptedAt);
+            yield* store.saveItem({ ...(yield* row(urgentId)), status: "done" });
+            yield* drainTimes(scheduler, 3);
+            assert.equal((yield* row(holderId)).status, "working");
+            assert.isUndefined((yield* row(holderId)).preemptedAt);
+            assert.equal((yield* row(untouchedId)).status, "queued");
+
+            // Phase 3a: explicit owner move clears preemptedAt so the holder stays queued.
+            const holderThread = (yield* row(holderId)).workerThreadId!;
+            assert.equal(
+              (yield* callResourceLease(holderThread, {
+                action: "request",
+                resource: "GPU",
+                amount: 60,
+              })).result.status,
+              "granted",
+            );
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+            const urgent2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Second blocker",
+              description: "Acme work",
+              priority: "blocker",
+              priorityResourceAllocation: true,
+            });
+            yield* boards.startItem(urgent2.itemId);
+            yield* drainTimes(scheduler, 3);
+            const urgent2Thread = (yield* row(urgent2.itemId)).workerThreadId!;
+            assert.equal(
+              (yield* callResourceLease(urgent2Thread, {
+                action: "request",
+                resource: "GPU",
+                amount: 60,
+              })).result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, urgent2Thread);
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+            });
+            yield* drainTimes(scheduler, 3);
+            assert.equal((yield* row(urgent2.itemId)).status, "working");
+            assert.equal((yield* row(holderId)).status, "queued");
+            assert.ok((yield* row(holderId)).preemptedAt);
+
+            // Owner explicitly moves holder to the bottom of Queue -> clears auto-resume.
+            yield* boards.moveItem({ itemId: holderId, beforeItemId: null });
+            assert.isUndefined((yield* row(holderId)).preemptedAt);
+            yield* store.saveItem({ ...(yield* row(urgent2.itemId)), status: "done" });
+            yield* drainTimes(scheduler, 3);
+            assert.equal((yield* row(holderId)).status, "queued");
+            assert.equal((yield* row(untouchedId)).status, "queued");
+
+            // Phase 3b: explicit owner stop on a working item clears auto-resume and stays queued.
+            yield* boards.startItem(holderId);
+            yield* drainTimes(scheduler, 2);
+            assert.equal((yield* row(holderId)).status, "working");
+            yield* boards.moveItem({
+              itemId: holderId,
+              beforeItemId: null,
+              pauseAutoDequeue: true,
+            });
+            assert.equal((yield* row(holderId)).status, "queued");
+            assert.isUndefined((yield* row(holderId)).preemptedAt);
+            yield* drainTimes(scheduler, 2);
+            assert.equal((yield* row(holderId)).status, "queued");
+          }).pipe(Effect.provide(layer("epoch-after")));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
   it("plans the fewest pauses, and none when they would not be enough", () => {
     const id = (value: string) => value as VibeItemId;
     const need = (resourceKey: string, amount: number) => ({

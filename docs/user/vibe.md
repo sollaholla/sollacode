@@ -262,7 +262,7 @@ If some tickets fail, the rest still go through. The failed ones stay selected w
 
 ### Ending Manual dequeue at a set time
 
-With **Manual dequeue** on, nothing in **Queue** starts until you press **Start**. If you only want that for a while, select **Until…** beside the **Manual dequeue** toggle and choose when Auto-dequeue comes back: in an hour, this evening, tomorrow, next week, or a date and time of your own. The board then shows the time, for example **Until tomorrow 9:00 AM**, and the phone's **Board menu** shows it too.
+With **Manual dequeue** on, untouched tickets in **Queue** wait until you press **Start** (only active tickets paused by [priority resource allocation](#priority-resource-allocation) resume automatically once capacity opens). If you only want that for a while, select **Until…** beside the **Manual dequeue** toggle and choose when Auto-dequeue comes back: in an hour, this evening, tomorrow, next week, or a date and time of your own. The board then shows the time, for example **Until tomorrow 9:00 AM**, and the phone's **Board menu** shows it too.
 
 - When the time comes, the board returns to **Auto-dequeue** once and starts picking up queued items straight away.
 - The time is saved with the board, so it survives restarts. If Solla was closed at that moment, Auto-dequeue comes back the next time it starts.
@@ -811,13 +811,14 @@ A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself.
 - **Device resources**: it goes to the front of the line. If a resource is in use, Vibe pauses the fewest lower-ranked tickets that free enough of it, and hands it over once their programs have stopped. If pausing them would still not free enough, it pauses nothing and the ticket waits first in line.
 - **Merges**: it goes ahead of other waiting merges. A merge that already has the Release Agent finishes first.
 
-**A paused ticket loses nothing.** It keeps its chat, worktree and review history, returns to the front of the queue and resumes when there is room. Both tickets get a note that says why.
+**A paused ticket loses nothing.** It keeps its chat, worktree and review history, returns to the front of the queue and resumes automatically when a slot and its device resources are free—even on a board with **Manual dequeue** on (which still leaves all untouched queued tickets waiting for **Start**). That automatic resume survives restarts and is cleared if you move, stop, or reset the ticket or pause the board. Both tickets get a note that says why.
 
 **What it never does**
 
 - Pause a ticket that is merging, holds the board, is part of a release or works directly in the project folder, or take a resource from a deploy.
 - Pause anything while the ticket could not start anyway: the board is paused, held or out of usage, or the computer is short of memory.
-- Pause a ticket on a board with **Auto** dequeue off, or in a project without Git. It then only moves to the front of the queue.
+- Auto-start an untouched queued ticket on a board with **Manual dequeue** on—you still press **Start** first. Once started (or waiting on a device resource or merge), it can preempt lower-ranked tickets on running worktree boards, including across **Manual** and **Auto** boards, and any displaced ticket on a **Manual** board resumes automatically once capacity is free.
+- Pause a ticket in a project without Git (folder mode). A waiting ticket on a folder board with a free slot can still take a shared device resource from a lower-ranked ticket on another worktree board.
 - Change reviews, grades or manual release approval.
 
 **To let other work go ahead again**, turn the switch off. Moving the ticket back to **Queue** is not enough, because it starts again as soon as it can. A priority schedule has its own **Priority** switch.
