@@ -18278,25 +18278,17 @@ describe("VibeBoards", () => {
       }),
   );
 
-  /**
-   * Makes every drive report `free` bytes until `restore`, whatever this machine has. An existing
-   * folder in `folders` reports its own number.
-   */
+  /** Makes every drive report `free` bytes until `restore`, whatever this machine has. */
   const fakeFreeSpace = (free: number) => {
     const drive = { free };
-    const folders = new Map<string, number>();
-    const statfs = vi.spyOn(NodeFS.promises, "statfs").mockImplementation((async (
-      path: string,
-    ) => ({
-      bavail: [...folders].find(([folder]) => path.startsWith(folder))?.[1] ?? drive.free,
-      bsize: 1,
-    })) as never);
+    const statfs = vi
+      .spyOn(NodeFS.promises, "statfs")
+      .mockImplementation((async () => ({ bavail: drive.free, bsize: 1 })) as never);
     NodeModule.syncBuiltinESMExports();
     const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
     let lstat: { readonly mockRestore: () => void } | undefined;
     return {
       drive,
-      folders,
       /** Every test folder is on one drive otherwise. */
       putOnOwnDrive: (folder: string) => {
         const real = fs.lstatSync;
@@ -19324,13 +19316,10 @@ describe("VibeBoards", () => {
 
   /** Two tickets that merge together, stopped short of the last review's verdict. */
   const openGroupedReviews = Effect.fn("test.openGroupedReviews")(function* (
-    paths: { readonly world: World; readonly backupWorktreesDir: string },
+    world: World,
     write: (worktree: string, name: string) => void = (worktree, name) =>
       NodeFS.writeFileSync(NodePath.join(worktree, `${name}.txt`), "Acme\n"),
   ) {
-    const { world, backupWorktreesDir } = paths;
-    // The free space of a folder that isn't there yet is read from its parent.
-    NodeFS.mkdirSync(backupWorktreesDir);
     const boards = yield* setUp;
     const store = yield* VibeStore;
     yield* boards.updateBoard({
@@ -19360,7 +19349,6 @@ describe("VibeBoards", () => {
     return {
       boards,
       store,
-      leadId: lead.itemId,
       otherId: other.itemId,
       leadNow,
       /** The last ticket passes, so the group's merge starts. */
@@ -19387,19 +19375,20 @@ describe("VibeBoards", () => {
     };
   });
 
-  for (const [name, free] of [
+  for (const [name, here] of [
     ["below the reserve", 4 * GIB],
     ["just above the reserve", 5.1 * GIB],
   ] as const)
     projectFolderTest(
       `a merge group stopped for space goes on once the backup drive has room, with the default drive ${name}`,
       ({ world, backupWorktreesDir }) => {
-        const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+        const free = { here: 100 * GIB, backup: 100 * GIB };
+        const { restore } = fakeBackupDrive(backupWorktreesDir, free);
         return Effect.gen(function* () {
           const scheduler = yield* VibeScheduler;
-          const group = yield* openGroupedReviews({ world, backupWorktreesDir });
-          drive.free = free;
-          folders.set(backupWorktreesDir, GIB);
+          const group = yield* openGroupedReviews(world);
+          free.here = here;
+          free.backup = GIB;
           yield* group.passLast;
           // Stops, and is sized for the first time.
           for (let poll = 0; poll < 2; poll += 1) yield* scheduler.drain;
@@ -19413,7 +19402,7 @@ describe("VibeBoards", () => {
           git.mockRestore();
           assert.isNull(yield* group.candidate);
 
-          folders.set(backupWorktreesDir, 100 * GIB);
+          free.backup = 100 * GIB;
           for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
           const lead = yield* group.leadNow;
           assert.strictEqual(lead.status, "merging");
@@ -19431,21 +19420,22 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "a merge group stopped for space waits for room for all its tickets' files together",
     ({ world, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       const MIB = 1024 ** 2;
       return Effect.gen(function* () {
         const scheduler = yield* VibeScheduler;
-        const group = yield* openGroupedReviews({ world, backupWorktreesDir }, (worktree, name) =>
+        const group = yield* openGroupedReviews(world, (worktree, name) =>
           NodeFS.writeFileSync(NodePath.join(worktree, `${name}.bin`), name[0]!.repeat(4 * MIB)),
         );
         // Room for either ticket's 4 MiB beside the reserve and the buffer, not for both.
-        drive.free = 5 * GIB + (256 + 6) * MIB;
-        folders.set(backupWorktreesDir, GIB);
+        free.here = 5 * GIB + (256 + 6) * MIB;
+        free.backup = GIB;
         yield* group.passLast;
         yield* scheduler.drain;
         yield* group.expectStaysStopped;
 
-        drive.free += 4 * MIB;
+        free.here += 4 * MIB;
         for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
         assert.strictEqual((yield* group.leadNow).status, "merging");
         const candidate = yield* group.candidate;
@@ -19459,10 +19449,11 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "a merge group whose checkout fills a drive that had room is not tried again on every pass",
     ({ world, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       return Effect.gen(function* () {
         const scheduler = yield* VibeScheduler;
-        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        const group = yield* openGroupedReviews(world);
         const { added } = watchReviewCheckouts(group.boards, () => ({
           exitCode: 128,
           stderr: "error: unable to write file assets/level.bin",
@@ -19473,13 +19464,13 @@ describe("VibeBoards", () => {
             assert.lengthOf(added, tries);
             assert.strictEqual((yield* group.leadNow).attention?.kind, "low-disk");
           });
-        drive.free = 4 * GIB;
-        folders.set(backupWorktreesDir, 50 * GIB);
+        free.here = 4 * GIB;
+        free.backup = 50 * GIB;
         yield* group.passLast;
         yield* expectTries(2);
-        folders.set(backupWorktreesDir, 50.5 * GIB);
+        free.backup = 50.5 * GIB;
         yield* expectTries(2);
-        folders.set(backupWorktreesDir, 51 * GIB);
+        free.backup = 51 * GIB;
         yield* expectTries(3);
         // Another drive may have been the full one, so time allows one more try as well.
         yield* TestClock.adjust("11 minutes");
@@ -19492,10 +19483,11 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "a checked merge group stopped for space lands without room for another checkout",
     ({ world, repo, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       return Effect.gen(function* () {
         const scheduler = yield* VibeScheduler;
-        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        const group = yield* openGroupedReviews(world);
         yield* group.passLast;
         for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
         const { releaseThreadId } = yield* group.leadNow;
@@ -19518,10 +19510,10 @@ describe("VibeBoards", () => {
           },
         });
         // The drive the tickets are on still has to have its reserve.
-        drive.free = 4 * GIB;
-        folders.set(backupWorktreesDir, GIB);
+        free.here = 4 * GIB;
+        free.backup = GIB;
         yield* group.expectStaysStopped;
-        drive.free = 5.1 * GIB;
+        free.here = 5.1 * GIB;
         for (let poll = 0; poll < 4; poll += 1) yield* scheduler.drain;
         assert.strictEqual((yield* group.leadNow).status, "done");
         assert.strictEqual((yield* getItem(group.otherId)).status, "done");
@@ -19535,12 +19527,13 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "a merge group stopped for space goes to its Builder when the target conflicts meanwhile",
     ({ world, repo, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       return Effect.gen(function* () {
         const scheduler = yield* VibeScheduler;
-        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
-        drive.free = 5.1 * GIB;
-        folders.set(backupWorktreesDir, GIB);
+        const group = yield* openGroupedReviews(world);
+        free.here = 5.1 * GIB;
+        free.backup = GIB;
         yield* group.passLast;
         yield* scheduler.drain;
         yield* group.expectStaysStopped;
@@ -19564,12 +19557,13 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "a merge group stopped for space keeps waiting while Git cannot size it, and asks again later",
     ({ world, repo, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       return Effect.gen(function* () {
         const scheduler = yield* VibeScheduler;
-        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
-        drive.free = 4 * GIB;
-        folders.set(backupWorktreesDir, GIB);
+        const group = yield* openGroupedReviews(world);
+        free.here = 4 * GIB;
+        free.backup = GIB;
         yield* group.passLast;
         yield* scheduler.drain;
         yield* group.expectStaysStopped;
@@ -19585,7 +19579,7 @@ describe("VibeBoards", () => {
         // The target moved, so what the group would land has to be worked out again.
         const moved = runGit(repo, ["commit", "--allow-empty", "-m", "Move the target"]);
         assert.strictEqual(moved.exitCode, 0, moved.stderr);
-        folders.set(backupWorktreesDir, 100 * GIB);
+        free.backup = 100 * GIB;
         for (let poll = 0; poll < 4; poll += 1) yield* scheduler.drain;
         assert.strictEqual(asked, 1);
         assert.strictEqual((yield* group.leadNow).attention?.kind, "low-disk");
@@ -19602,12 +19596,12 @@ describe("VibeBoards", () => {
   projectFolderTest(
     "tickets that merge alone or are being built still wait for room on their own drive",
     ({ world, backupWorktreesDir }) => {
-      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const free = { here: 100 * GIB, backup: 100 * GIB };
+      const { restore } = fakeBackupDrive(backupWorktreesDir, free);
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
-        NodeFS.mkdirSync(backupWorktreesDir);
         yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
         const building = yield* startItem(world, "Being built");
         const merging = yield* startItem(world, "Merges alone");
@@ -19633,14 +19627,14 @@ describe("VibeBoards", () => {
             (notes) =>
               notes.filter(({ text }) => text.startsWith("Disk headroom recovered.")).length,
           );
-        drive.free = 4 * GIB;
-        folders.set(backupWorktreesDir, 100 * GIB);
+        free.here = 4 * GIB;
+        free.backup = 100 * GIB;
         for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
         for (const { itemId } of [building, merging]) {
           assert.strictEqual((yield* getItem(itemId)).attention?.kind, "low-disk");
           assert.strictEqual(yield* resumed(itemId), 0);
         }
-        drive.free = 100 * GIB;
+        free.here = 100 * GIB;
         yield* scheduler.drain;
         for (const { itemId } of [building, merging]) {
           assert.notStrictEqual((yield* getItem(itemId)).attention?.kind, "low-disk");
