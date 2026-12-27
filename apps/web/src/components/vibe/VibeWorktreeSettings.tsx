@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { formatBytes } from "@t3tools/shared/formatBytes";
-import { describeVibeFinishedWorktrees } from "@t3tools/shared/vibe";
+import { describeVibeFinishedWorktrees, describeVibeWorktreeFreed } from "@t3tools/shared/vibe";
 import * as Schema from "effect/Schema";
 import { HardDriveIcon } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
@@ -33,7 +33,7 @@ const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 const GB = 1024 ** 3;
 const MAX_RESERVE_GB = VIBE_MAX_WORKTREE_RESERVE_BYTES / GB;
 
-/** Adds how much finished tickets still use to the text of a wait for disk space. */
+/** Adds what finished tickets' worktrees would give back to the text of a wait for disk space. */
 export function withVibeFinishedWorktrees(
   text: string,
   wait: NonNullable<VibeItem["spaceWait"]>,
@@ -74,19 +74,27 @@ export function describeVibeStart(
     : `The board now runs up to ${addedSlotFrom + 1} agents. ${started}`;
 }
 
-/** Disk size of an item's kept worktree. Nothing while it is unknown. */
-export function VibeWorktreeSizePill({ bytes }: { readonly bytes: number | undefined }) {
-  if (bytes === undefined) return null;
-  const size = formatBytes(bytes);
+/** What removing an item's kept worktree gives back. Nothing while its size is unknown. */
+export function VibeWorktreeSizePill({
+  item,
+}: {
+  readonly item: Pick<VibeItem, "worktreeBytes" | "worktreePrivateBytes">;
+}) {
+  if (item.worktreeBytes === undefined) return null;
+  const { frees, note } = describeVibeWorktreeFreed({
+    bytes: item.worktreeBytes,
+    privateBytes: item.worktreePrivateBytes,
+  });
   return (
     <span
       data-slot="vibe-worktree-size"
-      title={`This item's worktree uses ${size} on disk`}
+      title={[`Removing this item's worktree ${frees}.`, note].filter(Boolean).join(" ")}
       className={cn(VIBE_CARD_META_PILL_CLASS, "gap-0.5")}
     >
       <HardDriveIcon className="size-2.5 shrink-0" aria-hidden="true" />
-      <span className="sr-only">Worktree size </span>
-      {size}
+      <span className="sr-only">Removing the worktree </span>
+      <span className="inline-block first-letter:uppercase">{frees}</span>
+      {note === null ? null : <span className="sr-only">. {note}</span>}
     </span>
   );
 }

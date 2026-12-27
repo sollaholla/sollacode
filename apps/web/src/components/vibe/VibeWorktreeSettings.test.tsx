@@ -23,8 +23,10 @@ import {
   formatVibeSpaceWait,
   parseReserveGb,
   VibeWorktreeSettings,
+  VibeWorktreeSizePill,
   withVibeFinishedWorktrees,
 } from "./VibeWorktreeSettings";
+import { StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
 
 const ENV_ID = EnvironmentId.make("env-1");
 const PROJECT_ID = ProjectId.make("project-1");
@@ -271,7 +273,7 @@ describe("formatVibeSpaceWait", () => {
       },
     };
     expect(formatVibeSpaceWait(wait)).toBe(
-      "Waiting for disk space: needs 14.0 GB, 9.00 GB free. 3 finished tickets still use 52 GB here.",
+      "Waiting for disk space: needs 14.0 GB, 9.00 GB free. 3 finished tickets still have worktrees here. Removing them frees up to 52 GB.",
     );
     expect(
       formatVibeSpaceWait({
@@ -281,11 +283,128 @@ describe("formatVibeSpaceWait", () => {
         promisedBytes: bytes(23),
       }),
     ).toBe(
-      "Waiting for disk space: needs 28.0 GB, 40.0 GB free, 23.0 GB of it for another checkout. 3 finished tickets still use 52 GB here.",
+      "Waiting for disk space: needs 28.0 GB, 40.0 GB free, 23.0 GB of it for another checkout. 3 finished tickets still have worktrees here. Removing them frees up to 52 GB.",
     );
     expect(withVibeFinishedWorktrees(wait.message, wait)).toBe(
-      "It starts by itself when there is room. 3 finished tickets still use 52 GB here.",
+      "It starts by itself when there is room. 3 finished tickets still have worktrees here. Removing them frees up to 52 GB.",
     );
+    expect(
+      withVibeFinishedWorktrees(wait.message, {
+        ...wait,
+        finishedWorktrees: {
+          ...wait.finishedWorktrees,
+          privateBytes: bytes(11),
+        },
+      }),
+    ).toBe(
+      "It starts by itself when there is room. 3 finished tickets still have worktrees here. Removing them frees at least 11 GB.",
+    );
+  });
+});
+
+describe("VibeWorktreeSizePill and StorageSummary", () => {
+  it("renders honest freed-space pills with screen-reader details and tooltip", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <div>
+            <VibeWorktreeSizePill
+              item={{
+                worktreeBytes: NonNegativeInt.make(75 * GB),
+                worktreePrivateBytes: NonNegativeInt.make(11 * GB),
+              }}
+            />
+            <VibeWorktreeSizePill item={{ worktreeBytes: NonNegativeInt.make(75 * GB) }} />
+            <VibeWorktreeSizePill
+              item={{
+                worktreeBytes: NonNegativeInt.make(10 * GB),
+                worktreePrivateBytes: NonNegativeInt.make(0),
+              }}
+            />
+          </div>,
+        ),
+      );
+      const pills = Array.from(container.querySelectorAll('[data-slot="vibe-worktree-size"]'));
+      expect(pills).toHaveLength(3);
+      expect(pills[0]!.getAttribute("title")).toBe(
+        "Removing this item's worktree frees at least 11 GB. The folder is 75 GB, but most of it is shared with other copies.",
+      );
+      expect(pills[0]!.textContent).toBe(
+        "Removing the worktree frees at least 11 GB. The folder is 75 GB, but most of it is shared with other copies.",
+      );
+      expect(pills[1]!.getAttribute("title")).toBe(
+        "Removing this item's worktree frees up to 75 GB. Files shared with other copies stay in use, so it can be less.",
+      );
+      expect(pills[2]!.getAttribute("title")).toContain("may free very little");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("labels folder sizes separately from removable space and explains shared rows", async () => {
+    const rows = storageRows(
+      [
+        {
+          worktreePath: "/Users/me/worktrees/acme/vibe-shared",
+          title: "Shared worktree",
+          bytes: NonNegativeInt.make(75 * GB),
+          privateBytes: NonNegativeInt.make(11 * GB),
+          state: "clean",
+        },
+        {
+          worktreePath: "/Users/me/worktrees/acme/vibe-unknown",
+          title: "Unknown private",
+          bytes: NonNegativeInt.make(20 * GB),
+          state: "protected",
+        },
+      ],
+      [],
+      new Set(),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <div>
+            <StorageSummary rows={rows} freeBytes={40 * GB} truncated={false} />
+            {rows.map((row) => (
+              <WorktreeRow
+                key={row.worktreePath}
+                row={row}
+                busy={false}
+                canDiscard={false}
+                onRemove={undefined}
+                onCopy={() => {}}
+                onCollapse={() => {}}
+              />
+            ))}
+          </div>,
+        ),
+      );
+      expect(container.textContent).toContain("Folder sizes");
+      expect(container.textContent).toContain("95.0 GB");
+      expect(container.textContent).toContain("Removable");
+      expect(container.textContent).toContain("at least 11 GB");
+      expect(container.textContent).toContain("By folder size:");
+
+      const details = Array.from(container.querySelectorAll("details"));
+      // Unknown private (20 GB) sorts above known private (11 GB) by the figure shown.
+      expect(details[0]!.querySelector("summary")!.textContent).toContain("up to 20 GB");
+      expect(details[1]!.querySelector("summary")!.textContent).toContain("at least 11 GB");
+      expect(details[1]!.querySelector("summary")!.textContent).toContain("75 GB folder");
+      expect(details[1]!.textContent).toContain(
+        "Removing it frees at least 11 GB. The folder is 75 GB, but most of it is shared with other copies.",
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 });
 

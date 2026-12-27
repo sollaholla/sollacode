@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - These tests reset real worktrees in throwaway repositories.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -21,6 +22,7 @@ import {
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -442,6 +444,7 @@ describe("Vibe item reset", () => {
           uncommittedFiles: NonNegativeInt.make(2),
           unmergedCommits: NonNegativeInt.make(1),
           worktreeBytes: row?.bytes ?? null,
+          ...(row?.privateBytes === undefined ? {} : { worktreePrivateBytes: row.privateBytes }),
           keepWorktree: true,
         });
         assert.isNotNull(preview.worktreeBytes);
@@ -921,5 +924,68 @@ describe("Vibe item reset", () => {
         assert.isTrue(NodeFS.existsSync(started.worktreePath!));
       }),
     ),
+  );
+
+  hostTest(
+    "reports the observed rise in free space and omits drops, small noise, or unmeasured previews",
+    (_host, running) =>
+      running(
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const GiB = 1024 ** 3;
+          const MiB = 1024 ** 2;
+
+          // Opening Reset before any background measurement returns null without walking disk.
+          const first = yield* queuedWithWorktree("First");
+          const unmeasured = yield* boards.previewItemReset(first.itemId);
+          assert.isNull(unmeasured.worktreeBytes);
+          assert.isUndefined(unmeasured.worktreePrivateBytes);
+
+          // Simulate drive free space readings during removal (defaulting to 50 GiB for setup checks).
+          let reads: number[] = [];
+          const statfs = vi.spyOn(NodeFS.promises, "statfs").mockImplementation((async () => ({
+            bavail: reads.length > 0 ? reads.shift()! : 50 * GiB,
+            bsize: 1,
+          })) as never);
+          NodeModule.syncBuiltinESMExports();
+          try {
+            reads = [50 * GiB, 55 * GiB];
+            const risen = yield* boards.resetItem(first.itemId);
+            assert.strictEqual(risen.freedBytes, 5 * GiB);
+            const risenNotes = (yield* boards.itemDetail(first.itemId)).notes
+              .map((note) => note.text)
+              .join("\n");
+            assert.include(risenNotes, "About 5 GB of disk space came back.");
+
+            // Drop in free space (other work writing concurrently) is omitted from result and note.
+            yield* boards.deleteItem(first.itemId);
+            yield* boards.updateBoard({ projectId, autoDequeue: true });
+            const second = yield* queuedWithWorktree("Second");
+            reads = [50 * GiB, 49 * GiB];
+            const dropped = yield* boards.resetItem(second.itemId);
+            assert.isUndefined(dropped.freedBytes);
+            const droppedNotes = (yield* boards.itemDetail(second.itemId)).notes
+              .map((note) => note.text)
+              .join("\n");
+            assert.notInclude(droppedNotes, "disk space came back");
+
+            // Rise under 1 MiB is treated as noise and omitted.
+            yield* boards.deleteItem(second.itemId);
+            yield* boards.updateBoard({ projectId, autoDequeue: true });
+            const third = yield* queuedWithWorktree("Third");
+            reads = [50 * GiB, 50 * GiB + 512 * 1024];
+            const noisy = yield* boards.resetItem(third.itemId);
+            assert.isUndefined(noisy.freedBytes);
+            const noisyNotes = (yield* boards.itemDetail(third.itemId)).notes
+              .map((note) => note.text)
+              .join("\n");
+            assert.notInclude(noisyNotes, "disk space came back");
+            assert.isAbove(MiB, 512 * 1024);
+          } finally {
+            statfs.mockRestore();
+            NodeModule.syncBuiltinESMExports();
+          }
+        }),
+      ),
   );
 });

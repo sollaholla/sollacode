@@ -18999,13 +18999,20 @@ describe("VibeBoards", () => {
         yield* TestClock.adjust("6 minutes");
         yield* boards.checkFinishedWorktrees;
         const { items } = yield* boards.snapshot(projectId);
-        const sizes = [flagged, deploying].map(
-          ({ itemId }) => items.find((item) => item.itemId === itemId)?.worktreeBytes ?? 0,
+        const byId = (itemId: VibeItemId) => items.find((item) => item.itemId === itemId);
+        const sizes = [flagged, deploying].map(({ itemId }) => byId(itemId)?.worktreeBytes ?? 0);
+        const privates = [flagged, deploying].map(
+          ({ itemId }) => byId(itemId)?.worktreePrivateBytes,
         );
+        const expectedPrivate = (values: ReadonlyArray<number | undefined>) =>
+          values.some((value) => value !== undefined)
+            ? { privateBytes: values.reduce<number>((sum, value) => sum + (value ?? 0), 0) }
+            : {};
         assert.isAbove(Math.min(...sizes), 0);
         assert.deepStrictEqual(yield* total, {
           count: 2,
           bytes: sizes[0]! + sizes[1]!,
+          ...expectedPrivate(privates),
           unmeasured: 0,
         });
 
@@ -19025,7 +19032,12 @@ describe("VibeBoards", () => {
         yield* boards.checkFinishedWorktrees;
         NodeFS.rmSync(deploying.worktreePath, { recursive: true });
         yield* boards.checkFinishedWorktrees;
-        assert.deepStrictEqual(yield* total, { count: 1, bytes: sizes[0]!, unmeasured: 0 });
+        assert.deepStrictEqual(yield* total, {
+          count: 1,
+          bytes: sizes[0]!,
+          ...expectedPrivate([privates[0]]),
+          unmeasured: 0,
+        });
         const dry = yield* boards.cleanupStorage({ projectId, dryRun: true });
         const discarded = yield* boards.cleanupStorage({
           projectId,

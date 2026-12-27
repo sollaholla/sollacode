@@ -3667,19 +3667,138 @@ export function isVibeAutomatedPromptMessageId(messageId: string): boolean {
   return VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix));
 }
 
-/** One plain line on how much room finished tickets' worktrees take, for the board and waiting tickets. */
+const MiB = 1024 ** 2;
+const spaceLabel = (bytes: number) => formatBytes(bytes).replace(/\.0+(?= )/u, "");
+
+/** The measured size of one worktree, or of several together. */
+export interface VibeWorktreeSpace {
+  /** Every block the files use, also those shared with other copies. */
+  readonly bytes: number;
+  /** The least that removal gives back. Missing when that is unknown. */
+  readonly privateBytes?: number | undefined;
+  /** How many worktrees the numbers cover. */
+  readonly count?: number;
+  /** How many of `count` have no known size, and so are missing from `bytes`. */
+  readonly unmeasured?: number;
+  /** Set when `privateBytes` leaves out some of them because theirs is unknown. */
+  readonly partial?: boolean;
+}
+
+/** Adds up worktrees. `unmeasured` ones have no known size and are missing from `bytes`. */
+export function sumVibeWorktreeSpace(
+  sizes: ReadonlyArray<{
+    readonly bytes: number | null;
+    readonly privateBytes?: number | null | undefined;
+  }>,
+): VibeWorktreeSpace & { readonly count: number; readonly unmeasured: number } {
+  let bytes = 0;
+  let privateBytes = 0;
+  let unmeasured = 0;
+  let unknown = 0;
+  for (const size of sizes) {
+    if (size.bytes === null) {
+      unmeasured += 1;
+      continue;
+    }
+    bytes += size.bytes;
+    if (size.privateBytes == null) unknown += 1;
+    else privateBytes += size.privateBytes;
+  }
+  const partial = unknown > 0;
+  return {
+    count: sizes.length,
+    bytes,
+    unmeasured,
+    // Next to nothing from the known ones says nothing about the others.
+    ...(partial && privateBytes < MiB ? {} : { privateBytes }),
+    ...(partial ? { partial } : {}),
+  };
+}
+
+export interface VibeWorktreeFreed {
+  /** "at least 11 GB" */
+  readonly amount: string;
+  /** Continues "Removing it": "frees at least 11 GB". */
+  readonly frees: string;
+  /** Why the amount is not the size of the folder. Null when there is little to explain. */
+  readonly note: string | null;
+  /** The full size, when it is clearly more than what comes back. */
+  readonly folderSize: string | null;
+  /** The number in `amount`, for sorting. */
+  readonly bytes: number;
+}
+
+/**
+ * What removing worktrees gives back. Files copied as clones share their blocks with the
+ * original, and those stay in use, so the size of the folder is never promised.
+ */
+export function describeVibeWorktreeFreed(space: VibeWorktreeSpace): VibeWorktreeFreed {
+  const { bytes, privateBytes, count = 1, unmeasured = 0, partial = false } = space;
+  if (bytes === 0)
+    return { amount: "0 B", frees: "frees 0 B", note: null, folderSize: null, bytes };
+  if (privateBytes === undefined) {
+    const amount = `up to ${spaceLabel(bytes)}`;
+    return {
+      amount,
+      frees: `frees ${amount}`,
+      note: "Files shared with other copies stay in use, so it can be less.",
+      folderSize: null,
+      bytes,
+    };
+  }
+  if (privateBytes >= bytes * 0.9) {
+    const qualifier = unmeasured > 0 ? "at least" : "about";
+    const amount = `${qualifier} ${spaceLabel(privateBytes)}`;
+    return { amount, frees: `frees ${amount}`, note: null, folderSize: null, bytes: privateBytes };
+  }
+  const folderSize = spaceLabel(bytes);
+  const measuredCount = Math.max(1, count - unmeasured);
+  const folders =
+    unmeasured > 0
+      ? measuredCount === 1
+        ? `The measured folder is ${folderSize}`
+        : `The measured folders are ${folderSize} together`
+      : count === 1
+        ? `The folder is ${folderSize}`
+        : `The folders are ${folderSize} together`;
+  const it = (unmeasured > 0 ? measuredCount : count) === 1 ? "it" : "that";
+  const shared = partial
+    ? `, and some of ${it} may be shared with other copies.`
+    : `, but ${privateBytes * 2 <= bytes ? "most" : "part"} of ${it} is shared with other copies.`;
+  const little = privateBytes < MiB;
+  const amount = little ? "very little" : `at least ${spaceLabel(privateBytes)}`;
+  return {
+    amount,
+    frees: little ? "may free very little" : `frees ${amount}`,
+    note: folders + shared,
+    folderSize,
+    bytes: privateBytes,
+  };
+}
+
+/** How much a drive's free space rose. "About", because other work writes at the same time. */
+export const describeVibeSpaceCameBack = (bytes: number) =>
+  `About ${spaceLabel(bytes)} of disk space came back.`;
+
+/** Says that a total leaves worktrees out. Null when it has all of them. */
+export function describeVibeUnmeasured(count: number, unmeasured: number): string | null {
+  if (unmeasured === 0) return null;
+  if (unmeasured >= count)
+    return count === 1 ? "Its size isn't known yet." : "Their sizes aren't known yet.";
+  return `${unmeasured} ${unmeasured === 1 ? "size isn't" : "sizes aren't"} known yet.`;
+}
+
+/** What removing finished tickets' worktrees gives back, for the board and waiting tickets. */
 export function describeVibeFinishedWorktrees(finished: VibeFinishedWorktrees): string {
   const { count, unmeasured } = finished;
   const one = count === 1;
-  const size = formatBytes(finished.bytes).replace(/\.0+(?= )/u, "");
-  const tickets = `${count} finished ${one ? "ticket" : "tickets"} still`;
-  if (unmeasured >= count)
-    return one
-      ? `${tickets} has a worktree here. Its size isn't known yet.`
-      : `${tickets} have worktrees here. Their sizes aren't known yet.`;
-  const use = `${tickets} ${one ? "uses" : "use"}`;
-  if (unmeasured === 0) return `${use} ${size} here`;
-  return `${use} at least ${size} here. ${unmeasured} ${
-    unmeasured === 1 ? "size isn't" : "sizes aren't"
-  } known yet.`;
+  return [
+    `${count} finished ${one ? "ticket still has a worktree" : "tickets still have worktrees"} here.`,
+    unmeasured < count
+      ? `Removing ${one ? "it" : "them"} ${describeVibeWorktreeFreed(finished).frees}.`
+      : null,
+    describeVibeUnmeasured(count, unmeasured),
+  ]
+    .filter((sentence) => sentence !== null)
+    .join(" ");
 }
