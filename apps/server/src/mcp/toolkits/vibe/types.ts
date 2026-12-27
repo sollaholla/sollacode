@@ -822,6 +822,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For create_item or update_item: true gives the ticket permanent priority resource allocation, false turns it off (null leaves it unchanged). Until it finishes, the ticket takes agent slots, device resources and merge steps ahead of every ordinary ticket, and Vibe may pause a lower ticket that is safe to pause to make room. Several such tickets go by ticket priority. A schedule with priority: true grants the same by itself. Only set this when the owner asks for it; Vibe worker chats cannot.",
   }),
+  skipReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For create_item or update_item: true bypasses the Reviewer stage on Builder hand-in and moves the ticket straight to Staged (ready-to-release on worktree boards, done on folder-mode boards) without auto-merging; false turns it off (null leaves it unchanged). Only set this when the owner asks for it; Vibe worker chats cannot.",
+  }),
   fastRelease: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
       "For update_board: true to have the Release Agent audit candidate merges statically without running tests, or false (default) for standard audits. Null leaves it unchanged. Only set this when the owner asks for it.",
@@ -933,6 +937,7 @@ export const VibeBoardToolRow = Schema.Struct({
     "tags",
     "position",
     "priorityResourceAllocation",
+    "skipReview",
   ]),
   /** A priority schedule gives the open item priority resource allocation. */
   prioritySchedule: Schema.optionalKey(Schema.Boolean),

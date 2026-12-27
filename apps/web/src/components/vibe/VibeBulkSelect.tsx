@@ -343,6 +343,26 @@ export function VibeBulkBar({
             </MenuRadioGroup>,
           )}
           {menu(
+            "Skip review",
+            <MenuRadioGroup
+              aria-label="Skip review"
+              value={
+                sharedValue(selectedItems, (item) => (item.skipReview === true ? "on" : "off")) ??
+                ""
+              }
+              onValueChange={(value: string) =>
+                void bulk.run({ kind: "skip-review", on: value === "on" })
+              }
+            >
+              <MenuRadioItem value="on" closeOnClick>
+                Skip review (straight to Staged)
+              </MenuRadioItem>
+              <MenuRadioItem value="off" closeOnClick>
+                Review normally
+              </MenuRadioItem>
+            </MenuRadioGroup>,
+          )}
+          {menu(
             "Allocation",
             <MenuRadioGroup
               aria-label="Priority resource allocation"

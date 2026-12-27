@@ -5377,4 +5377,64 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("clearly indicates when a staged item skipped review with no Reviewer grades", async () => {
+    const base = makePreview("");
+    const first = base.stagedItems[0]!;
+    fixture.previewResult = AsyncResult.success({
+      ...base,
+      stagedItems: [
+        {
+          ...first,
+          itemId: "item-skipped-1" as VibeItemId,
+          title: "Unreviewed doc tweak",
+          lowestGrade: null,
+          reviewSummary: null,
+          skipReview: true,
+        },
+        {
+          ...first,
+          itemId: "item-reviewed-2" as VibeItemId,
+          title: "Reviewed feature",
+          lowestGrade: "A",
+          reviewSummary: "Passed all checks.",
+        },
+      ],
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const badges = Array.from(
+        document.body.querySelectorAll('[data-slot="vibe-skip-review-badge"]'),
+      );
+      expect(badges).toHaveLength(1);
+      expect(badges[0]?.textContent).toContain("Review skipped");
+      const notice = document.body.querySelector('[data-slot="vibe-release-skipped-review"]');
+      expect(notice?.textContent).toContain("Review skipped (no Reviewer grades)");
+      expect(notice?.textContent).toContain("bypassed the Reviewer stage");
+      // The reviewed item still displays its Reviewer grade and verdict.
+      expect(document.body.textContent).toContain("Passed all checks.");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

@@ -218,6 +218,7 @@ function boardRow(
     ...(item.tags?.length ? { tags: item.tags } : {}),
     position: item.position,
     ...(item.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
+    ...(item.skipReview ? { skipReview: true } : {}),
     ...(item.status !== "done" && isVibeSchedulePriority(item.schedule)
       ? { prioritySchedule: true }
       : {}),

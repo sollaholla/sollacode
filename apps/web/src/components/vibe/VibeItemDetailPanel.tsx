@@ -182,6 +182,11 @@ import {
   VibePriorityAllocationBadge,
   showsVibePriorityAllocationBadge,
 } from "./VibePriorityAllocation";
+import {
+  VibeItemSkipReviewSection,
+  VibeSkipReviewBadge,
+  showsVibeSkipReviewBadge,
+} from "./VibeSkipReview";
 import { VibeRequiredResourcesSelector } from "./VibeHostResources";
 import {
   VIBE_COMPACT_INPUT_CLASS,
@@ -2671,13 +2676,27 @@ export function VibeItemDetailPanel({
               <div className="flex items-start gap-2 font-medium leading-relaxed text-emerald-900 dark:text-emerald-200">
                 <RocketIcon className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <span className="min-w-0">
-                  Passed independent review on{" "}
+                  {item.skipReview &&
+                  !orderedReviews.some(
+                    (review) =>
+                      review.status === "passed" &&
+                      review.round > (item.reviewInvalidatedThroughRound ?? 0),
+                  )
+                    ? "Review skipped on "
+                    : "Passed independent review on "}
                   <code className="wrap-anywhere font-mono">{item.branch ?? "worktree"}</code> and
                   staged for release into{" "}
                   <code className="wrap-anywhere font-mono">
                     {item.baseBranch ?? "base branch"}
                   </code>
-                  .
+                  {item.skipReview &&
+                  !orderedReviews.some(
+                    (review) =>
+                      review.status === "passed" &&
+                      review.round > (item.reviewInvalidatedThroughRound ?? 0),
+                  )
+                    ? " (no Reviewer grades)."
+                    : "."}
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -3372,9 +3391,9 @@ export function VibeItemDetailPanel({
                 aria-hidden="true"
               />
               <p className="min-w-0 flex-1 wrap-anywhere text-xs leading-relaxed text-foreground">
-                Its review was cancelled, so the same work is reviewed next, without another Builder
-                turn. If you steer it, edit its brief or change its files, the Builder gets it
-                first.
+                {item.skipReview
+                  ? "Its review was cancelled, and Skip review is on — starting it moves straight to Staged without another Builder or Reviewer turn. If you steer it, edit its brief or change its files, the Builder gets it first."
+                  : "Its review was cancelled, so the same work is reviewed next, without another Builder turn. If you steer it, edit its brief or change its files, the Builder gets it first."}
               </p>
             </section>
           ) : null}
@@ -3611,6 +3630,7 @@ export function VibeItemDetailPanel({
               {showsVibePriorityAllocationBadge(item, isVibeSchedulePriority(item.schedule)) ? (
                 <VibePriorityAllocationBadge />
               ) : null}
+              {showsVibeSkipReviewBadge(item) ? <VibeSkipReviewBadge /> : null}
               {item.priority ? (
                 <span
                   className={cn(
@@ -3716,6 +3736,13 @@ export function VibeItemDetailPanel({
 
           <VibeItemFastModeSection
             key={item.itemId}
+            environmentId={environmentId}
+            item={item}
+            disabled={saving}
+          />
+
+          <VibeItemSkipReviewSection
+            key={`${item.itemId}-skip-review`}
             environmentId={environmentId}
             item={item}
             disabled={saving}
@@ -4273,40 +4300,72 @@ export function VibeItemDetailPanel({
                 {effectiveAcceptHold}
               </p>
             ) : null}
-            {orderedReviews.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
-                No reviews yet.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2.5">
-                {orderedReviews.map((review, index) => {
-                  const reviewAcceptable = canAcceptAsIs && isVibeReviewAcceptable(item, review);
-                  const reviewAcceptOutcome = reviewAcceptable
-                    ? describeVibeAcceptOutcome({
-                        item,
-                        targetReview: review,
-                        releaseApproval,
-                        targetBranch,
-                        activeMergeCount,
-                        activeDeployCount,
-                      })
-                    : null;
-                  return (
-                    <VibeReviewCard
-                      key={review.reviewId}
-                      environmentId={environmentId}
-                      markdownCwd={markdownCwd}
-                      review={review}
-                      defaultExpanded={index === 0}
-                      canAccept={reviewAcceptable}
-                      acceptDisabledReason={acceptHeld ? effectiveAcceptHold : null}
-                      acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
-                      onAcceptReview={(selected) => setPendingAcceptReview(selected)}
-                    />
-                  );
-                })}
-              </div>
-            )}
+            {(() => {
+              const hasPassedReview = orderedReviews.some(
+                (review) =>
+                  review.status === "passed" &&
+                  review.round > (item.reviewInvalidatedThroughRound ?? 0),
+              );
+              const stagedWithoutReview =
+                item.skipReview === true &&
+                (item.status === "ready-to-release" ||
+                  item.status === "merging" ||
+                  item.status === "done") &&
+                !hasPassedReview;
+              return (
+                <>
+                  {stagedWithoutReview ? (
+                    <div
+                      data-slot="vibe-detail-review-skipped"
+                      className="rounded-xl border border-violet-500/30 bg-violet-500/8 px-3.5 py-2.5 text-xs leading-relaxed text-violet-900 dark:text-violet-200"
+                    >
+                      {orderedReviews.length === 0
+                        ? "Review skipped — moved straight to Staged without Reviewer grades."
+                        : "Review skipped on the latest hand-in — moved straight to Staged without Reviewer grades."}
+                    </div>
+                  ) : null}
+                  {orderedReviews.length === 0 ? (
+                    stagedWithoutReview ? null : (
+                      <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
+                        {item.skipReview
+                          ? "No reviews yet — Skip review is on, so this ticket will move straight to Staged on hand-in."
+                          : "No reviews yet."}
+                      </p>
+                    )
+                  ) : (
+                    <div className="flex flex-col gap-2.5">
+                      {orderedReviews.map((review, index) => {
+                        const reviewAcceptable =
+                          canAcceptAsIs && isVibeReviewAcceptable(item, review);
+                        const reviewAcceptOutcome = reviewAcceptable
+                          ? describeVibeAcceptOutcome({
+                              item,
+                              targetReview: review,
+                              releaseApproval,
+                              targetBranch,
+                              activeMergeCount,
+                              activeDeployCount,
+                            })
+                          : null;
+                        return (
+                          <VibeReviewCard
+                            key={review.reviewId}
+                            environmentId={environmentId}
+                            markdownCwd={markdownCwd}
+                            review={review}
+                            defaultExpanded={index === 0}
+                            canAccept={reviewAcceptable}
+                            acceptDisabledReason={acceptHeld ? effectiveAcceptHold : null}
+                            acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
+                            onAcceptReview={(selected) => setPendingAcceptReview(selected)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </section>
 
           <DurableJobs

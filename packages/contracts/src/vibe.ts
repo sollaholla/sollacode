@@ -1416,6 +1416,12 @@ export const VibeItem = Schema.Struct({
    * off. A priority schedule grants the same without it (see `hasVibePriorityAllocation`).
    */
   priorityResourceAllocation: Schema.optionalKey(Schema.Boolean),
+  /**
+   * When true, the ticket bypasses the Reviewer stage on Builder hand-in and moves straight to
+   * Staged (`ready-to-release` on worktree boards, `done` on folder-mode boards) without
+   * auto-merging. Omitted when off.
+   */
+  skipReview: Schema.optionalKey(Schema.Boolean),
   /** Optional one-time or recurring schedule controlling when this item triggers. */
   schedule: Schema.optionalKey(Schema.NullOr(VibeItemSchedule)),
   /** Next scheduled UTC ISO run time (`null` when unscheduled, paused, or one-time already started). */
@@ -2389,6 +2395,7 @@ export const VibeItemCreateInput = Schema.Struct({
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   priorityResourceAllocation: Schema.optional(Schema.Boolean),
+  skipReview: Schema.optional(Schema.Boolean),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
   requiredResources: Schema.optional(
     Schema.Array(VibeRequiredResourceInput).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
@@ -2415,6 +2422,7 @@ export const VibeItemUpdateInput = Schema.Struct({
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   priorityResourceAllocation: Schema.optional(Schema.Boolean),
+  skipReview: Schema.optional(Schema.Boolean),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
   requiredResources: Schema.optional(
     Schema.Array(VibeRequiredResourceInput).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
@@ -2865,6 +2873,8 @@ export const VibeReleasePreviewItem = Schema.Struct({
   baseBranch: Schema.NullOr(Schema.String),
   lowestGrade: Schema.NullOr(VibeGrade),
   reviewSummary: Schema.NullOr(Schema.String),
+  /** True when this ticket has per-ticket skip-review enabled. Omitted when off. */
+  skipReview: Schema.optionalKey(Schema.Boolean),
   releaseApprovedAt: Schema.NullOr(IsoDateTime),
   commits: Schema.Array(VibeReleaseCommit),
   files: Schema.Array(VibeReleaseChangedFile),

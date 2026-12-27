@@ -2820,6 +2820,92 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("shows compact Skip review badges on non-done cards and creates skipReview tickets from Manual", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        usesWorktrees: true,
+        repositoryRoot: "/tmp/acme-app",
+        items: [
+          { ...makeItem("queued-skip", "queued"), skipReview: true },
+          {
+            ...makeItem("staged-skip", "ready-to-release"),
+            skipReview: true,
+            repositoryRoot: "/tmp/acme-app",
+          },
+          { ...makeItem("ordinary", "queued") },
+          { ...makeItem("done-skip", "done"), skipReview: true },
+        ],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const ticketOf = (chip: Element) => {
+      for (let node: Element | null = chip; node; node = node.parentElement) {
+        const match = /Item (queued-skip|staged-skip|ordinary|done-skip)/.exec(
+          node.textContent ?? "",
+        );
+        if (match) return match[1];
+      }
+      return undefined;
+    };
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(
+        (el) => el.textContent?.trim() === label,
+      );
+      expect(button, label).toBeTruthy();
+      await act(async () => button!.click());
+    };
+    const addTicket = async (title: string) => {
+      const input = document.querySelector<HTMLInputElement>("#vibe-new-title")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          title,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("Add to queue");
+    };
+    const control = () =>
+      document.querySelector<HTMLElement>('[data-slot="vibe-skip-review-field"] [role="switch"]')!;
+    const createdSkip = () =>
+      fixture.createItem.mock.calls.map(
+        ([args]) =>
+          (args as { readonly input: { readonly skipReview?: boolean } }).input.skipReview,
+      );
+    try {
+      await render();
+      expect(container.textContent).toContain("Review skipped and ready to ship.");
+      expect(container.textContent).not.toContain("Passed review and ready to ship.");
+      const skipBadges = Array.from(
+        container.querySelectorAll('[data-slot="vibe-skip-review-badge"]'),
+      )
+        .map(ticketOf)
+        .toSorted();
+      expect(skipBadges).toEqual(["queued-skip", "staged-skip"]);
+
+      fixture.createItem.mockClear();
+      await click("New item");
+      await click("Manual");
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      await act(async () => control().click());
+      await addTicket("Ship straight to staged");
+      expect(createdSkip()).toEqual([true]);
+
+      if (!document.querySelector("#vibe-new-title")) {
+        await click("New item");
+        await click("Manual");
+      }
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      await addTicket("Regular reviewed ticket");
+      expect(createdSkip()).toEqual([true, undefined]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("shows what a waiting item needs, each parked worktree's size, and the project's worktree settings", async () => {
     const waiting = {
       ...makeItem("waiting", "queued"),
@@ -19721,6 +19807,17 @@ describe("VibeBoardPage", () => {
         expect(ui.toasts).toHaveBeenLastCalledWith(
           expect.objectContaining({
             title: "Priority resource allocation turned on for 3 tickets",
+          }),
+        );
+
+        fixture.updateItem.mockClear();
+        await ui.pick("Skip review", "Skip review (straight to Staged)");
+        expect(inputs(fixture.updateItem)).toEqual(
+          ["q0", "q1", "q2"].map((itemId) => ({ itemId, skipReview: true })),
+        );
+        expect(ui.toasts).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            title: "Skip review turned on for 3 tickets",
           }),
         );
       } finally {

@@ -723,6 +723,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     input.reviewerModel === undefined &&
     input.fastMode === undefined &&
     input.priorityResourceAllocation === undefined &&
+    input.skipReview === undefined &&
     input.schedule === undefined;
   if (
     isVibeWorkerThreadId(threadId) &&
@@ -852,7 +853,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           hasVibePriorityAllocation(itemDetail.item)
             ? `, priorityResourceAllocation=${itemDetail.item.priorityResourceAllocation ? "on" : "on from its priority schedule"}`
             : ""
-        }).`,
+        }${itemDetail.item.skipReview ? ", skipReview=on" : ""}).`,
         item: itemDetail.item,
         itemDetail,
       };
@@ -916,6 +917,13 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             "Vibe worker chats cannot set priorityResourceAllocation. File the follow-up without it; the owner decides which tickets go first.",
         });
       }
+      if (input.skipReview && isVibeWorkerThreadId(threadId)) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "Vibe worker chats cannot set skipReview. File the follow-up without it; the owner decides whether a ticket skips review.",
+        });
+      }
       let builderModelSelection: ModelSelection | null | undefined;
       let advisorModelSelection: ModelSelection | null | undefined;
       let reviewerModelSelection: ModelSelection | null | undefined;
@@ -976,6 +984,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priorityResourceAllocation != null
               ? { priorityResourceAllocation: input.priorityResourceAllocation }
               : {}),
+            ...(input.skipReview != null ? { skipReview: input.skipReview } : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },
@@ -1077,6 +1086,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priorityResourceAllocation != null
               ? { priorityResourceAllocation: input.priorityResourceAllocation }
               : {}),
+            ...(input.skipReview != null ? { skipReview: input.skipReview } : {}),
             ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },

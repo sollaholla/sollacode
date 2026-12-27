@@ -2517,6 +2517,14 @@ it.effect(
       );
       assert.isTrue(allocated.itemDetail?.item.priorityResourceAllocation);
       assert.include(allocated.detail, "priorityResourceAllocation=on");
+      assert.notInclude(allocated.detail, "skipReview");
+
+      currentItem = { ...currentItem, skipReview: true };
+      const skipped = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+        Effect.provide(layer),
+      );
+      assert.isTrue(skipped.itemDetail?.item.skipReview);
+      assert.include(skipped.detail, "skipReview=on");
 
       const cleared = yield* handleVibeBoard({
         action: "update_item",
@@ -2701,6 +2709,45 @@ it.effect("vibe_board takes fast modes and priority schedules, but not from work
       priorityResourceAllocation: false,
     });
     assert.lengthOf(itemCreates, 6);
+
+    // Per-ticket skipReview is owner-only on create_item and update_item, and never piggybacks
+    // onto a worker's requiredResources estimate update.
+    yield* callAs("regular-chat-1", {
+      action: "create_item",
+      title: "Direct to staged",
+      skipReview: true,
+    });
+    assert.strictEqual(itemCreates.at(-1)?.skipReview, true);
+    for (const on of [true, false]) {
+      yield* callAs("regular-chat-1", {
+        action: "update_item",
+        itemId: fakeItem.itemId,
+        skipReview: on,
+      });
+      assert.deepStrictEqual(itemUpdates.at(-1), {
+        itemId: fakeItem.itemId,
+        skipReview: on,
+      });
+    }
+    const refusedSkipCreate = yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      skipReview: true,
+    }).pipe(Effect.flip);
+    assert.include(refusedSkipCreate.detail, "cannot set skipReview");
+    const refusedSkipPiggyback = yield* callAs("vibe-item:item-1:abcd", {
+      action: "update_item",
+      itemId: fakeItem.itemId,
+      requiredResources: [{ resource: "GPU", amount: 50, unit: "percent" }],
+      skipReview: true,
+    }).pipe(Effect.flip);
+    assert.include(refusedSkipPiggyback.detail, "cannot manage the board workflow");
+    yield* callAs("vibe-item:item-1:abcd", {
+      action: "create_item",
+      title: "Follow-up bug",
+      skipReview: false,
+    });
+    assert.lengthOf(itemCreates, 8);
   }),
 );
 

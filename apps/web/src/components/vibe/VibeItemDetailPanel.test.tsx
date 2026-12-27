@@ -6118,4 +6118,60 @@ describe("VibeItemDetailPanel answer to a pause", () => {
       await unmount();
     }
   });
+
+  it("shows the Skip review badge, editable/locked switch, and skipped-review notice in Reviews", async () => {
+    const staged = await renderPanel({
+      item: makeItem({
+        status: "ready-to-release",
+        skipReview: true,
+        workspaceKind: "worktree",
+      }),
+      reviews: [],
+    });
+    try {
+      expect(
+        staged.container.querySelector('[data-slot="vibe-skip-review-badge"]')?.textContent,
+      ).toContain("Skip review");
+      expect(staged.container.textContent).toContain("Review skipped on");
+      expect(staged.container.textContent).toContain("(no Reviewer grades)");
+      expect(staged.container.textContent).not.toContain("Passed independent review");
+      const sw = staged.container.querySelector<HTMLElement>(
+        '[data-slot="vibe-item-skip-review-section"] [role="switch"]',
+      );
+      expect(sw?.getAttribute("aria-checked")).toBe("true");
+      expect(sw?.getAttribute("aria-disabled")).not.toBe("true");
+      const labelId = sw?.getAttribute("aria-labelledby");
+      expect(
+        labelId ? staged.container.querySelector(`#${CSS.escape(labelId)}`)?.textContent : null,
+      ).toBe("Skip review");
+      expect(
+        staged.container.querySelector('[data-slot="vibe-detail-review-skipped"]')?.textContent,
+      ).toContain("without Reviewer grades");
+    } finally {
+      await staged.unmount();
+    }
+
+    const done = await renderPanel({
+      item: makeItem({
+        status: "done",
+        skipReview: true,
+        workspaceKind: "worktree",
+      }),
+      reviews: [],
+    });
+    try {
+      expect(done.container.querySelector('[data-slot="vibe-skip-review-badge"]')).toBeNull();
+      const sw = done.container.querySelector<HTMLElement>(
+        '[data-slot="vibe-item-skip-review-section"] [role="switch"]',
+      );
+      expect(sw?.getAttribute("aria-disabled") === "true" || sw?.hasAttribute("disabled")).toBe(
+        true,
+      );
+      expect(
+        done.container.querySelector('[data-slot="vibe-detail-review-skipped"]')?.textContent,
+      ).toContain("without Reviewer grades");
+    } finally {
+      await done.unmount();
+    }
+  });
 });

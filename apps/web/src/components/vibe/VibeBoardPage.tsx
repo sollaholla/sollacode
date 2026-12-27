@@ -383,6 +383,11 @@ import {
   showsVibePriorityAllocationBadge,
 } from "./VibePriorityAllocation";
 import {
+  VibeSkipReviewBadge,
+  VibeSkipReviewField,
+  showsVibeSkipReviewBadge,
+} from "./VibeSkipReview";
+import {
   resolveVibeItemFastMode,
   vibeFastModeOverrideOf,
   type VibeFastModeChoice,
@@ -1434,12 +1439,14 @@ function VibeItemCard({
     item,
     scheduleInfo.isPriority && scheduleInfo.badgeLabel !== null,
   );
+  const skipsReview = showsVibeSkipReviewBadge(item);
   const hasTagRow = Boolean(
     item.priority ||
     item.itemType ||
     tags.length > 0 ||
     fastMode.fast ||
     goesFirst ||
+    skipsReview ||
     hasOpenQuestion,
   );
   const hasMetadataRow = Boolean(
@@ -1748,6 +1755,7 @@ function VibeItemCard({
         <div className="flex flex-wrap items-center gap-1">
           <VibeItemQuestionChip item={item} />
           {goesFirst ? <VibePriorityAllocationBadge className={VIBE_CARD_TAG_PILL_CLASS} /> : null}
+          {skipsReview ? <VibeSkipReviewBadge className={VIBE_CARD_TAG_PILL_CLASS} /> : null}
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
           {(item.requiredResources ?? []).map((entry) => (
             <span
@@ -3591,6 +3599,7 @@ export function VibeBoardPage({
   const [newFastMode, setNewFastMode] = useState<VibeFastModeChoice>("inherit");
   const newFastModeLabelId = useId();
   const [newPriorityAllocation, setNewPriorityAllocation] = useState(false);
+  const [newSkipReview, setNewSkipReview] = useState(false);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
   const [newRequiredResources, setNewRequiredResources] = useState<
     ReadonlyArray<VibeResourceEstimate>
@@ -4947,6 +4956,7 @@ export function VibeBoardPage({
           ...(newPriority !== null ? { priority: newPriority } : {}),
           ...(newFastMode !== "inherit" ? { fastMode: vibeFastModeOverrideOf(newFastMode) } : {}),
           ...(newPriorityAllocation ? { priorityResourceAllocation: true } : {}),
+          ...(newSkipReview ? { skipReview: true } : {}),
           ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
           ...(newRequiredResources.length > 0
             ? { requiredResources: [...newRequiredResources] }
@@ -4967,6 +4977,7 @@ export function VibeBoardPage({
       setNewPriority(null);
       setNewFastMode("inherit");
       setNewPriorityAllocation(false);
+      setNewSkipReview(false);
       setNewTags([]);
       setNewRequiredResources([]);
       setNewScheduleOpen(false);
@@ -8177,8 +8188,14 @@ export function VibeBoardPage({
                   statusLabel="Ready to release"
                   title={
                     readyToReleaseItems.length === 1
-                      ? "Passed review and ready to ship."
-                      : `${readyToReleaseItems.length} items passed review and are ready to ship.`
+                      ? readyToReleaseItems[0]?.skipReview
+                        ? "Review skipped and ready to ship."
+                        : "Passed review and ready to ship."
+                      : readyToReleaseItems.every((entry) => entry.skipReview === true)
+                        ? `${readyToReleaseItems.length} items skipped review and are ready to ship.`
+                        : readyToReleaseItems.some((entry) => entry.skipReview === true)
+                          ? `${readyToReleaseItems.length} items are staged and ready to ship.`
+                          : `${readyToReleaseItems.length} items passed review and are ready to ship.`
                   }
                   detail={soleReadyTitle}
                   detailFullText={soleReadyTitle}
@@ -11244,6 +11261,12 @@ export function VibeBoardPage({
                     labelId={newFastModeLabelId}
                   />
                 </div>
+
+                <VibeSkipReviewField
+                  checked={newSkipReview}
+                  onChange={setNewSkipReview}
+                  disabled={creating}
+                />
 
                 <VibePriorityAllocationField
                   checked={newPriorityAllocation}

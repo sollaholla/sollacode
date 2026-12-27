@@ -344,6 +344,15 @@ describe("the pages of a get_board reply", () => {
     assert.deepStrictEqual(read(snapshot, { query: "done" }).board.heldBy, expected);
     assert.notProperty(read(board).board, "heldBy");
   });
+
+  it("includes skipReview on rows only when enabled", () => {
+    const skipped = item("skip-1", { title: "Skip me", skipReview: true });
+    const normal = item("normal-1", { title: "Review me" });
+    const reply = read(snapshotOf([skipped, normal]));
+    const rows = new Map(reply.board.items?.map((row) => [row.itemId, row]));
+    assert.strictEqual(rows.get(skipped.itemId)?.skipReview, true);
+    assert.notProperty(rows.get(normal.itemId), "skipReview");
+  });
 });
 
 describe("what a row says an item is waiting on", () => {

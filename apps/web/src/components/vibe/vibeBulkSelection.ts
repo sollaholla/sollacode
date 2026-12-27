@@ -29,6 +29,7 @@ export type VibeBulkAction =
       readonly remove: ReadonlyArray<VibeTag>;
     }
   | { readonly kind: "fast-mode"; readonly fastMode: boolean | null }
+  | { readonly kind: "skip-review"; readonly on: boolean }
   | { readonly kind: "priority-allocation"; readonly on: boolean }
   | { readonly kind: "set-schedule"; readonly schedule: VibeItemSchedule }
   | { readonly kind: "pause-schedule" }
@@ -84,6 +85,10 @@ export function vibeBulkRefusal(
   heldDeployItemIds?: ReadonlySet<VibeItemId>,
 ): string | null {
   switch (kind) {
+    case "skip-review":
+      return item.status === "merging" || item.status === "done"
+        ? "it is already merging or done"
+        : null;
     case "set-schedule":
       return isVibeContained(item) ? "its work is contained in another ticket" : null;
     case "pause-schedule":
@@ -140,6 +145,10 @@ export function vibeBulkUpdate(
     case "fast-mode":
       return {
         patch: (item.fastMode ?? null) === action.fastMode ? null : { fastMode: action.fastMode },
+      };
+    case "skip-review":
+      return {
+        patch: (item.skipReview === true) === action.on ? null : { skipReview: action.on },
       };
     case "priority-allocation":
       return {
@@ -294,6 +303,8 @@ export function vibeBulkDoneLabel(action: VibeBulkAction, count: number): string
       return `Tags updated on ${tickets}`;
     case "fast-mode":
       return `Fast mode set on ${tickets}`;
+    case "skip-review":
+      return `Skip review turned ${action.on ? "on" : "off"} for ${tickets}`;
     case "priority-allocation":
       return `Priority resource allocation turned ${action.on ? "on" : "off"} for ${tickets}`;
     case "set-schedule":

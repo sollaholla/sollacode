@@ -36,6 +36,7 @@ import {
   VibeItemUpdateInput,
   VibeKnownItemStatus,
   VibeNote,
+  VibeReleasePreviewItem,
   VibeReleasePreviewResult,
   VibeReview,
   VibeReviewEvidence,
@@ -1446,5 +1447,77 @@ describe("Vibe item reset contracts", () => {
     ).toBe(
       "Contains another Git repository (vendor), whose files and history will also be deleted.",
     );
+  });
+});
+
+describe("Vibe skipReview contracts", () => {
+  const decodeCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+  const decodePreviewItem = Schema.decodeUnknownSync(VibeReleasePreviewItem);
+  const at = "2026-12-27T08:00:00.000Z";
+
+  it("omits skipReview when absent and preserves boolean values on items, inputs, and release preview items", () => {
+    const baseItem = {
+      itemId: "item-skip-1",
+      projectId: "proj-acme",
+      title: "Quick doc tweak",
+      description: "",
+      status: "queued" as const,
+      position: 0,
+      workerThreadId: null,
+      advisorThreadId: null,
+      workspaceKind: null,
+      branch: null,
+      baseBranch: null,
+      worktreePath: null,
+      reviewRound: 0,
+      reviewRoundLimit: 4,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      createdAt: at,
+      updatedAt: at,
+      startedAt: null,
+      completedAt: null,
+    };
+    const decodedOff = decodeVibeItem(baseItem);
+    expect("skipReview" in decodedOff).toBe(false);
+    expect(decodeVibeItem({ ...baseItem, skipReview: true }).skipReview).toBe(true);
+    expect(() => decodeVibeItem({ ...baseItem, skipReview: "yes" })).toThrow();
+
+    expect(
+      decodeCreate({ projectId: "proj-acme", title: "Docs", description: "", skipReview: true })
+        .skipReview,
+    ).toBe(true);
+    expect(
+      decodeCreate({ projectId: "proj-acme", title: "Docs", description: "" }).skipReview,
+    ).toBeUndefined();
+    expect(decodeUpdate({ itemId: "item-skip-1", skipReview: false }).skipReview).toBe(false);
+    expect(() => decodeUpdate({ itemId: "item-skip-1", skipReview: null })).toThrow();
+
+    const basePreview = {
+      itemId: "item-skip-1",
+      title: "Quick doc tweak",
+      status: "ready-to-release" as const,
+      itemType: null,
+      priority: null,
+      tags: [],
+      branch: "vibe/quick-doc-tweak",
+      baseBranch: "main",
+      lowestGrade: null,
+      reviewSummary: null,
+      releaseApprovedAt: null,
+      commits: [],
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      diff: "",
+      diffTruncated: false,
+      mergeStatus: "clean" as const,
+      conflictFiles: [],
+      error: null,
+    };
+    expect("skipReview" in decodePreviewItem(basePreview)).toBe(false);
+    expect(decodePreviewItem({ ...basePreview, skipReview: true }).skipReview).toBe(true);
   });
 });

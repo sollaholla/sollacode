@@ -1823,6 +1823,7 @@ export function toVibeItem(
     reviewerModelSelection: record.reviewerModelSelection ?? null,
     fastMode: record.fastMode ?? null,
     ...(record.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
+    ...(record.skipReview ? { skipReview: true } : {}),
     ...(hasScheduleMetadata
       ? {
           schedule: record.schedule ?? null,
@@ -2489,6 +2490,22 @@ export const priorityAllocationChangeNote = (
   return isVibeSchedulePriority(after.schedule)
     ? "Priority resource allocation → off, but its priority schedule still grants it."
     : "Priority resource allocation → off: takes its ordinary place in line.";
+};
+
+/** The Activity note for a change to a ticket's skip-review switch, or `null` when it did not change. */
+export const skipReviewChangeNote = (
+  before: Pick<VibeItemRecord, "skipReview">,
+  after: Pick<VibeItemRecord, "skipReview">,
+  status: VibeItemRecord["status"],
+): string | null => {
+  const on = after.skipReview === true;
+  if (on === (before.skipReview === true)) return null;
+  if (on) {
+    return status === "reviewing"
+      ? "Skip review → on: the current review round continues (or can be accepted manually); any subsequent hand-in will skip review and move straight to Staged."
+      : "Skip review → on: the next Builder hand-in will skip review and move straight to Staged.";
+  }
+  return "Skip review → off: the next Builder hand-in will go through the Reviewer stage as usual.";
 };
 
 const sameNullableModelSelection = (
@@ -5690,7 +5707,7 @@ export const make = Effect.gen(function* () {
     if (approved && !running) return "waiting" as const;
     const context = yield* requireProject(item.projectId);
     const board = yield* scopedBoard(stored, context);
-    if (!approved && board.releaseApproval !== "auto") {
+    if (!approved && (board.releaseApproval !== "auto" || item.skipReview === true)) {
       yield* store.withTransaction(
         Effect.gen(function* () {
           yield* store.saveItem({ ...item, updatedAt: yield* nowIso });
@@ -5824,7 +5841,8 @@ export const make = Effect.gen(function* () {
       stored,
       context,
       approved:
-        board.releaseApproval === "auto" ||
+        (board.releaseApproval === "auto" &&
+          state.members.every((member) => member.skipReview !== true)) ||
         state.members.every((member) => member.releaseApprovedAt != null || member.mergePriority),
       repositoryRoot: first?.repositoryRoot ?? null,
       targetBranch: first?.targetBranch ?? null,
@@ -8685,8 +8703,14 @@ export const make = Effect.gen(function* () {
             ? yield* store.listProjectItemsByStatus(input.projectId, ["ready-to-release"]).pipe(
                 Effect.mapError(storeFailure("listing staged items")),
                 // A held merge starts by itself once its hold ends, a group once all have passed.
+                // Unapproved skip-review items stay staged for explicit owner shipping.
                 Effect.map((allStaged) =>
-                  allStaged.filter((item) => item.mergeAfter == null && item.mergeGroupId == null),
+                  allStaged.filter(
+                    (item) =>
+                      item.mergeAfter == null &&
+                      item.mergeGroupId == null &&
+                      !(item.skipReview === true && item.releaseApprovedAt == null),
+                  ),
                 ),
                 Effect.flatMap((allStaged) =>
                   Effect.filter(allStaged, (item) =>
@@ -9334,59 +9358,64 @@ export const make = Effect.gen(function* () {
           | "reviewerModelSelection"
           | "fastMode"
           | "priorityResourceAllocation"
+          | "skipReview"
         >
       >,
-  ): VibeItemRecord => ({
-    ...input,
-    builderModelSelection: input.builderModelSelection ?? null,
-    advisorModelSelection: input.advisorModelSelection ?? null,
-    reviewerModelSelection: input.reviewerModelSelection ?? null,
-    fastMode: input.fastMode ?? null,
-    schedule: input.schedule ?? null,
-    nextRunAt: input.nextRunAt ?? null,
-    lastTriggeredAt: input.lastTriggeredAt ?? null,
-    scheduleRunCount: input.scheduleRunCount ?? NonNegativeInt.make(0),
-    workerActivityState: "queued",
-    lastWorkerActivityAt: null,
-    consecutiveInterruptCount: NonNegativeInt.make(0),
-    status: "queued",
-    workerThreadId: null,
-    advisorThreadId: null,
-    workspaceKind: null,
-    branch: null,
-    baseBranch: null,
-    worktreePath: null,
-    reviewRound: 0,
-    reviewInvalidatedThroughRound: null,
-    submittedSummary: null,
-    attention: null,
-    mergedCommit: null,
-    releaseApprovedAt: null,
-    releaseThreadId: null,
-    releaseDecision: null,
-    releaseSummary: null,
-    releaseVersion: null,
-    startedAt: null,
-    completedAt: null,
-    activeReviewId: null,
-    promptSeq: 0,
-    promptText: null,
-    promptMessageId: null,
-    promptDispatchedAt: null,
-    promptAttempts: 0,
-    resumeNote: null,
-    submittedAt: null,
-    advisorPromptMessageId: null,
-    advisorPromptDispatchedAt: null,
-    advisorPromptAttempts: 0,
-    advisorReason: null,
-    releasePromptMessageId: null,
-    releasePromptDispatchedAt: null,
-    releasePromptAttempts: 0,
-    releaseWorkspaceFingerprint: null,
-    releaseNudgedAt: null,
-    releaseConflictFiles: [],
-  });
+  ): VibeItemRecord => {
+    const { skipReview, ...restInput } = input;
+    return {
+      ...restInput,
+      ...(skipReview ? { skipReview: true } : {}),
+      builderModelSelection: input.builderModelSelection ?? null,
+      advisorModelSelection: input.advisorModelSelection ?? null,
+      reviewerModelSelection: input.reviewerModelSelection ?? null,
+      fastMode: input.fastMode ?? null,
+      schedule: input.schedule ?? null,
+      nextRunAt: input.nextRunAt ?? null,
+      lastTriggeredAt: input.lastTriggeredAt ?? null,
+      scheduleRunCount: input.scheduleRunCount ?? NonNegativeInt.make(0),
+      workerActivityState: "queued",
+      lastWorkerActivityAt: null,
+      consecutiveInterruptCount: NonNegativeInt.make(0),
+      status: "queued",
+      workerThreadId: null,
+      advisorThreadId: null,
+      workspaceKind: null,
+      branch: null,
+      baseBranch: null,
+      worktreePath: null,
+      reviewRound: 0,
+      reviewInvalidatedThroughRound: null,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      releaseApprovedAt: null,
+      releaseThreadId: null,
+      releaseDecision: null,
+      releaseSummary: null,
+      releaseVersion: null,
+      startedAt: null,
+      completedAt: null,
+      activeReviewId: null,
+      promptSeq: 0,
+      promptText: null,
+      promptMessageId: null,
+      promptDispatchedAt: null,
+      promptAttempts: 0,
+      resumeNote: null,
+      submittedAt: null,
+      advisorPromptMessageId: null,
+      advisorPromptDispatchedAt: null,
+      advisorPromptAttempts: 0,
+      advisorReason: null,
+      releasePromptMessageId: null,
+      releasePromptDispatchedAt: null,
+      releasePromptAttempts: 0,
+      releaseWorkspaceFingerprint: null,
+      releaseNudgedAt: null,
+      releaseConflictFiles: [],
+    };
+  };
 
   const createItem: VibeBoardsShape["createItem"] = (input, options) =>
     withLock(
@@ -9514,6 +9543,7 @@ export const make = Effect.gen(function* () {
             : {}),
           ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
           ...(input.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
+          ...(input.skipReview ? { skipReview: true } : {}),
           schedule: normalizedSchedule,
           nextRunAt: initialNextRunAt,
           lastTriggeredAt: null,
@@ -9566,6 +9596,15 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({
             detail:
               "An agent is working on this item. Edit the brief once it is done or needs you.",
+          });
+        }
+        if (
+          input.skipReview !== undefined &&
+          (item.status === "merging" || item.status === "done") &&
+          (item.skipReview === true) !== input.skipReview
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Skip review cannot be changed while this ticket is merging or done.",
           });
         }
 
@@ -9670,8 +9709,11 @@ export const make = Effect.gen(function* () {
             Effect.mapError(storeFailure("keeping open questions")),
           );
         }
+        const { skipReview: _prevSkipReview, ...itemBase } = item;
+        const nextSkipReview =
+          input.skipReview === undefined ? item.skipReview === true : input.skipReview;
         let next: VibeItemRecord = {
-          ...item,
+          ...itemBase,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
           ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
@@ -9693,6 +9735,7 @@ export const make = Effect.gen(function* () {
           ...(input.priorityResourceAllocation !== undefined
             ? { priorityResourceAllocation: input.priorityResourceAllocation }
             : {}),
+          ...(nextSkipReview ? { skipReview: true } : {}),
           ...(schedulePatch !== undefined ? schedulePatch : {}),
           attachments: nextAttachments,
           updatedAt: now,
@@ -9939,6 +9982,11 @@ export const make = Effect.gen(function* () {
           yield* addNote({ item: next, kind: "system", text: allocationNote });
         }
 
+        const skipReviewNote = skipReviewChangeNote(item, next, item.status);
+        if (skipReviewNote !== null) {
+          yield* addNote({ item: next, kind: "system", text: skipReviewNote });
+        }
+
         const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
         if (attachmentsChanged && vibeItemHoldsAgentSlot(item.status)) {
           let targetThreadId: ThreadId | null = null;
@@ -9999,22 +10047,29 @@ export const make = Effect.gen(function* () {
         const [before, after] = [vibeAllocationRank(item), vibeAllocationRank(next)];
         const allocationChanged =
           (before.allocated || after.allocated) && compareVibeAllocationRank(before, after) !== 0;
-        return { next, roleModelsChanged, resourceChanges, allocationChanged };
+        const skipReviewChanged = (item.skipReview === true) !== (next.skipReview === true);
+        return { next, roleModelsChanged, resourceChanges, allocationChanged, skipReviewChanged };
       }),
     ).pipe(
-      Effect.tap(({ next, roleModelsChanged, resourceChanges, allocationChanged }) =>
-        Effect.gen(function* () {
-          // The ticket's new place in line decides who gets the next device and slot.
-          if (allocationChanged) yield* reconcileResourceLeases();
-          if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
-            yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
-          }
-          if (roleModelsChanged || allocationChanged || input.schedule !== undefined) {
-            yield* finishChange(next.projectId);
-          } else if (!resourceChanges.changedProjects.has(next.projectId)) {
-            yield* changed(next.projectId);
-          }
-        }),
+      Effect.tap(
+        ({ next, roleModelsChanged, resourceChanges, allocationChanged, skipReviewChanged }) =>
+          Effect.gen(function* () {
+            // The ticket's new place in line decides who gets the next device and slot.
+            if (allocationChanged) yield* reconcileResourceLeases();
+            if (resourceChanges.changedProjects.size > 0 || resourceChanges.wake) {
+              yield* notifyLeaseChanges(resourceChanges.changedProjects, resourceChanges.wake);
+            }
+            if (
+              roleModelsChanged ||
+              allocationChanged ||
+              skipReviewChanged ||
+              input.schedule !== undefined
+            ) {
+              yield* finishChange(next.projectId);
+            } else if (!resourceChanges.changedProjects.has(next.projectId)) {
+              yield* changed(next.projectId);
+            }
+          }),
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );
@@ -18197,7 +18252,12 @@ export const make = Effect.gen(function* () {
       const inspectRecord = (item: VibeItemRecord) =>
         Effect.gen(function* (): Effect.fn.Return<VibeReleasePreviewItem, never> {
           const repositoryRoot = yield* itemRepositoryRoot(item, context);
-          const passedReview = latestPassedReviewByItem.get(item.itemId) ?? null;
+          const candidatePassedReview = latestPassedReviewByItem.get(item.itemId) ?? null;
+          const passedReview =
+            candidatePassedReview !== null &&
+            candidatePassedReview.round > (item.reviewInvalidatedThroughRound ?? 0)
+              ? candidatePassedReview
+              : null;
           const lowestGrade = passedReview ? lowestVibeGrade(passedReview.grades) : null;
           const reviewSummary = passedReview?.summary ?? null;
           const compareBranch =
@@ -18219,6 +18279,7 @@ export const make = Effect.gen(function* () {
             baseBranch: compareBranch,
             lowestGrade,
             reviewSummary,
+            ...(item.skipReview ? { skipReview: true } : {}),
             releaseApprovedAt: item.releaseApprovedAt ?? null,
             ...(mergeGroups.has(item.itemId) ? { mergeGroup: mergeGroups.get(item.itemId)! } : {}),
           };
@@ -19195,9 +19256,13 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: next,
             kind: "system",
-            text: stillAsking
-              ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
-              : "Handed in for review. The reviewer starts once this chat finishes its turn.",
+            text: next.skipReview
+              ? stillAsking
+                ? "Handed in (review skipped). The ticket will move straight to Staged once the open question is answered and this chat finishes its turn."
+                : "Handed in (review skipped). Moving straight to Staged once this chat finishes its turn."
+              : stillAsking
+                ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
+                : "Handed in for review. The reviewer starts once this chat finishes its turn.",
           });
           return { item: next, waits: false };
         }),

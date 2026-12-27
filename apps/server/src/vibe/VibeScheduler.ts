@@ -4370,8 +4370,180 @@ export const make = Effect.gen(function* () {
         : Effect.void,
     );
 
+  const stageSkippedReview = Effect.fn("VibeScheduler.stageSkippedReview")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    _context: VibeProjectContext,
+  ) {
+    // Wait if an open unanswered Builder or Advisor question card is still pending.
+    for (const askingThreadId of [item.advisorThreadId, item.workerThreadId]) {
+      if (askingThreadId === null) continue;
+      const shell = Option.getOrNull(yield* getShell(askingThreadId));
+      if (
+        shell !== null &&
+        shell.hasPendingUserInput &&
+        isVibeOwnerQuestionThread(askingThreadId) &&
+        !(yield* ownerQuestionAnsweredInChat(askingThreadId, shell))
+      ) {
+        return;
+      }
+    }
+
+    let checked: string | null = null;
+    if (item.workspaceKind === "worktree" && item.worktreePath) {
+      const submitted = yield* headCommit(boards.git, item.worktreePath).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if ((yield* knownTypecheck(item, submitted))?.status === "running") return;
+      const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
+        item,
+        item.worktreePath,
+        item.baseBranch,
+      );
+      if (unrequestedDocsScreenshots.length > 0) {
+        yield* needsYou(
+          item,
+          "review-not-submitted",
+          formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+          { builderAttempt: true },
+        );
+        return;
+      }
+      const leftovers = yield* commitVibeWorktreeLeftovers(boards.git, {
+        worktree: item.worktreePath,
+        title: item.title,
+      }).pipe(Effect.result);
+      if (
+        leftovers._tag === "Success" &&
+        !leftovers.success.ok &&
+        leftovers.success.reason === "untracked-archive"
+      ) {
+        yield* needsYou(item, "review-not-submitted", leftovers.success.detail, {
+          builderAttempt: true,
+        });
+        return;
+      }
+      if (leftovers._tag === "Failure") {
+        yield* Effect.logWarning("vibe.skip-review.leftover-commit-failed", {
+          itemId: item.itemId,
+          detail: leftovers.failure.detail,
+        });
+      }
+      const head = yield* headCommit(boards.git, item.worktreePath).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const typecheck = resolveVibeFastMode(item, board)
+        ? null
+        : yield* handInTypecheck(item, head);
+      if (typecheck?.status === "running") return;
+      if (typecheck?.status === "new-errors" && mayReturnToBuilder(item)) {
+        yield* resumeInspection(item, clip(newErrorsMessage(typecheck), 1600));
+        return;
+      }
+      checked = typecheckNote(typecheck);
+    }
+
+    const now = yield* nowIso;
+    const outcome = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const latest = yield* store.getItem(item.itemId);
+            if (Option.isNone(latest)) return null;
+            const current = latest.value;
+            if (
+              !sameBuilderAttempt(current, item) ||
+              current.submittedAt === null ||
+              current.skipReview !== true
+            ) {
+              return null;
+            }
+            const isWorktree = current.workspaceKind === "worktree";
+            const nextStatus = isWorktree ? ("ready-to-release" as const) : ("done" as const);
+            const next: VibeItemRecord = {
+              ...current,
+              status: nextStatus,
+              attention: null,
+              activeReviewId: null,
+              reviewAcknowledgment: null,
+              reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current),
+              ...resumedReviewFields(current),
+              ownerAcceptedFingerprint: null,
+              releaseApprovedAt: null,
+              releaseTargetBranch: null,
+              releaseThreadId: null,
+              releaseDecision: null,
+              releasePromptMessageId: null,
+              releasePromptDispatchedAt: null,
+              releasePromptAttempts: 0,
+              releaseWorkspaceFingerprint: null,
+              releaseAudit: null,
+              releaseNudgedAt: null,
+              releaseConflictFiles: [],
+              mergePriority: false,
+              mergeResolution: null,
+              ...(isWorktree
+                ? {}
+                : {
+                    promptText: null,
+                    resumeNote: null,
+                    completedAt: now,
+                  }),
+              workerActivityState: null,
+              lastWorkerActivityAt: now,
+              consecutiveInterruptCount: NonNegativeInt.make(0),
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            const releasedLeases = yield* store.deleteItemResourceLeases(next.itemId);
+            if (!isWorktree) {
+              yield* store.deleteDeployHoldsForItem(next.itemId);
+            }
+            return { saved: next, releasedLeases };
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("staging the skipped-review item")));
+    if (outcome === null) return;
+    const { saved, releasedLeases } = outcome;
+    if (releasedLeases.length > 0) {
+      yield* note(
+        saved,
+        `Released host resource lease on hand-in: ${releasedLeases.map((entry) => entry.resourceName).join(", ")}.`,
+      );
+      yield* boards.reconcileResourceLeases();
+    }
+    yield* boards.reconcileMergeWaits(item.projectId);
+    yield* boards.changed(item.projectId);
+    yield* boards.wake;
+    const destinationSuffix =
+      saved.status === "ready-to-release"
+        ? saved.mergeAfter
+          ? `. ${describeMergeAfter(saved, saved.mergeAfter)}.`
+          : saved.mergeGroupId != null
+            ? " — waiting for the tickets it merges together with."
+            : " — ready for Release."
+        : ".";
+    yield* note(
+      saved,
+      `Review skipped — moved straight to Staged${destinationSuffix}` +
+        (item.resumeReviewId != null
+          ? " Nothing changed since the cancelled review, so the Builder was not run again."
+          : "") +
+        (checked !== null ? ` ${checked}` : ""),
+    );
+    yield* settleDoneItemThreads(saved);
+    if (saved.status === "ready-to-release" && saved.mergedWork?.length) {
+      yield* boards.holdForMergedWork(item.itemId);
+    }
+  });
+
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (item.skipReview === true) {
+        yield* stageSkippedReview(item, board, context);
+        return;
+      }
       const round = item.reviewRound + 1;
       // A merge resolution may skip its round; the check under the lock below still caps it.
       if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit && !item.mergeResolution) {
@@ -4728,7 +4900,7 @@ export const make = Effect.gen(function* () {
       return null;
     }
     // Before the comparison, which reads the whole checkout on every pass.
-    if (yield* holdReviewForMemory(item)) return null;
+    if (!item.skipReview && (yield* holdReviewForMemory(item))) return null;
     const changed = yield* changedSinceCancelledReview(item, cancelled, context);
     if (changed === null) {
       yield* startReview(item, board, context);
@@ -8304,11 +8476,19 @@ export const make = Effect.gen(function* () {
               currentFingerprint: liveFingerprint,
             }).pipe(Effect.orElseSucceed(() => false));
           });
-        // The owner's release overrides a missing or failed review. It overrides a
+        // A skip-review hand-in invalidates earlier rounds, so an explicit owner release
+        // admits it without requiring an older review's checkout fingerprint to still match.
+        const reviewSkippedOverride =
+          member.skipReview === true &&
+          (latest?.status !== "passed" ||
+            latest.round <= (member.reviewInvalidatedThroughRound ?? 0));
+        // The owner's release overrides a missing, failed, or skipped review. It overrides a
         // passing one only for the exact checkout they accepted as-is: shipping a
         // passed item from Release still has to match what the Reviewer saw.
         const explicitOverride =
-          (latest?.status !== "passed" || member.ownerAcceptedFingerprint != null) &&
+          (latest?.status !== "passed" ||
+            member.ownerAcceptedFingerprint != null ||
+            reviewSkippedOverride) &&
           (yield* store
             .listShippingReleases(member.projectId)
             .pipe(Effect.mapError(storeFailure("checking release approval")))).some(
@@ -8318,83 +8498,102 @@ export const make = Effect.gen(function* () {
                 ? release.releaseId === member.acceptedReleaseId
                 : !release.autoApproved && release.createdAt === member.releaseApprovedAt),
           ) &&
-          (latest?.status !== "passed" || (yield* checkoutCovers(member.ownerAcceptedFingerprint)));
-        if (!explicitOverride) {
-          const blockers = releaseBlockers(
-            member,
-            latest,
-            yield* runnerGateFor({
-              repositoryRoot: member.repositoryRoot,
-              worktreePath: member.worktreePath,
-              commit: latest?.reviewedCommit,
-            }),
+          (latest?.status !== "passed" ||
+            reviewSkippedOverride ||
+            (yield* checkoutCovers(member.ownerAcceptedFingerprint)));
+
+        const checkAdmissionHygiene = Effect.gen(function* () {
+          const untrackedArchives = yield* findUntrackedVibeArchives(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
           );
-          if (atAdmission && !blockers.length) {
-            const untrackedArchives = yield* findUntrackedVibeArchives(
-              boards.git,
-              worktreePath,
-            ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-            if (untrackedArchives.length > 0) {
-              yield* stopMember(
-                member,
-                "merge-blocked",
-                formatUntrackedVibeArchiveDetail(untrackedArchives),
-              );
-              return false;
-            }
-            const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
-              member,
-              worktreePath,
-              member.baseBranch ?? targetBranch,
-            );
-            if (unrequestedDocsScreenshots.length > 0) {
-              yield* stopMember(
-                member,
-                "merge-blocked",
-                formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
-              );
-              return false;
-            }
-            // A merge resolution that skipped its re-review is admitted only on
-            // a live re-check and only for the Release Agent's audit.
-            const resolutionCovers = Effect.gen(function* () {
-              if (board.autoReleaseReview === false) return false;
-              if (!latest) return false;
-              const classified = yield* classifyResolutionCheckout(member, board, context, latest);
-              return (
-                classified?.checkout.kind === "resolution-only" &&
-                (yield* reviewProofCarriesOver(member, latest))
-              );
-            });
-            if (!latest?.workspaceFingerprint) {
-              blockers.push("The passing review recorded no checkout to compare with");
-            } else if (
-              !(yield* checkoutCovers(latest.workspaceFingerprint)) &&
-              !(yield* resolutionCovers)
-            ) {
-              yield* stopMember(
-                member,
-                "merge-blocked",
-                liveFingerprint === null
-                  ? VIBE_CHECKOUT_UNREADABLE_AT_RELEASE
-                  : VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
-                { invalidateReviews: liveFingerprint !== null },
-              );
-              return false;
-            }
-          }
-          if (blockers.length) {
+          if (untrackedArchives.length > 0) {
             yield* stopMember(
               member,
               "merge-blocked",
-              clip(
-                `${VIBE_RELEASE_RETEST_PREFIX} ${blockers.map(criterionNames(member).all).join(". ")}`,
-                VIBE_ATTENTION_NOTE_MAX_LENGTH,
-              ),
-              { invalidateReviews: true },
+              formatUntrackedVibeArchiveDetail(untrackedArchives),
             );
             return false;
           }
+          const unrequestedDocsScreenshots = yield* unrequestedDocsScreenshotsForItem(
+            member,
+            worktreePath,
+            member.baseBranch ?? targetBranch,
+          );
+          if (unrequestedDocsScreenshots.length > 0) {
+            yield* stopMember(
+              member,
+              "merge-blocked",
+              formatUnrequestedVibeDocsScreenshotsDetail(unrequestedDocsScreenshots),
+            );
+            return false;
+          }
+          return true;
+        });
+
+        if (explicitOverride) {
+          if (atAdmission) {
+            if (!(yield* checkAdmissionHygiene)) return false;
+            liveFingerprint ??= yield* workspaceFingerprint(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (liveFingerprint === null) {
+              yield* stopMember(member, "merge-blocked", VIBE_CHECKOUT_UNREADABLE_AT_RELEASE);
+              return false;
+            }
+          }
+          return true;
+        }
+
+        const blockers = releaseBlockers(
+          member,
+          latest,
+          yield* runnerGateFor({
+            repositoryRoot: member.repositoryRoot,
+            worktreePath: member.worktreePath,
+            commit: latest?.reviewedCommit,
+          }),
+        );
+        if (atAdmission && !blockers.length) {
+          if (!(yield* checkAdmissionHygiene)) return false;
+          // A merge resolution that skipped its re-review is admitted only on
+          // a live re-check and only for the Release Agent's audit.
+          const resolutionCovers = Effect.gen(function* () {
+            if (board.autoReleaseReview === false) return false;
+            if (!latest) return false;
+            const classified = yield* classifyResolutionCheckout(member, board, context, latest);
+            return (
+              classified?.checkout.kind === "resolution-only" &&
+              (yield* reviewProofCarriesOver(member, latest))
+            );
+          });
+          if (!latest?.workspaceFingerprint) {
+            blockers.push("The passing review recorded no checkout to compare with");
+          } else if (
+            !(yield* checkoutCovers(latest.workspaceFingerprint)) &&
+            !(yield* resolutionCovers)
+          ) {
+            yield* stopMember(
+              member,
+              "merge-blocked",
+              liveFingerprint === null
+                ? VIBE_CHECKOUT_UNREADABLE_AT_RELEASE
+                : VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+              { invalidateReviews: liveFingerprint !== null },
+            );
+            return false;
+          }
+        }
+        if (blockers.length) {
+          yield* stopMember(
+            member,
+            "merge-blocked",
+            clip(
+              `${VIBE_RELEASE_RETEST_PREFIX} ${blockers.map(criterionNames(member).all).join(". ")}`,
+              VIBE_ATTENTION_NOTE_MAX_LENGTH,
+            ),
+            { invalidateReviews: true },
+          );
+          return false;
         }
         return true;
       });
@@ -9266,11 +9465,12 @@ export const make = Effect.gen(function* () {
           item.releaseAudit == null &&
           item.releaseVersion === null &&
           item.baseBranch !== null &&
-          item.baseBranch === targetBranch
+          item.baseBranch === targetBranch &&
+          !(item.skipReview === true && item.ownerAcceptedFingerprint == null)
         ) {
           let fastPathCommit: string | null = null;
           let fastPathNote: string | null = null;
-          if (item.acceptedReleaseId != null) {
+          if (item.acceptedReleaseId != null && item.ownerAcceptedFingerprint != null) {
             fastPathCommit = yield* headCommit(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
             );
@@ -9283,7 +9483,12 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
             const latestGradedReview =
               allReviewsForFastPath
-                .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+                .filter(
+                  (entry) =>
+                    entry.itemId === item.itemId &&
+                    entry.status !== "invalid" &&
+                    entry.round > (item.reviewInvalidatedThroughRound ?? 0),
+                )
                 .toSorted((left, right) => left.round - right.round)
                 .at(-1) ?? null;
             // The fast path rechecks the runner gate like every other release path.

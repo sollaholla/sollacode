@@ -95,6 +95,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeSkipReviewBadge } from "./VibeSkipReview";
 import { resolveReleaseEntryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { usePendingActionGuard } from "./usePendingActionGuard";
@@ -310,6 +311,8 @@ function ReleaseItemCard({
                   <ShieldCheckIcon className="size-2.5" />
                   {item.lowestGrade}
                 </span>
+              ) : item.skipReview ? (
+                <VibeSkipReviewBadge label="Review skipped" />
               ) : null}
               {!selectable ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-micro font-medium text-sky-700 dark:text-sky-300">
@@ -459,6 +462,24 @@ function ReleaseItemCard({
                       className="chat-markdown-compact text-xs leading-relaxed text-foreground/90"
                     />
                   </div>
+                </div>
+              ) : item.skipReview && !item.lowestGrade ? (
+                <div
+                  data-slot="vibe-release-skipped-review"
+                  className="min-w-0 rounded-xl border border-violet-500/30 bg-violet-500/8 px-3 py-2 text-xs leading-relaxed text-violet-900 dark:text-violet-200"
+                >
+                  <div
+                    className={cn(
+                      SECTION_LABEL_CLASS,
+                      "mb-0.5 text-violet-700 dark:text-violet-300",
+                    )}
+                  >
+                    Review skipped (no Reviewer grades)
+                  </div>
+                  <p className="text-caption leading-snug">
+                    This ticket bypassed the Reviewer stage on hand-in and has no Reviewer grades.
+                    Inspect the diff below before shipping.
+                  </p>
                 </div>
               ) : null}
 

@@ -512,6 +512,7 @@ const ItemDbRow = Schema.Struct({
   reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   fastMode: Schema.NullOr(Schema.Number),
   priorityResourceAllocation: Schema.Number,
+  skipReview: Schema.Number,
   schedule: Schema.NullOr(Schema.fromJsonString(VibeItemSchedule)),
   schedulePaused: Schema.Number,
   nextRunAt: Schema.NullOr(IsoDateTime),
@@ -901,6 +902,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     reviewerModelSelection: row.reviewerModelSelection,
     fastMode: row.fastMode === null ? null : row.fastMode !== 0,
     ...(row.priorityResourceAllocation !== 0 ? { priorityResourceAllocation: true } : {}),
+    ...(row.skipReview !== 0 ? { skipReview: true } : {}),
     schedule: row.schedule,
     nextRunAt: row.nextRunAt,
     lastTriggeredAt: row.lastTriggeredAt,
@@ -1047,6 +1049,7 @@ const ITEM_COLUMNS = `
   reviewer_model_selection_json AS "reviewerModelSelection",
   fast_mode AS "fastMode",
   priority_resource_allocation AS "priorityResourceAllocation",
+  skip_review AS "skipReview",
   schedule_json AS "schedule",
   schedule_paused AS "schedulePaused",
   next_run_at AS "nextRunAt",
@@ -2109,6 +2112,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
         fastMode: item.fastMode == null ? null : item.fastMode ? 1 : 0,
         priorityResourceAllocation: item.priorityResourceAllocation === true ? 1 : 0,
+        skipReview: item.skipReview === true ? 1 : 0,
         scheduleJson: item.schedule ? JSON.stringify(item.schedule) : null,
         schedulePaused: item.schedule != null && item.schedule.enabled === false ? 1 : 0,
         nextRunAt: item.nextRunAt ?? null,
@@ -2140,7 +2144,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json, required_resources_json,
             builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
-            fast_mode, priority_resource_allocation, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
+            fast_mode, priority_resource_allocation, skip_review, schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
             worker_activity_state, last_worker_activity_at, consecutive_interrupt_count,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
@@ -2164,7 +2168,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releaseConflictFilesJson},
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson}, ${values.requiredResourcesJson},
             ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
-            ${values.fastMode}, ${values.priorityResourceAllocation}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
+            ${values.fastMode}, ${values.priorityResourceAllocation}, ${values.skipReview}, ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
             ${values.workerActivityState}, ${values.lastWorkerActivityAt}, ${values.consecutiveInterruptCount},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
@@ -2250,6 +2254,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
             fast_mode = ${values.fastMode},
             priority_resource_allocation = ${values.priorityResourceAllocation},
+            skip_review = ${values.skipReview},
             schedule_json = ${values.scheduleJson},
             schedule_paused = ${values.schedulePaused},
             next_run_at = ${values.nextRunAt},

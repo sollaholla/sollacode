@@ -125,6 +125,25 @@ describe("vibeBulkUpdate", () => {
     });
   });
 
+  it("turns skip review on and off, skips tickets already set that way, and refuses merging or done tickets", () => {
+    const on = { kind: "skip-review", on: true } as const;
+    const skipped = ticket({ skipReview: true });
+    expect(vibeBulkUpdate(on, ticket(), null)).toEqual({
+      patch: { skipReview: true },
+    });
+    expect(vibeBulkUpdate(on, skipped, null)).toEqual({ patch: null });
+    expect(vibeBulkUpdate({ ...on, on: false }, skipped, null)).toEqual({
+      patch: { skipReview: false },
+    });
+    expect(vibeBulkUpdate({ ...on, on: false }, ticket(), null)).toEqual({ patch: null });
+    expect(vibeBulkRefusal("skip-review", ticket({ status: "queued" }))).toBeNull();
+    expect(vibeBulkRefusal("skip-review", ticket({ status: "needs-you" }))).toBeNull();
+    expect(vibeBulkRefusal("skip-review", ticket({ status: "merging" }))).toContain("merging");
+    expect(vibeBulkRefusal("skip-review", ticket({ status: "done" }))).toContain("done");
+    expect(vibeBulkDoneLabel(on, 2)).toBe("Skip review turned on for 2 tickets");
+    expect(vibeBulkDoneLabel({ ...on, on: false }, 1)).toBe("Skip review turned off for 1 ticket");
+  });
+
   it("turns priority resource allocation on and off, and skips tickets already set that way", () => {
     const on = { kind: "priority-allocation", on: true } as const;
     const allocated = ticket({ priorityResourceAllocation: true });
