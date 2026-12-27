@@ -1871,7 +1871,7 @@ function VibeItemCard({
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
           <span
             data-testid={`vibe-item-attention-${item.itemId}`}
-            className="line-clamp-3 min-w-0 wrap-anywhere"
+            className="min-w-0 wrap-anywhere"
           >
             {attentionGuide?.sentence}
           </span>
