@@ -104,30 +104,39 @@ describe("worktree storage rows", () => {
 });
 
 describe("why a worktree is kept", () => {
+  const plain = { canDiscard: false, canStopKeeping: false };
+
+  it("points to the ticket where the row has no Keep worktree switch", () => {
+    const next = (canStopKeeping: boolean) =>
+      keptWorktreeReason("keep-worktree", { ...plain, canStopKeeping }).next;
+    expect(next(true)).toBe("Turn it off to let cleanup remove the folder.");
+    expect(next(false)).toContain("open the ticket and turn it off there");
+  });
+
   it("offers discarding only where the row has that button", () => {
-    const flags = (canDiscard: boolean) => keptWorktreeReason("git-flags", { canDiscard }).next;
+    const flags = (canDiscard: boolean) =>
+      keptWorktreeReason("git-flags", { ...plain, canDiscard }).next;
     expect(flags(true)).toContain("choose Discard worktree");
     expect(flags(false)).toContain("delete the folder yourself");
   });
 
   it("names the chat to close", () => {
-    const next = (chatTitle?: string) =>
-      keptWorktreeReason("chat", { canDiscard: false, chatTitle }).next;
+    const next = (chatTitle?: string) => keptWorktreeReason("chat", { ...plain, chatTitle }).next;
     expect(next("Poke at the result")).toContain("Archive the chat “Poke at the result”");
     expect(next()).toContain("Archive that chat");
   });
 
   it("tells what a folder that goes by itself waits for", () => {
-    const next = (cause: string) => keptWorktreeReason(cause, { canDiscard: false }).next;
+    const next = (cause: string) => keptWorktreeReason(cause, plain).next;
     expect(next("deploy")).toContain("When the deploy is done, cleanup removes it");
     expect(next("helper-chat")).toContain("When that chat closes, cleanup removes it");
     expect(next("background-job")).toContain("When the job ends, cleanup removes it");
   });
 
   it("says so when it can't tell, also for a reason only a newer server knows", () => {
-    const unknown = keptWorktreeReason("unknown", { canDiscard: false });
+    const unknown = keptWorktreeReason("unknown", plain);
     expect(unknown.why).toBe("Vibe can't tell why this folder is still here.");
-    expect(keptWorktreeReason("moon-phase", { canDiscard: false })).toEqual(unknown);
-    expect(keptWorktreeReason("toString", { canDiscard: false })).toEqual(unknown);
+    expect(keptWorktreeReason("moon-phase", plain)).toEqual(unknown);
+    expect(keptWorktreeReason("toString", plain)).toEqual(unknown);
   });
 });

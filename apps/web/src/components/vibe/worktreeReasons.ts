@@ -18,6 +18,8 @@ export interface KeptWorktreeReason {
 interface ReasonContext {
   /** The row offers Discard worktree. */
   readonly canDiscard: boolean;
+  /** The row has the Keep worktree switch. */
+  readonly canStopKeeping: boolean;
   readonly chatTitle?: string | undefined;
 }
 
@@ -35,7 +37,10 @@ const REASONS: Record<VibeKnownKeptWorktreeCause, ReasonText> = {
   "keep-worktree": {
     label: "Kept by you",
     why: "Keep worktree is on for this ticket.",
-    next: "Turn it off to let cleanup remove the folder.",
+    next: ({ canStopKeeping }) =>
+      canStopKeeping
+        ? "Turn it off to let cleanup remove the folder."
+        : "To let cleanup remove the folder, open the ticket and turn it off there.",
     outcome: "kept",
   },
   "git-flags": {

@@ -2707,6 +2707,7 @@ describe("cleanUpVibeItem", () => {
           ownerId: "item-conflict",
         });
         expect(conflictStatus.removableCleanly).toBe(false);
+        expect(conflictStatus.cause).toBe("git-state");
         expect(conflictStatus.detail).toContain("unfinished Git operation");
         expect(conflictStatus.detail).not.toContain("Git index flags");
         expect(conflictStatus.dirtyFiles).toContain("app.txt");

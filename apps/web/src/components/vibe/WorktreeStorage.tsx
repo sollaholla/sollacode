@@ -23,7 +23,11 @@ function rowReason(row: Row, canDiscard: boolean) {
   const cause = row.detail?.cause ?? row.cause;
   return cause === undefined || row.state === "clean"
     ? null
-    : keptWorktreeReason(cause, { canDiscard, chatTitle: row.chatTitle });
+    : keptWorktreeReason(cause, {
+        canDiscard,
+        canStopKeeping: row.detail?.keepWorktree !== undefined,
+        chatTitle: row.chatTitle,
+      });
 }
 
 /** Amber is for rows that need a person, so one that goes by itself never is. */

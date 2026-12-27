@@ -7296,6 +7296,8 @@ describe("VibeBoardPage", () => {
       const { page, userEvent } = await import("vite-plus/test/browser");
       await import("../../index.css");
       const GB = 1024 ** 3;
+      // One size is still missing, which makes the longest line.
+      const finished = { ...finishedWorktrees, unmeasured: NonNegativeInt.make(1) };
       const waiting: VibeItem = {
         ...makeItem("waiting", "queued"),
         title: "Add keyboard shortcuts",
@@ -7303,7 +7305,7 @@ describe("VibeBoardPage", () => {
           message: "Not enough room.",
           neededBytes: NonNegativeInt.make(14 * GB),
           freeBytes: NonNegativeInt.make(9 * GB),
-          finishedWorktrees: { ...finishedWorktrees, unmeasured: NonNegativeInt.make(1) },
+          finishedWorktrees: finished,
         },
       };
       const usageRow = (name: string, title: string, gb: number, fields: object = {}) => ({
@@ -7365,7 +7367,7 @@ describe("VibeBoardPage", () => {
       fixture.boardResult = AsyncResult.success({
         ...makeSnapshot({ items: [waiting] }),
         usesWorktrees: true,
-        finishedWorktrees,
+        finishedWorktrees: finished,
       });
       const hadDark = document.documentElement.classList.contains("dark");
       const container = document.createElement("div");
@@ -7392,10 +7394,12 @@ describe("VibeBoardPage", () => {
 
           const strip = container.querySelector('[data-testid="vibe-board-finished-worktrees"]')!;
           expectInside(strip, width);
-          expect(strip.textContent).toContain("3 finished tickets still use 52 GB here");
+          expect(strip.textContent).toContain(
+            "3 finished tickets still use at least 52 GB here. 1 size isn't known yet.",
+          );
           const seeWhy = strip.querySelector("button")!;
           expect(seeWhy.getBoundingClientRect().height).toBeLessThan(36);
-          expect(strip.getBoundingClientRect().height).toBeLessThan(76);
+          expect(strip.getBoundingClientRect().height).toBeLessThan(96);
 
           const wait = container.querySelector(
             '[data-testid="vibe-item-space-wait-waiting"] span',
