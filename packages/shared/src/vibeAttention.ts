@@ -1,0 +1,486 @@
+import type { VibeAttention, VibeItem } from "@t3tools/contracts";
+
+import {
+  isVibeMergeBlockedByLocalChanges,
+  isVibeReleaseRetestPause,
+  VIBE_COMPUTER_BUSY_PREFIX,
+  VIBE_MERGE_CANCELLED_PREFIX,
+  vibeItemHoldVetoed,
+} from "./vibe.ts";
+
+/** The one thing in the ticket's details that answers a pause. */
+export type VibeAttentionAction =
+  /** Retry, whatever it is called for this pause: Retry now, Retry merge or Retry deploy. */
+  | "retry"
+  | "open-chat"
+  /** Pick another model or account for one of the ticket's roles. */
+  | "choose-model"
+  /** Stash the target checkout's own changes, then retry the merge. */
+  | "stash-retry"
+  | "requeue"
+  | "accept"
+  /** Record what the owner saw for each `[owner]` criterion. */
+  | "attest"
+  | "inspect-changes"
+  | "undo-group"
+  | "release-history"
+  /** The answer sits in another part of the details, such as a hold decision. */
+  | "none";
+
+export interface VibeAttentionGuide {
+  /** One plain sentence that says what the person has to do. Never holds an id, commit or path. */
+  readonly sentence: string;
+  readonly action: VibeAttentionAction;
+  /** False when a plain Retry would only bring the ticket back to the same pause. */
+  readonly retryHelps: boolean;
+}
+
+/** What a toast or a push knows about a pause. A card and the details know the ticket as well. */
+export type VibeAttentionInput = Pick<VibeAttention, "kind" | "message"> &
+  Partial<Pick<VibeAttention, "stoppedBy" | "reviewerEditPause">>;
+
+export type VibeAttentionItem = Pick<VibeItem, "deployRecovery" | "mergeResolution">;
+
+/** Marks an answer other than Retry after which Retry is still the next step. */
+const RETRY_HELPS = true;
+
+const guide = (
+  sentence: string,
+  action: VibeAttentionAction,
+  retryHelps = action === "retry",
+): VibeAttentionGuide => ({ sentence, action, retryHelps });
+
+const ROLE_PATTERN = /\b(release agent|reviewer|advisor|builder)\b/iu;
+
+/** The role a message is about: the first one it names. */
+function roleIn(message: string): "Release Agent" | "Reviewer" | "Advisor" | "Builder" | null {
+  switch (ROLE_PATTERN.exec(message)?.[1]?.toLowerCase()) {
+    case "release agent":
+      return "Release Agent";
+    case "reviewer":
+      return "Reviewer";
+    case "advisor":
+      return "Advisor";
+    case "builder":
+      return "Builder";
+    default:
+      return null;
+  }
+}
+
+const SIGN_IN_PATTERN =
+  /\b(?:sign in|log ?in|logged out|authenticat\w*|unauthori[sz]ed|invalid api key)\b/iu;
+const RESTART_PATTERN = /^Solla restarted while\b/u;
+const ARCHIVE_PATTERN = /^Refused to auto-commit\b/u;
+
+const unknownReason = guide(
+  "Solla does not know why this ticket stopped, so open its chat to check.",
+  "open-chat",
+  RETRY_HELPS,
+);
+
+const restarted = (message: string) =>
+  guide(
+    `Solla restarted and the ${roleIn(message) ?? "agent"} could not carry on by itself, so retry.`,
+    "retry",
+  );
+
+const archiveInTheWay = guide(
+  "A zip or other archive is in the ticket's folder, so have it moved or deleted, then retry.",
+  "open-chat",
+  RETRY_HELPS,
+);
+
+/** A role that cannot reach its provider. The Release Agent's model is a board setting. */
+function providerRefusal(message: string, reason: "limit" | "sign-in"): VibeAttentionGuide {
+  const role = roleIn(message);
+  if (role === "Release Agent") {
+    return reason === "limit"
+      ? guide(
+          "The Release Agent reached its usage limit, so switch its model in the board's settings and retry.",
+          "retry",
+        )
+      : guide(
+          "The Release Agent is signed out, so sign in to its account or switch its model, then retry.",
+          "retry",
+        );
+  }
+  return reason === "limit"
+    ? guide(
+        `The ${role ?? "agent"} reached its usage limit, so switch its model or account, then retry.`,
+        "choose-model",
+        RETRY_HELPS,
+      )
+    : guide(
+        `The ${role ?? "agent"} is signed out, so sign in to its account or switch its model, then retry.`,
+        "choose-model",
+        RETRY_HELPS,
+      );
+}
+
+function describeSetupFailed(message: string): VibeAttentionGuide {
+  if (message.startsWith("There is no model")) {
+    const role = roleIn(message);
+    return role === "Release Agent"
+      ? guide(
+          "The Release Agent has no model, so choose one in the board's settings, then retry.",
+          "retry",
+        )
+      : guide(
+          `The ${role ?? "Builder"} has no model, so choose one, then retry.`,
+          "choose-model",
+          RETRY_HELPS,
+        );
+  }
+  if (/^Could not (?:open|move) .*\bchat\b/u.test(message)) {
+    return guide("Solla could not open the ticket's chat, so retry.", "retry");
+  }
+  if (/^Vibe requires a Git target branch/u.test(message)) return noRecoveryTarget;
+  return guide(
+    "Solla could not set up the ticket's folder, so fix the cause in the technical note, then retry.",
+    "retry",
+  );
+}
+
+const noRecoveryTarget = guide(
+  "This failed deploy has no Git branch to fix, so settle it in Release History.",
+  "release-history",
+);
+
+const unresolvedDeploys = guide(
+  "Several deploys failed, so settle them in Release History.",
+  "release-history",
+);
+
+function describeTurnFailed(message: string): VibeAttentionGuide {
+  if (RESTART_PATTERN.test(message)) return restarted(message);
+  if (/\binterrupted \d+ consecutive times\b/u.test(message)) {
+    return guide(
+      `The ${roleIn(message) ?? "agent"} kept getting interrupted, so retry, or open its chat if it happens again.`,
+      "retry",
+    );
+  }
+  if (message.startsWith("The fix is merged at")) {
+    return guide(
+      "The fix is merged but could not be deployed, so fix the cause in the technical note and retry the deploy.",
+      "retry",
+    );
+  }
+  if (message.startsWith("Handle the failures from Release History")) return unresolvedDeploys;
+  if (/^Vibe requires a Git target branch/u.test(message)) return noRecoveryTarget;
+  if (message.startsWith("Deploy failed due to authentication")) {
+    return guide(
+      "The deploy needs a sign-in or permission, so fix that and retry it in Release History.",
+      "release-history",
+    );
+  }
+  if (message.startsWith("Deploy failed due to host")) {
+    return guide(
+      "Something on the computer stopped the deploy, so fix that and retry it in Release History.",
+      "release-history",
+    );
+  }
+  if (
+    message.startsWith("A release containing only recovery work") ||
+    message.startsWith("The merged fix was deployed, but")
+  ) {
+    return guide(
+      "The deploy failed again after a fix, so look at it in Release History before you retry.",
+      "release-history",
+      RETRY_HELPS,
+    );
+  }
+  if (SIGN_IN_PATTERN.test(message)) return providerRefusal(message, "sign-in");
+  if (message.startsWith("Reviewer ")) {
+    return guide("The Reviewer ran into an error, so retry the review.", "retry");
+  }
+  if (message.startsWith("Release Agent ")) {
+    return guide("The Release Agent ran into an error, so retry the merge.", "retry");
+  }
+  return guide("The Builder ran into an error, so retry to let it carry on.", "retry");
+}
+
+function describeStopped(message: string): VibeAttentionGuide {
+  if (RESTART_PATTERN.test(message)) return restarted(message);
+  if (/^Device resource lease\b/u.test(message)) {
+    return guide(
+      "You took back a device this ticket was using, so retry when it may use it again.",
+      "retry",
+    );
+  }
+  if (message.startsWith("Release Agent ")) {
+    return guide("The release check was stopped before it finished, so retry the merge.", "retry");
+  }
+  if (message.startsWith("The provider sent nothing")) {
+    return guide(
+      `The ${roleIn(message) ?? "agent"} went quiet and did not come back, so retry.`,
+      "retry",
+    );
+  }
+  return unknownReason;
+}
+
+function describeReviewNotSubmitted(message: string): VibeAttentionGuide {
+  if (RESTART_PATTERN.test(message)) return restarted(message);
+  if (ARCHIVE_PATTERN.test(message)) return archiveInTheWay;
+  if (message.startsWith("No verifiable checkout snapshot")) {
+    return guide(
+      "Solla cannot check a folder without Git, so look at the work yourself and accept it.",
+      "accept",
+    );
+  }
+  if (/\bchat did not stop\b/u.test(message)) {
+    return guide(
+      "The chat of a cancelled review is still running, so stop it there, then retry.",
+      "open-chat",
+      RETRY_HELPS,
+    );
+  }
+  if (/^(?:Cannot verify the inspection folder|Could not verify the checkout)/u.test(message)) {
+    return guide(
+      "Solla could not read the ticket's files, so check that its folder opens, then retry.",
+      "retry",
+    );
+  }
+  if (message.startsWith("Release Agent ")) {
+    return guide("The Release Agent stopped without a decision, so retry the merge.", "retry");
+  }
+  if (message.startsWith("Reviewed checkout changed")) {
+    return guide("The files changed after the review, so retry for a new one.", "retry");
+  }
+  if (/\bscreenshots?\b/iu.test(message)) {
+    return guide(
+      "The work holds screenshots nobody asked for, so have them taken out, then retry.",
+      "open-chat",
+      RETRY_HELPS,
+    );
+  }
+  return guide("The review did not finish, so retry it.", "retry");
+}
+
+function describeDispatchFailed(message: string): VibeAttentionGuide {
+  if (/\busage or credit limit\b/iu.test(message)) return providerRefusal(message, "limit");
+  if (SIGN_IN_PATTERN.test(message)) return providerRefusal(message, "sign-in");
+  if (RESTART_PATTERN.test(message)) return restarted(message);
+  if (message.startsWith("Cannot read the builder chat")) {
+    return guide(
+      "Solla could not read the ticket's chat, so check the computer's connection, then retry.",
+      "retry",
+    );
+  }
+  return guide(
+    `The ${roleIn(message) ?? "agent"} could not start, so retry, or switch its model if it happens again.`,
+    "retry",
+  );
+}
+
+function describeMergeBlocked(attention: VibeAttentionInput): VibeAttentionGuide {
+  const { message, stoppedBy } = attention;
+  if (isVibeReleaseRetestPause(attention)) {
+    return guide(
+      "The review no longer covers this work, so send the ticket back to the queue for a new one.",
+      "requeue",
+    );
+  }
+  if (isVibeMergeBlockedByLocalChanges(message)) {
+    return guide(
+      "Unsaved changes in the target folder block this merge, so stash them and retry.",
+      "stash-retry",
+    );
+  }
+  if (stoppedBy?.kind === "owner" || message.startsWith(VIBE_MERGE_CANCELLED_PREFIX)) {
+    return guide("You cancelled this merge, so retry it when you want it to land.", "retry");
+  }
+  if (
+    stoppedBy !== undefined ||
+    /^(?:The chat ".*"|Another chat|Someone) stopped the merge into /u.test(message)
+  ) {
+    return guide("Another chat stopped this merge, so retry it if it should still land.", "retry");
+  }
+  if (/^The tickets in this merge group no longer merge into the same branch/u.test(message)) {
+    return guide(
+      "These tickets no longer merge into the same branch, so undo the group and merge them one by one.",
+      "undo-group",
+    );
+  }
+  if (message.startsWith("The release check of ")) {
+    return guide(
+      "The release check found a problem in this merge group, so read it, then retry or undo the group.",
+      "retry",
+    );
+  }
+  if (/^This (?:merge was held until|ticket was to merge together with) /u.test(message)) {
+    return /\bbranch took in the work of\b/u.test(message)
+      ? guide(
+          "The ticket this merge waited for is gone, so retry to land this one with that work in it.",
+          "retry",
+        )
+      : guide("The ticket this merge waited for is gone, so retry to merge without it.", "retry");
+  }
+  if (/\bcontain each other's work\b/u.test(message)) {
+    return guide(
+      "Two tickets hold each other's work, so retry to merge this one with both in it.",
+      "retry",
+    );
+  }
+  if (/\bNothing was closed or deleted\. Retry\b/u.test(message)) {
+    return guide(
+      "Another ticket was to bring this work along but did not, so retry to let this one go on alone.",
+      "retry",
+    );
+  }
+  if (message.startsWith("Conflicts remain in ")) {
+    return guide(
+      "This work conflicts with newer changes, so retry and the Builder can sort them out.",
+      "retry",
+    );
+  }
+  if (/\bdid not finish within\b|\bminutes without progress\b/u.test(message)) {
+    return guide("The merge took too long and was stopped, so retry it.", "retry");
+  }
+  if (/\bRelease Agent (?:chat|changed files)\b/u.test(message)) {
+    return guide("The release check did not finish, so retry the merge.", "retry");
+  }
+  return guide(
+    "The merge did not go through, so check the technical note, then retry it.",
+    "retry",
+  );
+}
+
+function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
+  const { kind, message } = attention;
+  switch (kind) {
+    case "setup-failed":
+      return describeSetupFailed(message);
+    case "low-disk":
+      return guide(
+        "This computer is low on disk space, so free some up and the ticket goes on by itself.",
+        "retry",
+      );
+    case "usage-limit":
+      return providerRefusal(message, "limit");
+    case "turn-failed":
+      return describeTurnFailed(message);
+    case "stopped":
+      return describeStopped(message);
+    case "no-submit":
+      if (message.startsWith("Inspection blocked.")) {
+        return guide(
+          "The Builder is stuck on a check, so open its chat to see what it needs.",
+          "open-chat",
+          RETRY_HELPS,
+        );
+      }
+      if (message.startsWith("Review held.")) {
+        return guide(
+          "The Builder keeps handing in with checks still open, so open its chat to see why.",
+          "open-chat",
+          RETRY_HELPS,
+        );
+      }
+      return guide("The Builder stopped before it was done, so retry to let it carry on.", "retry");
+    case "review-not-submitted":
+      return describeReviewNotSubmitted(message);
+    case "reviewer-edited": {
+      const check =
+        attention.reviewerEditPause?.source === "release" || /\brelease audit\b/u.test(message)
+          ? "release check"
+          : "review";
+      return attention.reviewerEditPause?.verificationFailed === true ||
+        message.startsWith("The checkout could not be verified")
+        ? guide(
+            `Solla could not check the files after the ${check}, so look at them and decide whether to go on.`,
+            "inspect-changes",
+          )
+        : guide(
+            `Files changed during the ${check}, so look at them and decide whether to go on.`,
+            "inspect-changes",
+          );
+    }
+    case "reviewer-edit-cancelled":
+      return guide("You cancelled the paused check, so retry when you want a new one.", "retry");
+    case "review-commit-blocked":
+    case "release-commit-blocked":
+      return ARCHIVE_PATTERN.test(message)
+        ? archiveInTheWay
+        : guide(
+            "Solla could not save the checked files to Git, so fix the cause in the technical note, then retry.",
+            "retry",
+          );
+    case "review-cap":
+      return message.startsWith("Review stopped")
+        ? guide(
+            "Some checks cannot be proven on this computer, so accept the work, or retry to try again.",
+            "accept",
+            RETRY_HELPS,
+          )
+        : guide(
+            "The review rounds are used up, so retry for more rounds or accept the work as it is.",
+            "retry",
+          );
+    case "owner-attestation":
+      return guide(
+        "Only the checks that need you are left, so confirm each one with what you saw.",
+        "attest",
+      );
+    case "owner-question":
+      return guide("An agent has a question, so answer it in the ticket's chat.", "open-chat");
+    case "scheduler-timeout":
+      return message.startsWith(VIBE_COMPUTER_BUSY_PREFIX)
+        ? guide(
+            "This computer is too busy to check the work, so close heavy programs, then retry.",
+            "retry",
+          )
+        : guide("This step took too long and was stopped, so retry it.", "retry");
+    case "merge-blocked":
+      return describeMergeBlocked(attention);
+    case "chat-deleted":
+      return guide("The ticket's chat is gone, so retry to go on in a new one.", "retry");
+    case "dispatch-failed":
+      return describeDispatchFailed(message);
+    default:
+      kind satisfies never;
+      return unknownReason;
+  }
+}
+
+/**
+ * What a paused ticket needs from the person: one plain sentence and the action that answers it.
+ *
+ * Read from the stored note, so tickets paused by an older version get a sentence as well, and
+ * the note itself stays as it was written. `item` refines the answer where the ticket's own state
+ * decides it.
+ */
+export function describeVibeAttention(
+  attention: VibeAttentionInput,
+  item?: VibeAttentionItem,
+): VibeAttentionGuide {
+  if (item) {
+    const recovery = item.deployRecovery;
+    if (vibeItemHoldVetoed(item)) {
+      return guide(
+        "You let other work go ahead of this fix, so start it or put its hold back when you are ready.",
+        "none",
+      );
+    }
+    if (recovery?.capacityHold) return unresolvedDeploys;
+    if (recovery?.targetBranch === null) return noRecoveryTarget;
+  }
+  return describeKind(attention);
+}
+
+type VibeCleanupRole = "Builder" | "Advisor" | "Reviewer" | "Deploy";
+
+/** Opens the note Solla leaves after it closes the processes of a role's ended session. */
+export const vibeSessionCleanupLead = (role: VibeCleanupRole, retired: boolean) =>
+  `${role} session ${retired ? "retired" : "interrupted"}.`;
+
+const SESSION_CLEANUP_PATTERN =
+  /^(?:Builder|Advisor|Reviewer|Deploy) session (?:interrupted|retired)\./u;
+
+/**
+ * True for a note about closing an ended session's processes. It says nothing about what the
+ * ticket is doing, so it belongs in the activity history and not on a card.
+ */
+export const isVibeSessionCleanupNote = (text: string) =>
+  SESSION_CLEANUP_PATTERN.test(text.trimStart());
