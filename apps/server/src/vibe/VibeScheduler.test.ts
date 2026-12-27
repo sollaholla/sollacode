@@ -156,6 +156,7 @@ import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   listPriorityPauseOrder,
   makeInitialReleaseRecord,
+  toVibeItem,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_SCHEDULER_STALL_MS,
   VibeBoards,
@@ -2851,6 +2852,7 @@ describe("VibeScheduler in a folder project", () => {
                 steps: "Reload the translated menu",
                 observed: "The locale service requires owner access",
                 artifact: "preferences.log:5",
+                ask: "Give this computer access to the translation service.",
               },
             ],
           },
@@ -2916,7 +2918,14 @@ describe("VibeScheduler in a folder project", () => {
         assert.strictEqual(questionsAsked(world), 1);
         const paused = yield* stopBlocked(world, item.itemId, true);
         assert.strictEqual(paused.status, "needs-you");
-        assert.include(paused.attention?.message ?? "", "locale service");
+        assert.match(
+          paused.attention?.message ?? "",
+          /^Inspection blocked\. C1 \([^)]+\) · The locale service requires owner access$/u,
+        );
+        assert.strictEqual(
+          toVibeItem(paused).attention?.ask,
+          "Give this computer access to the translation service.",
+        );
         assert.isNull(paused.activeReviewId);
         assert.strictEqual(questionsAsked(world), 1);
       }).pipe(Effect.provide(makeLayer(world)));
@@ -2979,7 +2988,7 @@ describe("VibeScheduler in a folder project", () => {
       assert.strictEqual(held.status, "working");
       assert.isNull(held.activeReviewId);
       assert.isNull(held.submittedAt);
-      assert.include(lastTurnStart(world).message.text, "C1 missing");
+      assert.match(lastTurnStart(world).message.text, /C1 \([^)]+\) missing/u);
       assert.strictEqual(held.inspection?.retries, 1);
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -4768,7 +4777,10 @@ describe("VibeScheduler in a folder project", () => {
         assert.isNull(held.activeReviewId);
         assert.isNull(held.submittedAt);
         assert.strictEqual(held.status, "working");
-        assert.include(held.resumeNote ?? held.promptText ?? "", "C1 stale");
+        assert.include(
+          held.resumeNote ?? held.promptText ?? "",
+          "C1 ([inspection] Inspect the settings page source.) stale",
+        );
       }),
     ),
   );
@@ -26472,7 +26484,7 @@ describe("review loop stops", () => {
         assert.strictEqual(stopped.attention?.kind, "review-cap");
         const message = stopped.attention?.message ?? "";
         assert.include(message, "neither the verification runner nor attested CI is available");
-        assert.include(message, "C1 require execution proof");
+        assert.match(message, /C1 \([^)]+\) require execution proof/u);
         assert.include(message, "Accept the work manually, supply owner-side evidence");
         // No Builder round and no second review.
         assert.strictEqual(turnStarts(world).length, starts);

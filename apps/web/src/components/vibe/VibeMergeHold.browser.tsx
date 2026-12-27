@@ -770,3 +770,57 @@ describe("a merge hold in a ticket's details", () => {
     }
   });
 });
+
+describe("a pause in a ticket's details", () => {
+  beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it.each([1280, 430, 320])("answers first and folds the note away at %ipx", async (width) => {
+    await page.viewport(width, 820);
+    const item: VibeItem = {
+      ...ITEM,
+      status: "needs-you",
+      workerThreadId: "builder-chat" as ThreadId,
+      attention: {
+        kind: "no-submit",
+        message: `Inspection blocked. ${Array.from({ length: 12 }, (_, index) => `C${index + 1} (The card opens) · no phone at 0123456789abcdef0123456789abcdef01234567`).join("\n")}`,
+        at: "2026-12-20T10:05:00.000Z",
+      },
+    };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Details item={item} onClose={() => undefined} />));
+    await settle(200);
+    const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const sentence = find("vibe-detail-attention");
+    const note = find("vibe-detail-technical-note");
+    const box = sentence.closest<HTMLElement>(".rounded-xl")!;
+    const controls = [...box.querySelectorAll<HTMLElement>('[data-slot="button"]')];
+    expect(sentence.textContent).toBe(
+      "The Builder is stuck on a check, so open its chat to see what it needs.",
+    );
+    expect(controls[0]!.textContent).toBe("Open Builder chat");
+    expect(note.textContent).not.toContain("0123456789abcdef");
+
+    const folded = controls.map((control) => control.getBoundingClientRect().top);
+    await act(async () => note.querySelector("button")!.click());
+    await settle(200);
+    // The whole note is there, scrolls inside its own box, and moves nothing above it.
+    const text = note.querySelector<HTMLElement>('[role="region"]')!;
+    expect(text.textContent).toContain("C12 (The card opens)");
+    expect(text.scrollHeight).toBeGreaterThan(text.clientHeight);
+    expect(controls.map((control) => control.getBoundingClientRect().top)).toEqual(folded);
+    for (const element of [sentence, note, text, ...controls]) {
+      const { left, right } = element.getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThanOrEqual(width);
+      expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+    }
+    await act(async () => root.unmount());
+  });
+});

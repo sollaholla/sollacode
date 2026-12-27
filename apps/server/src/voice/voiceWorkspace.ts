@@ -25,6 +25,7 @@ import {
   isVibeWaitingForMergeGroup,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -75,7 +76,7 @@ const byNewest = (left: ChatRow, right: ChatRow) =>
 export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | null {
   if (item.openQuestions?.some((question) => question.askedAfterReviewRound === undefined))
     return "an answer from the person";
-  if (item.attention !== null) return clip(item.attention.message, 200);
+  if (item.attention !== null) return describeVibeAttention(item.attention, item).sentence;
   if (item.wait?.state === "waiting" && item.wait.target.kind !== "item") {
     const { target, sentence } = item.wait;
     return clip(

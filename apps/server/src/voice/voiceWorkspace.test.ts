@@ -34,7 +34,9 @@ const tickets = [
   ticket("Winter tyres", "ready-to-release", {
     mergeAfter: { condition: { kind: "release" }, mergeWhenMet: false, setAt: at(1) },
   }),
-  ticket("Sky colours", "queued", { attention: { message: "Claude is out of usage." } }),
+  ticket("Sky colours", "queued", {
+    attention: { kind: "usage-limit", message: "Builder paused on a usage limit (acct 4711)." },
+  }),
   ticket("Old menu", "done", { updatedAt: at(1) }),
   ticket("New menu", "done", { updatedAt: at(2) }),
 ];
@@ -93,7 +95,12 @@ describe("read_board", () => {
             stage: "ready-to-release",
             waitsFor: "Merge held until released",
           },
-          { title: "Sky colours", stage: "queued", waitsFor: "Claude is out of usage." },
+          {
+            title: "Sky colours",
+            stage: "queued",
+            waitsFor:
+              "The Builder reached its usage limit, so switch its model or account, then retry.",
+          },
         ],
         latestDone: ["New menu", "Old menu"],
       });

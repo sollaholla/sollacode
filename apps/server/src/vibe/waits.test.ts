@@ -12,6 +12,7 @@ import {
 import { assert, describe, it } from "@effect/vitest";
 import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { findVibeStuckWaits } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -466,6 +467,11 @@ describe("a ticket that waits for a chat", () => {
           Effect.map(record(itemId), ({ status, attention }) =>
             status === "needs-you" ? (attention?.message ?? "") : status,
           );
+        /** What the card, the banner, notifications and calls say about it. */
+        const cardOf = (itemId: VibeItemId) =>
+          Effect.map(record(itemId), ({ attention }) =>
+            attention ? describeVibeAttention(attention).sentence : null,
+          );
 
         yield* sql`UPDATE projection_threads SET archived_at = ${at(START)} WHERE thread_id = ${OTHER}`;
         yield* sql`UPDATE projection_threads SET deleted_at = ${at(START)} WHERE thread_id = ${STEERING}`;
@@ -473,6 +479,10 @@ describe("a ticket that waits for a chat", () => {
         assert.strictEqual(
           yield* stopOf(archived.itemId),
           "This ticket was waiting for the Side work chat, but that chat was archived, so no answer can come from it. What was missing: the colours. Get the answer another way and tell the Builder, or choose Retry to go on without it.",
+        );
+        assert.strictEqual(
+          yield* cardOf(archived.itemId),
+          "The Side work chat this ticket waited for was archived, so get the answer another way, then retry.",
         );
         assert.include(yield* stopOf(deleted.itemId), "that chat was deleted");
         assert.strictEqual(yield* stopOf(short.itemId), "waiting-merge");
@@ -482,6 +492,10 @@ describe("a ticket that waits for a chat", () => {
         assert.include(
           yield* stopOf(short.itemId),
           "This ticket waited 2 hours for the Test results chat, and nothing came. What was missing: ten scans are still running.",
+        );
+        assert.strictEqual(
+          yield* cardOf(short.itemId),
+          "This ticket waited 2 hours for the Test results chat and nothing came, so check on it, then retry.",
         );
         assert.strictEqual(yield* stopOf(day.itemId), "waiting-merge");
 

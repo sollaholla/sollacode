@@ -369,7 +369,8 @@ function VibeTicketRoleRow({
 export interface VibeItemRoleModelChipProps {
   readonly item: VibeItem;
   readonly config: VibeItemRoleModelConfig;
-  readonly variant?: "card" | "detail";
+  /** `action`: the main button of a pause that needs another model or account. */
+  readonly variant?: "card" | "detail" | "action";
   readonly disabled?: boolean | undefined;
   readonly className?: string | undefined;
 }
@@ -623,27 +624,50 @@ export function VibeItemRoleModelChip({
 
   const timingNote = formatVibeTicketRoleUpdateTiming(item.status, item.attention?.kind);
   const isCard = variant === "card";
+  const isAction = variant === "action";
+  const triggerProps = {
+    type: "button" as const,
+    size: "xs" as const,
+    disabled,
+    ...(isAction
+      ? { variant: "default" as const }
+      : {
+          variant: "outline" as const,
+          "data-slot": "vibe-ticket-model-chip",
+          "data-testid": `vibe-item-model-chip-${item.itemId}`,
+          "data-overridden": summary.hasOverrides ? "true" : "false",
+          "aria-label": summary.ariaLabel,
+          title: summary.tooltip,
+        }),
+  };
 
-  const triggerClassName = cn(
-    isCard
-      ? cn(
-          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-          "min-w-0 max-w-full shrink",
-          summary.hasOverrides
-            ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
-            : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
-        )
-      : cn(
-          VIBE_DETAIL_ACTION_CONTROL_CLASS,
-          "min-w-0 max-w-full",
-          summary.hasOverrides
-            ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
-            : "border-border/80 bg-secondary/75 text-foreground hover:border-border hover:bg-accent",
-        ),
-    className,
-  );
+  const triggerClassName = isAction
+    ? className
+    : cn(
+        isCard
+          ? cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "min-w-0 max-w-full shrink",
+              summary.hasOverrides
+                ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
+                : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
+            )
+          : cn(
+              VIBE_DETAIL_ACTION_CONTROL_CLASS,
+              "min-w-0 max-w-full",
+              summary.hasOverrides
+                ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
+                : "border-border/80 bg-secondary/75 text-foreground hover:border-border hover:bg-accent",
+            ),
+        className,
+      );
 
-  const triggerInner = (
+  const triggerInner = isAction ? (
+    <>
+      <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
+      Choose model
+    </>
+  ) : (
     <>
       {primaryEntry ? (
         <ProviderInstanceIcon
@@ -811,16 +835,8 @@ export function VibeItemRoleModelChip({
     return (
       <>
         <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          data-slot="vibe-ticket-model-chip"
-          data-testid={`vibe-item-model-chip-${item.itemId}`}
-          data-overridden={summary.hasOverrides ? "true" : "false"}
-          aria-label={summary.ariaLabel}
+          {...triggerProps}
           aria-expanded={open}
-          disabled={disabled}
-          title={summary.tooltip}
           className={triggerClassName}
           onPointerDown={stopSurfacePropagation}
           onMouseDown={stopSurfacePropagation}
@@ -859,15 +875,7 @@ export function VibeItemRoleModelChip({
       <PopoverTrigger
         render={
           <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-slot="vibe-ticket-model-chip"
-            data-testid={`vibe-item-model-chip-${item.itemId}`}
-            data-overridden={summary.hasOverrides ? "true" : "false"}
-            aria-label={summary.ariaLabel}
-            disabled={disabled}
-            title={summary.tooltip}
+            {...triggerProps}
             className={triggerClassName}
             onPointerDown={stopSurfacePropagation}
             onMouseDown={stopSurfacePropagation}

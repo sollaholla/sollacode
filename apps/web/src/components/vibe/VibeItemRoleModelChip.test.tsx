@@ -180,7 +180,7 @@ function makeConfig(overrides: Partial<VibeItemRoleModelConfig> = {}): VibeItemR
 async function renderChip(props: {
   readonly item: VibeItem;
   readonly config: VibeItemRoleModelConfig;
-  readonly variant?: "card" | "detail";
+  readonly variant?: "card" | "detail" | "action";
   readonly onParentClick?: () => void;
 }) {
   const container = document.createElement("div");
@@ -994,5 +994,21 @@ describe("VibeItemRoleModelChip", () => {
     expect(onUpdateRoleModels).not.toHaveBeenCalled();
 
     await view.unmount();
+  });
+
+  it("opens the same editor from a pause's Choose model button", async () => {
+    const { container, unmount } = await renderChip({
+      item: makeItem(),
+      config: makeConfig(),
+      variant: "action",
+    });
+    try {
+      const button = container.querySelector("button")!;
+      expect(button.textContent).toBe("Choose model");
+      await act(async () => button.click());
+      expect(document.querySelector('[data-slot="vibe-ticket-role-models-editor"]')).not.toBeNull();
+    } finally {
+      await unmount();
+    }
   });
 });

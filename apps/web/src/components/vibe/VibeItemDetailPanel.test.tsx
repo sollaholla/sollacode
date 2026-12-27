@@ -6,6 +6,7 @@ if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !==
 }
 
 import { formatVibeMergeStopped, VIBE_COMPUTER_BUSY_PREFIX } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { VibeInvalidRequestError, VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
@@ -190,6 +191,10 @@ vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
     useIsMobile: () => fixture.narrow || original.useIsMobile(),
   };
 });
+
+vi.mock("./VibeOwnerAttestation", () => ({
+  VibeOwnerAttestation: () => <section aria-label="Owner attestation" />,
+}));
 
 import { TooltipProvider } from "../ui/tooltip";
 import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
@@ -544,7 +549,9 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       reviews: [makeReview()],
     });
     try {
-      expect(container.textContent).toContain("Review paused");
+      expect(container.querySelector("h3")?.textContent).toBe(
+        "Files changed during the review, so look at them and decide whether to go on.",
+      );
       expect(container.textContent).not.toMatch(/Retry now|Move to end of queue|Accept as-is/iu);
       const resume = button(container, "Resume anyway");
       const cancel = button(container, "Cancel");
@@ -596,7 +603,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
   it("cancels the exact release pause and exposes Retry now after the board updates", async () => {
     const { container, rerender, unmount } = await renderPanel({ item: pausedItem("release") });
     try {
-      expect(container.textContent).toContain("Release paused");
+      expect(container.textContent).toContain("during the release check, so look at");
       await act(async () => button(container, "Cancel").click());
       expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
         environmentId: ENV_ID,
@@ -2696,10 +2703,6 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(acceptButton).toBeDefined();
       expect(acceptButton!.disabled).toBe(true);
       expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
-      const shortErrorToggle = Array.from(
-        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.includes("Show full error"));
-      expect(shortErrorToggle).toBeUndefined();
     } finally {
       await heldNeedsYou.unmount();
     }
@@ -2722,29 +2725,30 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       }),
     });
     try {
-      const toggleButton = Array.from(
-        longAttentionPanel.container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.trim() === "Show full error");
-      expect(toggleButton).toBeDefined();
+      const note = longAttentionPanel.container.querySelector(
+        '[data-testid="vibe-detail-technical-note"]',
+      )!;
+      const [toggleButton, copyButton] = [...note.querySelectorAll("button")];
+      expect(toggleButton?.textContent).toBe("Technical note");
       expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
-      const clampedBody = toggleButton?.previousElementSibling;
-      expect(clampedBody?.className).toContain("line-clamp-3");
-      expect(clampedBody?.className).toContain("whitespace-pre-wrap");
+      expect(longAttentionPanel.container.textContent).not.toContain("VibeScheduler.ts");
 
-      await act(async () => {
-        toggleButton!.click();
-      });
+      await act(async () => toggleButton!.click());
       expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
-      expect(toggleButton?.textContent?.trim()).toBe("Show less");
-      expect(clampedBody?.className).not.toContain("line-clamp-3");
-      expect(clampedBody?.className).toContain("overflow-y-auto");
+      expect(note.querySelector('[role="region"]')?.textContent).toBe(longAttentionMessage);
 
-      await act(async () => {
-        toggleButton!.click();
-      });
-      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
-      expect(toggleButton?.textContent?.trim()).toBe("Show full error");
-      expect(clampedBody?.className).toContain("line-clamp-3");
+      const writeText = vi.fn(async (_text: string) => {});
+      vi.stubGlobal("navigator", { ...window.navigator, clipboard: { writeText } });
+      try {
+        await act(async () => copyButton!.click());
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(longAttentionMessage);
+        expect(copyButton?.textContent).toBe("Copied");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      await act(async () => toggleButton!.click());
+      expect(longAttentionPanel.container.textContent).not.toContain("VibeScheduler.ts");
     } finally {
       await longAttentionPanel.unmount();
     }
@@ -3221,7 +3225,7 @@ describe("VibeItemDetailPanel review cards", () => {
     };
     const merged = await renderPanel({ item: makeItem({ ...recovery, mergedCommit: "abc1234" }) });
     try {
-      expect(merged.container.textContent).toContain("could not be deployed again");
+      expect(merged.container.textContent).toContain("retry the deploy.");
       expect(merged.container.textContent).not.toMatch(/Retry recovery|Move to end of queue/u);
       await act(async () => findButton(merged.container, "Retry deploy")?.click());
       expect(fixture.retryItem).toHaveBeenCalledTimes(1);
@@ -5208,7 +5212,9 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
         const labels = [...panel.container.querySelectorAll("button")].map((button) =>
           button.textContent?.trim(),
         );
-        expect(panel.container.textContent).toContain(message);
+        const note = panel.container.querySelector('[data-testid="vibe-detail-technical-note"]')!;
+        await act(async () => note.querySelector("button")!.click());
+        expect(note.textContent).toContain(message);
         expect(labels).toContain("Retry merge");
         // Lifting a hold on a ticket that is gone is what Retry merge does.
         expect(labels).not.toContain("Lift hold");
@@ -5923,7 +5929,7 @@ describe("VibeItemDetailPanel merge resolution", () => {
       expect(timestamps?.textContent).toContain("2h ago");
 
       const stalledAlert = container.querySelector('[data-testid="vibe-detail-stalled-alert"]');
-      expect(stalledAlert?.textContent).toContain("Worker stalled");
+      expect(stalledAlert?.textContent).toContain("so retry");
       expect(stalledAlert?.textContent).toContain("3 times in a row");
 
       const rollupRow = container.querySelector('[data-testid="vibe-activity-interrupt-rollup"]');
@@ -5945,6 +5951,155 @@ describe("VibeItemDetailPanel merge resolution", () => {
       expect(rollupRow?.textContent).toContain(
         "Builder turn was interrupted before finishing. Retrying automatically.",
       );
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel answer to a pause", () => {
+  const at = "2026-12-10T10:25:00.000Z";
+  const pausedPanel = (
+    attention: Pick<NonNullable<VibeItem["attention"]>, "kind" | "message">,
+    overrides: Partial<VibeItem> = {},
+    props: Partial<Parameters<typeof renderPanel>[0]> = {},
+  ) =>
+    renderPanel({
+      item: makeItem({ status: "needs-you", attention: { ...attention, at }, ...overrides }),
+      ...props,
+    });
+  /** The controls below the sentence, in order. A filled button is the main one. */
+  const answers = (container: HTMLElement) => {
+    const box = container
+      .querySelector('[data-testid="vibe-detail-attention"]')!
+      .closest(".rounded-xl")!;
+    const note = box.querySelector('[data-testid="vibe-detail-technical-note"]')!;
+    const controls = [...box.querySelectorAll<HTMLElement>('[data-slot="button"], a')].filter(
+      (control) => !note.contains(control),
+    );
+    return {
+      all: controls.map((control) => control.textContent?.trim()),
+      main: controls
+        .filter((control) => control.className.split(" ").includes("bg-primary"))
+        .map((control) => control.textContent?.trim()),
+    };
+  };
+
+  it.each([
+    [
+      "a blocked check",
+      { kind: "no-submit", message: "Inspection blocked. C1 (The file opens) · no device" },
+      ["Open Builder chat", "Retry now", "Move to end of queue"],
+    ],
+    [
+      "an unknown reason",
+      { kind: "stopped", message: "The builder was interrupted. No reason was recorded." },
+      ["Open Builder chat", "Retry now", "Move to end of queue"],
+    ],
+    [
+      "an error",
+      { kind: "turn-failed", message: "API Error: overloaded" },
+      ["Retry now", "Move to end of queue"],
+    ],
+    [
+      "a merge the target's own changes block",
+      {
+        kind: "merge-blocked",
+        message: "The checked-out workspace has uncommitted local changes in /Users/me/acme.",
+      },
+      ["Stash local changes & retry", "Retry merge", "Move to end of queue"],
+    ],
+    [
+      "work the review no longer covers",
+      { kind: "merge-blocked", message: "Retest before release. C1 needs a check" },
+      ["Move to end of queue", "Retry merge"],
+    ],
+    [
+      "checks this computer cannot prove",
+      { kind: "review-cap", message: "Review stopped: C1 require execution proof." },
+      ["Accept this work…", "Retry now", "Move to end of queue"],
+    ],
+  ] as const)("puts the button that answers %s first", async (_name, attention, labels) => {
+    const { container, unmount } = await pausedPanel(attention);
+    try {
+      expect(answers(container)).toEqual({ all: labels, main: [labels[0]] });
+      expect(container.querySelector('[data-testid="vibe-detail-attention"]')?.textContent).toBe(
+        describeVibeAttention(attention).sentence,
+      );
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("falls back to Retry when the ticket has no chat to open", async () => {
+    const { container, unmount } = await pausedPanel(
+      { kind: "stopped", message: "No reason was recorded." },
+      { workerThreadId: null },
+    );
+    try {
+      expect(answers(container).main).toEqual(["Retry now"]);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("offers no main button that would only bring the pause back", async () => {
+    const held = await pausedPanel(
+      { kind: "review-not-submitted", message: "No verifiable checkout snapshot. Inspect it." },
+      {},
+      { activationHold: "Resolve the priority blocker first." },
+    );
+    try {
+      expect(answers(held.container)).toEqual({
+        all: ["Retry now", "Move to end of queue"],
+        main: [],
+      });
+    } finally {
+      await held.unmount();
+    }
+    const attestation = await pausedPanel({
+      kind: "owner-attestation",
+      message: "Review passed. Only owner-attested criteria remain: C1 ([owner] It opens).",
+    });
+    try {
+      const { all, main } = answers(attestation.container);
+      expect(all).toContain("Send back to Builder");
+      expect(main).not.toContain("Send back to Builder");
+    } finally {
+      await attestation.unmount();
+    }
+  });
+
+  it("sends a recovery with nothing to run to Release History once", async () => {
+    const onOpenDeployHistory = vi.fn();
+    const { container, unmount } = await pausedPanel(
+      {
+        kind: "turn-failed",
+        message: "Vibe requires a Git target branch before recovery can run.",
+      },
+      {
+        deployRecovery: {
+          releaseId: "release-v2" as never,
+          targetBranch: null,
+          deployThreadId: null,
+          failedAt: at,
+          reason: "The build broke.",
+          manual: true,
+        },
+      },
+      { onOpenDeployHistory },
+    );
+    try {
+      const history = [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent?.trim() === "Open Release History",
+      );
+      expect(history).toHaveLength(1);
+      expect(answers(container)).toEqual({
+        all: ["Open Release History"],
+        main: ["Open Release History"],
+      });
+      await act(async () => history[0]!.click());
+      expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
     } finally {
       await unmount();
     }

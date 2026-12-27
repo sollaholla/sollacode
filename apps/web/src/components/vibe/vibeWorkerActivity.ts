@@ -1,5 +1,6 @@
 import type { VibeItem, VibeNote, VibeWorkerActivityState } from "@t3tools/contracts";
 import { VIBE_NOTE_RECENT_TIMESTAMPS_MAX } from "@t3tools/contracts";
+import { isVibeSessionCleanupNote } from "@t3tools/shared/vibeAttention";
 
 import { formatTimestamp, parseTimestampDate } from "../../timestampFormat";
 
@@ -35,11 +36,11 @@ export interface ActivityNoteInterruptRollupItem {
 
 export type GroupedActivityNoteItem = ActivityNoteSingleItem | ActivityNoteInterruptRollupItem;
 
-export interface LatestCardNotePreview {
-  readonly isRollup: boolean;
-  readonly count: number;
+/** The line of a card that says what its ticket is doing. */
+export interface VibeCardActivity {
+  /** `interruption`: the role working now was cut off, so the line stands out. */
+  readonly kind: "note" | "stage" | "interruption";
   readonly text: string;
-  readonly detailText?: string | undefined;
 }
 
 const STALLED_INTERRUPT_THRESHOLD = 3;
@@ -384,19 +385,17 @@ export function vibeCardShowsMovingTime(
     | "consecutiveInterruptCount"
     | "updatedAt"
   >,
-  latestNote: VibeNote | undefined,
 ): boolean {
   return (
     item.schedule != null ||
     item.nextRunAt != null ||
-    (latestNote !== undefined && isInterruptSystemNote(latestNote)) ||
     formatWorkerActivityPresentation(item) !== null
   );
 }
 
 /** Compact one-line summary for a rolled-up interrupt notice (e.g. `"Interrupted 3x, last 4m ago"`). */
 export function formatInterruptRollupSummary(
-  entry: Pick<ActivityNoteInterruptRollupItem, "count" | "lastOccurredAt">,
+  entry: { readonly count: number; readonly lastOccurredAt: string | null | undefined },
   nowMs: number = Date.now(),
 ): string {
   const relative = formatCompactRelativeAgo(entry.lastOccurredAt, nowMs);
@@ -405,31 +404,72 @@ export function formatInterruptRollupSummary(
   return `Interrupted ${entry.count}x, last ${relative}`;
 }
 
+/** Repeats a pause the card no longer has, or shows in words of its own. */
+const PAUSE_NOTE_PREFIX = "Needs you: ";
+
 /**
- * Formats the latest note preview for a Kanban card. If the newest activity is a rolled-up
- * interrupt notice (server-grouped or legacy consecutive identical notices), returns a concise
- * counter summary instead of repeating boilerplate text.
+ * The newest note worth a card's one line, as the same object the board holds. Notes about a
+ * closed session's processes and about an earlier pause stay in the activity history.
  */
-export function formatLatestCardNotePreview(
+export function selectVibeCardNote(
   notes: ReadonlyArray<VibeNote> | undefined,
-  nowMs: number = Date.now(),
-): LatestCardNotePreview | null {
-  if (!notes || notes.length === 0) return null;
-  const newestFirst = notes.toReversed();
-  const grouped = groupActivityNotes(newestFirst);
-  const head = grouped[0];
-  if (!head) return null;
-  if (head.kind === "interrupt-rollup") {
-    return {
-      isRollup: true,
-      count: head.count,
-      text: formatInterruptRollupSummary(head, nowMs),
-      detailText: head.text,
-    };
+): VibeNote | undefined {
+  return notes?.findLast(
+    ({ kind, text }) =>
+      kind !== "system" || !(isVibeSessionCleanupNote(text) || text.startsWith(PAUSE_NOTE_PREFIX)),
+  );
+}
+
+type VibeRunningItem = Pick<
+  VibeItem,
+  | "status"
+  | "advisorThreadId"
+  | "reviewRound"
+  | "mergeResolution"
+  | "workerActivityState"
+  | "lastWorkerActivityAt"
+  | "consecutiveInterruptCount"
+>;
+
+/** Whether an agent has the ticket now, so its card always holds an activity line. */
+export const isVibeItemRunning = (item: Pick<VibeItem, "status">) =>
+  item.status === "working" || item.status === "reviewing" || item.status === "merging";
+
+/** Says that the role working now was cut off. Read from the ticket itself, never from its notes. */
+function describeInterruption(item: VibeRunningItem, nowMs: number): string | null {
+  const retrying = item.workerActivityState === "retrying";
+  const count = getConsecutiveInterruptCount(item);
+  if (count < 2) {
+    return retrying ? "Interrupted, starting again." : null;
   }
-  return {
-    isRollup: false,
-    count: 1,
-    text: head.note.text,
-  };
+  return retrying
+    ? formatInterruptRollupSummary({ count, lastOccurredAt: item.lastWorkerActivityAt }, nowMs)
+    : `Interrupted ${count}x, working again.`;
+}
+
+/** Short enough for the two lines of a narrow desktop column. */
+function describeStage(item: VibeRunningItem): string {
+  if (item.status === "merging") return "Merging into the target branch.";
+  if (item.status === "reviewing") return `The Reviewer is checking round ${item.reviewRound}.`;
+  if (item.advisorThreadId) return "The Advisor is looking at this ticket.";
+  if (item.mergeResolution) return "The Builder is preparing the merge.";
+  return item.reviewRound > 0
+    ? `The Builder is fixing round ${item.reviewRound} findings.`
+    : "The Builder is working on this ticket.";
+}
+
+/**
+ * What a card says about its ticket below the title: an interruption that still matters, the
+ * newest note, or the stage a running ticket is in. `null` when there is nothing to tell.
+ */
+export function describeVibeCardActivity(
+  item: VibeRunningItem,
+  note: VibeNote | undefined,
+  nowMs: number = Date.now(),
+): VibeCardActivity | null {
+  const running = isVibeItemRunning(item);
+  const interruption = running ? describeInterruption(item, nowMs) : null;
+  if (interruption !== null) return { kind: "interruption", text: interruption };
+  if (note !== undefined) return { kind: "note", text: note.text };
+  return running ? { kind: "stage", text: describeStage(item) } : null;
 }

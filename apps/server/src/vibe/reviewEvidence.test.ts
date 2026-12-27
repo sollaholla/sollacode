@@ -8,6 +8,7 @@ import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
+  criterionNames,
   outstandingOwnerCriteria,
   ownerAttestationMessage,
   ownerCriteriaStatus,
@@ -1254,6 +1255,38 @@ describe("owner-attested criteria", () => {
     const long = ownerAttestationMessage(many);
     expect(long.length).toBeLessThanOrEqual(1500);
     expect(long).toContain("or choose Send back to Builder or Accept as-is.");
+  });
+});
+
+describe("criterionNames", () => {
+  const long = "The export keeps every layer, its name and its order when the file is opened again";
+  const names = criterionNames({
+    title: "Acme export",
+    description: `## Acceptance\n### Desktop\n- The file opens / closes\n- ${long}`,
+  });
+
+  it("puts the start of the criterion's own line beside the id", () => {
+    expect(names.name("C1")).toBe("C1 (The file opens / closes)");
+    expect(names.name("C2")).toBe(
+      "C2 (The export keeps every layer, its name and its order when t…)",
+    );
+    expect(names.name("C9")).toBe("C9");
+  });
+
+  it("names only the leading id in a line that holds someone else's words", () => {
+    expect(names.lead("C1 · the brief calls this C2")).toBe(
+      "C1 (The file opens / closes) · the brief calls this C2",
+    );
+    expect(names.lead("No id here, not even C1")).toBe("No id here, not even C1");
+  });
+
+  it("names every id once in a line Solla wrote", () => {
+    const first = "C1 (The file opens / closes)";
+    expect(names.all("C1 cites a receipt bound to C2, not C1")).toBe(
+      `${first} cites a receipt bound to ${names.name("C2")}, not C1`,
+    );
+    const quoted = "C1 has no result for The file opens / closes";
+    expect(names.all(quoted)).toBe(quoted);
   });
 });
 

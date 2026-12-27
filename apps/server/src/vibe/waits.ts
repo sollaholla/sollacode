@@ -22,6 +22,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { describeVibeWaitTarget, formatVibeActor, vibeItemIdForThread } from "@t3tools/shared/vibe";
+import { vibeWaitChatGoneLead, vibeWaitExpiredLead } from "@t3tools/shared/vibeAttention";
 import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -516,7 +517,7 @@ const brokenWait = (
       const state = yield* store.getThreadState(row.chat.threadId);
       if (state !== "active") {
         const gone = state === "archived" ? "archived" : "deleted";
-        return `This ticket was waiting for the ${target}, but that chat was ${gone}, so no answer can come from it.${missing} Get the answer another way and tell the Builder, or choose Retry to go on without it.`;
+        return `${vibeWaitChatGoneLead(`the ${target}`, gone)}${missing} Get the answer another way and tell the Builder, or choose Retry to go on without it.`;
       }
     }
     if (row.latestAt === null || Date.parse(row.latestAt) > nowMs) return null;
@@ -526,7 +527,7 @@ const brokenWait = (
     );
     const waited =
       hours >= 48 ? `${Math.round(hours / 24)} days` : `${hours} hour${hours === 1 ? "" : "s"}`;
-    return `This ticket waited ${waited} for ${row.kind === "chat" ? "the " : ""}${target}, and nothing came.${missing} Check what is holding it up, then choose Retry to go on.`;
+    return `${vibeWaitExpiredLead(waited, row.kind === "chat" ? `the ${target}` : target)}${missing} Check what is holding it up, then choose Retry to go on.`;
   });
 
 /**

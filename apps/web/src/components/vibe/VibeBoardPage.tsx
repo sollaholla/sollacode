@@ -123,6 +123,7 @@ import {
   type VibeItemWorkflowChats,
   isVibeWaitingForMergeGroup,
 } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -461,9 +462,11 @@ import {
   VIBE_CARD_TAG_PILL_CLASS,
 } from "./vibeCardControls";
 import {
-  formatLatestCardNotePreview,
+  describeVibeCardActivity,
   formatWorkerActivityPresentation,
   isStalledEscalation,
+  isVibeItemRunning,
+  selectVibeCardNote,
   vibeCardShowsMovingTime,
 } from "./vibeWorkerActivity";
 import {
@@ -1300,7 +1303,6 @@ function VibeItemCard({
   environmentId,
   item,
   latestNote,
-  notes,
   latestReview,
   recentReleases,
   workflowChats,
@@ -1340,7 +1342,6 @@ function VibeItemCard({
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
-  readonly notes?: ReadonlyArray<VibeNote> | undefined;
   readonly latestReview: VibeReview | undefined;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly workflowChats?: VibeItemWorkflowChats | undefined;
@@ -1404,10 +1405,9 @@ function VibeItemCard({
   const scheduleInfo = getVibeItemSchedulePresentation(item, nowMs);
   const workerActivity = formatWorkerActivityPresentation(item, nowMs);
   const stalledEscalation = isStalledEscalation(item);
-  const latestNotePreview = formatLatestCardNotePreview(
-    notes ?? (latestNote ? [latestNote] : undefined),
-    nowMs,
-  );
+  const activity = describeVibeCardActivity(item, latestNote, nowMs);
+  const attentionGuide = item.attention ? describeVibeAttention(item.attention, item) : null;
+  const canRetry = onRetry !== undefined && attentionGuide?.retryHelps !== false;
   const carriedProvenance = resolveDeployRecoveryCarriedProvenance(
     item.deployRecovery,
     recentReleases,
@@ -1487,7 +1487,7 @@ function VibeItemCard({
     !isOverlay &&
     Boolean(
       hasSwapMenu ||
-      onRetry ||
+      canRetry ||
       onStart ||
       onClearMergeWait ||
       canUnblock ||
@@ -1689,7 +1689,7 @@ function VibeItemCard({
           </span>
           {workerActivity.interruptCount > 1 &&
           (workerActivity.tone === "stalled" ||
-            (workerActivity.tone === "retrying" && !latestNotePreview?.isRollup)) ? (
+            (workerActivity.tone === "retrying" && activity?.kind !== "interruption")) ? (
             <span
               data-testid={`vibe-item-interrupt-count-${item.itemId}`}
               title={workerActivity.tooltip}
@@ -1864,8 +1864,11 @@ function VibeItemCard({
           )}
         >
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
-          <span className="line-clamp-2 min-w-0 wrap-anywhere">
-            <RedactedInlineText text={item.attention.message} />
+          <span
+            data-testid={`vibe-item-attention-${item.itemId}`}
+            className="min-w-0 wrap-anywhere"
+          >
+            {attentionGuide?.sentence}
           </span>
         </div>
       ) : item.spaceWait ? (
@@ -1882,21 +1885,29 @@ function VibeItemCard({
             <RedactedInlineText text={formatVibeSpaceWait(item.spaceWait)} />
           </span>
         </div>
-      ) : mergeHeld || waits ? null : latestNotePreview ? (
-        latestNotePreview.isRollup ? (
-          <div
-            data-testid={`vibe-item-interrupt-rollup-${item.itemId}`}
-            title={latestNotePreview.detailText}
-            className="flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-2 py-1 text-caption leading-snug font-medium text-amber-800 dark:text-amber-300"
-          >
-            <RepeatIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 wrap-anywhere tabular-nums">{latestNotePreview.text}</span>
-          </div>
-        ) : (
-          <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
-            {stripMarkdownPreview(latestNotePreview.text)}
+      ) : mergeHeld || waits ? null : activity ? (
+        <div
+          data-testid={
+            activity.kind === "interruption"
+              ? `vibe-item-interrupt-rollup-${item.itemId}`
+              : `vibe-item-activity-${item.itemId}`
+          }
+          // A running card keeps two lines free, so the lane stays put when the text changes.
+          className={cn(
+            "flex min-w-0 items-start gap-1.5 text-xs leading-relaxed",
+            isVibeItemRunning(item) && "min-h-[2lh]",
+            activity.kind === "interruption"
+              ? "font-medium text-amber-800 dark:text-amber-300"
+              : "text-muted-foreground",
+          )}
+        >
+          {activity.kind === "interruption" ? (
+            <RepeatIcon className="mt-1 size-3 shrink-0" aria-hidden="true" />
+          ) : null}
+          <p className="line-clamp-2 min-w-0 wrap-anywhere tabular-nums">
+            {activity.kind === "note" ? stripMarkdownPreview(activity.text) : activity.text}
           </p>
-        )
+        </div>
       ) : item.description ? (
         <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
           {stripMarkdownPreview(item.description)}
@@ -2111,7 +2122,7 @@ function VibeItemCard({
               data-slot="vibe-card-footer-actions"
               className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
             >
-              {onRetry ? (
+              {canRetry ? (
                 <Button
                   type="button"
                   size="xs"
@@ -2121,7 +2132,7 @@ function VibeItemCard({
                   className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "shrink-0")}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onRetry();
+                    onRetry?.();
                   }}
                 >
                   Retry
@@ -2311,7 +2322,6 @@ interface VibeListCardProps {
   readonly environmentId: EnvironmentId;
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
-  readonly notes?: ReadonlyArray<VibeNote> | undefined;
   readonly reviews: ReadonlyArray<VibeReview> | undefined;
   readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly tagStyles: VibeTagStylesMap | undefined;
@@ -2564,7 +2574,6 @@ function DraggableActiveCard({
   environmentId,
   item,
   latestNote,
-  notes,
   latestReview,
   recentReleases,
   workflowChats,
@@ -2593,7 +2602,6 @@ function DraggableActiveCard({
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
-  readonly notes?: ReadonlyArray<VibeNote> | undefined;
   readonly latestReview: VibeReview | undefined;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly workflowChats?: VibeItemWorkflowChats | undefined;
@@ -2651,7 +2659,6 @@ function DraggableActiveCard({
         environmentId={environmentId}
         item={item}
         latestNote={latestNote}
-        notes={notes}
         latestReview={latestReview}
         recentReleases={recentReleases}
         workflowChats={workflowChats}
@@ -4881,11 +4888,8 @@ export function VibeBoardPage({
   }
 
   const hasLiveBoardClock = useMemo(
-    () =>
-      (snapshot?.items ?? []).some((item) =>
-        vibeCardShowsMovingTime(item, notesByItem.get(item.itemId)?.at(-1)),
-      ),
-    [notesByItem, snapshot?.items],
+    () => (snapshot?.items ?? []).some((item) => vibeCardShowsMovingTime(item)),
+    [snapshot?.items],
   );
   useEffect(() => {
     if (!hasLiveBoardClock) return;
@@ -5893,15 +5897,13 @@ export function VibeBoardPage({
   const listRoleModelConfig = useDeferredValue(itemRoleModelConfig);
   const queuedItemIds = useMemo(() => columns.queued.map((item) => item.itemId), [columns.queued]);
   const cardClock = (item: VibeItem) =>
-    vibeCardShowsMovingTime(item, notesByItem.get(item.itemId)?.at(-1))
-      ? scheduleClockMs
-      : undefined;
+    vibeCardShowsMovingTime(item) ? scheduleClockMs : undefined;
   /** What every card in a long list needs. Each value keeps its identity until it really changes. */
   const cardData = (item: VibeItem) => ({
     environmentId,
     item,
     reviews: reviewsByItem.get(item.itemId),
-    latestNote: notesByItem.get(item.itemId)?.at(-1),
+    latestNote: selectVibeCardNote(notesByItem.get(item.itemId)),
     recentReleases: releasesByItem.get(item.itemId) ?? NO_RELEASES,
     scheduleNowMs: cardClock(item),
     tagStyles: cardTagStyles,
@@ -8007,9 +8009,9 @@ export function VibeBoardPage({
                       acceptHoldMessage === null &&
                       blocker?.status === "needs-you" &&
                       blocker.attention ? (
-                        <div data-testid="vibe-queue-hold-reason" className="line-clamp-2">
+                        <div data-testid="vibe-queue-hold-reason">
                           <span className="font-medium">Stopped: </span>
-                          <RedactedInlineText text={blocker.attention.message} />
+                          {describeVibeAttention(blocker.attention, blocker).sentence}
                         </div>
                       ) : null}
                     </>
@@ -8105,8 +8107,7 @@ export function VibeBoardPage({
                   tone="amber"
                   icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
                   statusLabel="Board attention"
-                  title={<RedactedInlineText text={leadAttention.attention.message} />}
-                  titleProps={{ className: "line-clamp-2" }}
+                  title={describeVibeAttention(leadAttention.attention, leadAttention).sentence}
                   detail={attentionDetail}
                   detailFullText={attentionDetail}
                   actions={
@@ -8583,7 +8584,6 @@ export function VibeBoardPage({
                             {(item) => (
                               <SortableQueuedCard
                                 {...cardData(item)}
-                                notes={notesByItem.get(item.itemId)}
                                 actions={cardActions}
                                 isFirst={item === columns.queued[0]}
                                 isLast={item === columns.queued.at(-1)}
@@ -8697,8 +8697,7 @@ export function VibeBoardPage({
                                     mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                                     environmentId={environmentId}
                                     item={item}
-                                    latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                    notes={notesByItem.get(item.itemId)}
+                                    latestNote={selectVibeCardNote(notesByItem.get(item.itemId))}
                                     latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                                     recentReleases={recentReleases}
                                     workflowChats={resolveVibeItemWorkflowChats({
@@ -8836,8 +8835,7 @@ export function VibeBoardPage({
                                 mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                                 environmentId={environmentId}
                                 item={item}
-                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                notes={notesByItem.get(item.itemId)}
+                                latestNote={selectVibeCardNote(notesByItem.get(item.itemId))}
                                 latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                                 recentReleases={recentReleases}
                                 workflowChats={resolveVibeItemWorkflowChats({
@@ -8989,8 +8987,7 @@ export function VibeBoardPage({
                                   mergeGroup={canGroupMerges ? cardActions.mergeGroup : undefined}
                                   environmentId={environmentId}
                                   item={item}
-                                  latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                                  notes={notesByItem.get(item.itemId)}
+                                  latestNote={selectVibeCardNote(notesByItem.get(item.itemId))}
                                   latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                                   recentReleases={recentReleases}
                                   workflowChats={resolveVibeItemWorkflowChats({
@@ -9425,7 +9422,6 @@ export function VibeBoardPage({
                             {(item) => (
                               <BoardListCard
                                 {...cardData(item)}
-                                notes={notesByItem.get(item.itemId)}
                                 actions={cardActions}
                                 canSteer
                                 mergeHoldTooltip={
@@ -9577,8 +9573,7 @@ export function VibeBoardPage({
                       >
                         <VibeItemCard
                           item={draggingItem}
-                          latestNote={notesByItem.get(draggingItem.itemId)?.at(-1)}
-                          notes={notesByItem.get(draggingItem.itemId)}
+                          latestNote={selectVibeCardNote(notesByItem.get(draggingItem.itemId))}
                           latestReview={reviewsByItem.get(draggingItem.itemId)?.at(-1)}
                           recentReleases={recentReleases}
                           tagStyles={board?.tagStyles}

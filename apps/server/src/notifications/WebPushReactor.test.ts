@@ -427,6 +427,14 @@ it.effect(
         published.map((value) => value.key),
         [`vibe:item-1:${firstAt}`, `vibe:item-1:${secondAt}`],
       );
+      // A push says what to do, without the technical note.
+      assert.deepEqual(
+        published.map((value) => value.body),
+        [
+          "Task One: Solla does not know why this ticket stopped, so open its chat to check.",
+          "Task One: The Builder ran into an error, so retry to let it carry on.",
+        ],
+      );
       assert.deepEqual(cancelled, [`vibe:item-1:${firstAt}`]);
     }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
 );
