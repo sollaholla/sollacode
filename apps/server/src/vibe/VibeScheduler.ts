@@ -3492,7 +3492,9 @@ export const make = Effect.gen(function* () {
       const root = yield* boards.itemRepositoryRoot(item, context, resolved);
       const targetBranch = item.releaseTargetBranch;
       if (state === null || !root || !targetBranch) return "wait" as const;
-      const targetCommit = yield* polledBranchHead(root, targetBranch);
+      const headOf = (branch: string) =>
+        polledBranchHead(root, branch).pipe(Effect.orElseSucceed(() => null));
+      const targetCommit = yield* headOf(targetBranch);
       if (targetCommit === null) return "wait" as const;
       const { candidate, groupId } = state.group;
       if (
@@ -3504,7 +3506,7 @@ export const make = Effect.gen(function* () {
         return "own-drive" as const;
       const members: Array<{ readonly itemId: VibeItemId; readonly commit: string }> = [];
       for (const { itemId, branch } of state.members) {
-        const commit = branch ? yield* polledBranchHead(root, branch) : null;
+        const commit = branch ? yield* headOf(branch) : null;
         if (commit === null) return "wait" as const;
         members.push({ itemId, commit });
       }
@@ -11816,11 +11818,15 @@ export const make = Effect.gen(function* () {
             };
           });
           if (saved !== null) {
-            if (room !== "own-drive")
+            if (room !== "own-drive") {
+              const nowMs = yield* Clock.currentTimeMillis;
+              for (const [itemId, { retryAtMs }] of groupResumes)
+                if (retryAtMs <= nowMs) groupResumes.delete(itemId);
               groupResumes.set(
                 item.itemId,
                 yield* Effect.flatMap(describeFullDrive(room), makeSpaceRetry),
               );
+            }
             yield* note(
               saved,
               saved.status === "queued"
