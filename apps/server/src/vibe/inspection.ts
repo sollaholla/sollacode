@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 import { VIBE_MAX_REVIEW_CHECKS, type VibeReviewEvidence } from "@t3tools/contracts";
+import { VIBE_ATTENTION_ASK_MAX_LENGTH } from "@t3tools/shared/vibeAttention";
 import {
   conditionalMotion,
   documentsOnly,
@@ -36,11 +37,20 @@ export const Observation = Schema.Struct({
   control: Schema.optionalKey(field),
   retestOf: Schema.optionalKey(field),
   waiver: Schema.optionalKey(field),
-  // Last, so that a check without it keeps the token it was saved with.
+  // These two come last, so that a check without them keeps the token it was saved with.
   noVisibleChange: Schema.optionalKey(
     Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(300)).annotate({
       description:
         "Why nothing visible changes for this criterion. Replaces footage only where status shows a motionMark and the criterion itself names no visible motion. The Reviewer checks it against the diff.",
+    }),
+  ),
+  ask: Schema.optionalKey(
+    Schema.Trimmed.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(VIBE_ATTENTION_ASK_MAX_LENGTH),
+    ).annotate({
+      description:
+        "Blocked checks only. One plain sentence for the owner's card that says what they have to do, such as \"Connect the test phone to this computer, then retry.\" No check ids, commits, paths, links or code, or the card shows Solla's own sentence instead.",
     }),
   ),
 });
@@ -590,6 +600,18 @@ export function inspectionStatus(
   };
 }
 /**
+ * What the Builder asks of the owner while checks are blocked, in its own words. Null unless
+ * every check it is stuck on now asks for the same thing, since the card shows one sentence.
+ */
+export function inspectionAsk({ records }: Pick<Inspection, "records">): string | null {
+  const latest = new Map(records.map((row) => [row.criterion, row]));
+  const blocked = [...latest.values()].filter((row) => row.status === "blocked");
+  const revision = records.findLast((row) => row.status === "blocked")?.revision;
+  const asks = new Set(blocked.filter((row) => row.revision === revision).map((row) => row.ask));
+  const [ask] = asks.size === 1 ? asks : [];
+  return ask ?? null;
+}
+/**
  * The Builder's reasons for passing a check without footage, for the Reviewer's
  * prompt. Shown before the first observation, so it leaves out the evidence and
  * summary that the prompt keeps back. Empty when no check relies on a reason.
@@ -606,7 +628,8 @@ export function noVisibleChangeClaims(state: Inspection) {
     : "\nThe Builder passed these checks without motion footage, claiming that nothing visible changes. The claims are unverified. Save your own initial observation first. Then check each reason against the diff, and fail that criterion if something visible does change:\n" +
         claims.join("\n");
 }
+/** Sent in every standard Builder prompt. `promptTokenBudget.test.ts` caps the total length, so trim here when adding. */
 export const inspectionGuide =
-  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and display_image representative before/after here. Include motion {playerCameraClip,criticalFrames,zoomedContacts,rigsPosesLighting,displayedImage} with returned messageId. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. If nothing visible changes, say why in noVisibleChange. For waived quote full owner directive naming check or ID in waiver, or cite the owner's answered card from status as waiver card:<id>. If it waives only part, check the rest and record passed citing it. Mark blockers blocked. Leave owner checks to owner. Submit once with inspectionRevision from status.";
+  "Use vibe_report_progress inspection {action:'status'} for revision and missing checks. Reuse current records. Inspect each affected path against expected behavior and risks. Send {action:'record',revision,checks:[{criterion,kind,status,expected,risk,steps,observed,artifact}]}. Name the same subject in expected/observed. Use static or behavior evidence, never just builds or metrics. For visible motion use kind motion. Watch normal speed in actual player camera, inspect numbered critical frames, zoom contacts, clearance and transitions across rigs, poses and lighting. Mark defects and display_image representative before/after here. Fill every motion field, with the returned messageId in displayedImage. Preserve evidence and record failed before fixing. Retest identical risk/steps with retestOf, fix, nearby working control and changed outcome. If still failed record again and change approach until clear or blocked. If nothing visible changes, say why in noVisibleChange. For waived quote full owner directive naming check or ID in waiver, or cite the owner's answered card from status as waiver card:<id>. If it waives only part, check the rest and record passed citing it. Mark blockers blocked and say in ask what the owner must do. Leave owner checks to owner. Submit with inspectionRevision from status.";
 export const independentGuide =
   "Inspect the revision independently before reading builder claims. Save your own initial observation via vibe_report_progress with inspection {action:'review',revision,criterion,expected,observation,artifact,discrepancy} using the review revision and criterion ID. Make this your first inspection call, since status is refused until it is saved. Name the affected subject and describe what actually happened. Then compare the returned claims with direct evidence. Include evidence.reconciliation with your specific comparison. For a discrepancy, explain what changed on retest and include evidence.resolution {criterion,initialArtifact,retestArtifact,outcome:'resolved'|'unresolved'}. Approval requires a concrete passing retest of that criterion with a distinct artifact matching retestArtifact. Describe the new behavior or explain with fresh evidence why the original observation met the expectation. Reject remaining defects. On resume use status to recover your observation. Never substitute builder evidence.";

@@ -395,6 +395,10 @@
       "types": "./src/vibe.ts",
       "import": "./src/vibe.ts"
     },
+    "./vibeAttention": {
+      "types": "./src/vibeAttention.ts",
+      "import": "./src/vibeAttention.ts"
+    },
     "./vibeBoardPatches": {
       "types": "./src/vibeBoardPatches.ts",
       "import": "./src/vibeBoardPatches.ts"

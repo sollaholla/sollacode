@@ -24,6 +24,7 @@ import {
   isVibeWaitingForMergeGroup,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -73,7 +74,7 @@ const byNewest = (left: ChatRow, right: ChatRow) =>
 export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | null {
   if (item.openQuestions?.some((question) => question.askedAfterReviewRound === undefined))
     return "an answer from the person";
-  if (item.attention !== null) return clip(item.attention.message, 200);
+  if (item.attention !== null) return describeVibeAttention(item.attention, item).sentence;
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
   if (item.mergeAfter && (item.status === "ready-to-release" || isVibeContained(item))) {
     // The hold is over, so what keeps it is the ticket that holds the board.

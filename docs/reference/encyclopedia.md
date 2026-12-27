@@ -607,7 +607,7 @@ An owner-launched command for one Vibe item that keeps running across an orderly
 
 #### Criterion binding
 
-Which Vibe acceptance criteria a verification runner receipt may be cited for. An owner command lists criterion IDs in `criteria` in `vibe-verification.json`, read when the review is checked; an ad-hoc `vibe_verification` run carries the `criteria` it was started for in its receipt and its identity. [VibeVerification.ts](../../apps/server/src/vibe/verification/VibeVerification.ts) reports each proven receipt with its binding, and `reviewBlockers` in [reviewEvidence.ts](../../apps/server/src/vibe/reviewEvidence.ts) refuses a receipt cited against any other criterion, at submission and at release. See [vibe.md](../user/vibe.md#criterion-binding).
+Which Vibe acceptance criteria a verification runner receipt may be cited for. A criterion's ID is the brief's own number when every criterion has a unique one, and its position otherwise; `reviewCriteria` in [reviewCriteria.ts](../../apps/server/src/vibe/reviewCriteria.ts) decides, and migration 179 keeps tickets from before that rule on positions (`lineNumberedCriteria`). An owner command lists criterion IDs in `criteria` in `vibe-verification.json`, read when the review is checked; an ad-hoc `vibe_verification` run carries the `criteria` it was started for in its receipt and its identity. [VibeVerification.ts](../../apps/server/src/vibe/verification/VibeVerification.ts) reports each proven receipt with its binding, and `reviewBlockers` in [reviewEvidence.ts](../../apps/server/src/vibe/reviewEvidence.ts) refuses a receipt cited against any other criterion, at submission and at release. See [vibe.md](../user/vibe.md#criterion-binding).
 
 #### Pre-install drain
 

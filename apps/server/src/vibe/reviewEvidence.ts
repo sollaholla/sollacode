@@ -1,4 +1,5 @@
 import { readCi } from "./attestedCi.ts";
+import { type CriteriaBrief, readCriteria, reviewCriteria } from "./reviewCriteria.ts";
 import { reviewChoices } from "./reviewSubmission.ts";
 import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as NodeCrypto from "node:crypto";
@@ -6,7 +7,6 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   VIBE_MAX_REVIEW_CHECKS,
   VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH,
-  type VibeItem,
   type VibeOwnerAttestation,
   type VibeOwnerCriterion,
   type VibeReview,
@@ -20,140 +20,46 @@ import {
   type RunnerGate,
 } from "./verification/VibeVerification.ts";
 
+export { reviewCriteria };
+
 export const evidenceBytes = (evidence: VibeReviewEvidence) =>
   Buffer.byteLength(JSON.stringify(evidence));
 
-type Brief = Pick<VibeItem, "title" | "description"> & { readonly projectId?: string };
+type Brief = CriteriaBrief & { readonly projectId?: string };
 type Round = Pick<
   VibeReviewRecord,
   "reviewId" | "reviewedCommit" | "workspaceFingerprint" | "targetGrade" | "fastMode"
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
-/**
- * Leading `[owner]` or `[owner-attested]` marker on the criterion line itself
- * (optionally combined with leading `[execution]`/`[runtime]`/`[inspection]`
- * tags in either order). Anchored to the start of `leaf` so quoting `` `[owner]` ``
- * in prose never classifies a criterion as `owner`.
- */
-const ownerMarker =
-  /^(?:\[(?:execution|runtime|inspection)\]\s*)*\[owner(?:-attested)?\](?=$|\s|[:-])/iu;
-const executionMarker = /^(?:\[inspection\]\s*)*\[(?:execution|runtime)\](?=$|\s|[:-])/iu;
-const inspectionMarker = /^\[inspection\](?=$|\s|[:-])/iu;
+const namedCriterion = (id: string, leaf: string, max: number) =>
+  `${id} (${leaf.length > max ? `${leaf.slice(0, max - 1).trimEnd()}…` : leaf})`;
 
-export type VibeCriterionKind = "standard" | "execution" | "inspection" | "owner";
+const CRITERION_NAME_MAX_LENGTH = 60;
 
-function requiredKind(text: string, title: string, leaf: string): VibeCriterionKind {
-  // Explicit bracket markers only — never guess requirements from English prose.
-  // The owner marker wins over [execution]: no runner or CI receipt can satisfy it.
-  if (ownerMarker.test(leaf)) return "owner";
-  if (
-    executionMarker.test(leaf) ||
-    /\[(?:execution|runtime)\]/iu.test(text) ||
-    /^\[(?:execution|runtime)\]/iu.test(title)
-  ) {
-    return "execution";
-  }
-  if (inspectionMarker.test(leaf) || /^\[inspection\]/iu.test(title)) {
-    return "inspection";
-  }
-  return "standard";
-}
-
-/**
- * Above this line count, an unstructured brief with no `## Acceptance` heading is
- * treated as prose rather than a line-by-line checklist, falling back to the title
- * plus any explicit `[owner]` lines.
- */
-const MAX_UNSTRUCTURED_CRITERIA = 32;
-
-/**
- * Extracts review criteria from the item brief.
- *
- * Uses an explicit `## Acceptance` / `## Acceptance Criteria` section when present
- * (capped at `VIBE_MAX_REVIEW_CHECKS`); otherwise uses brief lines up to
- * `MAX_UNSTRUCTURED_CRITERIA` or falls back to the item title (preserving any
- * explicit `[owner]` lines) so valid long briefs never deadlock review.
- */
-export function reviewCriteria(item: Brief) {
-  const all: { text: string; leaf: string }[] = [];
-  const selected: { text: string; leaf: string }[] = [];
-  const path: { depth: number; label: string }[] = [];
-  let acceptanceDepth = 0;
-  let fence: { char: "`" | "~"; length: number } | null = null;
-  for (const raw of item.description.split(/\r?\n/u)) {
-    const line = raw.trim();
-    if (fence) {
-      const close = /^(`{3,}|~{3,})\s*$/u.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
-        fence = null;
-      }
-      continue;
-    }
-    const open = /^(`{3,}|~{3,})(.*)$/u.exec(line);
-    if (open) {
-      const marker = open[1]!;
-      const char = marker[0] as "`" | "~";
-      // Backtick info strings cannot contain backticks (CommonMark fenced code block).
-      if (char === "~" || !open[2]!.includes("`")) {
-        fence = { char, length: marker.length };
-        continue;
-      }
-    }
-    if (!line) continue;
-    const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
-    const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
-    const acceptance = /^acceptance(?: criteria)?\s*:?$/iu.test(label);
-    const inlineAcceptance = heading
-      ? /^acceptance(?: criteria)?\s*:\s*(.+)$/iu.exec(label)?.[1]?.trim()
-      : undefined;
-    if (inlineAcceptance) {
-      if (selected.length < VIBE_MAX_REVIEW_CHECKS) {
-        selected.push({ text: inlineAcceptance, leaf: inlineAcceptance });
-      }
-      all.push({ text: inlineAcceptance, leaf: inlineAcceptance });
-      continue;
-    }
-    if (heading || acceptance) {
-      const depth = heading?.[1]?.length ?? 1;
-      while (path.length && path[path.length - 1]!.depth >= depth) path.pop();
-      if (depth <= acceptanceDepth) acceptanceDepth = 0;
-      if (acceptance && !acceptanceDepth) acceptanceDepth = depth;
-      if (acceptanceDepth && depth > acceptanceDepth) {
-        path.push({ depth, label });
-      }
-      continue;
-    }
-    const text = line.replace(/^(?:[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, "").trim();
-    if (!text || /^([-*+]|\d+[.)])$/u.test(text)) continue;
-    if (acceptanceDepth && selected.length < VIBE_MAX_REVIEW_CHECKS) {
-      selected.push({
-        text: [...path.map((section) => section.label), text].join(" / "),
-        leaf: text,
+/** Puts the start of a criterion's text beside its id, for messages a person reads. */
+export function criterionNames(item: Brief) {
+  const leaves = new Map(readCriteria(item).map(({ id, leaf }) => [id, leaf]));
+  const name = (id: string) => {
+    const leaf = leaves.get(id);
+    return leaf === undefined ? id : namedCriterion(id, leaf, CRITERION_NAME_MAX_LENGTH);
+  };
+  return {
+    name,
+    /** Names only the id a line opens with: ids further on may be the author's own numbering. */
+    lead: (line: string) => line.replace(/^C\d+(?=\s)/u, name),
+    /** Names each id once, in a line Solla wrote itself. */
+    all: (line: string) => {
+      // This one quotes the criterion already.
+      if (/^C\d+ has no result for /u.test(line)) return line;
+      const named = new Set<string>();
+      return line.replace(/\bC\d+(?=[\s,;]|$)/gu, (id) => {
+        if (named.has(id)) return id;
+        named.add(id);
+        return name(id);
       });
-    }
-    all.push({ text, leaf: text });
-  }
-  const resolved: { text: string; leaf: string }[] = [...selected];
-  if (!resolved.length) {
-    if (all.length > 0 && all.length <= MAX_UNSTRUCTURED_CRITERIA) {
-      resolved.push(...all);
-    } else {
-      const title = item.title.trim() || "Complete the requested work";
-      const explicitOwners = all.filter(({ leaf }) => ownerMarker.test(leaf));
-      if (explicitOwners.length > 0) {
-        resolved.push(...explicitOwners.slice(0, VIBE_MAX_REVIEW_CHECKS - 1));
-      }
-      if (resolved.length < VIBE_MAX_REVIEW_CHECKS) {
-        resolved.unshift({ text: title, leaf: title });
-      }
-    }
-  }
-  return resolved.slice(0, VIBE_MAX_REVIEW_CHECKS).map(({ text, leaf }, i) => ({
-    id: `C${i + 1}`,
-    text,
-    required: requiredKind(text, item.title, leaf),
-  }));
+    },
+  };
 }
 
 /**
@@ -272,10 +178,7 @@ export function carriedOwnerAttestations(
 /** The Needs-you message for a passed review waiting on owner attestation. */
 export function ownerAttestationMessage(outstanding: ReadonlyArray<VibeOwnerCriterion>) {
   const named = outstanding
-    .map(({ criterion, text }) => {
-      const leaf = text.split(" / ").at(-1) ?? text;
-      return `${criterion} (${leaf.length > 120 ? `${leaf.slice(0, 119)}…` : leaf})`;
-    })
+    .map(({ criterion, text }) => namedCriterion(criterion, text.split(" / ").at(-1) ?? text, 120))
     .join("; ");
   const tail =
     ". Attest each one from this item with what you ran and the result, or choose Send back to Builder or Accept as-is.";
@@ -487,7 +390,7 @@ export function reviewBlockers(
   }
   if (!evidence || evidence.revision !== reviewRevision(item, review)) {
     return [
-      `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
+      `Missing or stale evidence for ${criteria.length === 1 ? "the acceptance check" : `all ${criteria.length} acceptance checks`} at ${reviewRevision(item, review)}`,
     ];
   }
   // Fast rounds are reviewed statically, so required runner commands do not gate them.
@@ -773,7 +676,9 @@ export function classifyVerificationOnlyFailure(input: {
     review.targetGrade,
     new Set(unavailableIds),
   );
-  const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
+  const names = criterionNames(item);
+  const criteriaLabel =
+    unresolvedIds.length > 0 ? unresolvedIds.map(names.name).join(", ") : "runtime criteria";
 
   if (!attestationAvailable && unavailableIds.length > 0 && !codeDefects) {
     return {

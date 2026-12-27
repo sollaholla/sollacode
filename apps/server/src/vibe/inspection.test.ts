@@ -13,11 +13,13 @@ import {
   folderStamp,
   independentGuide,
   inspectionFor,
+  inspectionAsk,
   inspectionStatus,
   noVisibleChangeClaims,
   recordChecks,
   reconciled,
 } from "./inspection.ts";
+import { reviewCriteria } from "./reviewCriteria.ts";
 
 const decodeInspection = Schema.decodeUnknownSync(Inspection);
 /** Reads a row the way the store does. */
@@ -352,6 +354,43 @@ describe("builder inspection", () => {
       expect(inspectionFor({ ...item, ...changes, inspection: state }).records).toHaveLength(0);
     }
   });
+  it("passes on the Builder's own sentence for the owner when it covers every blocked check", () => {
+    const two = [criteria[0]!, { ...criteria[0]!, id: "C2" }];
+    const block = (state: Inspection, criterion: string, ask?: string) => {
+      const blockedCheck = {
+        ...check,
+        criterion,
+        status: "blocked" as const,
+        observed: "The preferences service is offline",
+        ...(ask === undefined ? {} : { ask }),
+      };
+      const input = { action: "record" as const, revision: "a", checks: [blockedCheck] };
+      return accepted(recordChecks(state, input, "a", two, "", NO_OWNER_CARDS));
+    };
+    const ask = "Start the preferences service, then retry.";
+
+    const without = block(empty, "C1");
+    // A check saved before the field existed keeps its token.
+    expect(without.records[0]).not.toHaveProperty("ask");
+    const one = block(empty, "C1", ask);
+    expect(one.records[0]!.token).not.toBe(without.records[0]!.token);
+
+    expect(inspectionAsk(empty)).toBeNull();
+    expect(inspectionAsk(without)).toBeNull();
+    expect(inspectionAsk(one)).toBe(ask);
+    expect(inspectionAsk(block(one, "C2", ask))).toBe(ask);
+    expect(inspectionAsk(block(one, "C2"))).toBeNull();
+    expect(inspectionAsk(block(one, "C2", "Connect a phone, then retry."))).toBeNull();
+    // Only what the Builder said last about a check counts, and only for the newest attempt.
+    expect(inspectionAsk(block(one, "C1"))).toBeNull();
+    const [row] = one.records;
+    expect(
+      inspectionAsk({
+        records: [row!, { ...row!, criterion: "C2", revision: "b", ask: "Plug it in." }],
+      }),
+    ).toBe("Plug it in.");
+    expect(inspectionAsk({ records: [row!, { ...row!, status: "passed" }] })).toBeNull();
+  });
   it("retains the original failure through a block and a fix that fails again", () => {
     const failed = accepted(
       record(empty, "a", { status: "failed", observed: "English replaces French after reopening" }),
@@ -559,6 +598,55 @@ describe("builder inspection", () => {
   ])("honors an explicit exemption %s", (waiver) => {
     const state = accepted(record(empty, "a", { status: "waived", waiver }, waiver));
     expect(inspectionStatus(state, "a", criteria, NO_OWNER_CARDS).ready).toBe(true);
+  });
+  it("applies a quoted waiver to the criterion the brief gives that ID", () => {
+    const description = [
+      "Skip C19",
+      "## Acceptance",
+      "From this ticket:",
+      "- C19: Restore the selected language",
+      "- C1: Remember the language after reload",
+    ].join("\n");
+    const waive = (criterion: string) =>
+      recordChecks(
+        empty,
+        {
+          action: "record",
+          revision: "a",
+          checks: [{ ...check, criterion, status: "waived", waiver: "Skip C19" }],
+        },
+        "a",
+        reviewCriteria({ title: item.title, description }),
+        description,
+        NO_OWNER_CARDS,
+      );
+    expect(accepted(waive("C19")).records).toHaveLength(1);
+    expect(waive("C1")).toMatch(/explicit owner/);
+    expect(waive("C2")).toMatch(/Record only the listed/);
+  });
+  it("keeps a ticket's earlier records ready when it stays on line numbers", () => {
+    const description =
+      "## Acceptance\nLanguage menu:\n- C2: French stays selected after reload\n- C1: The menu still shows French";
+    const saved = { ...item, description, lineNumberedCriteria: true };
+    const revision = contentRevision(inspectionFor(saved), "tree");
+    const listed = reviewCriteria(saved);
+    const state = accepted(
+      recordChecks(
+        inspectionFor(saved),
+        {
+          action: "record",
+          revision,
+          checks: ["C1", "C2", "C3"].map((criterion) => ({ ...check, criterion })),
+        },
+        revision,
+        listed,
+        description,
+        NO_OWNER_CARDS,
+      ),
+    );
+    const after = inspectionFor({ ...saved, inspection: state });
+    expect(contentRevision(after, "tree")).toBe(revision);
+    expect(inspectionStatus(after, revision, listed, NO_OWNER_CARDS).ready).toBe(true);
   });
   it("requires a fresh displayed frame after a failed motion check", () => {
     const motion = {

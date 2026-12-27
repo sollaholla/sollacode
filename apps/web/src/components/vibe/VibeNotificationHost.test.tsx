@@ -108,7 +108,8 @@ it.each([true, false])(
       await render(null);
       await render(["second"]);
       await render(["second"]);
-      const description = "second: Check the chat and retry.";
+      const description =
+        "second: The agent could not start, so retry, or switch its model if it happens again.";
       if (focused) {
         expect(fixture.update).toHaveBeenCalledTimes(1);
         expect(fixture.update).toHaveBeenCalledWith(

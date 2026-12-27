@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -99,7 +100,7 @@ function EnvironmentVibeNotificationWatcher({
           isUsage: item.kind === "usage-limit",
           isDeployFailure: false,
           title: item.title,
-          message: item.message,
+          message: describeVibeAttention(item).sentence,
         });
       }
       for (const failure of board.deployFailures ?? []) {

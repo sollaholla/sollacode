@@ -20,6 +20,7 @@ import {
   publishSharedThreadObservation,
 } from "../provider/sharedConversationRegistry.ts";
 import { formatVibeChatInactiveDetail, formatVibeItemStatusLabel } from "@t3tools/shared/vibe";
+import { vibeSessionCleanupLead } from "@t3tools/shared/vibeAttention";
 import { Clock, DateTime, Duration, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import {
@@ -439,8 +440,8 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           : [];
       const evidenceCount = row.evidence_count ?? evidence.length;
       const note =
-        role(row.thread_id) +
-        (row.retiring ? " session retired. " : " session interrupted. ") +
+        vibeSessionCleanupLead(role(row.thread_id), Boolean(row.retiring)) +
+        " " +
         (interrupted.length
           ? "Interrupted jobs last observed as " + summary(interrupted) + ". "
           : "") +

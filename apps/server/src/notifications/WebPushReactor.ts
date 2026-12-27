@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPrompt";
 import { isUsageLockedError } from "@t3tools/shared/threadPause";
+import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
@@ -274,7 +275,7 @@ export const WebPushReactorLive = Layer.effectDiscard(
                       item.kind === "usage-limit"
                         ? "Vibe board paused on usage limit"
                         : "Vibe board needs attention",
-                    body: `${item.title}: ${item.message}`,
+                    body: `${item.title}: ${describeVibeAttention(item).sentence}`,
                     path: `/vibe/${encodeURIComponent(environmentId)}/${encodeURIComponent(board.projectId)}`,
                     createdAt: item.at,
                   });

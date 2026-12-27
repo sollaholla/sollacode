@@ -1,6 +1,6 @@
 # Vibe pauses when a checkout changes
 
-When files change during review or a release audit, the item moves to **Needs you**. Vibe also pauses if it cannot verify the checkout. The item keeps its slot while you decide. Select the card or choose **Inspect item** from the board alert.
+When files change during review or a release audit, the item moves to **Needs you**. Vibe also pauses if it cannot verify the checkout. The card says which of the two happened. The item keeps its slot while you decide. Select the card or choose **Inspect item** from the board alert.
 
 - Choose **Inspect checkout changes** to see a diff of the checkout at that moment. **Resume anyway** accepts that exact version, including any part of a large diff that the preview omits. If the checkout changes after inspection, choose **Refresh changes**, review the new diff, and confirm again. If Git has pruned the original checkout snapshot, the panel labels the commit it uses for comparison.
 - A passing review advances to Staged or Release. A failing review sends the existing feedback to the Builder after Vibe verifies the accepted checkout. If there are no grades, the Builder verifies the work again in the same checkout. An approved release commits the accepted changes before landing them, and a moved release target requires a fresh audit. A release audit that requested changes sends the release feedback to the Builder after verifying the accepted checkout, and a release audit that settled without a decision commits the accepted changes and starts a fresh audit.
