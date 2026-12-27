@@ -27,6 +27,7 @@ import {
   VibeDeployRecovery,
   VibeItemCreateInput,
   VibeItemMoveInput,
+  VibeItemResetPreview,
   VibeItemSchedule,
   VibeItemStartInput,
   VibeItemStatus,
@@ -1419,5 +1420,31 @@ describe("Vibe merges held on purpose", () => {
     expect(() =>
       decodeVibeItem(held({ condition: { kind: "time" }, mergeWhenMet: false, setAt: at })),
     ).toThrow();
+  });
+});
+
+describe("Vibe item reset contracts", () => {
+  const decodeResetPreview = Schema.decodeUnknownSync(VibeItemResetPreview);
+
+  it("keeps unsavedWorkNote optional on reset previews for older servers", () => {
+    const base = {
+      refusal: null,
+      uncommittedFiles: 2,
+      unmergedCommits: 1,
+      worktreeBytes: 4096,
+      keepWorktree: false,
+    };
+    const older = decodeResetPreview(base);
+    expect("unsavedWorkNote" in older).toBe(false);
+    expect(decodeResetPreview({ ...base, unsavedWorkNote: null }).unsavedWorkNote).toBeNull();
+    expect(
+      decodeResetPreview({
+        ...base,
+        unsavedWorkNote:
+          "Contains another Git repository (vendor), whose files and history will also be deleted.",
+      }).unsavedWorkNote,
+    ).toBe(
+      "Contains another Git repository (vendor), whose files and history will also be deleted.",
+    );
   });
 });

@@ -1948,7 +1948,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -2112,7 +2112,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"

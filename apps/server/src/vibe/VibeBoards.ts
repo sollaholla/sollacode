@@ -387,6 +387,8 @@ import {
   compareVibeAllocationRank,
   vibeAllocationOutranks,
   vibeAllocationRank,
+  describeVibeSpaceCameBack,
+  sumVibeWorktreeSpace,
 } from "@t3tools/shared/vibe";
 import { VIBE_BLOCKED_CHECK_PREFIX } from "@t3tools/shared/vibeAttention";
 import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
@@ -562,11 +564,10 @@ import {
   type VibeGitError,
 } from "./vibeGit.ts";
 import {
-  captureUnsavedWork,
-  countUnsavedWork,
   dropSavedWorkRef,
-  savedWorkRef,
-  writeSavedWorkRef,
+  inspectUnsavedWork,
+  prepareDiscardResetWork,
+  worktreeMetadataFingerprint,
 } from "./vibeSavedWork.ts";
 import { identityWithoutDevice, sameVibeDirectoryIdentity } from "./fileIdentity.ts";
 import {
@@ -609,6 +610,7 @@ import {
   worktreesDirPresent,
 } from "./vibeStorage.ts";
 import { DatabaseStorage } from "../persistence/DatabaseCompaction.ts";
+import { privateFolderBytes } from "./worktreePrivateSize.ts";
 import { sweepRunsDirectoryEntries } from "./verification/orphanSweep.ts";
 import { activeVerificationRunPaths } from "./verification/runner.ts";
 import {
@@ -665,9 +667,13 @@ const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
 const FINISHED_WORKTREE_GRACE_MS = 5 * 60_000;
 /** One maintenance pass starts no further measurement after this long. */
 const WORKTREE_SIZE_PASS_MS = 60_000;
-const WORKTREE_SIZE_TIMEOUT = "60 seconds";
+const WORKTREE_SIZE_TIMEOUT_MS = 60_000;
 /** A worktree too large for the first try gets this long on the next ones. */
-const WORKTREE_SIZE_RETRY_TIMEOUT = "3 minutes";
+const WORKTREE_SIZE_RETRY_TIMEOUT_MS = 3 * 60_000;
+/** All sizes for the storage dialog together. */
+const WORKTREE_USAGE_TIMEOUT_MS = 15_000;
+/** A smaller rise in free space after a reset is as likely other work on the drive. */
+const RESET_FREED_MIN_BYTES = 1024 ** 2;
 /** How much the numbers on a waiting card must move before the board is sent again. */
 const SPACE_WAIT_UPDATE_STEP_BYTES = 128 * 1024 ** 2;
 /** Earlier worktree folders a board remembers although no item uses them. */
@@ -1042,8 +1048,9 @@ export interface VibeBoardsShape {
   readonly previewItemReset: (itemId: VibeItemId) => Effect.Effect<VibeItemResetPreview, VibeError>;
   /**
    * Removes a queued item's worktree and branch and gives it a new chat, so its next
-   * start begins from the current target branch. Unmerged and uncommitted work is saved
-   * under a hidden Git ref first; when that fails, nothing changes.
+   * start begins from the current target branch. Unmerged and uncommitted work is
+   * deleted for good with no hidden Git backup; if the checkout changes during the
+   * reset, nothing is removed.
    */
   readonly resetItem: (itemId: VibeItemId) => Effect.Effect<VibeItemResetResult, VibeError>;
   /** Items being reset. Read under `withLock`: none of them may start. */
@@ -8351,31 +8358,34 @@ export const make = Effect.gen(function* () {
       return moved ? [] : [path];
     });
     if (paths.length === 0) return null;
-    let bytes = 0;
-    let unmeasured = 0;
-    for (const path of paths) {
-      const size = worktreeSizes.get(path)?.bytes ?? null;
-      if (size === null) unmeasured += 1;
-      else bytes += size;
-    }
+    const total = sumVibeWorktreeSpace(
+      paths.map((path) => worktreeSizes.get(path) ?? { bytes: null }),
+    );
     return {
-      count: NonNegativeInt.make(paths.length),
-      bytes: NonNegativeInt.make(bytes),
-      unmeasured: NonNegativeInt.make(unmeasured),
+      count: NonNegativeInt.make(total.count),
+      bytes: NonNegativeInt.make(total.bytes),
+      ...(total.privateBytes === undefined
+        ? {}
+        : { privateBytes: NonNegativeInt.make(total.privateBytes) }),
+      unmeasured: NonNegativeInt.make(total.unmeasured),
     };
   };
+  const privateBytesField = (size: { readonly privateBytes: number | null } | undefined) =>
+    size == null || size.privateBytes === null
+      ? {}
+      : { worktreePrivateBytes: NonNegativeInt.make(size.privateBytes) };
   /** What the server knows about an item's checkout beyond its saved record. */
   const liveCheckoutFields = (
     item: Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">,
     finished: VibeFinishedWorktrees | null,
-  ): Pick<VibeItem, "spaceWait" | "worktreeBytes"> => {
+  ): Pick<VibeItem, "spaceWait" | "worktreeBytes" | "worktreePrivateBytes"> => {
     const entry = spaceWaits.get(item.itemId);
     const wait = entry?.stage === item.status ? entry.wait : null;
     // An agent at work changes the size all the time, so only parked items show it.
-    const bytes =
+    const size =
       item.worktreePath && !vibeItemHoldsAgentSlot(item.status)
-        ? (worktreeSizes.get(item.worktreePath)?.bytes ?? null)
-        : null;
+        ? worktreeSizes.get(item.worktreePath)
+        : undefined;
     return {
       ...(wait === null
         ? {}
@@ -8385,7 +8395,9 @@ export const make = Effect.gen(function* () {
                 ? { ...wait, finishedWorktrees: finished }
                 : wait,
           }),
-      ...(bytes === null ? {} : { worktreeBytes: NonNegativeInt.make(bytes) }),
+      ...(size == null || size.bytes === null
+        ? {}
+        : { worktreeBytes: NonNegativeInt.make(size.bytes), ...privateBytesField(size) }),
     };
   };
 
@@ -12897,27 +12909,34 @@ export const make = Effect.gen(function* () {
   const previewItemReset: VibeBoardsShape["previewItemReset"] = (itemId) =>
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
+      // The last known size: the dialog never waits for a measurement.
+      const size = item.worktreePath === null ? undefined : worktreeSizes.get(item.worktreePath);
       const preview = {
         refusal: null,
         uncommittedFiles: null,
         unmergedCommits: null,
-        worktreeBytes:
-          item.worktreePath === null ? null : (worktreeSizes.get(item.worktreePath)?.bytes ?? null),
+        worktreeBytes: size?.bytes ?? null,
+        ...privateBytesField(size),
         keepWorktree: item.keepWorktree === true,
+        unsavedWorkNote: null,
       } satisfies VibeItemResetPreview;
       if (resettingItems.has(itemId)) return { ...preview, refusal: RESETTING_REFUSAL };
       const check = yield* checkItemReset(item);
       if (check.refusal !== null) return { ...preview, refusal: check.refusal };
       const { refusal } = yield* inspectResetCheckout(check.item);
       if (refusal !== null) return { ...preview, refusal };
-      const { uncommittedFiles, unmergedCommits } = yield* countUnsavedWork(git, {
-        worktree: check.item.worktreePath,
-        baseBranch: check.item.baseBranch,
-      }).pipe(Effect.mapError(resetGitFailure));
+      const { uncommittedFiles, unmergedCommits, unsavedWorkNote } = yield* inspectUnsavedWork(
+        git,
+        {
+          worktree: check.item.worktreePath,
+          baseBranch: check.item.baseBranch,
+        },
+      ).pipe(Effect.mapError(resetGitFailure));
       return {
         ...preview,
         uncommittedFiles: NonNegativeInt.make(uncommittedFiles),
         unmergedCommits: NonNegativeInt.make(unmergedCommits),
+        unsavedWorkNote,
       };
     });
 
@@ -13001,19 +13020,34 @@ export const make = Effect.gen(function* () {
       );
     }).pipe(Effect.ignoreCause({ log: true }));
 
-  /** Removes the checkout a reset released. Maintenance retries what cannot go now. */
-  const removeResetCheckout = (record: DeletedWorktree, discardToken: string | null) =>
-    withWorktreeDisk(
+  /**
+   * Removes the checkout a reset released. Maintenance retries what cannot go now.
+   * `freedBytes` is how much the drive's free space rose, null when that says nothing.
+   */
+  const removeResetCheckout = (record: DeletedWorktree, discardToken: string | null) => {
+    const remove = Effect.gen(function* () {
+      const result = yield* cleanUpItemWorktreeBestEffort(record);
+      if (result.worktreeRemoved || discardToken === null) return result;
+      // The owner confirmed losing ignored files such as .env, which automatic
+      // cleanup keeps. The token only fits the checkout as it was inspected.
+      return yield* cleanUpItemWorktreeBestEffort(record, {
+        discardTokens: new Set([discardToken]),
+      });
+    });
+    return withWorktreeDisk(
       Effect.gen(function* () {
-        const result = yield* cleanUpItemWorktreeBestEffort(record);
-        if (result.worktreeRemoved || discardToken === null) return result;
-        // The owner confirmed losing ignored files such as .env, which automatic
-        // cleanup keeps. The token only fits the checkout as it was inspected.
-        return yield* cleanUpItemWorktreeBestEffort(record, {
-          discardTokens: new Set([discardToken]),
-        });
+        const readFree = destinationFreeBytes(NodePath.dirname(record.worktreePath));
+        const before = yield* readFree;
+        const result = yield* remove;
+        const after = result.worktreeRemoved ? yield* readFree : null;
+        const freed = before === null || after === null ? 0 : after - before;
+        return {
+          ...result,
+          freedBytes: freed >= RESET_FREED_MIN_BYTES ? NonNegativeInt.make(freed) : null,
+        };
       }),
     );
+  };
 
   /** Archives chats that a reset left open because the app stopped or a chat was busy. */
   const finishInterruptedResets = Effect.gen(function* () {
@@ -13023,45 +13057,6 @@ export const make = Effect.gen(function* () {
       yield* changed(item.projectId);
     }
   }).pipe(Effect.ignoreCause({ log: true }));
-
-  /**
-   * Saves the checkout's work under a new hidden ref. The ref is recorded first, so one
-   * left by a crash is still dropped with its item. `null` when there is nothing to save.
-   */
-  const saveResetWork = Effect.fn("VibeBoards.saveResetWork")(function* (
-    item: ResetCheckout,
-    attempt: number,
-  ) {
-    const { fingerprint, commit } = yield* captureUnsavedWork(git, {
-      worktree: item.worktreePath,
-      baseBranch: item.baseBranch,
-      title: item.title,
-    }).pipe(Effect.mapError(resetGitFailure));
-    if (commit === null) return { fingerprint, ref: null, forget: Effect.void };
-    const ref = savedWorkRef(
-      item.itemId,
-      `${attempt}-${NodeCrypto.randomBytes(4).toString("hex")}`,
-    );
-    const root = item.repositoryRoot;
-    const forget = dropSavedWorkRef(git, { root, ref, commit }).pipe(
-      Effect.flatMap((dropped) => (dropped ? store.forgetSavedWork(ref) : Effect.void)),
-      Effect.ignoreCause({ log: true }),
-    );
-    yield* store
-      .rememberSavedWork({
-        ref,
-        itemId: item.itemId,
-        repositoryRoot: root,
-        commit,
-        createdAt: yield* nowIso,
-      })
-      .pipe(Effect.mapError(storeFailure("saving the item's work")));
-    yield* writeSavedWorkRef(git, { root, ref, commit }).pipe(
-      Effect.mapError(resetGitFailure),
-      Effect.tapError(() => forget),
-    );
-    return { fingerprint, ref, forget };
-  });
 
   /** Releases the item from its checkout and chats in one transaction, or refuses. */
   const commitItemReset = (
@@ -13081,7 +13076,7 @@ export const make = Effect.gen(function* () {
         return yield* new VibeInvalidRequestError({ detail: inspected.refusal });
       }
       const record = yield* deletionRecord(item);
-      const fingerprint = yield* workspaceFingerprint(git, item.worktreePath).pipe(
+      const fingerprint = yield* worktreeMetadataFingerprint(git, item.worktreePath).pipe(
         Effect.mapError(resetGitFailure),
       );
       if (
@@ -13090,7 +13085,7 @@ export const make = Effect.gen(function* () {
         fingerprint !== expected.fingerprint
       ) {
         return yield* new VibeInvalidRequestError({
-          detail: "The worktree changed while its work was being saved. Nothing was removed.",
+          detail: "The worktree changed during the reset. Nothing was removed.",
         });
       }
 
@@ -13168,18 +13163,18 @@ export const make = Effect.gen(function* () {
         yield* ensureBoard(item.projectId),
         context,
       );
-      const saved = yield* saveResetWork(item, (item.reset?.count ?? 0) + 1);
-      // Uninterruptible, so the saved work is never dropped after the item let go of it.
+      const prepared = yield* prepareDiscardResetWork(git, {
+        worktree: item.worktreePath,
+        baseBranch: item.baseBranch,
+      }).pipe(Effect.mapError(resetGitFailure));
+      // Uninterruptible, so the checkout release transaction always finishes cleanly.
       const { previous, next, record, discardToken } = yield* withLock(
         commitItemReset(
           itemId,
-          { worktreePath: item.worktreePath, fingerprint: saved.fingerprint },
+          { worktreePath: item.worktreePath, fingerprint: prepared.fingerprint },
           modelSelection,
         ),
-      ).pipe(
-        Effect.onError(() => saved.forget),
-        Effect.uninterruptible,
-      );
+      ).pipe(Effect.uninterruptible);
 
       // The item is reset from here on; everything below can be finished later.
       if (modelSelection !== null) yield* openResetChat(next, modelSelection);
@@ -13196,10 +13191,11 @@ export const make = Effect.gen(function* () {
           removed.worktreeRemoved
             ? `Reset: removed the worktree${removed.branchDeleted ? ` and branch ${record.branch}` : ""}.`
             : "Reset: the old worktree could not be removed yet, so it is still listed under Storage.",
+          ...(removed.freedBytes === null ? [] : [describeVibeSpaceCameBack(removed.freedBytes)]),
           "The next start begins from the current target branch in a new chat.",
-          saved.ref === null
-            ? "There was no unsaved work."
-            : `Earlier work is saved until this item is done or deleted. To get it back, run: git branch recovered-work ${saved.ref}`,
+          prepared.hasUnsavedWork
+            ? "Unsaved work was deleted with no copy kept."
+            : "There was no unsaved work.",
         ].join(" "),
       });
       yield* finishChange(item.projectId);
@@ -13207,8 +13203,9 @@ export const make = Effect.gen(function* () {
       return {
         item: toVibeItem(Option.getOrElse(latest, () => next)),
         worktreeRemoved: removed.worktreeRemoved,
-        savedWorkRef: saved.ref,
+        savedWorkRef: null,
         notes: [...removed.notes],
+        ...(removed.freedBytes === null ? {} : { freedBytes: removed.freedBytes }),
       } satisfies VibeItemResetResult;
     });
 
@@ -15759,6 +15756,8 @@ export const make = Effect.gen(function* () {
     string,
     {
       readonly bytes: number | null;
+      /** What removal gives back at least; null when that is unknown. */
+      readonly privateBytes: number | null;
       readonly atMs: number;
       readonly updatedAt: string | null;
       /** Measurements in a row that found no size. */
@@ -15780,16 +15779,32 @@ export const make = Effect.gen(function* () {
   }
   const saveWorktreeSize = (
     worktreePath: string,
-    bytes: number | null,
+    size: { readonly bytes: number | null; readonly privateBytes: number | null },
     updatedAt: string | null,
     failed = false,
   ) =>
     Effect.map(Clock.currentTimeMillis, (atMs) => {
+      const { bytes } = size;
       const before = worktreeSizes.get(worktreePath);
       const failures = failed ? (before?.failures ?? 0) + 1 : 0;
-      worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt, failures });
-      return (before?.bytes ?? null) !== bytes;
+      // An earlier private size only still fits a folder of the same size.
+      const known = size.privateBytes ?? (before?.bytes === bytes ? before.privateBytes : null);
+      const privateBytes = bytes === null || known === null ? null : Math.min(known, bytes);
+      worktreeSizes.set(worktreePath, { bytes, privateBytes, atMs, updatedAt, failures });
+      return (before?.bytes ?? null) !== bytes || (before?.privateBytes ?? null) !== privateBytes;
     });
+  /** The slower private size, only within what is left until `deadlineMs`. */
+  const measurePrivateBytes = (worktreePath: string, deadlineMs: number) =>
+    Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+      nowMs >= deadlineMs
+        ? Effect.succeed(null)
+        : privateFolderBytes(worktreePath).pipe(
+            Effect.timeoutOrElse({
+              duration: deadlineMs - nowMs,
+              orElse: () => Effect.succeed(null),
+            }),
+          ),
+    );
   /** Checkouts that tickets left when they were cleared or deleted. A reset one is not finished. */
   const listLeftoverCheckouts = store
     .listDeletedWorktrees()
@@ -15821,20 +15836,32 @@ export const make = Effect.gen(function* () {
       );
     const updated = new Set<ProjectId>();
     for (const { projectId, worktreePath, updatedAt } of due) {
+      const known = worktreeSizes.get(worktreePath);
+      const failedBefore = (known?.failures ?? 0) > 0;
+      const measureStartedMs = yield* Clock.currentTimeMillis;
       const { usage } = yield* measureWorktrees(
         worktreePath,
         [{ worktreePath, title: null, state: "protected" }],
-        (worktreeSizes.get(worktreePath)?.failures ?? 0) > 0
-          ? WORKTREE_SIZE_RETRY_TIMEOUT
-          : WORKTREE_SIZE_TIMEOUT,
+        failedBefore ? WORKTREE_SIZE_RETRY_TIMEOUT_MS : WORKTREE_SIZE_TIMEOUT_MS,
       );
       const measured = usage[0]?.bytes ?? null;
+      const privateBytes =
+        measured === null
+          ? null
+          : yield* measurePrivateBytes(
+              worktreePath,
+              measureStartedMs +
+                (failedBefore || known?.privateBytes === null
+                  ? WORKTREE_SIZE_RETRY_TIMEOUT_MS
+                  : WORKTREE_SIZE_TIMEOUT_MS),
+            );
       // Too slow or unreadable this time says nothing about the last known size.
       const bytes =
         measured === null && (yield* pathExistsOnDisk(worktreePath))
-          ? (worktreeSizes.get(worktreePath)?.bytes ?? null)
+          ? (known?.bytes ?? null)
           : measured;
-      if (yield* saveWorktreeSize(worktreePath, bytes, updatedAt, measured === null))
+      const size = { bytes, privateBytes };
+      if (yield* saveWorktreeSize(worktreePath, size, updatedAt, measured === null))
         updated.add(projectId);
       if ((yield* Clock.currentTimeMillis) - startedMs >= WORKTREE_SIZE_PASS_MS) break;
     }
@@ -16539,19 +16566,42 @@ export const make = Effect.gen(function* () {
       const board = yield* store
         .getBoard(projectId)
         .pipe(Effect.mapError(storeFailure("reading the worktree folder")));
+      const deadlineMs = (yield* Clock.currentTimeMillis) + WORKTREE_USAGE_TIMEOUT_MS;
       const measured = yield* measureWorktrees(
         Option.getOrNull(board)?.worktreesDir ?? serverConfig.value.worktreesDir,
         [...rows.values()],
+        WORKTREE_USAGE_TIMEOUT_MS,
       );
       let sizesChanged = false;
-      for (const { worktreePath, bytes } of measured.usage) {
-        // Out of time is not a new answer; keep what is known.
-        if (bytes === null) continue;
-        const known = worktreeSizes.get(worktreePath)?.updatedAt ?? null;
-        if (yield* saveWorktreeSize(worktreePath, bytes, known)) sizesChanged = true;
+      const save = (worktreePath: string, bytes: number, privateBytes: number | null) =>
+        saveWorktreeSize(
+          worktreePath,
+          { bytes, privateBytes },
+          worktreeSizes.get(worktreePath)?.updatedAt ?? null,
+        ).pipe(Effect.map((moved) => void (sizesChanged ||= moved)));
+      // Out of time is not a new answer; keep what is known.
+      const sized = measured.usage.flatMap(({ worktreePath, bytes }) =>
+        bytes === null ? [] : [{ worktreePath, bytes }],
+      );
+      for (const { worktreePath, bytes } of sized) yield* save(worktreePath, bytes, null);
+      // Then what removal frees, largest first, where it is not known yet. An agent at work
+      // changes its checkout all the time, so that one is left alone.
+      const busy = new Set(
+        active.flatMap((item) =>
+          vibeItemHoldsAgentSlot(item.status) && item.worktreePath ? [item.worktreePath] : [],
+        ),
+      );
+      for (const { worktreePath, bytes } of sized) {
+        if (busy.has(worktreePath) || worktreeSizes.get(worktreePath)?.privateBytes != null)
+          continue;
+        yield* save(worktreePath, bytes, yield* measurePrivateBytes(worktreePath, deadlineMs));
       }
       if (sizesChanged) yield* changed(projectId);
-      return { ...result, ...measured };
+      const usage = measured.usage.map((row) => {
+        const known = row.bytes === null ? null : worktreeSizes.get(row.worktreePath)?.privateBytes;
+        return known == null ? row : { ...row, privateBytes: NonNegativeInt.make(known) };
+      });
+      return { ...result, ...measured, usage };
     });
 
   const resolveBoardSteering = (board: VibeStoredBoard) =>

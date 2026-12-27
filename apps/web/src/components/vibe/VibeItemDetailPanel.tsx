@@ -3337,7 +3337,7 @@ export function VibeItemDetailPanel({
                       Merged {item.mergedCommit.slice(0, 7)}
                     </span>
                   ) : null}
-                  <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+                  <VibeWorktreeSizePill item={item} />
                 </div>
               ) : null}
             </div>

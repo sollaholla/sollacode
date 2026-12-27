@@ -290,6 +290,7 @@ const fixture = vi.hoisted(() => ({
       unmergedCommits: 0,
       worktreeBytes: 4096,
       keepWorktree: false,
+      unsavedWorkNote: null as string | null,
     },
   })),
   resetItem: vi.fn(async (_args?: unknown) => ({
@@ -2843,7 +2844,9 @@ describe("VibeBoardPage", () => {
       expect(container.querySelectorAll('[data-testid^="vibe-item-space-wait-"]')).toHaveLength(1);
       const sizes = Array.from(container.querySelectorAll('[data-slot="vibe-worktree-size"]'));
       expect(new Set(sizes.map((size) => size.textContent))).toEqual(
-        new Set(["Worktree size 3.00 GB"]),
+        new Set([
+          "Removing the worktree frees up to 3 GB. Files shared with other copies stay in use, so it can be less.",
+        ]),
       );
 
       await act(async () => {
@@ -7301,10 +7304,16 @@ describe("VibeBoardPage", () => {
       await import("../../index.css");
       const GB = 1024 ** 3;
       // One size is still missing, which makes the longest line.
-      const finished = { ...finishedWorktrees, unmeasured: NonNegativeInt.make(1) };
+      const finished = {
+        ...finishedWorktrees,
+        privateBytes: NonNegativeInt.make(11 * GB),
+        unmeasured: NonNegativeInt.make(1),
+      };
       const waiting: VibeItem = {
         ...makeItem("waiting", "queued"),
         title: "Add keyboard shortcuts",
+        worktreeBytes: NonNegativeInt.make(75 * GB),
+        worktreePrivateBytes: NonNegativeInt.make(11 * GB),
         spaceWait: {
           message: "Not enough room.",
           neededBytes: NonNegativeInt.make(14 * GB),
@@ -7341,19 +7350,30 @@ describe("VibeBoardPage", () => {
           notes: [],
           freeBytes: 13 * GB,
           usage: [
-            usageRow("flags", "Faster startup on slow drives", 21, { state: "review" }),
-            usageRow("deploying", "Remember the last open tab", 14, { cause: "deploy" }),
+            usageRow("flags", "Faster startup on slow drives", 75, {
+              state: "review",
+              privateBytes: NonNegativeInt.make(11 * GB),
+            }),
+            usageRow("deploying", "Remember the last open tab", 14, {
+              cause: "deploy",
+              privateBytes: NonNegativeInt.make(10 * GB),
+            }),
             usageRow("chat", "Import settings from a file", 9, {
               itemId: "item-chat",
               cause: "chat",
               chatTitle: "Try the importer with a very long list of old settings",
+              privateBytes: NonNegativeInt.make(9 * GB),
             }),
             usageRow("failed", "Quieter notifications", 5, {
               itemId: "item-failed",
               cause: "failed-deploy",
+              privateBytes: NonNegativeInt.make(5 * GB),
             }),
             usageRow("unknown", "Sort projects by name", 2, { state: "unverified" }),
-            usageRow("clean", "Fix the date picker", 1, { state: "clean" }),
+            usageRow("clean", "Fix the date picker", 20, {
+              state: "clean",
+              privateBytes: NonNegativeInt.make(1 * GB),
+            }),
           ],
           keptDetails: [
             keptRow("flags", "Faster startup on slow drives", {
@@ -7403,11 +7423,15 @@ describe("VibeBoardPage", () => {
           const strip = container.querySelector('[data-testid="vibe-board-finished-worktrees"]')!;
           expectInside(strip, width);
           expect(strip.textContent).toContain(
-            "3 finished tickets still use at least 52 GB here. 1 size isn't known yet.",
+            "3 finished tickets still have worktrees here. Removing them frees at least 11 GB. 1 size isn't known yet.",
           );
           const seeWhy = strip.querySelector("button")!;
           expect(seeWhy.getBoundingClientRect().height).toBeLessThan(36);
           expect(strip.getBoundingClientRect().height).toBeLessThan(96);
+
+          const pill = container.querySelector('[data-slot="vibe-worktree-size"]')!;
+          expectInside(pill, width);
+          expect(pill.getBoundingClientRect().height).toBeLessThan(30);
 
           const wait = container.querySelector(
             '[data-testid="vibe-item-space-wait-waiting"] span',
@@ -8104,12 +8128,12 @@ describe("VibeBoardPage", () => {
     try {
       await render();
       expect(strip()?.querySelector('[role="status"]')?.textContent).toBe(
-        "3 finished tickets still use 52 GB here",
+        "3 finished tickets still have worktrees here. Removing them frees up to 52 GB.",
       );
       expect(strip()!.closest('[data-testid="vibe-board-alerts"]')).not.toBeNull();
       expect(
         container.querySelector('[data-testid="vibe-item-space-wait-waiting"]')?.textContent,
-      ).toContain("3 finished tickets still use 52 GB here.");
+      ).toContain("3 finished tickets still have worktrees here. Removing them frees up to 52 GB.");
 
       await act(async () => strip()!.querySelector("button")!.click());
       const [row, heldRow] = document.querySelectorAll('[role="dialog"] details');
@@ -19918,20 +19942,91 @@ describe("VibeBoardPage", () => {
         const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
         return itemId === "q1"
           ? { ...preview, value: { ...preview.value, refusal: "Its checkout is in use." } }
-          : { ...preview, value: { ...preview.value, uncommittedFiles: 2 } };
+          : {
+              ...preview,
+              value: {
+                ...preview.value,
+                uncommittedFiles: 2,
+                unmergedCommits: 1,
+                unsavedWorkNote:
+                  "Contains another Git repository (vendor), whose files and history will also be deleted.",
+              },
+            };
       }) as unknown as typeof usual);
       try {
         await ui.select("queue", "q0", "q1", "q2");
         await ui.inBar("Reset 2 of 3…");
         const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
         expect(confirm.textContent).toContain("Reset 1 ticket?");
-        expect(confirm.textContent).toContain("2 uncommitted files");
+        expect(confirm.textContent).toContain(
+          "2 uncommitted files and 1 unmerged commit will be deleted for good.",
+        );
+        expect(confirm.textContent).toContain(
+          "Item q0: Contains another Git repository (vendor), whose files and history will also be deleted.",
+        );
+        expect(confirm.textContent).not.toContain("hidden copy");
+        expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
         expect(confirm.textContent).toContain("Item q1: Its checkout is in use.");
         expect(fixture.resetItem).not.toHaveBeenCalled();
         await ui.press(ui.buttonIn(confirm, "Reset 1 ticket"));
         expect(inputs(fixture.resetItem)).toEqual([{ itemId: "q0" }]);
       } finally {
         fixture.previewItemReset.mockImplementation(usual);
+        await ui.close();
+      }
+    });
+
+    it("totals bulk reset honestly across shared, unknown and unmeasured worktrees and reports freed space", async () => {
+      const GB = 1024 ** 3;
+      const ui = await openBoard(
+        queue(3, (index) => ({
+          workspaceKind: "worktree",
+          worktreePath: `/Users/me/acme-q${index}`,
+          branch: `vibe/q${index}`,
+        })),
+      );
+      const usualPreview = fixture.previewItemReset.getMockImplementation()!;
+      const usualReset = fixture.resetItem.getMockImplementation()!;
+      fixture.previewItemReset.mockImplementation((async (args: unknown) => {
+        const preview = await usualPreview(args);
+        const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
+        if (itemId === "q0")
+          return {
+            ...preview,
+            value: { ...preview.value, worktreeBytes: 75 * GB, worktreePrivateBytes: 11 * GB },
+          };
+        if (itemId === "q1")
+          return { ...preview, value: { ...preview.value, worktreeBytes: 25 * GB } };
+        return { ...preview, value: { ...preview.value, worktreeBytes: null } };
+      }) as unknown as typeof usualPreview);
+      fixture.resetItem.mockImplementation((async (args: unknown) => {
+        const result = await usualReset(args);
+        const { itemId } = (args as { readonly input: { readonly itemId: string } }).input;
+        if (itemId === "q0") return { ...result, value: { ...result.value, freedBytes: 8 * GB } };
+        if (itemId === "q1") return { ...result, value: { ...result.value, freedBytes: 3 * GB } };
+        return result;
+      }) as unknown as typeof usualReset);
+      try {
+        await ui.select("queue", "q0", "q1", "q2");
+        await ui.inBar("Reset…");
+        const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+        expect(confirm.textContent).toContain("3 worktrees and their branches are removed.");
+        expect(confirm.textContent).toContain("This frees at least 11 GB.");
+        expect(confirm.textContent).toContain(
+          "The measured folders are 100 GB together, and some of that may be shared with other copies.",
+        );
+        expect(confirm.textContent).toContain("1 size isn't known yet.");
+        await ui.press(ui.buttonIn(confirm, "Reset 3 tickets"));
+        expect(ui.toasts).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "success",
+            title: "Reset 3 tickets",
+            description: "About 11 GB of disk space came back.",
+          }),
+        );
+      } finally {
+        fixture.previewItemReset.mockImplementation(usualPreview);
+        fixture.resetItem.mockImplementation(usualReset);
         await ui.close();
       }
     });

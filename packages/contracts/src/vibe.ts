@@ -1285,6 +1285,8 @@ export const VibeFinishedWorktrees = Schema.Struct({
   count: NonNegativeInt,
   /** Total of the sizes that are known. */
   bytes: NonNegativeInt,
+  /** The least removing them gives back, see `VibeItem.worktreePrivateBytes`. */
+  privateBytes: Schema.optionalKey(NonNegativeInt),
   /** How many of `count` have no known size, and so are missing from `bytes`. */
   unmeasured: NonNegativeInt,
 });
@@ -1350,6 +1352,11 @@ export const VibeItem = Schema.Struct({
   spaceWait: Schema.optionalKey(VibeItemSpaceWait),
   /** Last measured disk size of the item's parked worktree; omitted until measured. */
   worktreeBytes: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The part of `worktreeBytes` no other copy shared when it was last measured: the least
+   * that removing the worktree gives back. Omitted when the drive cannot tell.
+   */
+  worktreePrivateBytes: Schema.optionalKey(NonNegativeInt),
   /**
    * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
    * first, then those of earlier Reviewers the item no longer waits for.
@@ -2211,8 +2218,15 @@ export const VibeItemResetPreview = Schema.Struct({
   unmergedCommits: Schema.NullOr(NonNegativeInt),
   /** Last measured size of the worktree; null when unknown. */
   worktreeBytes: Schema.NullOr(NonNegativeInt),
+  /** See `VibeItem.worktreePrivateBytes`. */
+  worktreePrivateBytes: Schema.optionalKey(NonNegativeInt),
   /** The owner marked this worktree as kept. */
   keepWorktree: Schema.Boolean,
+  /**
+   * Extra detail about unsaved work deleted alongside ordinary files, such as a nested
+   * Git repository or an unresolved merge conflict; null when there is none.
+   */
+  unsavedWorkNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type VibeItemResetPreview = typeof VibeItemResetPreview.Type;
 
@@ -2220,10 +2234,12 @@ export const VibeItemResetResult = Schema.Struct({
   item: VibeItem,
   /** False when the old worktree is still on disk; Storage lists it and cleanup retries. */
   worktreeRemoved: Schema.Boolean,
-  /** Hidden Git ref with the removed work; null when there was nothing to save. */
+  /** Always null: reset discards unsaved work without keeping a hidden Git copy. Kept for wire compatibility. */
   savedWorkRef: Schema.NullOr(Schema.String),
   /** Why the worktree or its branch is still there. */
   notes: Schema.Array(Schema.String),
+  /** How much the drive's free space rose; omitted when the reading says nothing. */
+  freedBytes: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeItemResetResult = typeof VibeItemResetResult.Type;
 
@@ -2786,6 +2802,8 @@ export const VibeStorageCleanupResult = Schema.Struct({
         itemId: Schema.optionalKey(VibeItemId),
         title: Schema.NullOr(Schema.String),
         bytes: Schema.NullOr(NonNegativeInt),
+        /** See `VibeItem.worktreePrivateBytes`. */
+        privateBytes: Schema.optionalKey(NonNegativeInt),
         state: Schema.Literals(["protected", "clean", "review", "unverified"]),
         /** Set for finished tickets' checkouts that cleanup skips. */
         cause: Schema.optionalKey(VibeKeptWorktreeCause),
