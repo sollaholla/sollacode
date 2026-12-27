@@ -563,6 +563,53 @@ describe("a ticket that waits for a chat", () => {
   );
 });
 
+describe("a wait that ran out", () => {
+  it.effect("tells the owner once, and Retry starts the ticket, also one that never ran", () =>
+    scenario((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, store } = yield* setUp(world, 2);
+        const started = yield* addItem("Publish the report");
+        yield* scheduler.drain;
+        const queued = yield* addItem("Add a menu");
+        const request = { target: results, sentence: SENTENCE, latestAt: at(START + HOUR) };
+        for (const { itemId } of [started, queued]) {
+          yield* boards.setWait({ itemId, request }, steering);
+        }
+        yield* scheduler.drain;
+        assert.strictEqual((yield* record(started.itemId)).status, "waiting-merge");
+        assert.strictEqual((yield* record(queued.itemId)).status, "queued");
+        // Every alert about a ticket that needs the owner is read from this list.
+        assert.isEmpty(yield* store.attentionItems());
+
+        yield* TestClock.adjust(HOUR);
+        yield* scheduler.drain;
+        const alerts = yield* store.attentionItems();
+        assert.sameMembers(
+          alerts.map(({ itemId }) => itemId),
+          [started.itemId, queued.itemId],
+        );
+        yield* TestClock.adjust(MINUTE);
+        yield* scheduler.drain;
+        assert.deepStrictEqual(yield* store.attentionItems(), alerts);
+
+        for (const { itemId } of [started, queued]) {
+          assert.isTrue(Option.isNone(yield* store.getMergeWait(itemId)));
+          const detail = yield* boards.itemDetail(itemId);
+          assert.lengthOf(
+            detail.notes.filter(({ text }) => text.startsWith("Needs you:")),
+            1,
+          );
+          yield* boards.retryItem(itemId, "end");
+        }
+        yield* scheduler.drain;
+        assert.strictEqual((yield* record(started.itemId)).status, "working");
+        assert.strictEqual((yield* record(queued.itemId)).status, "working");
+        assert.isEmpty(yield* store.attentionItems());
+      }),
+    ),
+  );
+});
+
 describe("a ticket that waits for a time", () => {
   it.effect("goes on when the time comes, also while Solla was closed", () =>
     withTempRepos(({ tmp, rootA, rootB }) => {

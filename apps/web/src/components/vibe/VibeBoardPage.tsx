@@ -5206,7 +5206,8 @@ export function VibeBoardPage({
       draggingQueuedItem &&
       draggingItem &&
       !heldByBlocker(draggingItem) &&
-      !vibeItemHoldVetoed(draggingItem),
+      !vibeItemHoldVetoed(draggingItem) &&
+      !isVibeItemWaiting(draggingItem),
     ) &&
     (!slotsFull || swappableActiveItems.length > 0);
   const inProgressDropHint = !slotsFull

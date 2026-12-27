@@ -238,7 +238,7 @@ export function VibeWaitSection({
         />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="wrap-anywhere text-xs font-medium leading-relaxed tabular-nums text-foreground">
-            {headline}
+            <RedactedInlineText text={headline} />
           </p>
           {wait.sentence ? (
             <p className="wrap-anywhere text-xs leading-relaxed text-foreground/90">
@@ -394,12 +394,10 @@ export function VibeContinueAnywayDialog({
             <span className="font-medium text-foreground">{item.title}</span>{" "}
             {ended && !pending ? (
               "was waiting, but its wait has ended."
-            ) : shown.sentence ? (
-              <>
-                {lead}: <RedactedInlineText text={shown.sentence} />
-              </>
             ) : (
-              `${lead}.`
+              <RedactedInlineText
+                text={shown.sentence ? `${lead}: ${shown.sentence}` : `${lead}.`}
+              />
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
