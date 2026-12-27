@@ -110,7 +110,7 @@ Open the card for the rest:
 
 - **The button that answers it comes first**, for example **Stash local changes & retry**, **Open Builder chat** or **Choose model**. The other choices follow in a quieter style.
 - **Technical note** holds the full original message. It is folded in under the sentence. Open it to read it, or select **Copy** to pass it on. Email addresses and private network addresses are hidden in both.
-- **Checks have a name.** Where a note mentions an acceptance check such as `C3`, the start of its text stands beside it. The numbers follow the order of the item's checks.
+- **Checks have a name.** Where a note mentions an acceptance check such as `C3`, the start of its text stands beside it. The number is the brief's own, or the check's position if the brief does not give every check a different number; see [How criteria are found and numbered](#how-criteria-are-found-and-numbered).
 
 When a Builder is stuck on a check, it can write the sentence itself. Solla uses it if it is short and plain. Otherwise you see the standard sentence, and the Builder's words are in the technical note. Notifications always show the standard sentence, even when the card shows the Builder's own.
 
@@ -317,7 +317,7 @@ A reviewer works in the background and never takes over your desktop. Reviewer, 
 
 **First check.** In a standard review, the Reviewer checks one high-risk outcome before the prompt reveals the Builder’s report. It records what it expected, what it observed and where to find the evidence. This happens once per revision within the existing review round. A passing verdict that contradicts the first observation must explain what changed. The one thing the prompt shows earlier is any reason the Builder gave for passing a check without motion footage, marked as unverified, so that the Reviewer checks it against the diff. Fast reviews and tickets with only inspection or owner checks skip this step.
 
-A reviewer must independently check every acceptance criterion on the current revision and record the steps, result and artifact reference. Use a **## Acceptance** section with one criterion per line. Nested headings group checks. Without an acceptance section Vibe uses the description lines (up to the check limit) or falls back to the item title, preserving any explicit `[owner]` criteria. A failed, skipped, missing or unavailable check blocks approval. Review notes identify what to retest. If a folder has no verifiable Git snapshot, even a passing grade stops at **Needs you**. Choose **Retry** to prepare Git and run a fresh review in a separate checkout. If setup is blocked, check the project folder and Git permissions. You can also inspect the files and choose **Accept** to finish manually. A changed checkout needs fresh verification, even after you choose **Resume anyway**.
+A reviewer must independently check every acceptance criterion on the current revision and record the steps, result and artifact reference. Use a **## Acceptance** section with one criterion per line; [How criteria are found and numbered](#how-criteria-are-found-and-numbered) has the details. A failed, skipped, missing or unavailable check blocks approval. Review notes identify what to retest. If a folder has no verifiable Git snapshot, even a passing grade stops at **Needs you**. Choose **Retry** to prepare Git and run a fresh review in a separate checkout. If setup is blocked, check the project folder and Git permissions. You can also inspect the files and choose **Accept** to finish manually. A changed checkout needs fresh verification, even after you choose **Resume anyway**.
 
 **Change-scoped verification.** Every stage — Builder, Advisor, Reviewer, Release audit, and Deploy — selects its checks before running anything, from the change it is verifying and that change's plausible impact (changed files and behavior, direct consumers, dependencies, configuration, generated outputs, and shared contracts), and runs the smallest set that proves the affected behavior and credible shared regressions. Conditional project instructions ("when touching X, do Y") apply only when the change actually touches X; no stage treats them as blanket mandates, schedules unrelated suites, or stages inputs for unrelated features. A [merge resolution](#finish-a-priority-merge) checks only the files it resolved and their direct dependants, never what the target brought in; the Release audit scopes to the candidate merge diff against the target branch; a Deploy scopes to the complete delta from the last deployed version to the pinned candidate, every carried release included. Explicit brief requirements, mandatory project checks that genuinely cover the change, required runner commands, and real build/install/migration/safety/smoke gates still apply. A pre-existing failure that already reproduces without the change is noted once as a candidate follow-up item instead of being fixed, re-reported, or allowed to block the stage; anything the change introduced or made worse still counts in full. Explicit owner waivers (in the brief or steering) bind every stage: queued and builder steering is kept in the item's notes and surfaced to Reviewer and Release prompts, so waivers survive handoffs and apply to existing items from their next round after an upgrade. A reviewer records a conditional criterion whose trigger is absent from the change as a passing inspection citing the diff, and an owner-waived criterion as **Waived** citing the owner's waiver — a waiver still cannot stand while attested CI is configured for the project or another check failed, and an unconditional requirement written into a stored brief stays binding until the brief is edited or the owner waives it.
 
@@ -346,6 +346,39 @@ Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree
 **Every build change gets a version.** Whichever way a release lands (a Release Agent pass, a zero-drift fast-forward, a direct merge with the release audit off, or a Retry that finds the merge already landed), Vibe gives it the next patch after the newest version on that repository and branch, without a model call. The first release on a branch with no earlier version starts at `v0.0.1`. A release whose landed changes touch only documentation (files in a root `docs/` folder, or prose and metadata files such as `README.md`, `CHANGELOG.md` and `LICENSE` at the repository root; prose elsewhere may ship, so it counts as a build change) deliberately gets no version, and its Deploy and History cards say **No build changes**. Vibe does not deploy a release without a version: it is never queued for an automatic deploy, never shown as **Ready to deploy**, never listed under active deployments, and has no **Deploy** button. The next versioned deploy carries its commits. A deploy repair is always versioned, even when it only changes prose such as a deploy runbook, so it still redeploys. To deploy the current checkout anyway, use **Deploy workspace**. When Vibe cannot read what landed, it versions the release. Landings are recorded one at a time, so two releases that land together never share a version. An item that turns out to have nothing left to merge gets no version. This label lives in Release History; Vibe does not edit `package.json` or other version manifests. Releases recorded before this rule show **No version recorded** and are not deployed either; a queued deploy of one that an earlier version left behind is dropped.
 
 If the Release Agent sends an item back for changes, approving it again for the same repository and branch reuses its open release. Omit the version or enter the same one. A conflicting version leaves the batch staged. Cancelling the automatic deploy stays in effect. Release History keeps older duplicate entries and their attempts. A queued duplicate shows which newer release superseded it, even if that newer deploy fails.
+
+### How criteria are found and numbered
+
+Every line of the **## Acceptance** (or **## Acceptance criteria**) section is a criterion, whether it is a list item or plain text, with these exceptions:
+
+- **Headings** inside the section group checks. The heading is shown in front of each criterion below it.
+- **A line that ends in a colon directly above a list**, such as "From this ticket:", is a label for that list and works like a heading. A list item can lead a list too, if that list is indented below it. A line with its own number or marker always stays a criterion.
+- **An indented line below a list item** continues that item. An indented line that starts with a number or marker is a criterion of its own.
+- **Code blocks** and empty list items are skipped.
+
+Without an acceptance section Vibe uses every description line, or falls back to the item title for a long description, keeping any explicit `[owner]` criteria. Labels and continued lines are not read there.
+
+Each criterion has an ID, `C1` to `C999`, that waivers, attestations, receipts and reviews refer to. You can number the criteria yourself, in any order:
+
+```markdown
+## Acceptance criteria
+
+From this ticket:
+
+- C2: Drafts save
+- C1: Drafts load
+  even when offline
+
+From support:
+
+- C7: [owner] Drafts look right on the phone
+```
+
+- `C2: …`, `C2. …`, `C2) …`, `C2 - …`, `[C2] …`, `(C2) …` and `**C2** …` all work. A marker such as `[owner]` can stand before or after the number.
+- Vibe uses your numbers only if **every** criterion has one and no two are the same. Otherwise it numbers all of them by position, `C1`, `C2` and so on from the top, and shows your text as you wrote it. A label you wrote can then differ from the ID, as in `C2 C1: Drafts load`; the ID in front is the one that counts.
+- Unnumbered items indented under a numbered one are criteria too, so they switch the whole list to positions. Number them as well, or write them into the line above.
+
+Tickets that had already run or been steered when Solla got these rules keep the earlier numbering for good, recurring tickets included. So does a ticket that had not started if its brief waived a check by name, or mentioned a criterion by ID (such as "Skip C3") without numbering every criterion itself. On these tickets every line is one criterion, numbered by position. Their waivers, attestations, reviews and receipts keep naming the same checks. Create a new ticket to use your own numbers.
 
 ## Verification runner
 
@@ -432,7 +465,7 @@ Any other key makes the file invalid.
 - `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
 - `readRoots` are folders commands may read, such as an interpreter. `env` sets the only extra environment variables commands get; your own environment, tokens and credentials are not passed. It cannot set, in any letter case, the variables the runner sets itself: `PATH`, `SystemRoot`, `windir`, `SystemDrive`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `CODEX_HOME` and `LOCALAPPDATA`.
 - `required: true` blocks approval until a passed receipt for that command exists at the reviewed commit. A reviewer's description can never replace it.
-- `criteria` lists the acceptance criteria, by ID (`C1`, `C2`, … in the order the item's acceptance section lists them), that a passed receipt of the command proves. See [Criterion binding](#criterion-binding).
+- `criteria` lists the acceptance criteria, by ID (such as `C1`), that a passed receipt of the command proves. See [Criterion binding](#criterion-binding).
 - `unsupported` declares a command that cannot run in the sandbox, such as one needing a licensed GPU editor. It always reports **unsupported**.
 
 ### Criterion binding
@@ -441,7 +474,7 @@ A runner receipt proves only the criteria its command is bound to, the way an at
 
 - **Owner commands** are bound by `criteria` in `vibe-verification.json`. A command without `criteria` proves no criterion: its receipts still satisfy `required`, but a reviewer cannot cite them. Configurations written before binding existed need `criteria` added before their receipts count as evidence again. The binding is read when Solla checks the review, so adding or changing `criteria` does not invalidate existing receipts or need a rerun.
 - **Ad-hoc checks** take `criteria` with `argv`, fixed when the run starts and recorded in its receipt. A receipt is reused only for the same command and criteria; a run for other criteria is a separate run. Ad-hoc receipts from before binding prove no criterion. The reviewer still chooses an ad-hoc command and its criteria, so this binding makes the claim explicit and per criterion; it does not show the command tests what the criterion describes. When that matters, configure owner commands with `criteria`.
-- Criterion IDs are positions in each item's acceptance list, and `vibe-verification.json` applies to every item in a repository. `"criteria": ["C1"]` therefore binds the command to the first criterion of every item. Bind a command to an ID only when it proves that criterion in every item, for example when your briefs always list "The test suite passes" first.
+- `vibe-verification.json` applies to every item in a repository, while each item has its own criteria. `"criteria": ["C1"]` binds the command to the criterion each brief calls C1, or to the first one where Vibe [numbers by position](#how-criteria-are-found-and-numbered). Bind a command to an ID only when it proves that criterion in every item, for example when your briefs always call "The test suite passes" C1 and list it first.
 
 ### Check your runner settings
 

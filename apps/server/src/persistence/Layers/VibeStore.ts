@@ -482,6 +482,7 @@ const ItemDbRow = Schema.Struct({
   mergeAfter: NullableString,
   mergeGroupId: Schema.NullOr(VibeMergeGroupId),
   mergedWork: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeMergedWork))),
+  lineNumberedCriteria: Schema.Number,
   mergeStoppedBy: NullableString,
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   inspection: Schema.NullOr(Schema.fromJsonString(Inspection)),
@@ -878,6 +879,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     ...(mergeAfter === null ? {} : { mergeAfter }),
     ...(row.mergeGroupId === null ? {} : { mergeGroupId: row.mergeGroupId }),
     ...(row.mergedWork === null ? {} : { mergedWork: row.mergedWork }),
+    ...(row.lineNumberedCriteria === 0 ? {} : { lineNumberedCriteria: true }),
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
     ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
     ...(row.ownerAcceptedFingerprint
@@ -1015,6 +1017,7 @@ const ITEM_COLUMNS = `
   merge_after_json AS "mergeAfter",
   merge_group_id AS "mergeGroupId",
   merged_work_json AS "mergedWork",
+  line_numbered_criteria AS "lineNumberedCriteria",
   merge_stopped_by_json AS "mergeStoppedBy",
   release_audit_json AS "releaseAudit",
   inspection_json AS "inspection",

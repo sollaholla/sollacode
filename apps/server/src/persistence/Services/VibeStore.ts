@@ -149,6 +149,11 @@ export const VibeItemRecord = Schema.Struct({
   mergeGroupId: Schema.optionalKey(Schema.NullOr(VibeMergeGroupId)),
   /** Written only by `setMergedWork`; see `saveItem`. */
   mergedWork: Schema.optionalKey(Schema.Array(VibeMergedWork)),
+  /**
+   * The ticket keeps one criterion per brief line, numbered by position; see `reviewCriteria`.
+   * Written only by migration 179; `saveItem` never changes it.
+   */
+  lineNumberedCriteria: Schema.optionalKey(Schema.Boolean),
   inspection: Schema.optionalKey(Inspection),
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   /**

@@ -13,11 +13,11 @@ it.layer(
   makeVibeStoreLayer({ runtimeEpoch: "epoch" }).pipe(
     Layer.provideMerge(NodeSqliteClient.layerMemory()),
   ),
-)("179_VibeWaits", (it) => {
+)("180_VibeWaits", (it) => {
   it.effect("keeps existing merge waits, runs twice, and lets a chat wait survive the queue", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 178 });
+      yield* runMigrations({ toMigrationInclusive: 179 });
       const now = "2026-12-26T12:00:00.000Z";
       const projectId = ProjectId.make("project");
       yield* sql`INSERT INTO vibe_boards (project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
@@ -29,7 +29,7 @@ it.layer(
       yield* sql`INSERT INTO vibe_merge_waits (item_id,project_id,target_item_id,target_item_title,reason,state,requested_at)
         VALUES ('a',${projectId},'c','Icons','needs the icons','waiting',${now})`;
       yield* runMigrations();
-      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 179`;
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 180`;
       yield* runMigrations();
 
       const store = yield* VibeStore;
