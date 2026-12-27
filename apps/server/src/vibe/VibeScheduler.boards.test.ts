@@ -2276,7 +2276,7 @@ describe("VibeBoards", () => {
           boards.deployRelease({ releaseId: olderAwaiting.releaseId }),
         );
         assert.strictEqual(supersededAfterClear._tag, "VibeInvalidRequestError");
-        assert.include(supersededAfterClear.detail, "older than the latest deployed release");
+        assert.include(supersededAfterClear.detail, "older than the latest deployed merge");
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
@@ -3092,7 +3092,7 @@ describe("VibeBoards", () => {
               cmd.type === "thread.turn.start" && cmd.threadId === deploying.deployThreadId,
           );
           assert.ok(deployPrompt);
-          assert.include(deployPrompt.message.text, `- Release version: "${expectedVersion}"`);
+          assert.include(deployPrompt.message.text, `- Version: "${expectedVersion}"`);
           yield* boards.submitDeployResult({
             threadId: deploying.deployThreadId,
             status: "succeeded",
@@ -3122,7 +3122,7 @@ describe("VibeBoards", () => {
         assert.ok(audit1.releaseThreadId);
         const prompt1 = lastTurnStart(world);
         assert.strictEqual(prompt1.threadId, audit1.releaseThreadId);
-        assert.notInclude(prompt1.message.text, "latest shipped Vibe release");
+        assert.notInclude(prompt1.message.text, "latest merged Vibe version");
         yield* boards.submitReleaseDecision({
           threadId: audit1.releaseThreadId,
           verdict: "approve",
@@ -3143,7 +3143,7 @@ describe("VibeBoards", () => {
         assert.strictEqual(prompt2.threadId, audit2.releaseThreadId);
         assert.include(
           prompt2.message.text,
-          'the latest shipped Vibe release on `main` was "v0.1.1013"',
+          'the latest merged Vibe version on `main` was "v0.1.1013"',
         );
         assert.include(prompt2.message.text, '(for example, "v0.1.1014"');
         yield* boards.submitReleaseDecision({
@@ -3174,7 +3174,7 @@ describe("VibeBoards", () => {
         const prompt3 = lastTurnStart(world);
         assert.include(
           prompt3.message.text,
-          'the latest shipped Vibe release on `main` was "v0.1.1014"',
+          'the latest merged Vibe version on `main` was "v0.1.1014"',
         );
         assert.include(prompt3.message.text, '(for example, "v0.1.1015"');
         yield* boards.submitReleaseDecision({
@@ -3197,7 +3197,7 @@ describe("VibeBoards", () => {
         const audit4 = yield* getItem(item4.itemId);
         assert.ok(audit4.releaseThreadId);
         const prompt4 = lastTurnStart(world);
-        assert.include(prompt4.message.text, 'the user requested release version "v0.1.1014"');
+        assert.include(prompt4.message.text, 'the user requested version "v0.1.1014"');
         yield* boards.submitReleaseDecision({
           threadId: audit4.releaseThreadId,
           verdict: "approve",
@@ -3217,7 +3217,7 @@ describe("VibeBoards", () => {
         const prompt5 = lastTurnStart(world);
         assert.include(
           prompt5.message.text,
-          'the latest shipped Vibe release on `main` was "v0.1.1015"',
+          'the latest merged Vibe version on `main` was "v0.1.1015"',
         );
         yield* boards.submitReleaseDecision({
           threadId: audit5.releaseThreadId,

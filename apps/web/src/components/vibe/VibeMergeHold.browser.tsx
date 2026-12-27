@@ -379,7 +379,7 @@ describe("a merge hold in a ticket's details", () => {
         "Once the hold ends, it waits in Staged for your approval.",
       );
       expect(document.body.textContent).toContain("Merge held");
-      expect(document.body.textContent).not.toContain("Ready to release");
+      expect(document.body.textContent).not.toContain("Ready to merge");
       const bounds = section()!.getBoundingClientRect();
       expect(bounds.left).toBeGreaterThanOrEqual(0);
       expect(bounds.right).toBeLessThanOrEqual(width);
@@ -491,7 +491,7 @@ describe("a merge hold in a ticket's details", () => {
         expect(section()!.textContent).toContain(`Contained in ${SCHEMA.title}`);
         expect(section()!.textContent).toContain('Set by the chat "Release planning".');
         expect(find("vibe-detail-merge-hold")).toBeNull();
-        expect(document.body.textContent).not.toContain("Ready to release");
+        expect(document.body.textContent).not.toContain("Ready to merge");
         expect(document.body.textContent).not.toContain("Merge anyway");
         const bounds = section()!.getBoundingClientRect();
         expect(bounds.left).toBeGreaterThanOrEqual(0);

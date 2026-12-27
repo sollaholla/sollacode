@@ -401,8 +401,8 @@ import { recoveryRedeployNote, type RecoveryRedeployPlan } from "./recoveryRedep
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
 
-/** Release pause for files changed after the passing review; names every way out. */
-export const VIBE_CHECKOUT_CHANGED_AFTER_REVIEW = `${VIBE_RELEASE_RETEST_PREFIX} Files in the worktree changed after the passing review, so it no longer covers what would ship. Revert those edits and Retry merge, choose Move to end of queue to send the item back to the Builder for a fresh review, or Accept as Staged to release the checkout as it stands.`;
+/** Merge pause for files changed after the passing review; names every way out. */
+export const VIBE_CHECKOUT_CHANGED_AFTER_REVIEW = `${VIBE_RELEASE_RETEST_PREFIX} Files in the worktree changed after the passing review, so it no longer covers what would merge. Revert those edits and Retry merge, choose Move to end of queue to send the item back to the Builder for a fresh review, or Accept as Staged to merge the checkout as it stands.`;
 
 /**
  * Release pause when Git cannot read the worktree to compare it with the review.
@@ -636,11 +636,11 @@ const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}revi
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY =
   sharedReplyMissingLead +
-  " Continue the release deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+  " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
 const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
 const VIBE_RELEASE_SHARED_RECOVERY =
   sharedReplyMissingLead +
-  " Continue your release audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
+  " Continue your merge audit in this thread. Check persisted history and live git state first, never repeat a recorded `vibe_submit_release_decision`, then submit your decision once and end with AGENT_STOP.";
 /**
  * An incomplete turn (cut short by a Solla restart or crash) waits this long
  * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
@@ -2083,7 +2083,7 @@ export const make = Effect.gen(function* () {
     source: "review" | "release",
     couldVerify = true,
   ) {
-    const check = source === "review" ? "review" : "release audit";
+    const check = source === "review" ? "review" : "merge audit";
     const message = couldVerify
       ? `Files changed during the ${check}. Inspect the checkout to decide whether to continue.`
       : `The checkout could not be verified after the ${check}. Inspect it before deciding whether to continue.`;
@@ -3601,7 +3601,7 @@ export const make = Effect.gen(function* () {
               yield* needsYou(
                 current,
                 "setup-failed",
-                "Select the failed release's repository before running deploy recovery.",
+                "Select the failed deploy's repository before running deploy recovery.",
               );
               return;
             }
@@ -4148,7 +4148,7 @@ export const make = Effect.gen(function* () {
       item.mergeResolution.source === "release-kickback" &&
       checkout.head === review.reviewedCommit
     ) {
-      yield* note(item, "Full review: nothing changed since the Release Agent sent it back.");
+      yield* note(item, "Full review: nothing changed since the Merge Agent sent it back.");
       return false;
     }
     if (!(yield* reviewProofCarriesOver(item, review))) {
@@ -4214,7 +4214,7 @@ export const make = Effect.gen(function* () {
         files.length > 0
           ? ` with conflicts resolved in ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`
           : ""
-      }. The Release Agent audits the resolution before it lands.`,
+      }. The Merge Agent audits the resolution before it lands.`,
     );
     if (saved.mergeGroupId != null) yield* boards.reconcileMergeWaits(item.projectId);
     return true;
@@ -4522,7 +4522,7 @@ export const make = Effect.gen(function* () {
           ? `. ${describeMergeAfter(saved, saved.mergeAfter)}.`
           : saved.mergeGroupId != null
             ? " — waiting for the tickets it merges together with."
-            : " — ready for Release."
+            : " — ready for Merge."
         : ".";
     yield* note(
       saved,
@@ -6589,7 +6589,7 @@ export const make = Effect.gen(function* () {
           yield* invalidateVerdict(
             item,
             review,
-            "Reviewed checkout changed. Retest all criteria on the new revision before release.",
+            "Reviewed checkout changed. Retest all criteria on the new revision before merge.",
           );
           return;
         }
@@ -6781,14 +6781,14 @@ export const make = Effect.gen(function* () {
           item,
           merging
             ? alreadyApproved || item.mergePriority
-              ? `Passed re-review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Resuming release into ${effectiveTargetBranch ?? "base branch"}.`
-              : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
+              ? `Passed re-review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Resuming merge into ${effectiveTargetBranch ?? "base branch"}.`
+              : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting merge into ${effectiveTargetBranch ?? "base branch"}.`
             : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Staged on its worktree${
                 saved.mergeAfter
                   ? `. ${describeMergeAfter(saved, saved.mergeAfter)}.`
                   : saved.mergeGroupId != null
                     ? ". It waits there for the tickets it merges together with."
-                    : " — ready for Release."
+                    : " — ready for Merge."
               }`,
         );
         if (saved.status === "ready-to-release") {
@@ -8005,7 +8005,7 @@ export const make = Effect.gen(function* () {
   const restartReleaseAudit = Effect.fn("VibeScheduler.restartReleaseAudit")(function* (
     item: VibeItemRecord,
     targetBranch: string,
-    reason = `The release target ${targetBranch} needs a fresh audit before this item can land.`,
+    reason = `The merge target ${targetBranch} needs a fresh audit before this item can land.`,
   ) {
     yield* patchItem(item, (latest, now) =>
       latest.status === "merging" && latest.releaseDecision === "approved"
@@ -8075,7 +8075,7 @@ export const make = Effect.gen(function* () {
     if (freed === null) return false;
     yield* note(
       freed,
-      `The shared Release Agent chat went to "${blocker.title}", which holds the board. This item gets a fresh release check once that lands.`,
+      `The shared Merge Agent chat went to "${blocker.title}", which holds the board. This item gets a fresh merge check once that lands.`,
     );
     return true;
   });
@@ -8767,7 +8767,7 @@ export const make = Effect.gen(function* () {
       if (alreadyLanded !== null) {
         yield* note(
           item,
-          `${targetBranch} already has this item at ${alreadyLanded.slice(0, 10)}: its merge landed before it stopped. Recording it as merged without another release audit or merge.`,
+          `${targetBranch} already has this item at ${alreadyLanded.slice(0, 10)}: its merge landed before it stopped. Recording it as merged without another merge audit or merge.`,
         );
         return yield* finalizeLanded(alreadyLanded);
       }
@@ -9138,7 +9138,7 @@ export const make = Effect.gen(function* () {
           yield* restartReleaseAudit(
             item,
             targetBranch,
-            `"${member?.title ?? "A ticket"}" changed after the group was checked, so the group gets a new release check.`,
+            `"${member?.title ?? "A ticket"}" changed after the group was checked, so the group gets a new merge check.`,
           );
           return;
         }
@@ -9151,7 +9151,7 @@ export const make = Effect.gen(function* () {
             yield* needsYou(
               item,
               "merge-blocked",
-              "The Release Agent changed files in the combined checkout twice, so its check does not cover what would land. Nothing landed. Retry merge for a fresh check.",
+              "The Merge Agent changed files in the combined checkout twice, so its check does not cover what would land. Nothing landed. Retry merge for a fresh check.",
             );
             return;
           }
@@ -9159,7 +9159,7 @@ export const make = Effect.gen(function* () {
           yield* restartReleaseAudit(
             item,
             targetBranch,
-            "The combined checkout changed during the release check. Those changes were dropped, and the group gets a new check.",
+            "The combined checkout changed during the merge check. Those changes were dropped, and the group gets a new check.",
           );
           return;
         }
@@ -9226,7 +9226,7 @@ export const make = Effect.gen(function* () {
             yield* routeMergeConflictToBuilder(
               item,
               result.files,
-              `Merge conflict with ${targetBranch} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}; the Builder is automatically resolving it and re-verifying before finishing the release.`,
+              `Merge conflict with ${targetBranch} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}; the Builder is automatically resolving it and re-verifying before finishing the merge.`,
             );
             return;
           }
@@ -9370,7 +9370,7 @@ export const make = Effect.gen(function* () {
             yield* routeMergeConflictToBuilder(
               activeItem,
               conflictFiles,
-              `${targetBranch} moved and introduced conflicts in ${conflictFiles.length} file${conflictFiles.length === 1 ? "" : "s"}; the Builder is automatically resolving them and re-verifying before finishing the release.`,
+              `${targetBranch} moved and introduced conflicts in ${conflictFiles.length} file${conflictFiles.length === 1 ? "" : "s"}; the Builder is automatically resolving them and re-verifying before finishing the merge.`,
             );
             yield* boards.wake;
             return;
@@ -9475,7 +9475,7 @@ export const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => null),
             );
             if (fastPathCommit !== null) {
-              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (owner-accepted commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (owner-accepted commit ${fastPathCommit.slice(0, 10)}); skipped redundant Merge Agent audit.`;
             }
           } else {
             const allReviewsForFastPath = yield* store
@@ -9505,7 +9505,7 @@ export const make = Effect.gen(function* () {
                 ? (latestGradedReview.reviewedCommit ?? null)
                 : null;
             if (fastPathCommit !== null) {
-              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${fastPathCommit.slice(0, 10)}); skipped redundant Merge Agent audit.`;
             }
           }
           if (fastPathCommit !== null) {
@@ -9584,11 +9584,11 @@ export const make = Effect.gen(function* () {
             const otherCommitBlocked =
               other.status === "needs-you" && other.attention?.kind === "release-commit-blocked";
             if (other.status === "merging") {
-              releaseThreadHolder = `the shared Release Agent chat is auditing "${other.title}" first`;
+              releaseThreadHolder = `the shared Merge Agent chat is auditing "${other.title}" first`;
             } else if (otherAwaitsReleasePause || otherCommitBlocked) {
-              releaseThreadHolder = `the shared Release Agent chat is held by "${other.title}", which is waiting for you`;
+              releaseThreadHolder = `the shared Merge Agent chat is held by "${other.title}", which is waiting for you`;
             } else if (otherAwaitsKickbackVerification) {
-              releaseThreadHolder = `the shared Release Agent chat is held by "${other.title}" while its Builder fixes release feedback`;
+              releaseThreadHolder = `the shared Merge Agent chat is held by "${other.title}" while its Builder fixes merge feedback`;
             } else {
               continue;
             }
@@ -9720,7 +9720,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "merge-blocked",
-            `Git failed while preparing release into ${targetBranch}: ${prepared.failure.detail}`,
+            `Git failed while preparing merge into ${targetBranch}: ${prepared.failure.detail}`,
           );
           return;
         }
@@ -9746,7 +9746,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "setup-failed",
-            "There is no model configured for the Release Agent. Choose one in the board's settings.",
+            "There is no model configured for the Merge Agent. Choose one in the board's settings.",
           );
           return;
         }
@@ -9759,7 +9759,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "merge-blocked",
-            "Could not verify the checkout before starting the release audit.",
+            "Could not verify the checkout before starting the merge audit.",
           );
           return;
         }
@@ -9806,7 +9806,7 @@ export const make = Effect.gen(function* () {
             const createdFresh = yield* createChat({
               threadId: freshId,
               item,
-              title: `Release (${targetBranch}): ${item.title}`,
+              title: `Merge (${targetBranch}): ${item.title}`,
               modelSelection: releaseModel,
               context,
               forceProjectWorkspace: false,
@@ -9819,7 +9819,7 @@ export const make = Effect.gen(function* () {
             if (Option.isNone(freshShell)) {
               return {
                 ok: false as const,
-                message: "The new Release Agent chat was not active after creation.",
+                message: "The new Merge Agent chat was not active after creation.",
               };
             }
             return { ok: true as const, threadId: freshId };
@@ -9852,7 +9852,7 @@ export const make = Effect.gen(function* () {
               yield* needsYou(
                 item,
                 "merge-blocked",
-                `Could not start Release Agent chat: ${fallback.message}`,
+                `Could not start Merge Agent chat: ${fallback.message}`,
               );
               return;
             }
@@ -9864,8 +9864,8 @@ export const make = Effect.gen(function* () {
             item,
             title:
               reuseReleaseThreadId !== null
-                ? `Release Agent (${context.title})`
-                : `Release (${targetBranch}): ${item.title}`,
+                ? `Merge Agent (${context.title})`
+                : `Merge (${targetBranch}): ${item.title}`,
             modelSelection: releaseModel,
             context,
             forceProjectWorkspace: reuseReleaseThreadId !== null,
@@ -9875,15 +9875,15 @@ export const make = Effect.gen(function* () {
             created._tag === "Success" ? yield* getShell(releaseThreadId) : Option.none();
           if (created._tag === "Failure" || Option.isNone(createdShell)) {
             if (reuseReleaseThreadId !== null) {
-              // The canonical Release Agent chat could not be created or stayed
+              // The canonical Merge Agent chat could not be created or stayed
               // archived/deleted (for example, via a deduplicated receipt):
-              // recover cleanly with a fresh per-item Release Agent chat.
+              // recover cleanly with a fresh per-item Merge Agent chat.
               const fallback = yield* createFreshReleaseChat();
               if (!fallback.ok) {
                 yield* needsYou(
                   item,
                   "merge-blocked",
-                  `Could not start Release Agent chat: ${fallback.message}`,
+                  `Could not start Merge Agent chat: ${fallback.message}`,
                 );
                 return;
               }
@@ -9893,8 +9893,8 @@ export const make = Effect.gen(function* () {
                 item,
                 "merge-blocked",
                 created._tag === "Failure"
-                  ? `Could not start Release Agent chat: ${created.failure.message}`
-                  : "Release Agent chat was not active after creation.",
+                  ? `Could not start Merge Agent chat: ${created.failure.message}`
+                  : "Merge Agent chat was not active after creation.",
               );
               return;
             }
@@ -10029,7 +10029,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             activeSaved,
             "dispatch-failed",
-            `Release Agent chat failed to start: ${dispatched.failure.message}`,
+            `Merge Agent chat failed to start: ${dispatched.failure.message}`,
           );
           return;
         }
@@ -10037,8 +10037,8 @@ export const make = Effect.gen(function* () {
         yield* note(
           activeSaved,
           conflictFiles.length > 0
-            ? `Release Agent auditing ${conflictFiles.length} conflict${conflictFiles.length === 1 ? "" : "s"} against ${targetBranch}.`
-            : `Release Agent auditing candidate merge commit for ${targetBranch} (${now.slice(11, 16)} UTC).`,
+            ? `Merge Agent auditing ${conflictFiles.length} conflict${conflictFiles.length === 1 ? "" : "s"} against ${targetBranch}.`
+            : `Merge Agent auditing candidate merge commit for ${targetBranch} (${now.slice(11, 16)} UTC).`,
         );
         return;
       }
@@ -10097,8 +10097,8 @@ export const make = Effect.gen(function* () {
             item,
             "merge-blocked",
             threadState === "archived"
-              ? "Release Agent chat was archived repeatedly before submitting a decision. Retry to run a fresh release audit."
-              : "Release Agent chat disappeared repeatedly before submitting a decision. Retry to run a fresh release audit.",
+              ? "Merge Agent chat was archived repeatedly before submitting a decision. Retry to run a fresh merge audit."
+              : "Merge Agent chat disappeared repeatedly before submitting a decision. Retry to run a fresh merge audit.",
           );
           return;
         }
@@ -10120,10 +10120,10 @@ export const make = Effect.gen(function* () {
           yield* note(
             reset,
             threadState === "archived"
-              ? "Release Agent chat was archived; restarting the release audit in a fresh chat."
+              ? "Merge Agent chat was archived; restarting the merge audit in a fresh chat."
               : threadState === "deleted"
-                ? "Release Agent chat was deleted; restarting the release audit in a fresh chat."
-                : "Release Agent chat is no longer available; restarting the release audit in a fresh chat.",
+                ? "Merge Agent chat was deleted; restarting the merge audit in a fresh chat."
+                : "Merge Agent chat is no longer available; restarting the merge audit in a fresh chat.",
           );
           yield* boards.wake;
         }
@@ -10137,7 +10137,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "dispatch-failed",
-            "Release Agent could not start. Check its chat for provider errors before retrying.",
+            "Merge Agent could not start. Check its chat for provider errors before retrying.",
           );
           return;
         }
@@ -10197,7 +10197,7 @@ export const make = Effect.gen(function* () {
         yield* needsYou(
           item,
           "usage-limit",
-          `Release Agent paused on provider usage limit: ${lastError}`,
+          `Merge Agent paused on provider usage limit: ${lastError}`,
         );
         return;
       }
@@ -10257,7 +10257,7 @@ export const make = Effect.gen(function* () {
                 );
                 yield* note(
                   item,
-                  `Continuing Release Agent after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
+                  `Continuing Merge Agent after the shared provider dropped its addressed reply (attempt ${nextAttempt} of ${VIBE_MAX_SHARED_RECOVERY_ATTEMPTS}).`,
                 );
                 return;
               }
@@ -10268,8 +10268,8 @@ export const make = Effect.gen(function* () {
           item,
           "turn-failed",
           lastError
-            ? `Release Agent turn failed: ${lastError}`
-            : "Release Agent turn ended with an error.",
+            ? `Merge Agent turn failed: ${lastError}`
+            : "Merge Agent turn ended with an error.",
         );
         return;
       }
@@ -10289,7 +10289,7 @@ export const make = Effect.gen(function* () {
               commandId: `vibe-release-resume:${releaseThreadId}:${randomSuffix()}`,
               threadId: releaseThreadId,
               messageId: resumeMsgId,
-              text: "Continue your release audit from where it was interrupted, then call `vibe_submit_release_decision` and end with AGENT_STOP.",
+              text: "Continue your merge audit from where it was interrupted, then call `vibe_submit_release_decision` and end with AGENT_STOP.",
               modelSelection: releaseModel,
               stillCurrent: releaseAuditCurrent(item, releaseThreadId, item.releasePromptMessageId),
             }).pipe(Effect.result);
@@ -10315,7 +10315,7 @@ export const make = Effect.gen(function* () {
         yield* needsYou(
           item,
           "stopped",
-          "Release Agent chat was stopped before submitting a decision.",
+          "Merge Agent chat was stopped before submitting a decision.",
         );
         return;
       }
@@ -10351,7 +10351,7 @@ export const make = Effect.gen(function* () {
                   }
                 : null,
             );
-            yield* note(item, "Reminded Release Agent to submit its release decision.");
+            yield* note(item, "Reminded Merge Agent to submit its merge decision.");
             return;
           }
         }
@@ -10361,7 +10361,7 @@ export const make = Effect.gen(function* () {
       yield* needsYou(
         item,
         "review-not-submitted",
-        "Release Agent finished without submitting a release decision, even after a reminder.",
+        "Merge Agent finished without submitting a merge decision, even after a reminder.",
       );
     });
 
@@ -11919,7 +11919,7 @@ export const make = Effect.gen(function* () {
           if (saved !== null) {
             reconciledActiveIds.add(item.itemId);
             settleSeen.delete(releaseThreadId);
-            yield* note(saved, "Resumed automatically. The release agent is working again.");
+            yield* note(saved, "Resumed automatically. The Merge Agent is working again.");
           }
           continue;
         }
@@ -12383,7 +12383,7 @@ export const make = Effect.gen(function* () {
 
   const isLocalEntry = (entry: VibeRestartImpactEntry) => entry.environmentId === undefined;
   const deployLabel = (release: VibeReleaseRecord) =>
-    displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
+    displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a merge";
 
   const restartImpactNow = (nowMs: number) =>
     liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
@@ -13482,7 +13482,7 @@ export const make = Effect.gen(function* () {
                 }
                 yield* retireSupersededDeploy(
                   current.value,
-                  current.value.deploySupersededBy ?? "newer release",
+                  current.value.deploySupersededBy ?? "newer merge",
                 );
               }),
             );
@@ -13520,7 +13520,7 @@ export const make = Effect.gen(function* () {
               commandId: `vibe-deploy-reattach:${deployThreadId}:${randomSuffix()}`,
               threadId: deployThreadId,
               messageId: reattachMsgId,
-              text: "A verified surviving deploy worker for this release and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+              text: "A verified surviving deploy worker for this deploy and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
               modelSelection: deployModel,
               stillCurrent: deployAttemptCurrent(release),
             }).pipe(Effect.result);

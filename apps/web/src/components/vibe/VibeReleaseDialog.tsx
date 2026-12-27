@@ -282,7 +282,7 @@ function ReleaseItemCard({
             type="checkbox"
             checked={selected}
             disabled={busy}
-            aria-label={`Include ${item.title} in release`}
+            aria-label={`Include ${item.title} in merge`}
             onChange={onToggleSelected}
             className="mt-1 size-4 shrink-0 rounded border-border accent-emerald-600"
           />
@@ -425,7 +425,7 @@ function ReleaseItemCard({
                     </code>
                   </div>
                   <p className="mt-0.5 text-caption opacity-90">
-                    When shipped, Solla will automatically hand the conflict back to the Builder to
+                    When merged, Solla will automatically hand the conflict back to the Builder to
                     merge, resolve, test, re-review, and finish landing without manual git work.
                   </p>
                   {item.conflictFiles.length > 0 ? (
@@ -478,7 +478,7 @@ function ReleaseItemCard({
                   </div>
                   <p className="text-caption leading-snug">
                     This ticket bypassed the Reviewer stage on hand-in and has no Reviewer grades.
-                    Inspect the diff below before shipping.
+                    Inspect the diff below before merging.
                   </p>
                 </div>
               ) : null}
@@ -649,7 +649,7 @@ function ReleaseItemCard({
                           onClick={onShipSingle}
                         >
                           <RocketIcon className="size-3" />
-                          {item.mergeGroup ? "Ship together" : "Ship only this"}
+                          {item.mergeGroup ? "Merge together" : "Merge only this"}
                         </Button>
                       ) : null}
                     </div>
@@ -1436,7 +1436,7 @@ export function VibeReleaseDialog({
         const failure = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Could not update Release Agent model",
+          title: "Could not update Merge Agent model",
           description: redactSensitiveTextInline(
             failure instanceof Error ? failure.message : String(failure),
           ),
@@ -1444,7 +1444,7 @@ export function VibeReleaseDialog({
       } else {
         toastManager.add({
           type: "success",
-          title: next ? "Updated Release Agent model" : "Release Agent set to match Reviewer",
+          title: next ? "Updated Merge Agent model" : "Merge Agent set to match Reviewer",
         });
       }
     } finally {
@@ -1464,7 +1464,7 @@ export function VibeReleaseDialog({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not update Release Agent setting",
+            title: "Could not update Merge Agent setting",
             description: redactSensitiveTextInline(
               failure instanceof Error ? failure.message : String(failure),
             ),
@@ -1490,7 +1490,7 @@ export function VibeReleaseDialog({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not update the release audit mode",
+            title: "Could not update the merge audit mode",
             description: redactSensitiveTextInline(
               failure instanceof Error ? failure.message : String(failure),
             ),
@@ -1517,7 +1517,7 @@ export function VibeReleaseDialog({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not update release mode",
+            title: "Could not update merge mode",
             description: redactSensitiveTextInline(
               failure instanceof Error ? failure.message : String(failure),
             ),
@@ -1525,11 +1525,11 @@ export function VibeReleaseDialog({
         } else {
           toastManager.add({
             type: "success",
-            title: mode === "auto" ? "Auto-merge enabled" : "Manual release enabled",
+            title: mode === "auto" ? "Auto-merge enabled" : "Manual merge enabled",
             description:
               mode === "auto"
-                ? "Staged items will automatically enter the Release workflow and merge."
-                : "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
+                ? "Staged items will automatically enter the Merge workflow and merge."
+                : "Staged items stay on their worktrees in the Staged lane until you merge them.",
           });
           refreshPreview();
         }
@@ -1560,7 +1560,7 @@ export function VibeReleaseDialog({
           const failure = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not ship release",
+            title: "Could not start merge",
             description: redactSensitiveTextInline(
               failure instanceof Error ? failure.message : String(failure),
             ),
@@ -1571,9 +1571,9 @@ export function VibeReleaseDialog({
           setVersionInput("");
           toastManager.add({
             type: "success",
-            title: `Releasing ${targets.length} ${targets.length === 1 ? "item" : "items"} → ${redactSensitiveTextInline(effectiveTargetBranch ?? "base branch")}`,
+            title: `Merging ${targets.length} ${targets.length === 1 ? "item" : "items"} → ${redactSensitiveTextInline(effectiveTargetBranch ?? "base branch")}`,
             description: effectiveAutoReleaseReview
-              ? "Release Agent is auditing each candidate merge, checking conflicts & prior reviews, and assigning the version tag."
+              ? "Merge Agent is auditing each candidate merge, checking conflicts & prior reviews, and assigning the version tag."
               : "Merging directly into the target branch.",
           });
           refreshPreview();
@@ -1684,8 +1684,8 @@ export function VibeReleaseDialog({
                       ? "Waiting deploys in this directory can start immediately."
                       : "Applies to future approvals in this directory."
               : mode === "auto"
-                ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
-                : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
+                ? "Completed merges will automatically launch the Deploy Agent when deploy instructions are configured."
+                : "Pending auto-deploys for this directory are disarmed while their merges are still running.",
           });
           refreshPreview();
         }
@@ -1719,7 +1719,7 @@ export function VibeReleaseDialog({
         } else {
           toastManager.add({
             type: "success",
-            title: next ? "Updated Deploy Agent model" : "Deploy Agent set to match Release Agent",
+            title: next ? "Updated Deploy Agent model" : "Deploy Agent set to match Merge Agent",
           });
           refreshPreview();
         }
@@ -2230,7 +2230,7 @@ export function VibeReleaseDialog({
                 </span>
                 <div className="min-w-0 flex-1">
                   <DialogTitle className="text-base leading-snug">
-                    Release · {projectTitle}
+                    Merge &amp; Deploy · {projectTitle}
                   </DialogTitle>
                   <DialogDescription className="text-xs leading-snug">
                     {repository?.usesWorktrees ? (
@@ -2244,7 +2244,7 @@ export function VibeReleaseDialog({
                         and manage deployments.
                       </>
                     ) : (
-                      "Select a Git repository for worktree releases or configure a workspace deployment."
+                      "Select a Git repository for worktree merges or configure a workspace deployment."
                     )}
                   </DialogDescription>
                 </div>
@@ -2252,7 +2252,7 @@ export function VibeReleaseDialog({
 
               <Button
                 type="button"
-                aria-label="Refresh Release"
+                aria-label="Refresh Merge"
                 variant="outline"
                 size="xs"
                 disabled={busy}
@@ -2266,7 +2266,7 @@ export function VibeReleaseDialog({
 
             <div
               role="tablist"
-              aria-label="Release sections"
+              aria-label="Merge & Deploy sections"
               onKeyDown={handleTabKeyDown}
               className="grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 max-md:[&>button]:flex-wrap max-[440px]:[&>button>svg]:hidden max-[440px]:[&>button>span:first-of-type]:basis-full md:inline-flex md:w-auto md:self-start"
             >
@@ -2289,15 +2289,15 @@ export function VibeReleaseDialog({
                 )}
               >
                 <RocketIcon className="size-3 shrink-0" aria-hidden="true" />
-                <span>Release</span>
+                <span>Merge</span>
                 {stagedItems.length > 0 ? (
                   <TabCountChip
                     count={stagedItems.length + shippingItems.length}
                     tone="emerald"
                     title={
                       shippingItems.length > 0
-                        ? "Staged and shipping items"
-                        : "Items staged for release"
+                        ? "Staged and merging items"
+                        : "Items staged for merge"
                     }
                     srPrefix="Staged: "
                   />
@@ -2306,14 +2306,14 @@ export function VibeReleaseDialog({
                     count={shippingItems.length}
                     tone="sky"
                     icon="clock"
-                    title="Items shipping"
-                    srPrefix="Shipping: "
+                    title="Items merging"
+                    srPrefix="Merging: "
                   />
                 ) : null}
                 {canRelease ? (
                   <TabModeChip
                     mode={effectiveApproval}
-                    label={effectiveApproval === "auto" ? "Auto-merge" : "Manual release"}
+                    label={effectiveApproval === "auto" ? "Auto-merge" : "Manual merge"}
                   />
                 ) : null}
               </button>
@@ -2403,8 +2403,8 @@ export function VibeReleaseDialog({
                   <TabCountChip
                     count={recentReleases.length}
                     tone="muted"
-                    title="Releases in history"
-                    srPrefix="Releases: "
+                    title="Merges in history"
+                    srPrefix="Merges: "
                   />
                 ) : null}
               </button>
@@ -2467,7 +2467,7 @@ export function VibeReleaseDialog({
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     Deploy workspace starts a standalone job in the selected directory. To deploy a
-                    shipped release in its own repository, use its Deploy action in History.
+                    completed merge in its own repository, use its Deploy action in History.
                   </p>
                 </div>
                 <Button
@@ -2566,19 +2566,19 @@ export function VibeReleaseDialog({
                         manualLabel="Manual deploy"
                         autoTitle={
                           !canAutoDeploy
-                            ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
-                            : "Automatically launch the Deploy Agent after a release ships."
+                            ? "Auto-deploy takes effect when the deployment directory matches the Merge repository."
+                            : "Automatically launch the Deploy Agent after a merge completes."
                         }
-                        manualTitle="Trigger workspace or release deployments manually on demand."
+                        manualTitle="Trigger workspace or merge deployments manually on demand."
                         autoDisabled={!canAutoDeploy}
                         autoInactive={effectiveDeployMode === "auto" && !canAutoDeploy}
                         busy={busy}
                         description={
                           !canAutoDeploy
-                            ? "Auto-deploy takes effect when this directory matches the Release repository. You can still deploy this workspace on demand."
+                            ? "Auto-deploy takes effect when this directory matches the Merge repository. You can still deploy this workspace on demand."
                             : effectiveDeployMode === "auto"
-                              ? "Approving a release also approves its deploy instructions. Switching to Manual deploy or clearing instructions stops pending auto-deploys while the release is still Shipping."
-                              : "Run Deploy workspace on demand, or deploy a specific shipped release from History."
+                              ? "Approving a merge also approves its deploy instructions. Switching to Manual deploy or clearing instructions stops pending auto-deploys while the merge is still Merging."
+                              : "Run Deploy workspace on demand, or deploy a specific completed merge from History."
                         }
                         onChange={(mode) => void saveDeploySettings({ deployMode: mode })}
                       />
@@ -2597,7 +2597,7 @@ export function VibeReleaseDialog({
                               onClick={() => void handleSaveDeployModel(null)}
                               className="rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
-                              Reset to Release model
+                              Reset to Merge model
                             </button>
                           ) : null}
                         </div>
@@ -2697,7 +2697,7 @@ export function VibeReleaseDialog({
                           </div>
                         ) : (
                           <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
-                            Matches Release Agent model
+                            Matches Merge Agent model
                           </div>
                         )}
                         <p className="text-caption leading-relaxed text-muted-foreground">
@@ -2734,14 +2734,14 @@ export function VibeReleaseDialog({
                               })
                             }
                           >
-                            <option value="every">Every release</option>
+                            <option value="every">Every merge</option>
                             <option value="newest">Newest only</option>
                           </select>
                         </label>
                         <p className="text-caption leading-relaxed text-muted-foreground">
                           {queuePolicy === "newest"
-                            ? "Only the newest release waits in line. Pins the Git commit at dispatch; if a deploy fails, uncovered older releases need approval."
-                            : "Only the newest release waits in line. A newer queued release retires older queued ones; earlier releases stay deployable until a newer deploy succeeds."}
+                            ? "Only the newest merge waits in line. Pins the Git commit at dispatch; if a deploy fails, uncovered older merges need approval."
+                            : "Only the newest merge waits in line. A newer queued merge retires older queued ones; earlier merges stay deployable until a newer deploy succeeds."}
                         </p>
                       </div>
                       {queuePolicy === "newest" ? (
@@ -2793,7 +2793,7 @@ export function VibeReleaseDialog({
                             </Button>
                           </div>
                           <p className="text-caption leading-relaxed text-muted-foreground">
-                            Wait 0–240 minutes after shipping for newer releases. Set to 0 or use
+                            Wait 0–240 minutes after merging for newer merges. Set to 0 or use
                             Deploy now to start a waiting deploy immediately.
                           </p>
                         </form>
@@ -3161,13 +3161,10 @@ export function VibeReleaseDialog({
                 ) : null}
               </section>
 
-              {/* Shipped releases deploy status & manual trigger */}
-              <section
-                aria-label="Recent deployments and releases"
-                className="flex flex-col gap-2.5"
-              >
+              {/* Shipped merges deploy status & manual trigger */}
+              <section aria-label="Recent deployments and merges" className="flex flex-col gap-2.5">
                 <TabSectionHeading
-                  title="Recent deployments and releases"
+                  title="Recent deployments and merges"
                   aside={
                     !deployConfigured ? (
                       <span className="text-caption text-muted-foreground">
@@ -3183,7 +3180,7 @@ export function VibeReleaseDialog({
                   <TabEmptyState
                     icon={<CloudUploadIcon className="size-4" aria-hidden="true" />}
                     title="No deployments yet"
-                    description="Deployments and shipped releases appear here."
+                    description="Deployments and completed merges appear here."
                   />
                 ) : null}
                 {supportsHistoryPaging || deployHistory.length > 5 ? (
@@ -3194,7 +3191,7 @@ export function VibeReleaseDialog({
                     className="self-start"
                     onClick={() => setTab("history")}
                   >
-                    View release history
+                    View merge history
                   </Button>
                 ) : null}
               </section>
@@ -3204,10 +3201,10 @@ export function VibeReleaseDialog({
               <TabSectionHeading
                 title={
                   historyReleaseId !== undefined
-                    ? "Release details"
+                    ? "Merge details"
                     : heldReleaseIds !== undefined
-                      ? "Unresolved releases"
-                      : "Release history"
+                      ? "Unresolved merges"
+                      : "Merge History"
                 }
                 aside={
                   historyReleaseId !== undefined ? (
@@ -3217,7 +3214,7 @@ export function VibeReleaseDialog({
                       size="xs"
                       onClick={() => setHistoryReleaseId(undefined)}
                     >
-                      {heldReleaseIds ? "Back to unresolved releases" : "Show all releases"}
+                      {heldReleaseIds ? "Back to unresolved merges" : "Show all merges"}
                     </Button>
                   ) : undefined
                 }
@@ -3231,9 +3228,9 @@ export function VibeReleaseDialog({
                       title={
                         historyReleaseId !== undefined
                           ? loading
-                            ? "Loading release…"
-                            : "This release is no longer available."
-                          : "No unresolved releases remain."
+                            ? "Loading merge…"
+                            : "This merge is no longer available."
+                          : "No unresolved merges remain."
                       }
                     />
                   ) : (
@@ -3257,8 +3254,8 @@ export function VibeReleaseDialog({
               ) : (
                 <TabEmptyState
                   icon={<HistoryIcon className="size-4" aria-hidden="true" />}
-                  title="No releases shipped yet."
-                  description="Shipped releases and workspace deployments appear here with their deploy status and logs."
+                  title="No merges yet."
+                  description="Completed merges and workspace deployments appear here with their deploy status and logs."
                 />
               )}
             </div>
@@ -3310,9 +3307,9 @@ export function VibeReleaseDialog({
                   ) : null}
 
                   {shippingItems.length > 0 ? (
-                    <section aria-label="Shipping now" className="flex flex-col gap-2.5">
+                    <section aria-label="Merging now" className="flex flex-col gap-2.5">
                       <TabSectionHeading
-                        title={`Shipping now (${shippingItems.length})`}
+                        title={`Merging now (${shippingItems.length})`}
                         tone="sky"
                       />
                       {shippingItems.map((item) => (
@@ -3335,9 +3332,9 @@ export function VibeReleaseDialog({
                   ) : null}
 
                   {stagedItems.length > 0 ? (
-                    <section aria-label="Staged for release" className="flex flex-col gap-2.5">
+                    <section aria-label="Staged for merge" className="flex flex-col gap-2.5">
                       <TabSectionHeading
-                        title={`Staged for release (${stagedItems.length})`}
+                        title={`Staged for merge (${stagedItems.length})`}
                         tone="emerald"
                         aside={
                           <>
@@ -3411,12 +3408,12 @@ export function VibeReleaseDialog({
                       title={
                         effectiveApproval === "auto"
                           ? "Auto-merge (default) is active"
-                          : "No items staged for release yet"
+                          : "No items staged for merge yet"
                       }
                       description={
                         effectiveApproval === "auto"
-                          ? "Passed worktree items automatically enter the Release workflow, merge into your target branch, and resolve any conflicts end-to-end. Switch to Manual release anytime to review diffs before shipping."
-                          : "Once an item passes independent review in its worktree, it lands here so you can inspect commits, files, and diffs before shipping."
+                          ? "Passed worktree items automatically enter the Merge workflow, merge into your target branch, and resolve any conflicts end-to-end. Switch to Manual merge anytime to review diffs before merging."
+                          : "Once an item passes independent review in its worktree, it lands here so you can inspect commits, files, and diffs before merging."
                       }
                     />
                   ) : null}
@@ -3438,8 +3435,8 @@ export function VibeReleaseDialog({
                       />
                       <p className="text-caption leading-relaxed text-muted-foreground">
                         {canMergeAnyway && heldItems.some((held) => held.mergeGroup === undefined)
-                          ? "Shipping leaves these out. Merge anyway approves one and merges it without waiting. Change or lift a hold from the ticket on the board."
-                          : "Shipping leaves these out. Change or lift a hold from the ticket on the board."}
+                          ? "Merging leaves these out. Merge anyway approves one and merges it without waiting. Change or lift a hold from the ticket on the board."
+                          : "Merging leaves these out. Change or lift a hold from the ticket on the board."}
                       </p>
                     </section>
                   ) : null}
@@ -3451,7 +3448,7 @@ export function VibeReleaseDialog({
                       />
                       <VibeGroupedItemList groupedItems={groupedItems} />
                       <p className="text-caption leading-relaxed text-muted-foreground">
-                        These ship together once the whole group is ready. Change or undo a group
+                        These merge together once the whole group is ready. Change or undo a group
                         from the ticket on the board.
                       </p>
                     </section>
@@ -3461,7 +3458,7 @@ export function VibeReleaseDialog({
 
               <section
                 data-slot="release-settings"
-                aria-label="Release settings"
+                aria-label="Merge settings"
                 className="flex flex-col gap-3"
               >
                 {preview && canRelease ? (
@@ -3478,7 +3475,7 @@ export function VibeReleaseDialog({
                         ) : (
                           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         )}
-                        <span>Release settings</span>
+                        <span>Merge settings</span>
                         <span className="truncate text-caption font-normal text-muted-foreground">
                           · {effectiveApproval === "auto" ? "Auto-merge" : "Manual"}
                           {effectiveTargetBranch
@@ -3491,7 +3488,7 @@ export function VibeReleaseDialog({
                       </span>
                     </button>
                   ) : (
-                    <TabSectionHeading title="Release settings" />
+                    <TabSectionHeading title="Merge settings" />
                   )
                 ) : null}
                 {!isMobile ||
@@ -3503,27 +3500,27 @@ export function VibeReleaseDialog({
                     {preview && canRelease ? (
                       <div className="grid grid-cols-1 gap-3.5 rounded-2xl border border-border/75 bg-muted/25 p-3.5 sm:grid-cols-2">
                         <AutomationModeControl
-                          legend="Release mode"
-                          groupAriaLabel="Release approval mode"
+                          legend="Merge mode"
+                          groupAriaLabel="Merge approval mode"
                           value={effectiveApproval}
                           autoLabel="Auto-merge"
-                          manualLabel="Manual release"
-                          autoTitle="Default: passed worktree items enter the Release workflow automatically."
-                          manualTitle="Hold passed worktree items in Release until you approve and ship them."
+                          manualLabel="Manual merge"
+                          autoTitle="Default: passed worktree items enter the Merge workflow automatically."
+                          manualTitle="Hold passed worktree items in Merge until you approve and merge them."
                           busy={busy}
                           description={
                             effectiveApproval === "auto"
-                              ? "Passed worktree items automatically enter the Release workflow and merge into your target branch."
-                              : "Passed worktree items stay staged here on their worktrees until you approve and ship them."
+                              ? "Passed worktree items automatically enter the Merge workflow and merge into your target branch."
+                              : "Passed worktree items stay staged here on their worktrees until you approve and merge them."
                           }
                           onChange={(mode) => void handleToggleApproval(mode)}
                         />
 
-                        {/* Release Agent model + audit toggle */}
+                        {/* Merge Agent model + audit toggle */}
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
-                              Release Agent
+                              Merge Agent
                             </span>
                             <button
                               type="button"
@@ -3553,7 +3550,7 @@ export function VibeReleaseDialog({
                                   settings={environmentSettings}
                                   providers={envProviders}
                                   assigned={effectiveReleaseSelection}
-                                  label="Release Agent"
+                                  label="Merge Agent"
                                   disabled={busy}
                                   onSelect={(next) => void handleSaveReleaseModel(next)}
                                 />
@@ -3568,7 +3565,7 @@ export function VibeReleaseDialog({
                                     modelOptionsByInstance={releaseModelOptionsByInstance}
                                     triggerVariant="outline"
                                     triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                                    triggerAriaLabel="Release Agent model"
+                                    triggerAriaLabel="Merge Agent model"
                                     onSwitchProviderAccount={onSwitchReleaseProviderAccount}
                                     onInstanceModelChange={(
                                       instanceId: ProviderInstanceId,
@@ -3613,7 +3610,7 @@ export function VibeReleaseDialog({
                                       activeModel={effectiveReleaseSelection.model}
                                       environmentId={environmentId}
                                       side="bottom"
-                                      triggerLabel="Release Agent provider account"
+                                      triggerLabel="Merge Agent provider account"
                                       onSwitchUser={onSwitchReleaseProviderAccount}
                                       onUseAccount={(instanceId, model) => {
                                         const nextSelection = selectAppModelWithHighEffort(
@@ -3631,7 +3628,7 @@ export function VibeReleaseDialog({
                                               onAddReleaseAccount(effectiveReleaseSelection.model),
                                           }
                                         : {})}
-                                      selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                                      selectionContext={`Choose an account for Merge on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
                                       {...(onRemoveAccount ? { onRemoveAccount } : {})}
                                       {...(onManageAccounts ? { onManageAccounts } : {})}
                                       {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
@@ -3644,12 +3641,12 @@ export function VibeReleaseDialog({
                             <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
                               {effectiveAutoReleaseReview
                                 ? "Matches Reviewer model"
-                                : "Direct git merge (skips Release Agent audit)"}
+                                : "Direct git merge (skips Merge Agent audit)"}
                             </div>
                           )}
                           <p className="text-caption leading-relaxed text-muted-foreground">
                             {effectiveAutoReleaseReview
-                              ? "Audits merges, checks conflicts, and assigns the release version."
+                              ? "Audits merges, checks conflicts, and assigns the version tag."
                               : "Merges directly into the target branch without an extra audit pass."}
                           </p>
                           {effectiveAutoReleaseReview ? (
@@ -3659,7 +3656,7 @@ export function VibeReleaseDialog({
                                   id={fastReleaseLabelId}
                                   className="text-caption font-medium text-foreground"
                                 >
-                                  Fast audit
+                                  Fast merge audit
                                 </span>
                                 <button
                                   type="button"
@@ -3689,8 +3686,8 @@ export function VibeReleaseDialog({
                                 className="text-caption leading-relaxed text-muted-foreground"
                               >
                                 {effectiveFastRelease
-                                  ? "The Release Agent reads the merge statically and runs no tests. Conflicts and regressions still block."
-                                  : "Off: the Release Agent may run targeted tests on the merged result."}
+                                  ? "The Merge Agent reads the merge statically and runs no tests. Conflicts and regressions still block."
+                                  : "Off: the Merge Agent may run targeted tests on the merged result."}
                               </p>
                             </div>
                           ) : null}
@@ -3873,14 +3870,14 @@ export function VibeReleaseDialog({
               : tab === "history"
                 ? supportsHistoryPaging
                   ? null
-                  : `${recentReleases.length} ${recentReleases.length === 1 ? "release" : "releases"} in history`
+                  : `${recentReleases.length} ${recentReleases.length === 1 ? "merge" : "merges"} in history`
                 : !canRelease
                   ? null
                   : stagedItems.length > 0
                     ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
                     : effectiveApproval === "auto"
                       ? "Auto-merge (default)"
-                      : "Manual release"}
+                      : "Manual merge"}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
@@ -3893,7 +3890,7 @@ export function VibeReleaseDialog({
                 onClick={() => void handleShip()}
               >
                 <RocketIcon className="size-3.5" />
-                {busy ? "Shipping…" : `Approve & Ship (${selectedIds.size})`}
+                {busy ? "Merging…" : `Approve & Merge (${selectedIds.size})`}
               </Button>
             ) : null}
           </div>

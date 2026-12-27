@@ -290,17 +290,21 @@ export function sameVibeWorkspacePath(
 }
 
 /**
- * Opens a release-gate pause: the release lacks review evidence for what would
+ * Opens a merge-gate pause: the merge lacks review evidence for what would
  * ship. Fresh review evidence clears it, and so does the owner's Accept as-is.
  */
-export const VIBE_RELEASE_RETEST_PREFIX = "Retest before release.";
+export const VIBE_RELEASE_RETEST_PREFIX = "Retest before merge.";
 
-/** True for a release-gate pause the owner may override with Accept as-is. */
+const VIBE_LEGACY_RELEASE_RETEST_PREFIX = "Retest before release.";
+
+/** True for a merge-gate pause the owner may override with Accept as-is. */
 export function isVibeReleaseRetestPause(
   attention: Pick<NonNullable<VibeItem["attention"]>, "kind" | "message"> | null | undefined,
 ): boolean {
   return (
-    attention?.kind === "merge-blocked" && attention.message.startsWith(VIBE_RELEASE_RETEST_PREFIX)
+    attention?.kind === "merge-blocked" &&
+    (attention.message.startsWith(VIBE_RELEASE_RETEST_PREFIX) ||
+      attention.message.startsWith(VIBE_LEGACY_RELEASE_RETEST_PREFIX))
   );
 }
 
@@ -1023,7 +1027,7 @@ export function formatVibeItemStatusLabel(status: VibeItemStatus): string {
     case "reviewing":
       return "In review";
     case "ready-to-release":
-      return "Ready to release";
+      return "Ready to merge";
     case "merging":
       return "Merging";
     case "done":
@@ -1784,7 +1788,7 @@ export function getVibeItemAcceptIneligibilityReason(
       : "Use Retry now to continue from this state.";
   }
   if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
-    return "Retry the recovery item, retry the deploy from Release History, or use Abandon deploy & delete to release the hold.";
+    return "Retry the recovery item, retry the deploy from Merge History, or use Abandon deploy & delete to release the hold.";
   }
   if (item.status === "done") {
     return "This item is already staged.";
@@ -1793,7 +1797,7 @@ export function getVibeItemAcceptIneligibilityReason(
     return "This item is already merging into its base branch.";
   }
   if (item.status === "ready-to-release") {
-    return "This item is already staged in Release. Approve & Ship it from Release instead.";
+    return "This item is already staged for Merge. Approve & Merge it from Merge instead.";
   }
   if (item.mergePriority) {
     return "This item is fixing a merge-priority blocker and cannot be accepted until it passes review and finishes merging.";
@@ -1907,7 +1911,7 @@ export function describeVibeAcceptOutcome(input: {
         ? `Safely queues behind ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`} to auto-merge into ${effectiveTargetBranch}.`
         : `Queues for Auto-merge into ${effectiveTargetBranch}.`;
   } else {
-    destinationSummary = `Stages on ${branchLabel} in the Staged lane (Ready to release) until you ship into ${effectiveTargetBranch} from Release.`;
+    destinationSummary = `Stages on ${branchLabel} in the Staged lane (Ready to merge) until you merge into ${effectiveTargetBranch} from Merge.`;
   }
 
   let pipelineSafetySummary: string;
@@ -1930,7 +1934,7 @@ export function describeVibeAcceptOutcome(input: {
     ? "move to Staged"
     : willAutoMerge
       ? `queue for Auto-merge into ${effectiveTargetBranch}`
-      : "stage in Release";
+      : "stage for Merge";
   const buttonTooltip = `Review confirmation to accept ${targetLabel} and ${nextStepShort} without interrupting other merges or deploys.`;
 
   return {
@@ -2116,10 +2120,10 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
   const isRecovery = blocker.deployRecovery != null;
   // Neither of these can be retried or escalated, whatever their lane.
   if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.capacityHold) {
-    return "It has no recovery to run. Investigate the failures in Release History, then Cancel blocker to leave them open, or Abandon deploy & delete.";
+    return "It has no recovery to run. Investigate the failures in Merge History, then Cancel blocker to leave them open, or Abandon deploy & delete.";
   }
   if (!vibeItemHoldsAgentSlot(blocker.status) && blocker.deployRecovery?.targetBranch === null) {
-    return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.";
+    return "Merge History has no Git target for this deploy, so Vibe cannot run the recovery. Resolve the deploy directly, then Cancel blocker or Veto hold.";
   }
   switch (blocker.status) {
     case "needs-you":
@@ -2356,7 +2360,7 @@ const VIBE_STUCK_COPY: Record<
   "needs-start": { clause: "is queued and needs Start", badge: "Needs Start" },
   "schedule-paused": { clause: "has a paused schedule and needs Start", badge: "Needs Start" },
   "needs-you": { clause: "needs you", badge: "Needs you" },
-  "release-approval": { clause: "needs release approval", badge: "Needs approval" },
+  "release-approval": { clause: "needs merge approval", badge: "Needs approval" },
   "hold-vetoed": { clause: "has a vetoed hold and needs a decision", badge: "Needs a decision" },
   "hold-decision": { clause: "cannot run and needs a decision", badge: "Needs a decision" },
   "board-paused": { clause: "cannot start until the board is resumed", badge: "Board paused" },
@@ -2512,7 +2516,7 @@ function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
     return "Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.";
   }
   if (blocker.isCapacityHold) {
-    return "Investigate the failures in Release History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
+    return "Investigate the failures in Merge History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
   }
   return "Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, Abandon deploy & delete to remove it and record the deploy as abandoned, or Veto hold to let other work continue while it stays visible.";
 }
@@ -2636,10 +2640,10 @@ export function vibeHoldDecisionRefusal(
   }
   if (decision === "escalate" && recovery) {
     if (recovery.capacityHold) {
-      return "A capacity hold has no recovery to run. Investigate the failures in Release History, then cancel it.";
+      return "A capacity hold has no recovery to run. Investigate the failures in Merge History, then cancel it.";
     }
     if (recovery.targetBranch === null) {
-      return "Release History has no Git target for this deploy, so Vibe cannot run the recovery. Cancel or veto the hold instead.";
+      return "Merge History has no Git target for this deploy, so Vibe cannot run the recovery. Cancel or veto the hold instead.";
     }
   }
   return null;
@@ -3471,7 +3475,7 @@ export function resolveVibeThreadRole(
     return { role: "reviewer", label: "Review chat", shortLabel: "Review" };
   }
   if (isVibeReleaseThreadId(threadId)) {
-    return { role: "release", label: "Release chat", shortLabel: "Release" };
+    return { role: "release", label: "Merge chat", shortLabel: "Merge" };
   }
   if (isVibeDeployThreadId(threadId)) {
     return { role: "deploy", label: VIBE_DEPLOY_THREAD_TITLE, shortLabel: "Deploy" };
@@ -3593,8 +3597,8 @@ export function resolveVibeItemWorkflowChats(input: {
     pushChat({
       role: "release",
       threadId: item.releaseThreadId,
-      label: "Release chat",
-      shortLabel: "Release",
+      label: "Merge chat",
+      shortLabel: "Merge",
       active: item.status === "merging",
     });
   }

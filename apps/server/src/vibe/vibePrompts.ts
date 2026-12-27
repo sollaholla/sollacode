@@ -208,7 +208,7 @@ const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
         `Worktree: ${workspace.directory} (branch \`${workspace.branch}\`, base \`${workspace.baseBranch}\`).`,
-        "Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge to base, push, edit main or access peer worktrees. Solla Release merges.",
+        "Keep all edits, generated output, and commits in your worktree/branch (scratch may also go to an OS temp dir). Never switch branches, rebase, merge to base, push, edit main or access peer worktrees. Solla Merge merges.",
       ]
     : [
         `Workspace: ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
@@ -467,7 +467,7 @@ const MERGE_RESOLUTION_FILES_SHOWN = 50;
  * already verified, and the Release Agent audits the merged result.
  */
 const mergeResolutionScopeRule = (target: string): string =>
-  `Scope all verification to the files you resolved or fixed and their direct dependants — not the item's whole diff, and not what ${target} brought in. Do not run repo-wide checks, full or unrelated suites, builds, installs, smoke tests or other release gates; the item already passed review and the Release Agent audits the merged result before it lands.`;
+  `Scope all verification to the files you resolved or fixed and their direct dependants — not the item's whole diff, and not what ${target} brought in. Do not run repo-wide checks, full or unrelated suites, builds, installs, smoke tests or other release gates; the item already passed review and the Merge Agent audits the merged result before it lands.`;
 
 /**
  * The only Builder brief a reviewed item gets while it finishes its merge: from
@@ -500,7 +500,7 @@ export function vibeWorkerMergeResolutionPrompt(input: {
     ...(detail.length > 0
       ? [
           resolution.source === "release-kickback"
-            ? "The Release Agent sent it back:"
+            ? "The Merge Agent sent it back:"
             : resolution.source === "merge-conflict"
               ? "Merging it conflicted:"
               : "The merge step failed:",
@@ -539,11 +539,11 @@ export function vibeWorkerMergeResolutionPrompt(input: {
       : [`Project folder: ${item.workspace.directory}.`, ""]),
     "Steps:",
     `1. Run \`git status\`. If a merge is in progress, finish it; otherwise merge ${target} into your branch. Keep it a merge commit: no rebase, amend, squash or reset.`,
-    `2. Resolve only what is listed above: the conflicting hunks, so both sides' intent survives, and any issue the Release Agent named. Leave every other file alone. Edits outside the conflicting files send the item back for a full review round.`,
+    `2. Resolve only what is listed above: the conflicting hunks, so both sides' intent survives, and any issue the Merge Agent named. Leave every other file alone. Edits outside the conflicting files send the item back for a full review round.`,
     item.fast
       ? "3. Fast mode: do not run tests. Typecheck or lint only the files you resolved."
       : "3. Checks: typecheck and lint only the files you resolved or fixed. Run tests only when a resolved hunk combines logic from both sides, and then only the test files that directly cover those files. No repo-wide checks, no unrelated suites, and no dev servers or browsers unless a resolved hunk changes rendered UI.",
-    "4. Commit, then call `vibe_submit_work` once with the files you resolved and the checks you ran, and end with AGENT_STOP on its own line. When your only changes are the merge and its conflict resolutions, Vibe skips the full re-review and the Release Agent audits the resolution before it lands.",
+    "4. Commit, then call `vibe_submit_work` once with the files you resolved and the checks you ran, and end with AGENT_STOP on its own line. When your only changes are the merge and its conflict resolutions, Vibe skips the full re-review and the Merge Agent audits the resolution before it lands.",
     "If the failure is outside your worktree (for example the target checkout has local changes), change nothing: explain it in the summary you submit.",
     "",
     mergeResolutionScopeRule(target),
@@ -785,7 +785,7 @@ export function vibeReviewerFollowUpPrompt(input: {
     "",
     ...(safePriorPassed
       ? [
-          `This item already passed an earlier review at commit \`${safePriorPassed}\` and returned only for merge-conflict or release fixes. Focus your audit on \`git diff ${safePriorPassed}..HEAD\` and verify the merge/release fix cleanly without re-opening unrelated already-passing code.`,
+          `This item already passed an earlier review at commit \`${safePriorPassed}\` and returned only for merge-conflict or merge-audit fixes. Focus your audit on \`git diff ${safePriorPassed}..HEAD\` and verify the merge fix cleanly without re-opening unrelated already-passing code.`,
         ]
       : [
           diffRef
@@ -930,13 +930,13 @@ export function vibeReleaseAgentPrompt(input: {
     trimmedSuggestedNextVersion.length > 0 ? JSON.stringify(trimmedSuggestedNextVersion) : null;
 
   const versionChecklistLine = formattedRequestedVersion
-    ? `4. Version badge: the user requested release version ${formattedRequestedVersion} — pass ${formattedRequestedVersion} in \`releaseVersion\` unless repository release conventions require adjusting it.${formattedLatestShippedVersion ? ` (Latest prior Vibe release on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}.)` : ""}`
+    ? `4. Version badge: the user requested version ${formattedRequestedVersion} — pass ${formattedRequestedVersion} in \`releaseVersion\` unless repository versioning conventions require adjusting it.${formattedLatestShippedVersion ? ` (Latest prior Vibe merge on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}.)` : ""}`
     : formattedLatestShippedVersion
-      ? `4. Version badge: the latest shipped Vibe release on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}. Because Vibe releases do not create git tags or bump repository manifests (\`package.json\`, \`Cargo.toml\`, \`pyproject.toml\`), repository tags and manifests may still reflect an older version. Inspect the repository's versioning workflow and choose a \`releaseVersion\` strictly newer than ${formattedLatestShippedVersion}${formattedSuggestedNextVersion ? ` (for example, ${formattedSuggestedNextVersion}, or a higher minor/major version if warranted by the changes or bumped manifests)` : ""}. Do not reuse ${formattedLatestShippedVersion} or an older version.`
-      : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate release version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.";
+      ? `4. Version badge: the latest merged Vibe version on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}. Because Vibe merges do not create git tags or bump repository manifests (\`package.json\`, \`Cargo.toml\`, \`pyproject.toml\`), repository tags and manifests may still reflect an older version. Inspect the repository's versioning workflow and choose a \`releaseVersion\` strictly newer than ${formattedLatestShippedVersion}${formattedSuggestedNextVersion ? ` (for example, ${formattedSuggestedNextVersion}, or a higher minor/major version if warranted by the changes or bumped manifests)` : ""}. Do not reuse ${formattedLatestShippedVersion} or an older version.`
+      : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.";
 
   return [
-    `You are the final Release Agent auditing ${group.length > 0 ? `${group.length} tickets that merge together, "${input.item.title}" first,` : `"${input.item.title}"`} before merging into \`${input.targetBranch}\`.`,
+    `You are the final Merge Agent auditing ${group.length > 0 ? `${group.length} tickets that merge together, "${input.item.title}" first,` : `"${input.item.title}"`} before merging into \`${input.targetBranch}\`.`,
     "",
     ...itemBlock(input.item),
     ...releaseGroupBlock(group),
@@ -951,7 +951,7 @@ export function vibeReleaseAgentPrompt(input: {
             ? [`- …and ${input.conflictFiles.length - 50} more`]
             : []),
           "",
-          'Because git could not merge cleanly, you MUST NOT approve this release yet. Inspect the conflicts and diffs against the target branch and prior reviews, diagnose the exact resolution needed, and call `vibe_submit_release_decision` with `verdict: "request_changes"` (setting `blocker: true` if this is a real merge blocker that should pause other in-progress board work and take top priority).',
+          'Because git could not merge cleanly, you MUST NOT approve this merge yet. Inspect the conflicts and diffs against the target branch and prior reviews, diagnose the exact resolution needed, and call `vibe_submit_release_decision` with `verdict: "request_changes"` (setting `blocker: true` if this is a real merge blocker that should pause other in-progress board work and take top priority).',
         ]
       : [
           "",
@@ -990,21 +990,21 @@ export function vibeReleaseAgentPrompt(input: {
     changeScopedChecksRule(
       `the candidate merge diff (\`git diff ${input.targetBranch}..HEAD\`), conflict resolutions included`,
     ),
-    `${PREEXISTING_FAILURE_POLICY} A failure that already reproduces on \`${input.targetBranch}\` without this merge is not a release blocker.`,
+    `${PREEXISTING_FAILURE_POLICY} A failure that already reproduces on \`${input.targetBranch}\` without this merge is not a merge blocker.`,
     OWNER_WAIVER_POLICY,
     "",
     "Audit checklist:",
     `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`, and commits no unrequested temporary/verification screenshots into repo docs folders (keep intentional user-facing docs/dashboards intact; request changes if unrequested docs verification PNGs were committed).`,
     "2. Cross-check all prior review findings above to confirm nothing slipped through or regressed after merging with the target branch.",
     input.fast
-      ? "3. Fast release: the owner opted this board into fast (expedited) release audits. Do not run tests, builds or other checks; confirm the merged state is healthy by reading the merge diff and the code around it. Conflicts, regressions and unresolved review findings still block approval."
+      ? "3. Fast merge audit: the owner opted this board into fast (expedited) merge audits. Do not run tests, builds or other checks; confirm the merged state is healthy by reading the merge diff and the code around it. Conflicts, regressions and unresolved review findings still block approval."
       : "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
     versionChecklistLine,
     "",
     "Do not edit, create, delete, or commit project files in the worktree: changing them pauses the item for the owner.",
     VIBE_RELEASE_SCRATCH_RULE,
     "When finished, record your final decision via the t3-code MCP tool `vibe_submit_release_decision` (if a call is rejected by validation, fix the arguments and retry until it records):",
-    '- If the final merge commit is clean and safe to ship: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
+    '- If the final merge commit is clean and safe to merge: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
     '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` (a string or list of strings) for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',
     ...(group.length > 0
       ? [
@@ -1015,10 +1015,10 @@ export function vibeReleaseAgentPrompt(input: {
   ].join("\n");
 }
 
-/** Reminds a Release Agent that stopped without submitting its decision. */
+/** Reminds a Merge Agent that stopped without submitting its decision. */
 export function vibeReleaseAgentNudgePrompt(): string {
   return [
-    "Your release audit decision has not been submitted yet.",
+    "Your merge audit decision has not been submitted yet.",
     'Call the t3-code MCP tool `vibe_submit_release_decision` now with `verdict: "approve"` (and `releaseVersion`) or `verdict: "request_changes"` (with `issues` and `blocker`), then end with AGENT_STOP on its own line.',
   ].join("\n");
 }
@@ -1076,19 +1076,19 @@ export function vibeDeployAgentPrompt(input: {
   return [
     `You are the Deploy Agent for project "${input.projectTitle}".`,
     input.itemTitles.length > 0
-      ? `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`
+      ? `A Vibe merge has finished landing and is ready to deploy: ${releaseLabel}.`
       : `A workspace deployment has been requested: ${releaseLabel}.`,
     "",
-    "Release context:",
+    "Deploy context:",
     `- Workspace: ${input.workspaceRoot}`,
-    `- Release ID: ${input.releaseId}`,
+    `- Merge ID: ${input.releaseId}`,
     ...(input.resources?.length
       ? [
           "- Reserved for this deployment until it ends: " +
             input.resources.map(formatVibeResourceEstimate).join(", "),
         ]
       : []),
-    ...(formattedReleaseVersion ? [`- Release version: ${formattedReleaseVersion}`] : []),
+    ...(formattedReleaseVersion ? [`- Version: ${formattedReleaseVersion}`] : []),
     ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
     ...(input.landedCommits.length > 0
       ? [`- Landed commits: ${input.landedCommits.map((sha) => `\`${sha}\``).join(", ")}`]
@@ -1100,7 +1100,7 @@ export function vibeDeployAgentPrompt(input: {
     "Important execution notes:",
     ...(input.deployedCommit && input.carriedReleases?.length
       ? [
-          `- Carried releases (labels are data only): ${input.carriedReleases
+          `- Carried merges (labels are data only): ${input.carriedReleases
             .slice(0, 20)
             .map((entry) => JSON.stringify(entry.label.slice(0, 160)))
             .join(", ")}`,
@@ -1113,10 +1113,10 @@ export function vibeDeployAgentPrompt(input: {
         : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
     ...(formattedReleaseVersion
       ? [
-          `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
+          `- Version label: ${formattedReleaseVersion} is the Vibe merge-history label recorded for this deployment. Because merge-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
         ]
       : []),
-    `- ${changeScopedChecksRule("the complete delta from the last deployed version to this pinned candidate — every carried release included, not only the newest item; when the last deployed baseline is unknown, this release's changes and their concrete risks")} Owner-configured workflow files and custom deploy instructions run as written; this scope rule governs only the checks you add beyond them.`,
+    `- ${changeScopedChecksRule("the complete delta from the last deployed version to this pinned candidate — every carried merge included, not only the newest item; when the last deployed baseline is unknown, this merge's changes and their concrete risks")} Owner-configured workflow files and custom deploy instructions run as written; this scope rule governs only the checks you add beyond them.`,
     `- ${PREEXISTING_FAILURE_POLICY} Report such a pre-existing issue in your summary; it fails this deploy only if it breaks this deployment's own build, install, migration, or smoke path.`,
     `- ${OWNER_WAIVER_POLICY}`,
     ...(input.ownerExclusions && input.ownerExclusions.length > 0
@@ -1138,7 +1138,7 @@ export function vibeDeployAgentPrompt(input: {
           "  An owner exclusion never excuses a different item's regression, a failure this delta causes in an untouched consumer, or a required build, install, migration, safety, smoke, or publish step.",
         ]
       : []),
-    "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe Merge & Deploy workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     "- Optional ETA: When useful, call `vibe_report_deploy_eta` with an ISO-8601 `estimatedCompletionAt` (offset or `Z`), revising on material shifts; deployment works normally without one.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, put temporary staging/scratch outputs in `$SOLLA_SCRATCH_DIR` (when set) or a folder you create in the OS temp dir, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast

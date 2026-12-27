@@ -339,7 +339,7 @@ function statusMeta(
         };
       }
       return {
-        label: "Ready to release",
+        label: "Ready to merge",
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "merging":
@@ -349,7 +349,7 @@ function statusMeta(
             className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
           }
         : {
-            label: "Shipping",
+            label: "Merging",
             className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
           };
     case "done":
@@ -911,7 +911,7 @@ function mergeResolutionHeadline(
   const target = resolution.targetBranch ? ` into ${resolution.targetBranch}` : "";
   switch (resolution.source) {
     case "release-kickback":
-      return `Sent back by the Release Agent to finish its merge${target}.`;
+      return `Sent back by the Merge Agent to finish its merge${target}.`;
     case "merge-conflict":
       return `Merging${target} conflicted.`;
     case "merge-failed":
@@ -1423,10 +1423,10 @@ export function VibeItemDetailPanel({
       ? ""
       : editPause.source === "release"
         ? item.releaseDecision === "approved"
-          ? "Resume anyway accepts the inspected checkout and finishes merging the approved release."
+          ? "Resume anyway accepts the inspected checkout and finishes merging the approved changes."
           : item.releaseDecision === "changes-requested"
-            ? "Resume anyway accepts the inspected checkout and sends the release feedback to the Builder."
-            : "Resume anyway accepts the inspected checkout and restarts the release audit."
+            ? "Resume anyway accepts the inspected checkout and sends the merge feedback to the Builder."
+            : "Resume anyway accepts the inspected checkout and restarts the merge audit."
         : pausedReview && pausedReview.grades.length > 0
           ? vibeReviewPasses(pausedReview.grades, pausedReview.targetGrade)
             ? "Resume anyway accepts the inspected checkout and advances the passing review."
@@ -1461,7 +1461,7 @@ export function VibeItemDetailPanel({
         const version = recentReleases?.find(
           (entry) => entry.releaseId === releaseId,
         )?.releaseVersion;
-        return version ?? `release ${releaseId.slice(0, 8)}`;
+        return version ?? `merge ${releaseId.slice(0, 8)}`;
       }),
     [heldDeployReleaseIds, recentReleases],
   );
@@ -1570,7 +1570,7 @@ export function VibeItemDetailPanel({
     if (review !== null && !isVibeReviewAcceptable(item, review)) {
       setPendingAcceptReview(null);
       setError(
-        `Review round ${review.round} cannot be accepted because it occurred before or at a merge conflict, deployment error, or failed release check.`,
+        `Review round ${review.round} cannot be accepted because it occurred before or at a merge conflict, deployment error, or failed merge check.`,
       );
       return;
     }
@@ -1603,7 +1603,7 @@ export function VibeItemDetailPanel({
                 ? "Marked as Staged."
                 : result.value.status === "merging"
                   ? "Approved and merging into the base branch."
-                  : "Staged in Release for final shipping.",
+                  : "Staged in Merge until approved.",
           });
         }
       } finally {
@@ -2266,7 +2266,7 @@ export function VibeItemDetailPanel({
           setError(
             failure instanceof Error && failure.message.trim().length > 0
               ? failure.message
-              : "Could not ship this. Check your connection and try again.",
+              : "Could not merge this. Check your connection and try again.",
           );
         }
       } finally {
@@ -2482,7 +2482,7 @@ export function VibeItemDetailPanel({
           : { variant: "secondary" as const, className: detailActionNeutralClass })}
         onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
       >
-        {item.deployRecovery.capacityHold ? "View unresolved releases" : "Open Release History"}
+        {item.deployRecovery.capacityHold ? "View unresolved merges" : "Open Merge History"}
       </Button>
     ) : null;
 
@@ -2685,7 +2685,7 @@ export function VibeItemDetailPanel({
                     ? "Review skipped on "
                     : "Passed independent review on "}
                   <code className="wrap-anywhere font-mono">{item.branch ?? "worktree"}</code> and
-                  staged for release into{" "}
+                  staged for merge into{" "}
                   <code className="wrap-anywhere font-mono">
                     {item.baseBranch ?? "base branch"}
                   </code>
@@ -2711,7 +2711,7 @@ export function VibeItemDetailPanel({
                       onOpenRelease(() => inspectReleaseButtonRef.current ?? closeButtonRef.current)
                     }
                   >
-                    Inspect diff in Release
+                    Inspect diff in Merge
                   </Button>
                 ) : null}
                 <Button
@@ -2722,7 +2722,7 @@ export function VibeItemDetailPanel({
                   onClick={() => void handleShipStaged()}
                 >
                   <RocketIcon className="size-3" />
-                  {item.mergeGroup ? "Ship together" : "Approve & Ship"}
+                  {item.mergeGroup ? "Merge together" : "Approve & Merge"}
                 </Button>
                 <Button
                   type="button"
@@ -2741,7 +2741,7 @@ export function VibeItemDetailPanel({
 
           <p role="status" className="sr-only">
             {editPause?.cancelling
-              ? "Stopping the release turn before freeing the slot."
+              ? "Stopping the merge turn before freeing the slot."
               : decisionStatus}
           </p>
           <VibeItemQuestionsSection environmentId={environmentId} item={item} />
@@ -2781,7 +2781,7 @@ export function VibeItemDetailPanel({
                   {editPause ? (
                     editPause.cancelling ? (
                       <p className="leading-relaxed text-foreground">
-                        Stopping the release turn before freeing the slot…
+                        Stopping the merge turn before freeing the slot…
                       </p>
                     ) : (
                       <p
@@ -2863,9 +2863,9 @@ export function VibeItemDetailPanel({
                         <div className="min-w-0 space-y-2">
                           <p className="leading-relaxed text-muted-foreground">
                             {currentDiff.result.against === "check-start"
-                              ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began.`
+                              ? `Changes since the ${editPause.source === "release" ? "merge audit" : "review"} began.`
                               : currentDiff.result.against === "check-start-commit"
-                                ? `Changes against the commit at the start of the ${editPause.source === "release" ? "release audit" : "review"}. The original checkout snapshot is unavailable.`
+                                ? `Changes against the commit at the start of the ${editPause.source === "release" ? "merge audit" : "review"}. The original checkout snapshot is unavailable.`
                                 : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
                           </p>
                           {currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
@@ -4233,12 +4233,12 @@ export function VibeItemDetailPanel({
             </section>
           ) : null}
 
-          {/* Preserved Release Agent audit summary, version badge, and chat link */}
+          {/* Preserved Merge Agent audit summary, version badge, and chat link */}
           {item.releaseSummary || item.releaseVersion || item.releaseThreadId ? (
             <section className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Release</h3>
+                  <h3 className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>Merge</h3>
                   {item.releaseVersion ? (
                     <span className="max-w-full min-w-0 truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-micro font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.releaseVersion}
@@ -4259,7 +4259,7 @@ export function VibeItemDetailPanel({
                     )}
                     className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-primary hover:underline"
                   >
-                    Release chat
+                    Merge chat
                     <ExternalLinkIcon className="size-3" />
                   </Link>
                 ) : null}
@@ -4287,7 +4287,7 @@ export function VibeItemDetailPanel({
             </h3>
             {canAcceptAsIs && hasInvalidatedGradedReview ? (
               <p className="text-caption text-muted-foreground">
-                Reviews from before or at a merge conflict, deploy error, or failed release check
+                Reviews from before or at a merge conflict, deploy error, or failed merge check
                 cannot be accepted.
               </p>
             ) : null}
@@ -4633,7 +4633,7 @@ export function VibeItemDetailPanel({
                         {vibeHoldDecisionRefusal(item, "cancel") === null ? (
                           <span className="leading-snug text-muted-foreground">
                             To keep this item instead, choose Cancel blocker under Deploy recovery.
-                            It drops the hold and leaves the failure open in Release History.
+                            It drops the hold and leaves the failure open in Merge History.
                           </span>
                         ) : null}
                         {onOpenDeployHistory ? (
@@ -4647,8 +4647,8 @@ export function VibeItemDetailPanel({
                             }
                           >
                             {item.deployRecovery.capacityHold
-                              ? "View unresolved releases"
-                              : "Open Release History"}
+                              ? "View unresolved merges"
+                              : "Open Merge History"}
                           </Button>
                         ) : null}
                       </div>
@@ -4675,7 +4675,7 @@ export function VibeItemDetailPanel({
                     {!deleting && (abandonsDeploy || deleteConsequence) ? (
                       <span className="block text-muted-foreground">
                         {abandonsDeploy
-                          ? "The board hold is released and Release History records the deploy as abandoned. Nothing is redeployed. "
+                          ? "The board hold is released and Merge History records the deploy as abandoned. Nothing is redeployed. "
                           : ""}
                         {deleteConsequence}
                       </span>

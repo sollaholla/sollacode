@@ -695,7 +695,7 @@ export function VibeMergeAfterDialog({
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="leading-snug">Merge by itself when the hold ends</span>
                   <span id={`${id}-approve-help`} className={VIBE_FIELD_HELPER_CLASS}>
-                    This approves the release now. Otherwise it waits in Staged for your approval.
+                    This approves the merge now. Otherwise it waits in Staged for your approval.
                   </span>
                 </span>
               </label>
@@ -813,7 +813,7 @@ export function VibeMergeAnywayDialog({
         description:
           result.value.status === "ready-to-release"
             ? "It merges by itself as soon as the board lets it."
-            : "It goes through its normal release check first.",
+            : "It goes through its normal merge check first.",
       });
     });
 
@@ -842,7 +842,7 @@ export function VibeMergeAnywayDialog({
         </AlertDialogHeader>
         <div className="space-y-2 overflow-y-auto px-6 pb-5 text-xs leading-relaxed text-muted-foreground">
           <p>
-            This approves its release. The normal release check still runs, and a failed check or a
+            This approves its merge. The normal merge check still runs, and a failed check or a
             conflict stops the merge.
           </p>
           {boardPaused ? (

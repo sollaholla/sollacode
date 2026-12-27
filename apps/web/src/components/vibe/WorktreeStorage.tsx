@@ -295,7 +295,7 @@ export function WorktreeRow({
             {detail?.deletedItemId ? (
               <span>{detail.leftByReset ? "Left by a reset" : "Orphaned"}</span>
             ) : detail?.mergedCommit ? (
-              <span>Shipped</span>
+              <span>Merged</span>
             ) : null}
             {detail?.dirtyFileCount ? (
               <span>

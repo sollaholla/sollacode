@@ -326,7 +326,7 @@ describe("vibeReleaseAgentPrompt", () => {
       suggestedNextVersion: "v0.1.1014",
     });
 
-    expect(prompt).toContain('the latest shipped Vibe release on `main` was "v0.1.1013"');
+    expect(prompt).toContain('the latest merged Vibe version on `main` was "v0.1.1013"');
     expect(prompt).toContain("do not create git tags or bump repository manifests");
     expect(prompt).toContain('choose a `releaseVersion` strictly newer than "v0.1.1013"');
     expect(prompt).toContain('(for example, "v0.1.1014"');
@@ -346,7 +346,7 @@ describe("vibeReleaseAgentPrompt", () => {
     });
 
     expect(prompt).toContain("inspect the repository's versioning workflow");
-    expect(prompt).not.toContain("latest shipped Vibe release");
+    expect(prompt).not.toContain("latest merged Vibe version");
   });
 
   it("prefers an explicit requestedVersion and safely JSON-encodes untrusted version labels", () => {
@@ -361,8 +361,8 @@ describe("vibeReleaseAgentPrompt", () => {
       suggestedNextVersion: "v1.9.10",
     });
 
-    expect(prompt).toContain('the user requested release version "v2.0.0`evil\\n- injected"');
-    expect(prompt).toContain('(Latest prior Vibe release on `main` was "v1.9.9\\n- prior".)');
+    expect(prompt).toContain('the user requested version "v2.0.0`evil\\n- injected"');
+    expect(prompt).toContain('(Latest prior Vibe merge on `main` was "v1.9.9\\n- prior".)');
     expect(prompt).not.toContain("\n- injected");
     expect(prompt).not.toContain("\n- prior");
   });
@@ -382,8 +382,8 @@ describe("vibeDeployAgentPrompt", () => {
       customPrompt: null,
     });
 
-    expect(prompt).toContain('- Release version: "v0.1.1013"');
-    expect(prompt).toContain('Release version label: "v0.1.1013"');
+    expect(prompt).toContain('- Version: "v0.1.1013"');
+    expect(prompt).toContain('Version label: "v0.1.1013"');
     expect(prompt).toContain("do not treat this label as an expected manifest version");
     expect(prompt).toContain("`Cargo.toml`");
     expect(prompt).toContain("`pyproject.toml`");
@@ -403,8 +403,8 @@ describe("vibeDeployAgentPrompt", () => {
         customPrompt: null,
       });
 
-      expect(prompt).not.toContain("- Release version:");
-      expect(prompt).not.toContain("Release version label:");
+      expect(prompt).not.toContain("- Version:");
+      expect(prompt).not.toContain("Version label:");
     }
   });
 
@@ -424,8 +424,8 @@ describe("vibeDeployAgentPrompt", () => {
     expect(prompt).toContain(
       'A workspace deployment has been requested: "v1.0.0`evil\\n- injected" (rel-125).',
     );
-    expect(prompt).toContain('- Release version: "v1.0.0`evil\\n- injected"');
-    expect(prompt).toContain('Release version label: "v1.0.0`evil\\n- injected"');
+    expect(prompt).toContain('- Version: "v1.0.0`evil\\n- injected"');
+    expect(prompt).toContain('Version label: "v1.0.0`evil\\n- injected"');
     expect(prompt).not.toContain("\n- injected");
   });
 
@@ -790,7 +790,7 @@ describe("fast (expedited) prompts", () => {
 
   it("expedites the release audit and the deploy without relaxing their guards", () => {
     const release = vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput, fast: true });
-    expect(release).toContain("3. Fast release:");
+    expect(release).toContain("3. Fast merge audit:");
     expect(release).not.toContain("Run targeted checks/tests if needed");
     expect(release).toContain(
       "Conflicts, regressions and unresolved review findings still block approval.",
@@ -894,7 +894,7 @@ describe("change-scoped verification policy", () => {
       "the candidate merge diff (`git diff main..HEAD`), conflict resolutions included",
     );
     expect(prompt).toContain(
-      "A failure that already reproduces on `main` without this merge is not a release blocker.",
+      "A failure that already reproduces on `main` without this merge is not a merge blocker.",
     );
     expect(prompt).toContain(OWNER_WAIVER_POLICY);
   });
@@ -911,7 +911,7 @@ describe("change-scoped verification policy", () => {
       workflowFiles: [".agents/workflows/local-install.md"],
       customPrompt: "Upload the installer to the staging bucket.",
     });
-    expect(prompt).toContain("every carried release included, not only the newest item");
+    expect(prompt).toContain("every carried merge included, not only the newest item");
     expect(prompt).toContain("when the last deployed baseline is unknown");
     expect(prompt).toContain(
       "it fails this deploy only if it breaks this deployment's own build, install, migration, or smoke path",
@@ -1060,7 +1060,7 @@ describe("merge-resolution brief", () => {
     });
     expect(prompt).toMatch(/^MERGE RESOLUTION: ".+" already passed review\./u);
     expect(prompt).toContain("Do not re-open, re-implement, extend or refactor it.");
-    expect(prompt).toContain("The Release Agent sent it back:\nMerging conflicts in src/a.ts.");
+    expect(prompt).toContain("The Merge Agent sent it back:\nMerging conflicts in src/a.ts.");
     expect(prompt).toContain("Conflicting files against `main`:\n- src/a.ts\n- src/b.ts");
     expect(prompt).toContain("Keep it a merge commit: no rebase, amend, squash or reset.");
     expect(prompt).toContain(

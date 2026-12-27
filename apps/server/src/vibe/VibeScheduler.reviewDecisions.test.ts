@@ -619,7 +619,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         });
         const stagedErr = yield* Effect.flip(boards.acceptItem({ itemId: activeItem.itemId }));
         assert.strictEqual(stagedErr._tag, "VibeInvalidRequestError");
-        assert.include(stagedErr.detail, "Release");
+        assert.include(stagedErr.detail, "Merge");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -5021,7 +5021,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
             (n) =>
               n.itemId === acceptedWork.itemId &&
               n.text.includes("owner-accepted commit") &&
-              n.text.includes("skipped redundant Release Agent audit"),
+              n.text.includes("skipped redundant Merge Agent audit"),
           ),
         );
       }).pipe(

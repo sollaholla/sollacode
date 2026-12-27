@@ -112,13 +112,14 @@ function describeBrokenWait(message: string): VibeAttentionGuide | null {
   );
 }
 
-const ROLE_PATTERN = /\b(release agent|reviewer|advisor|builder)\b/iu;
+const ROLE_PATTERN = /\b(merge agent|release agent|reviewer|advisor|builder)\b/iu;
 
 /** The role a message is about: the first one it names. */
-function roleIn(message: string): "Release Agent" | "Reviewer" | "Advisor" | "Builder" | null {
+function roleIn(message: string): "Merge Agent" | "Reviewer" | "Advisor" | "Builder" | null {
   switch (ROLE_PATTERN.exec(message)?.[1]?.toLowerCase()) {
+    case "merge agent":
     case "release agent":
-      return "Release Agent";
+      return "Merge Agent";
     case "reviewer":
       return "Reviewer";
     case "advisor":
@@ -153,17 +154,17 @@ const archiveInTheWay = guide(
   RETRY_HELPS,
 );
 
-/** A role that cannot reach its provider. The Release Agent's model is a board setting. */
+/** A role that cannot reach its provider. The Merge Agent's model is a board setting. */
 function providerRefusal(message: string, reason: "limit" | "sign-in"): VibeAttentionGuide {
   const role = roleIn(message);
-  if (role === "Release Agent") {
+  if (role === "Merge Agent") {
     return reason === "limit"
       ? guide(
-          "The Release Agent reached its usage limit, so switch its model in the board's settings and retry.",
+          "The Merge Agent reached its usage limit, so switch its model in the board's settings and retry.",
           "retry",
         )
       : guide(
-          "The Release Agent is signed out, so sign in to its account or switch its model, then retry.",
+          "The Merge Agent is signed out, so sign in to its account or switch its model, then retry.",
           "retry",
         );
   }
@@ -183,9 +184,9 @@ function providerRefusal(message: string, reason: "limit" | "sign-in"): VibeAtte
 function describeSetupFailed(message: string): VibeAttentionGuide {
   if (message.startsWith("There is no model")) {
     const role = roleIn(message);
-    return role === "Release Agent"
+    return role === "Merge Agent"
       ? guide(
-          "The Release Agent has no model, so choose one in the board's settings, then retry.",
+          "The Merge Agent has no model, so choose one in the board's settings, then retry.",
           "retry",
         )
       : guide(
@@ -205,12 +206,12 @@ function describeSetupFailed(message: string): VibeAttentionGuide {
 }
 
 const noRecoveryTarget = guide(
-  "This failed deploy has no Git branch to fix, so settle it in Release History.",
+  "This failed deploy has no Git branch to fix, so settle it in Merge History.",
   "release-history",
 );
 
 const unresolvedDeploys = guide(
-  "Several deploys failed, so settle them in Release History.",
+  "Several deploys failed, so settle them in Merge History.",
   "release-history",
 );
 
@@ -228,26 +229,32 @@ function describeTurnFailed(message: string): VibeAttentionGuide {
       "retry",
     );
   }
-  if (message.startsWith("Handle the failures from Release History")) return unresolvedDeploys;
+  if (
+    message.startsWith("Handle the failures from Merge History") ||
+    message.startsWith("Handle the failures from Release History")
+  ) {
+    return unresolvedDeploys;
+  }
   if (message.startsWith("Vibe requires a Git target branch")) return noRecoveryTarget;
   if (message.startsWith("Deploy failed due to authentication")) {
     return guide(
-      "The deploy needs a sign-in or permission, so fix that and retry it in Release History.",
+      "The deploy needs a sign-in or permission, so fix that and retry it in Merge History.",
       "release-history",
     );
   }
   if (message.startsWith("Deploy failed due to host")) {
     return guide(
-      "Something on the computer stopped the deploy, so fix that and retry it in Release History.",
+      "Something on the computer stopped the deploy, so fix that and retry it in Merge History.",
       "release-history",
     );
   }
   if (
+    message.startsWith("A merge containing only recovery work") ||
     message.startsWith("A release containing only recovery work") ||
     message.startsWith("The merged fix was deployed, but")
   ) {
     return guide(
-      "The deploy failed again after a fix, so look at it in Release History before you retry.",
+      "The deploy failed again after a fix, so look at it in Merge History before you retry.",
       "release-history",
       RETRY_HELPS,
     );
@@ -256,8 +263,8 @@ function describeTurnFailed(message: string): VibeAttentionGuide {
   if (message.startsWith("Reviewer ")) {
     return guide("The Reviewer ran into an error, so retry the review.", "retry");
   }
-  if (message.startsWith("Release Agent ")) {
-    return guide("The Release Agent ran into an error, so retry the merge.", "retry");
+  if (message.startsWith("Merge Agent ") || message.startsWith("Release Agent ")) {
+    return guide("The Merge Agent ran into an error, so retry the merge.", "retry");
   }
   return guide("The Builder ran into an error, so retry to let it carry on.", "retry");
 }
@@ -270,8 +277,8 @@ function describeStopped(message: string): VibeAttentionGuide {
       "retry",
     );
   }
-  if (message.startsWith("Release Agent ")) {
-    return guide("The release check was stopped before it finished, so retry the merge.", "retry");
+  if (message.startsWith("Merge Agent ") || message.startsWith("Release Agent ")) {
+    return guide("The merge check was stopped before it finished, so retry the merge.", "retry");
   }
   if (message.startsWith("The provider sent nothing")) {
     return guide(
@@ -307,8 +314,8 @@ function describeReviewNotSubmitted(message: string): VibeAttentionGuide {
       "retry",
     );
   }
-  if (message.startsWith("Release Agent ")) {
-    return guide("The Release Agent stopped without a decision, so retry the merge.", "retry");
+  if (message.startsWith("Merge Agent ") || message.startsWith("Release Agent ")) {
+    return guide("The Merge Agent stopped without a decision, so retry the merge.", "retry");
   }
   if (message.startsWith("Reviewed checkout changed")) {
     return guide("The files changed after the review, so retry for a new one.", "retry");
@@ -368,9 +375,9 @@ function describeMergeBlocked(attention: VibeAttentionInput): VibeAttentionGuide
       "undo-group",
     );
   }
-  if (message.startsWith("The release check of ")) {
+  if (message.startsWith("The merge check of ") || message.startsWith("The release check of ")) {
     return guide(
-      "The release check found a problem in this merge group, so read it, then retry or undo the group.",
+      "The merge check found a problem in this merge group, so read it, then retry or undo the group.",
       "retry",
     );
   }
@@ -403,8 +410,8 @@ function describeMergeBlocked(attention: VibeAttentionInput): VibeAttentionGuide
   if (/\bdid not finish within\b|\bminutes without progress\b/u.test(message)) {
     return guide("The merge took too long and was stopped, so retry it.", "retry");
   }
-  if (/\bRelease Agent (?:chat|changed files)\b/u.test(message)) {
-    return guide("The release check did not finish, so retry the merge.", "retry");
+  if (/\b(?:Merge|Release) Agent (?:chat|changed files)\b/u.test(message)) {
+    return guide("The merge check did not finish, so retry the merge.", "retry");
   }
   return guide(
     "The merge did not go through, so check the technical note, then retry it.",
@@ -455,8 +462,9 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
         return guide("You cancelled this check, so wait a moment while Solla stops it.", "none");
       }
       const check =
-        attention.reviewerEditPause?.source === "release" || /\brelease audit\b/u.test(message)
-          ? "release check"
+        attention.reviewerEditPause?.source === "release" ||
+        /\b(?:merge|release) audit\b/u.test(message)
+          ? "merge check"
           : "review";
       return attention.reviewerEditPause?.verificationFailed === true ||
         message.startsWith("The checkout could not be verified")

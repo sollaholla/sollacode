@@ -1440,9 +1440,7 @@ describe("VibeScheduler merges held on purpose", () => {
   });
 
   const releaseChecks = (world: World) =>
-    turnStarts(world).filter((turn) =>
-      turn.message.text.includes("You are the final Release Agent"),
-    );
+    turnStarts(world).filter((turn) => turn.message.text.includes("You are the final Merge Agent"));
 
   const mainHead = (world: World) => git(world.workspaceRoot, "rev-parse", "main");
 
@@ -2124,7 +2122,7 @@ describe("VibeScheduler merges held on purpose", () => {
             boards.shipRelease({ projectId, itemIds: [first.itemId] }),
           );
           assert.include(alone, '"Show the new field"');
-          assert.include(alone, "Ship the whole group, or undo the group first");
+          assert.include(alone, "Merge the whole group, or undo the group first");
           const early = yield* refusalOf(
             boards.shipRelease({ projectId, itemIds: [first.itemId, second.itemId] }),
           );

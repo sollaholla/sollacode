@@ -220,7 +220,7 @@ export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitRele
       status: "recorded" as const,
       detail:
         input.verdict === "approve"
-          ? "Release approved. Solla will finish merging; end your turn with AGENT_STOP."
+          ? "Merge approved. Solla will finish merging; end your turn with AGENT_STOP."
           : "Changes requested. Solla sent the work back, or asks the owner when a merge group's problem has no ticket named; end your turn with AGENT_STOP.",
     };
   },
@@ -765,7 +765,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     return yield* new VibeToolError({
       threadId,
       detail:
-        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or ship releases. Use vibe_report_progress, vibe_resource_lease, and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or merge items. Use vibe_report_progress, vibe_resource_lease, and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
     });
   }
   if (
@@ -779,7 +779,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     return yield* new VibeToolError({
       threadId,
       detail:
-        "Vibe reviewer, advisor, release, and deploy chats have read-only access to vibe_board (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history) and cannot mutate board settings, items, or releases.",
+        "Vibe reviewer, advisor, merge, and deploy chats have read-only access to vibe_board (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history) and cannot mutate board settings, items, or merges.",
     });
   }
 
@@ -1281,7 +1281,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: abandonDeploy
-          ? "Deleted the Vibe board item. Any failed deploy it held is recorded as abandoned in Release History; nothing was redeployed. Unless Keep worktree was on, its worktree and branch are removed, including commits that never merged."
+          ? "Deleted the Vibe board item. Any failed deploy it held is recorded as abandoned in Merge History; nothing was redeployed. Unless Keep worktree was on, its worktree and branch are removed, including commits that never merged."
           : "Deleted the Vibe board item.",
       };
     }
@@ -1621,7 +1621,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const releasePreview = yield* boards.releasePreview(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).${describeHeldItems(releasePreview.heldItems)}${describeGroupedItems(releasePreview.groupedItems)}`,
+        detail: `Merge preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} merging (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).${describeHeldItems(releasePreview.heldItems)}${describeGroupedItems(releasePreview.groupedItems)}`,
         releasePreview,
       };
     }
@@ -1646,7 +1646,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Started shipping ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (release ${releaseShip.releaseId}).${describeHeldItems(releaseShip.heldItems)}${describeGroupedItems(releaseShip.groupedItems)}`,
+        detail: `Started merging ${releaseShip.shippedCount} staged ${releaseShip.shippedCount === 1 ? "item" : "items"} (merge ${releaseShip.releaseId}).${describeHeldItems(releaseShip.heldItems)}${describeGroupedItems(releaseShip.groupedItems)}`,
         releaseShip,
       };
     }
@@ -1660,7 +1660,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Sent "${item.title}" back from Release for revision.`,
+        detail: `Sent "${item.title}" back from Merge for revision.`,
         item,
       };
     }
@@ -1688,7 +1688,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         action: input.action,
         detail: input.cancelPending
           ? "Canceled pending automatic deploy."
-          : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+          : `Queued Deploy Agent for ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }
@@ -1701,7 +1701,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
         })
         .pipe(Effect.mapError(mapErr));
-      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+      return { action: input.action, detail: "Loaded merge history.", releaseHistory };
     }
     case "acknowledge_deploy_failure": {
       if (input.releaseId == null || input.deployCompletedAt === undefined) {
@@ -1721,7 +1721,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
+        detail: `Acknowledged the deploy failure for ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }
@@ -1870,7 +1870,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             : item.status === "ready-to-release"
               ? item.mergeAfter
                 ? yield* describeMergeStart(item)
-                : "It waits in Staged for release approval."
+                : "It waits in Staged for merge approval."
               : "It carries on as usual."
         }`,
         item,
@@ -1962,7 +1962,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           item.status === "done"
             ? `"${item.title}" is already merged.`
             : item.status === "merging"
-              ? `Merging "${item.title}" without waiting. It still goes through the normal release check.`
+              ? `Merging "${item.title}" without waiting. It still goes through the normal merge check.`
               : `Approved "${item.title}" to merge without waiting. ${yield* describeMergeStart(item)}`,
         item,
       };

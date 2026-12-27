@@ -1105,7 +1105,7 @@ describe("VibeBoardPage", () => {
             .querySelector<HTMLButtonElement>('[aria-label="Release & Deploy"] button')!
             .click(),
         );
-        if (inBrowser) expect(document.activeElement?.textContent).toContain("Release");
+        if (inBrowser) expect(document.activeElement?.textContent).toContain("Merge");
       } finally {
         await unmount();
         container.remove();
@@ -1355,7 +1355,7 @@ describe("VibeBoardPage", () => {
       await render();
       const header = container.querySelector("header")!;
       const desktopRelease = [...header.querySelectorAll("button")].find(
-        (button) => button.textContent?.trim() === "Release",
+        (button) => button.textContent?.trim() === "Merge",
       );
       expect(desktopRelease).toBeDefined();
       await act(async () => desktopRelease!.click());
@@ -1386,7 +1386,7 @@ describe("VibeBoardPage", () => {
         '[data-testid="vibe-board-models-toggle"]',
       )!;
       await act(async () => modelsToggle.click());
-      expect(container.textContent).toContain("Runs workspace and release deployments");
+      expect(container.textContent).toContain("Runs workspace and merge deployments");
     } finally {
       await unmount();
       container.remove();
@@ -2027,13 +2027,12 @@ describe("VibeBoardPage", () => {
       expect(columns.classList.contains("flex-nowrap")).toBe(true);
       expect(columns.classList.contains("overflow-x-auto")).toBe(true);
 
-      await act(async () => findButton("ReleaseDeploy failed").click());
+      await act(async () => findButton("MergeDeploy failed").click());
       expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
       const releaseAlertButtons = () =>
         [...document.querySelectorAll("button")].filter(
           (button) =>
-            button.textContent?.includes("Deploy failed") &&
-            button.textContent?.includes("Release"),
+            button.textContent?.includes("Deploy failed") && button.textContent?.includes("Merge"),
         );
       // Desktop header Release button shows Deploy failed (and mobile menu when open).
       expect(releaseAlertButtons().length).toBeGreaterThanOrEqual(1);
@@ -2090,7 +2089,7 @@ describe("VibeBoardPage", () => {
       expect(deployingBadge).not.toBeNull();
       expect(deployingBadge?.textContent?.trim()).toBe("Deploying");
       const releaseButtonsDuringDeploy = [...header.querySelectorAll("button")].filter((button) =>
-        button.textContent?.includes("Release"),
+        button.textContent?.includes("Merge"),
       );
       expect(releaseButtonsDuringDeploy).toHaveLength(1);
       for (const button of releaseButtonsDuringDeploy) {
@@ -2226,7 +2225,7 @@ describe("VibeBoardPage", () => {
         expect(card?.textContent).toContain("Standard");
       }
       const resetDeploy = container.querySelector<HTMLButtonElement>(
-        '[aria-label="Reset Deploy Agent to match Release model"]',
+        '[aria-label="Reset Deploy Agent to match Merge model"]',
       )!;
       await act(async () => resetDeploy.click());
       expect(button("Codex")?.getAttribute("aria-pressed")).toBe("false");
@@ -2264,7 +2263,7 @@ describe("VibeBoardPage", () => {
       )!;
       await act(async () => modelsToggle.click());
       const reset = container.querySelector<HTMLButtonElement>(
-        '[aria-label="Reset Deploy Agent to match Release model"]',
+        '[aria-label="Reset Deploy Agent to match Merge model"]',
       );
       expect(reset).not.toBeNull();
       await act(async () => reset?.click());
@@ -2449,7 +2448,7 @@ describe("VibeBoardPage", () => {
         "Item needs-you",
         "Item working",
         "Item reviewing",
-        "Shipped archive (1)",
+        "Merged archive (1)",
       ];
       const scrollport = container.querySelector(boardScrollportSelector);
       expect(scrollport).not.toBeNull();
@@ -2876,8 +2875,8 @@ describe("VibeBoardPage", () => {
       );
     try {
       await render();
-      expect(container.textContent).toContain("Review skipped and ready to ship.");
-      expect(container.textContent).not.toContain("Passed review and ready to ship.");
+      expect(container.textContent).toContain("Review skipped and ready to merge.");
+      expect(container.textContent).not.toContain("Passed review and ready to merge.");
       const skipBadges = Array.from(
         container.querySelectorAll('[data-slot="vibe-skip-review-badge"]'),
       )
@@ -4491,24 +4490,24 @@ describe("VibeBoardPage", () => {
       const badge = header.querySelector('[data-testid="vibe-board-status-badge"]');
       expect(badge?.textContent?.trim()).toBe("Deploying");
       expect(badge?.getAttribute("aria-label")).toBe(
-        "Deploying — 1 release deployment queued or running, 1 active agent running",
+        "Deploying — 1 deployment queued or running, 1 active agent running",
       );
-      // Deploying label is shown once in the header; desktop Release button does not repeat "Deploying".
+      // Deploying label is shown once in the header; desktop Merge button does not repeat "Deploying".
       expect(header.textContent?.match(/Deploying/g)).toHaveLength(1);
       const releaseButtons = [...header.querySelectorAll("button")].filter((button) =>
-        button.textContent?.includes("Release"),
+        button.textContent?.includes("Merge"),
       );
       expect(releaseButtons).toHaveLength(1);
       for (const button of releaseButtons) {
         expect(button.textContent).not.toContain("Deploying");
       }
 
-      // Staged column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).
+      // Staged column counts merging + ready-to-release (2), while shipped worktree item moves to Merged archive (1).
       const doneHeading = Array.from(container.querySelectorAll("span")).find(
         (el) => el.textContent === "Staged",
       );
       expect(doneHeading?.nextElementSibling?.textContent?.trim()).toBe("2");
-      expect(container.textContent).toContain("Shipped archive (1)");
+      expect(container.textContent).toContain("Merged archive (1)");
     } finally {
       await unmount();
       container.remove();
@@ -5858,10 +5857,10 @@ describe("VibeBoardPage", () => {
     try {
       await render();
 
-      // Desktop board header Release button shows Auto-merge (not bare Auto) when auto-merge is active.
+      // Desktop board header Merge button shows Auto-merge (not bare Auto) when auto-merge is active.
       const desktopReleaseButton = [
         ...container.querySelectorAll<HTMLButtonElement>("header button"),
-      ].find((button) => button.textContent?.includes("Release"));
+      ].find((button) => button.textContent?.includes("Merge"));
       expect(desktopReleaseButton?.textContent).toContain("Auto-merge");
 
       const toggle = container.querySelector<HTMLButtonElement>(
@@ -5892,7 +5891,7 @@ describe("VibeBoardPage", () => {
         'button[role="switch"][aria-label="Toggle automatic merge"]',
       );
       expect(manualToggle?.getAttribute("aria-checked")).toBe("false");
-      expect(manualToggle?.textContent).toContain("Manual release");
+      expect(manualToggle?.textContent).toContain("Manual merge");
     } finally {
       await unmount();
       container.remove();
@@ -6206,7 +6205,7 @@ describe("VibeBoardPage", () => {
       );
       expect(mismatchManualToggle?.disabled).toBe(true);
       expect(mismatchManualToggle?.getAttribute("title")).toContain(
-        "deployment directory matches the Release repository",
+        "deployment directory matches the Merge repository",
       );
       await act(async () => {
         mismatchManualToggle?.click();
@@ -6915,7 +6914,7 @@ describe("VibeBoardPage", () => {
       expect(summaries).toContain("Empty checkoutProtectedRemoving it frees 0 B");
       expect(summaries).toContain("Current workProtectedRemoving it frees up to 3 GB");
       expect(dialog!.textContent).toContain(
-        "Active work, deployments and Release History stay protected.",
+        "Active work, deployments and Merge History stay protected.",
       );
       expect(
         cleanupPanel!.querySelector('section[aria-label="Kept worktrees on disk"]'),
@@ -7182,7 +7181,7 @@ describe("VibeBoardPage", () => {
 
       // Batch discard requires explicit confirmation and passes forceRemoveItemIds.
       const batchBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent?.includes("Discard all 2 shipped worktrees"),
+        (btn) => btn.textContent?.includes("Discard all 2 merged worktrees"),
       );
       expect(batchBtn).toBeDefined();
       await act(async () => {
@@ -7190,7 +7189,7 @@ describe("VibeBoardPage", () => {
       });
       const confirmBatchBtn = Array.from(
         dialog!.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((btn) => btn.textContent?.includes("Discard 2 shipped"));
+      ).find((btn) => btn.textContent?.includes("Discard 2 merged"));
       expect(confirmBatchBtn).toBeDefined();
       await act(async () => {
         confirmBatchBtn!.click();
@@ -9330,9 +9329,9 @@ describe("VibeBoardPage", () => {
         );
         expect(attentionStatus?.textContent).toContain("Handle reviewer edit decision");
         const releaseStatus = releaseBanner!.querySelector(
-          '[role="status"][aria-label="Ready to release"]',
+          '[role="status"][aria-label="Ready to merge"]',
         );
-        expect(releaseStatus?.textContent).toContain("Passed review and ready to ship.");
+        expect(releaseStatus?.textContent).toContain("Passed review and ready to merge.");
         expect(releaseStatus?.textContent).toContain("Ship consolidated status bar");
       };
 
@@ -9871,7 +9870,7 @@ describe("VibeBoardPage", () => {
       expect(cardIds("queued")).toBe(20);
       await act(async () =>
         [...container.querySelectorAll("button")]
-          .find((button) => button.textContent?.startsWith("Shipped archive (50)"))!
+          .find((button) => button.textContent?.startsWith("Merged archive (50)"))!
           .click(),
       );
       expect(cardIds("shipped")).toBe(20);
@@ -12982,7 +12981,7 @@ describe("VibeBoardPage", () => {
         expect(menuItems.some((text) => text?.includes("Builder chat"))).toBe(true);
         expect(menuItems.some((text) => text?.includes("Advisor chat"))).toBe(true);
         expect(menuItems.some((text) => text?.includes("Review chat (R2)"))).toBe(true);
-        expect(menuItems.some((text) => text?.includes("Release chat"))).toBe(true);
+        expect(menuItems.some((text) => text?.includes("Merge chat"))).toBe(true);
 
         await act(async () => menuTrigger.click());
         document.documentElement.classList.add("dark");
@@ -13061,7 +13060,7 @@ describe("VibeBoardPage", () => {
       expect(menuItems.some((text) => text?.includes("Builder chat"))).toBe(true);
       expect(menuItems.some((text) => text?.includes("Advisor chat"))).toBe(true);
       expect(menuItems.some((text) => text?.includes("Review chat (R2)"))).toBe(true);
-      expect(menuItems.some((text) => text?.includes("Release chat"))).toBe(true);
+      expect(menuItems.some((text) => text?.includes("Merge chat"))).toBe(true);
     } finally {
       await unmount();
       container.remove();
@@ -14419,7 +14418,7 @@ describe("VibeBoardPage", () => {
       const board = await open({ releaseApproval: "manual", items: [held, ready, schema] });
       try {
         const ship = [...board.container.querySelectorAll("button")].find((button) =>
-          button.textContent?.includes("Approve & Ship"),
+          button.textContent?.includes("Approve & Merge"),
         )!;
         await act(async () => ship.click());
         expect(fixture.shipRelease).toHaveBeenCalledExactlyOnceWith({
@@ -14428,7 +14427,7 @@ describe("VibeBoardPage", () => {
         });
         expect(toasts).toHaveBeenCalledWith(
           expect.objectContaining({
-            title: "Shipping 1 item",
+            title: "Merging 1 item",
             actionProps: expect.objectContaining({ children: "Show held" }),
             description: expect.stringContaining(
               'Left out, held on purpose: "Build dashboard card" (Merges after Add shared schema: needs the new field).',
@@ -14651,7 +14650,7 @@ describe("VibeBoardPage", () => {
       });
       try {
         const ship = [...board.container.querySelectorAll("button")].find((button) =>
-          button.textContent?.includes("Approve & Ship"),
+          button.textContent?.includes("Approve & Merge"),
         )!;
         await act(async () => ship.click());
         expect(fixture.shipRelease).toHaveBeenCalledExactlyOnceWith({
@@ -14664,7 +14663,7 @@ describe("VibeBoardPage", () => {
         });
         expect(toasts).toHaveBeenCalledWith(
           expect.objectContaining({
-            title: "Shipping 2 items",
+            title: "Merging 2 items",
             description: expect.stringContaining(
               'Left out until their whole group is ready: "Build dashboard card" (Merges together with Add shared schema: one release).',
             ),
@@ -18966,14 +18965,14 @@ describe("VibeBoardPage", () => {
       ]);
       const archive = () =>
         [...board.container.querySelectorAll("button")].find((entry) =>
-          /^Shipped archive|of 2 shipped$/.test(entry.textContent ?? ""),
+          /^Merged archive|of 2 merged$/.test(entry.textContent ?? ""),
         )!;
       try {
         expect(board.cards()).toEqual(["s1", "s2"]);
         await board.type("Staged", "login");
         expect(board.cards()).toEqual(["s1", "d1"]);
         expect(board.count("Staged")).toBe("2 of 4 tickets match");
-        expect(archive().textContent).toBe("1 of 2 shipped");
+        expect(archive().textContent).toBe("1 of 2 merged");
         expect(archive().disabled).toBe(true);
 
         // Only a shipped ticket matches: no word about an empty lane above it.
@@ -18983,7 +18982,7 @@ describe("VibeBoardPage", () => {
 
         await board.type("Staged", "");
         expect(board.cards()).toEqual(["s1", "s2"]);
-        expect(archive().textContent).toBe("Shipped archive (2)View");
+        expect(archive().textContent).toBe("Merged archive (2)View");
       } finally {
         await board.close();
       }

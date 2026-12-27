@@ -3282,13 +3282,13 @@ describe("VibeOverviewPage", () => {
         expect(value("Alpha")).toBe("50");
         expect(value("Beta")).toBe("25");
         expect(card("Beta").textContent).toContain("1 deploy failed");
-        expect(card("Beta").textContent).toContain("1 release deployment in progress");
-        expect(card("Alpha").textContent).toContain("2 release deployments in progress");
+        expect(card("Beta").textContent).toContain("1 deployment in progress");
+        expect(card("Alpha").textContent).toContain("2 deployments in progress");
         await render(2, 40);
         expect(value("Alpha")).toBe("20");
         await render(1);
         expect(value("Alpha")).toBeUndefined();
-        expect(card("Alpha").textContent).toContain("1 release deployment in progress");
+        expect(card("Alpha").textContent).toContain("1 deployment in progress");
         await render(0);
         expect(card("Alpha").textContent).not.toContain("deployment in progress");
         expect(value("Alpha")).toBeUndefined();
@@ -3416,11 +3416,9 @@ describe("VibeOverviewPage", () => {
         "Deploying",
       );
       expect(deployingBadge?.querySelector(".sr-only")?.textContent?.trim()).toBe(
-        "Deploying — 1 release deployment queued or running (board is paused)",
+        "Deploying — 1 deployment queued or running (board is paused)",
       );
-      expect(deployingCard.textContent).toContain(
-        "1 release deployment in progress · Scheduler paused",
-      );
+      expect(deployingCard.textContent).toContain("1 deployment in progress · Scheduler paused");
 
       // Merging card keeps Review at 0 (not merging, not readyToRelease), Staged at 3, and active agents at 1.
       const mergingCard = byTitle.get("Acme Merging")!;

@@ -4727,7 +4727,7 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
             `refs/heads/${targetBranch}`,
           ])).exitCode !== 0
         ) {
-          return uncertain("Could not verify the shipped commit against this checkout and target.");
+          return uncertain("Could not verify the merged commit against this checkout and target.");
         }
       }
     }
@@ -5192,7 +5192,7 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
       targetRef,
     ]);
     if (shippedCheck.exitCode !== 0 && shippedCheck.exitCode !== 1) {
-      return uncertain("Could not verify the shipped commit against the target branch.");
+      return uncertain("Could not verify the merged commit against the target branch.");
     }
     const shippedOnTarget = shippedCheck.exitCode === 0;
     const branchHead = yield* localBranchHead(git, input.root, branch);
@@ -5347,7 +5347,7 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
         reason: null,
         cause: null,
         detail:
-          "No longer registered with Git, and every file matches the shipped commit. Cleanup removes this automatically.",
+          "No longer registered with Git, and every file matches the merged commit. Cleanup removes this automatically.",
         dirtyFiles: [],
         dirtyFileCount: 0,
       };
@@ -5380,7 +5380,7 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
         reason: "remove-failed",
         cause: "unknown",
         detail:
-          "No longer registered with Git, and its files could not be compared with the shipped commit. Cleanup retries automatically, or discard it after checking the folder.",
+          "No longer registered with Git, and its files could not be compared with the merged commit. Cleanup retries automatically, or discard it after checking the folder.",
         dirtyFiles: [],
         dirtyFileCount: 0,
       };
@@ -5389,14 +5389,14 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
     const detail = [
       "No longer registered with Git.",
       differing > 0
-        ? `${differing.toLocaleString("en-US")} ${differing === 1 ? "file or folder differs" : "files or folders differ"} from the shipped commit.`
+        ? `${differing.toLocaleString("en-US")} ${differing === 1 ? "file or folder differs" : "files or folders differ"} from the merged commit.`
         : "",
       sensitive.length > 0
         ? "Sensitive local files (such as .env or credentials) are preserved from automatic cleanup."
         : "",
       shippedOnTarget
         ? ""
-        : `The shipped commit is no longer on ${targetBranch}, so this folder may hold the only copy of its files.`,
+        : `The merged commit is no longer on ${targetBranch}, so this folder may hold the only copy of its files.`,
     ]
       .filter(Boolean)
       .join(" ");
@@ -5488,7 +5488,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         reason: "unregistered",
         cause: "unrecognized-folder",
         detail:
-          "No longer registered as a Git worktree of this repository, and no shipped commit proves its contents. Cleanup leaves it in place.",
+          "No longer registered as a Git worktree of this repository, and no merged commit proves its contents. Cleanup leaves it in place.",
         dirtyFiles: [],
         dirtyFileCount: 0,
       };
@@ -5786,7 +5786,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
         refusalCause = "sensitive-files";
       } else {
         if (!(yield* verifyShippedAncestry)) {
-          return uncertain("Could not verify the shipped commit against this checkout and target.");
+          return uncertain("Could not verify the merged commit against this checkout and target.");
         }
         if (!(yield* statusMatches)) {
           return uncertain("Checkout changed during inspection. Cleanup deferred.", "rechecking");
@@ -5829,7 +5829,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       if (typeof review === "string") cacheRefusal = review;
       else {
         if (!(yield* verifyShippedAncestry))
-          return uncertain("Could not verify the shipped commit against this checkout and target.");
+          return uncertain("Could not verify the merged commit against this checkout and target.");
         // Reject changes during potentially slow per-file reviews before
         // taking the board lock. The locked check still runs independently.
         if (!(yield* statusMatches))
@@ -5848,7 +5848,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           cause: null,
           detail:
             unstagedDeletionLines.length > 0
-              ? "Interrupted removal of a shipped checkout (no local edits or untracked files). Cleanup finishes removing this automatically."
+              ? "Interrupted removal of a merged checkout (no local edits or untracked files). Cleanup finishes removing this automatically."
               : "Only verified caches or reproducible dependency/build folders remain. Cleanup removes this automatically.",
           dirtyFiles: [],
           dirtyFileCount: 0,

@@ -14,7 +14,7 @@ Only the owner creates `<prefix>.json` (≤1 KiB). Prefix filenames with lowerca
 {"enabled":true,"project":"studio","attester":"lab","publicKey":"REPLACE_WITH_OWNER_VERIFIED_PUBLIC_KEY"}
 ```
 
-Delete or disable to revoke. Rotate manually. Keep bundles unchanged through release for revalidation.
+Delete or disable to revoke. Rotate manually. Keep bundles unchanged through merge for revalidation.
 
 ## Publishing a round
 

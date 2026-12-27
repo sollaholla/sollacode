@@ -249,7 +249,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
           assert.isNull(parked.releaseSummary);
           assert.isTrue(
             (yield* store.listItemNotes(held.itemId, 50)).some((note) =>
-              note.text.includes("This item gets a fresh release check once that lands."),
+              note.text.includes("This item gets a fresh merge check once that lands."),
             ),
           );
 
@@ -535,8 +535,8 @@ describe("VibeScheduler shared Release Agent chat", () => {
           assert.lengthOf(yield* releasesOf(repair), 0, "the repair has no release of its own");
 
           const { text } = lastTurnStart(world).message;
-          assert.include(text, 'the latest shipped Vibe release on `main` was "v1.0.1"');
-          assert.notInclude(text, "the user requested release version");
+          assert.include(text, 'the latest merged Vibe version on `main` was "v1.0.1"');
+          assert.notInclude(text, "the user requested version");
           yield* landChecked(world, held.itemId, "Still ready after the repair.");
           assert.strictEqual(yield* versionOf(held.itemId), "v1.0.2");
           assert.deepStrictEqual(
@@ -578,7 +578,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
           yield* drainSettled;
           assert.notInclude(
             lastTurnStart(world).message.text,
-            "the user requested release version",
+            "the user requested version",
             "Vibe chose the earlier version, not the owner",
           );
           yield* landChecked(world, itemId, "Ready with the accepted edit.");
@@ -631,10 +631,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
           yield* landChecked(world, repair, "The repair is ready.");
           assert.strictEqual(yield* versionOf(repair), "v1.0.2");
 
-          assert.include(
-            lastTurnStart(world).message.text,
-            'the user requested release version "v1.0.1"',
-          );
+          assert.include(lastTurnStart(world).message.text, 'the user requested version "v1.0.1"');
           yield* landChecked(world, held.itemId, "Still ready after the repair.");
           assert.strictEqual(yield* versionOf(held.itemId), "v1.0.1");
           assert.deepStrictEqual(
@@ -814,7 +811,7 @@ describe("VibeScheduler shared Release Agent chat", () => {
               // The provider has not stopped the turn yet, so its verdict can still arrive.
               yield* assertStillStopped(stopped);
               const refused = yield* Effect.flip(approve("The contact page is ready."));
-              assert.include(String(refused.detail), "This release audit is already closed");
+              assert.include(String(refused.detail), "This merge audit is already closed");
               yield* assertStillStopped(stopped);
 
               yield* setCheckTurn(world, later.messageId, "interrupted");
@@ -1831,7 +1828,7 @@ describe("release gate after the release-prep merge", () => {
     yield* drainSettled;
     const paused = yield* getItem(itemId);
     assert.strictEqual(paused.attention?.kind, "usage-limit");
-    assert.match(paused.attention?.message ?? "", /^Release Agent paused/u);
+    assert.match(paused.attention?.message ?? "", /^Merge Agent paused/u);
     yield* boards.updateBoard({ projectId, releaseModelSelection: fallbackModel });
     const revived = yield* getItem(itemId);
     assert.strictEqual(revived.status, "merging");

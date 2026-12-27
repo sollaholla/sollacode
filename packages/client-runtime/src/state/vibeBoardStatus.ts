@@ -163,7 +163,7 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
   switch (status.kind) {
     case "deploying": {
       const deployment = status.activeDeployCount === 1 ? "deployment" : "deployments";
-      const activity = `Deploying — ${status.activeDeployCount} release ${deployment} queued or running`;
+      const activity = `Deploying — ${status.activeDeployCount} ${deployment} queued or running`;
       if (!status.isSchedulerEnabled) {
         if (status.isDraining) {
           return `${activity} (board is paused — ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} finishing)`;
@@ -181,7 +181,7 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
       if (status.deployMode === "manual") parts.push("Manual deploys");
       const uncertified = status.uncertifiedCount ?? 0;
       if (uncertified > 0) {
-        parts.push(`${uncertified} uncertified ${uncertified === 1 ? "release" : "releases"}`);
+        parts.push(`${uncertified} uncertified ${uncertified === 1 ? "merge" : "merges"}`);
       }
       return parts.join(" · ");
     }

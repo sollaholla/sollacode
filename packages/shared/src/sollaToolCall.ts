@@ -949,9 +949,9 @@ export function describeSollaToolCall(
         case "update_board":
           return described("task", "Updated Vibe board settings");
         case "deploy_release":
-          return described("rocket", "Triggered release deploy");
+          return described("rocket", "Triggered deployment");
         case "acknowledge_deploy_failure":
-          return described("task", "Acknowledged a release deploy failure");
+          return described("task", "Acknowledged a deployment failure");
         case "revoke_resource_lease":
           return described("task", "Revoked a host resource lease");
         case "set_merge_after":
@@ -1026,16 +1026,14 @@ export function describeSollaToolCall(
       return described(
         "rocket",
         text(args, "status") === "succeeded"
-          ? "Completed release deployment"
-          : "Reported release deployment failure",
+          ? "Completed deployment"
+          : "Reported deployment failure",
         text(args, "summary"),
       );
     case "vibe_submit_release_decision":
       return described(
         "approval",
-        text(args, "verdict") === "approve"
-          ? "Approved the release merge"
-          : "Requested fixes before release",
+        text(args, "verdict") === "approve" ? "Approved the merge" : "Requested fixes before merge",
         text(args, "summary"),
       );
     case "jev_decide":

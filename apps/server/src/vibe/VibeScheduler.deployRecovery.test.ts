@@ -201,7 +201,7 @@ describe("VibeScheduler deploy failure recovery", () => {
                 boards.shipRelease({ projectId, releaseVersion: "v1.2.4" }),
               );
               assert.strictEqual(conflict._tag, "VibeInvalidRequestError");
-              assert.include(conflict.message, "conflicts with an open release");
+              assert.include(conflict.message, "conflicts with an open merge");
               assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
               const retried = yield* boards.shipRelease({ projectId, releaseVersion: "v1.2.3" });
               assert.strictEqual(retried.releaseId, shipped.releaseId);
@@ -365,7 +365,7 @@ describe("VibeScheduler deploy failure recovery", () => {
       const older = VibeReleaseId.make("older");
       assert.include(
         (yield* Effect.flip(boards.deployRelease({ releaseId: older }))).message,
-        "superseded by release newer",
+        "superseded by merge newer",
       );
       assert.lengthOf(turnStarts(world), 0);
       const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
@@ -1820,9 +1820,9 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.include(resolution.title, "v1.2.0");
           assert.strictEqual(resolution.deployRecovery?.targetBranch, "release/1.2");
           assert.strictEqual(resolution.deployRecovery?.deployThreadId, deploy.threadId);
-          assert.strictEqual(resolution.deployRecovery?.reason, "The release build failed.");
+          assert.strictEqual(resolution.deployRecovery?.reason, "The deploy build failed.");
           for (const value of [
-            "The release build failed.",
+            "The deploy build failed.",
             deploy.releaseId,
             "release/1.2",
             deploy.threadId,
@@ -4563,7 +4563,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
         assert.isNull(landed.releaseThreadId);
         assert.isTrue(
           (yield* noteTexts(repair.itemId)).some((text) =>
-            text.includes("skipped redundant Release Agent audit"),
+            text.includes("skipped redundant Merge Agent audit"),
           ),
         );
       }),

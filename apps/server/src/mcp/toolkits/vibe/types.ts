@@ -180,7 +180,7 @@ export const VibeSubmitReleaseDecisionInput = Schema.Struct({
       "'approve' when the final candidate merge commit is clean and safe to land on the target branch, or 'request_changes' when conflicts, regressions, or unresolved issues require the Builder to fix the ticket first.",
   }),
   summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
-    description: "Concise release audit verdict summarizing what you checked.",
+    description: "Concise merge audit verdict summarizing what you checked.",
   }),
   issues: Schema.optional(
     Schema.NullOr(
@@ -205,7 +205,7 @@ export const VibeSubmitReleaseDecisionInput = Schema.Struct({
   }),
   releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
     description:
-      "Release version badge label (e.g. 'v1.2.4' or '0.1.1014') inferred from the repo's release/versioning workflow when verdict='approve'. Must advance past any prior shipped Vibe release version on the target branch unless explicitly requested.",
+      "Version badge label (e.g. 'v1.2.4' or '0.1.1014') inferred from the repo's versioning workflow when verdict='approve'. Must advance past any prior merged Vibe version on the target branch unless explicitly requested.",
   }),
 });
 export type VibeSubmitReleaseDecisionInput = typeof VibeSubmitReleaseDecisionInput.Type;
@@ -213,7 +213,7 @@ export type VibeSubmitReleaseDecisionInput = typeof VibeSubmitReleaseDecisionInp
 export const VibeSubmitDeployResultInput = Schema.Struct({
   status: Schema.Literals(["succeeded", "failed"]).annotate({
     description:
-      "'succeeded' when the release deployed cleanly and passed verification, or 'failed' when deployment failed.",
+      "'succeeded' when the deployment succeeded and passed verification, or 'failed' when deployment failed.",
   }),
   summary: NonBlank(VIBE_DEPLOY_SUMMARY_MAX_LENGTH).annotate({
     description: "Concise summary of what was deployed and how it was verified (or what failed).",
@@ -496,7 +496,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board (settings plus one short row per item: open items, then the latest finished ones; pass query to search titles or offset for more), get_item_detail (one item in full: brief, notes, reviews, chats), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), set_wait (put a queued item, or one its Builder is on, into a wait that no person has to end: pass waitSentence and one of waitForItemId, waitForThreadId or waitUntil; it holds no agent slot, goes on by itself, and a new wait replaces the old one), clear_merge_wait (end any such wait now without skipping a check; only the owner can continue without the blocked checks, in the Solla UI), set_merge_after (hold an item's merge on purpose, in any state before it lands: pass one of mergeAfterItemIds, mergeNotBefore or mergeUntilReleased, with an optional mergeHoldReason; its build and review carry on, it then waits in Staged without an agent slot and merges by itself when the hold ends, and a new hold replaces the old one), lift_merge_after (end that hold now, without approving anything), merge_anyway (only when the owner asks for it: end the hold of a Staged item and merge it now without waiting; it counts as the owner's release approval, the release check still runs, and expectedHoldSetAt is required; not for an item in a merge group or a contained one), set_merge_group (make itemId and mergeWithItemIds merge together, with an optional mergeGroupReason: each is built and reviewed as usual and waits in Staged until all have passed; then they are checked as one combined state and land in one step, or none lands; a new group replaces the one itemId is in), clear_merge_group (undo that group, so each merges on its own again), set_contained_in (mark a queued, staged or stopped item whose work another item brings along, with containedInItemId: it waits without an agent slot, and once the other item lands with all its commits it becomes Done by itself; if part is missing it goes to Needs you and nothing is closed; not for an item in a merge group), clear_contained_in (take that mark off; the item goes on as usual), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, autoDequeueResumesAt, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+      "Operation on the Vibe board. Read: get_board (settings plus one short row per item: open items, then the latest finished ones; pass query to search titles or offset for more), get_item_detail (one item in full: brief, notes, reviews, chats), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through merges or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), set_wait (put a queued item, or one its Builder is on, into a wait that no person has to end: pass waitSentence and one of waitForItemId, waitForThreadId or waitUntil; it holds no agent slot, goes on by itself, and a new wait replaces the old one), clear_merge_wait (end any such wait now without skipping a check; only the owner can continue without the blocked checks, in the Solla UI), set_merge_after (hold an item's merge on purpose, in any state before it lands: pass one of mergeAfterItemIds, mergeNotBefore or mergeUntilReleased, with an optional mergeHoldReason; its build and review carry on, it then waits in Staged without an agent slot and merges by itself when the hold ends, and a new hold replaces the old one), lift_merge_after (end that hold now, without approving anything), merge_anyway (only when the owner asks for it: end the hold of a Staged item and merge it now without waiting; it counts as the owner's merge approval, the merge check still runs, and expectedHoldSetAt is required; not for an item in a merge group or a contained one), set_merge_group (make itemId and mergeWithItemIds merge together, with an optional mergeGroupReason: each is built and reviewed as usual and waits in Staged until all have passed; then they are checked as one combined state and land in one step, or none lands; a new group replaces the one itemId is in), clear_merge_group (undo that group, so each merges on its own again), set_contained_in (mark a queued, staged or stopped item whose work another item brings along, with containedInItemId: it waits without an agent slot, and once the other item lands with all its commits it becomes Done by itself; if part is missing it goes to Needs you and nothing is closed; not for an item in a merge group), clear_contained_in (take that mark off; the item goes on as usual), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery or merge-priority item holding the board; pass holdDecision and expectedFailedAt), rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & merges (use only when asked to manage the board/merges externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, autoDequeueResumesAt, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, merge, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -567,7 +567,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   mergeWhenHoldEnds: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For set_merge_after on a board with releaseApproval 'manual': true also approves the release, like ship_release, so the item merges when the hold ends. Only pass true when the owner asked for that. Omitted or false: an item that is not approved yet waits in Staged for approval after the hold. Boards on 'auto' and items already approved merge either way.",
+      "For set_merge_after on a board with releaseApproval 'manual': true also approves the merge, like ship_release, so the item merges when the hold ends. Only pass true when the owner asked for that. Omitted or false: an item that is not approved yet waits in Staged for approval after the hold. Boards on 'auto' and items already approved merge either way.",
   }),
   mergeWithItemIds: Schema.optional(
     Schema.NullOr(Schema.Array(VibeItemId).check(Schema.isMaxLength(VIBE_MERGE_GROUP_MAX_ITEMS))),
@@ -626,7 +626,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   holdDecision: Schema.optional(Schema.NullOr(VibeHoldDecision)).annotate({
     description:
-      "For decide_hold on a deploy-recovery or merge-priority item that holds the board (queued or needs you): 'escalate' starts the recovery, or resumes the merge, now at the front, taking a slot (pass replaceItemId when slots are full) and retrying past a review limit; 'cancel' (Cancel blocker) turns it into an ordinary item at the end of the queue (a deploy recovery leaves the failed deploy in Release History; a capacity hold is removed); 'veto' (Veto hold) keeps it visible but lets other work start, accept and ship; 'reinstate' restores a vetoed hold.",
+      "For decide_hold on a deploy-recovery or merge-priority item that holds the board (queued or needs you): 'escalate' starts the recovery, or resumes the merge, now at the front, taking a slot (pass replaceItemId when slots are full) and retrying past a review limit; 'cancel' (Cancel blocker) turns it into an ordinary item at the end of the queue (a deploy recovery leaves the failed deploy in Merge History; a capacity hold is removed); 'veto' (Veto hold) keeps it visible but lets other work start, accept and merge; 'reinstate' restores a vetoed hold.",
   }),
   expectedFailedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
     description:
@@ -634,7 +634,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
-      "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict, deployment error, or failed release check cannot be accepted). Omit to accept the latest eligible graded review or current work.",
+      "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict, deployment error, or failed merge check cannot be accepted). Omit to accept the latest eligible graded review or current work.",
   }),
   attestCriterion: Schema.optional(Schema.NullOr(VibeCriterionId)).annotate({
     description:
@@ -652,7 +652,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   abandonDeploy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For delete_item on a deploy-recovery item that still holds a failed deploy: pass true only when the owner chose to abandon that deploy. Records it as abandoned in Release History and releases the board hold. Nothing is redeployed.",
+      "For delete_item on a deploy-recovery item that still holds a failed deploy: pass true only when the owner chose to abandon that deploy. Records it as abandoned in Merge History and releases the board hold. Nothing is redeployed.",
   }),
   stashTargetChanges: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
@@ -717,7 +717,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
     description:
-      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue. Every kind also takes priority?: true gives each run priority resource allocation from when it is due until it finishes: it goes ahead of ordinary work for agent slots, device resources and merges, and if they are busy, Vibe pauses the lowest-priority, newest active item that is safe to pause and resumes it later. It changes who goes first, not the review or release rules, and is separate from the item's own priority. Set it only when the owner asks. update_item replaces the whole schedule, so send priority: true again to keep it. Omit for ordinary queue items: auto-dequeue starts them. enabled: false holds the item as Schedule paused, so set it only when the owner asks for a pause.",
+      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue. Every kind also takes priority?: true gives each run priority resource allocation from when it is due until it finishes: it goes ahead of ordinary work for agent slots, device resources and merges, and if they are busy, Vibe pauses the lowest-priority, newest active item that is safe to pause and resumes it later. It changes who goes first, not the review or merge rules, and is separate from the item's own priority. Set it only when the owner asks. update_item replaces the whole schedule, so send priority: true again to keep it. Omit for ordinary queue items: auto-dequeue starts them. enabled: false holds the item as Schedule paused, so set it only when the owner asks for a pause.",
   }),
   fromTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
     description: "For rename_tag: existing custom tag name to rename.",
@@ -760,7 +760,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
-      "For update_board: 'auto' (default; auto-approve and run Release immediately when worktree items pass) or 'manual' (passed worktree items stay in Done on their worktree until Release ships them).",
+      "For update_board: 'auto' (default; auto-approve and run Merge immediately when worktree items pass) or 'manual' (passed worktree items stay in Done on their worktree until Merge lands them).",
   }),
   gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
     description:
@@ -768,7 +768,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
     description:
-      "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Release repository or project folder.",
+      "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Merge repository or project folder.",
   }),
   expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
     description:
@@ -776,7 +776,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   cancelPending: Schema.optionalKey(Schema.Literal(true)).annotate({
     description:
-      "For deploy_release with releaseId: cancel the automatic deploy while the release is still shipping.",
+      "For deploy_release with releaseId: cancel the automatic deploy while the merge is still running.",
   }),
   expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
     description:
@@ -788,15 +788,15 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
     description:
-      "For update_board or ship_release: target git branch that Release merges Done items into (e.g. 'dev' or 'main'). Pass null in update_board to use the repository's current branch.",
+      "For update_board or ship_release: target git branch that Merge lands Done items into (e.g. 'dev' or 'main'). Pass null in update_board to use the repository's current branch.",
   }),
   autoReleaseReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For update_board: true (default) to run the Release Agent final audit before landing merges (zero-drift auto-approved fast-forwards that match the exact passed review commit on the same branch land directly without an extra Release Agent pass), or false to always merge directly. Every landing that changes build files gets the next version label in its branch; docs-only landings record that they skipped one.",
+      "For update_board: true (default) to run the Merge Agent final audit before landing merges (zero-drift auto-approved fast-forwards that match the exact passed review commit on the same branch land directly without an extra Merge Agent pass), or false to always merge directly. Every landing that changes build files gets the next version label in its branch; docs-only landings record that they skipped one.",
   }),
   releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
     description:
-      "For ship_release: optional explicit version badge label (e.g. 'v1.2.4'). Omit to let the Release Agent infer the version from the repository workflow.",
+      "For ship_release: optional explicit version badge label (e.g. 'v1.2.4'). Omit to let the Merge Agent infer the version from the repository workflow.",
   }),
   autoDequeue: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
@@ -828,7 +828,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   fastRelease: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For update_board: true to have the Release Agent audit candidate merges statically without running tests, or false (default) for standard audits. Null leaves it unchanged. Only set this when the owner asks for it.",
+      "For update_board: true to have the Merge Agent audit candidate merges statically without running tests, or false (default) for standard audits. Null leaves it unchanged. Only set this when the owner asks for it.",
   }),
   fastDeploy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
@@ -848,7 +848,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Release Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
+      "For update_board: set Merge Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
   }),
   deployQueuePolicy: Schema.optional(Schema.NullOr(VibeDeployQueuePolicy)).annotate({
     description:
@@ -856,7 +856,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   autoDeploySettleMinutes: Schema.optional(Schema.NullOr(VibeAutoDeploySettleMinutes)).annotate({
     description:
-      "For update_board: wait 0 to 240 minutes after shipping before auto-deploying with newest.",
+      "For update_board: wait 0 to 240 minutes after merging before auto-deploying with newest.",
   }),
   preInstallDrainMinutes: Schema.optional(Schema.NullOr(VibePreInstallDrainMinutes)).annotate({
     description:
@@ -872,7 +872,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:
-      "For update_board: 'manual' (default; wait for explicit trigger) or 'auto' (launch Deploy Agent automatically once a release lands cleanly).",
+      "For update_board: 'manual' (default; wait for explicit trigger) or 'auto' (launch Deploy Agent automatically once a merge lands cleanly).",
   }),
   deployWorkflowFiles: Schema.optional(
     Schema.NullOr(
@@ -892,7 +892,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   deployModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Deploy Agent model ({ instanceId, model, effort? }), or pass null to fall back to the Release/Reviewer model.",
+      "For update_board: set Deploy Agent model ({ instanceId, model, effort? }), or pass null to fall back to the Merge/Reviewer model.",
   }),
   olderThanDays: Schema.optional(Schema.NullOr(NonNegativeInt)).annotate({
     description:
