@@ -747,6 +747,54 @@ describe("room that other checkouts were promised", () => {
     }),
   );
 
+  it.effect("waits for the backup drive when only another checkout is in the way there", () =>
+    Effect.gen(function* () {
+      const free = { ssd: 4 * GiB, usb: 40 * GiB };
+      const { budget, readFree } = makeDrives(23 * GiB, free);
+      const choose = selectWorktreeDestination({
+        root: "/repos/acme",
+        branch: "main",
+        primaryWorktreesDir: "/ssd/trees",
+        backupWorktreesDir: "/usb/trees",
+        reserve,
+        budget,
+        readFree,
+        probe: (path) => Effect.succeed({ usable: true, path, freeBytes: null }),
+      });
+      const pauseOf = Effect.map(choose, (it) => (it.ok ? null : it.pause));
+      const other = openSpaceClaim();
+      other.take("usb", 23 * GiB);
+      for (const ssd of [4 * GiB, 5.1 * GiB]) {
+        free.ssd = ssd;
+        const pause = yield* pauseOf;
+        assert.strictEqual(pause?.freeBytes, 40 * GiB);
+        assert.strictEqual(pause?.promisedBytes, 23 * GiB);
+        assert.include(pause?.message ?? "", "needs 23.0 GB of it");
+        assert.include(
+          pause?.message ?? "",
+          `the default worktree drive is too full, with ${ssd === 4 * GiB ? "4.00" : "5.10"} GB free.`,
+        );
+      }
+
+      // Without room on either drive nothing ends by itself, so the usual drive is named.
+      free.usb = 6 * GiB;
+      const full = yield* pauseOf;
+      assert.strictEqual(full?.freeBytes, free.ssd);
+      assert.isUndefined(full?.promisedBytes);
+
+      // The default drive's own wait ends by itself too, and that drive comes first.
+      free.usb = 40 * GiB;
+      free.ssd = 41 * GiB;
+      const here = openSpaceClaim();
+      here.take("ssd", 20 * GiB);
+      assert.strictEqual((yield* pauseOf)?.freeBytes, 41 * GiB);
+      here.release();
+      other.release();
+      free.ssd = 4 * GiB;
+      assert.isNull(yield* pauseOf);
+    }),
+  );
+
   it.effect("goes to the backup drive when other checkouts leave too little headroom", () =>
     Effect.gen(function* () {
       const { budget, readFree } = makeDrives(10 * GiB, { ssd: 40 * GiB, usb: 100 * GiB });

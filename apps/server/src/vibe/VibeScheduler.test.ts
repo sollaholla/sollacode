@@ -888,6 +888,35 @@ const getItem = (itemId: VibeItemId) =>
 
 /** Two observations a settle period apart: the loop acts on a chat only once it stays finished. */
 /** What the item's card says about waiting for room, as clients receive it. */
+/** Makes the backup folder look like a drive of its own. `free` is what the two drives show. */
+const fakeBackupDrive = (backupWorktreesDir: string, free: { here: number; backup: number }) => {
+  NodeFS.mkdirSync(backupWorktreesDir, { recursive: true });
+  const isBackup = (path: unknown) => String(path).startsWith(backupWorktreesDir);
+  const dev = 987_654_321n;
+  const { stat } = NodeFS.promises;
+  const spies = [
+    vi.spyOn(NodeFS.promises, "statfs").mockImplementation((async (path: string) => ({
+      bavail: isBackup(path) ? free.backup : free.here,
+      bsize: 1,
+    })) as never),
+    vi.spyOn(NodeFS.promises, "stat").mockImplementation((async (
+      path: string,
+      options?: { readonly bigint?: boolean },
+    ) => {
+      const stats = await stat(path, options as never);
+      return options?.bigint && isBackup(path) ? Object.assign(stats, { dev }) : stats;
+    }) as never),
+  ];
+  NodeModule.syncBuiltinESMExports();
+  return {
+    drive: dev.toString(),
+    restore: Effect.sync(() => {
+      for (const spy of spies) spy.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }),
+  };
+};
+
 const spaceWaitOf = (itemId: VibeItemId) =>
   Effect.gen(function* () {
     const boards = yield* VibeBoards;
@@ -18523,6 +18552,40 @@ describe("VibeBoards", () => {
   );
 
   projectFolderTest(
+    "names the other checkout on the card when it is in the way on the backup drive",
+    ({ backupWorktreesDir }) => {
+      const free = { here: 4 * GIB, backup: 100 * GIB };
+      const { drive, restore } = fakeBackupDrive(backupWorktreesDir, free);
+      const other = openSpaceClaim();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        other.take(drive, 98 * GIB);
+        const { itemId } = yield* boards.createItem({
+          projectId,
+          title: "Queued",
+          description: "",
+        });
+        for (const here of [4 * GIB, 5.1 * GIB]) {
+          free.here = here;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(itemId)).status, "queued");
+          const wait = yield* spaceWaitOf(itemId);
+          assert.strictEqual(wait?.promisedBytes, 98 * GIB);
+          assert.strictEqual(wait?.freeBytes, 100 * GIB);
+          assert.include(wait?.message ?? "", "another checkout that is still being created");
+        }
+
+        other.release();
+        yield* scheduler.drain;
+        assert.isUndefined(yield* spaceWaitOf(itemId));
+        assert.strictEqual(folderOf((yield* getItem(itemId)).worktreePath), backupWorktreesDir);
+      }).pipe(Effect.ensuring(Effect.andThen(Effect.sync(other.release), restore)));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
     "leaves a worktree where it is when the backup is switched off, and still cleans it up",
     ({ world, worktreesDir, backupWorktreesDir, settings }) => {
       const { restore } = fakeFreeSpace(20 * GIB);
@@ -33530,7 +33593,9 @@ describe("VibeScheduler merges held on purpose", () => {
     test: (
       world: World,
       boot: <B, F>(run: Effect.Effect<B, F, Services>) => Effect.Effect<B, F>,
+      backupWorktreesDir: string,
     ) => Effect.Effect<A, E>,
+    options: { readonly backup?: boolean } = {},
   ) => {
     const world = newWorld();
     const scratch = NodeFS.realpathSync(
@@ -33538,10 +33603,29 @@ describe("VibeScheduler merges held on purpose", () => {
     );
     world.workspaceRoot = NodePath.join(scratch, "repo");
     makeRepository(world.workspaceRoot);
+    const worktreesDir = NodePath.join(scratch, "default-worktrees");
+    const backupWorktreesDir = NodePath.join(scratch, "backup-worktrees");
+    const withBackup = options.backup
+      ? Layer.mergeAll(
+          Layer.succeed(ServerConfig, {
+            attachmentsDir: NodePath.join(scratch, "state", "attachments"),
+            worktreesDir,
+            stateDir: NodePath.join(scratch, "state"),
+            baseDir: NodePath.join(scratch, "state"),
+          } as never),
+          Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, backupWorktreesDir }),
+          }),
+        )
+      : Layer.empty;
     const boot = <B, F>(run: Effect.Effect<B, F, Services>) =>
       run.pipe(
         Effect.provide(
-          makeLayer(world, { realGit: true, databasePath: NodePath.join(scratch, "board.sqlite") }),
+          makeLayer(world, {
+            realGit: true,
+            databasePath: NodePath.join(scratch, "board.sqlite"),
+            ...(options.backup ? { worktreesDir } : {}),
+          }).pipe(Layer.provideMerge(withBackup)),
         ),
         Effect.orDie,
       ) as Effect.Effect<B, F>;
@@ -33556,7 +33640,7 @@ describe("VibeScheduler merges held on purpose", () => {
         });
       }),
     ).pipe(
-      Effect.andThen(test(world, boot)),
+      Effect.andThen(test(world, boot, backupWorktreesDir)),
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
     );
   };
@@ -35034,6 +35118,49 @@ describe("VibeScheduler merges held on purpose", () => {
       ),
     ).pipe(Effect.ensuring(Effect.sync(other.release)));
   });
+
+  for (const here of [4, 5.1])
+    it.effect(
+      `merge group: waits for room promised on the backup drive while ${here} GiB is free here`,
+      () => {
+        const GIB = 1024 ** 3;
+        const other = openSpaceClaim();
+        return heldMerges(
+          "auto",
+          (world, boot, backupWorktreesDir) => {
+            const free = { here: 100 * GIB, backup: 100 * GIB };
+            const { drive, restore } = fakeBackupDrive(backupWorktreesDir, free);
+            return boot(
+              Effect.gen(function* () {
+                const boards = yield* VibeBoards;
+                yield* boards.updateBoard({ projectId, autoReleaseReview: true });
+                const ids = yield* groupedPair(world);
+                yield* passReview(world, ids.first);
+                const review = yield* handInAndOpenReview(world, ids.second);
+                free.here = here * GIB;
+                other.take(drive, 98 * GIB);
+                yield* gradeAndSettle(world, review, passingGrades);
+                for (let poll = 0; poll < 3; poll += 1) {
+                  yield* passes;
+                  yield* TestClock.adjust("1 minute");
+                  const lead = yield* getItem(ids.first);
+                  assert.strictEqual(lead.status, "merging");
+                  assert.isNull(lead.attention);
+                }
+                assert.isNull(yield* candidateOf);
+
+                other.release();
+                yield* passes;
+                yield* auditedLead(ids.first);
+                const candidate = yield* candidateOf;
+                assert.isTrue(candidate?.checkout.startsWith(backupWorktreesDir));
+              }),
+            ).pipe(Effect.ensuring(restore));
+          },
+          { backup: true },
+        ).pipe(Effect.ensuring(Effect.sync(other.release)));
+      },
+    );
 
   it.effect("merge group: a failed check sends the ticket at fault back and lands nothing", () =>
     heldMerges("auto", (world, boot) =>

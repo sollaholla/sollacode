@@ -876,6 +876,25 @@ export const selectWorktreeDestination = (input: {
             backupReason: null,
           };
         }
+        if (
+          primaryPause !== null &&
+          primaryPause.promisedBytes === undefined &&
+          backupPause.promisedBytes !== undefined
+        ) {
+          // Only another checkout is in the way on the backup drive, so that is
+          // the wait that ends by itself, and the one the owner should see.
+          const primaryProblem =
+            primaryPause.neededBytes === null || primaryPause.freeBytes === null
+              ? "cannot be used now"
+              : `is too full, with ${formatBytes(primaryPause.freeBytes)} free`;
+          return {
+            ok: false as const,
+            pause: {
+              ...backupPause,
+              message: `${backupPause.message} (This is about the backup worktrees folder, because the default worktree drive ${primaryProblem}.)`,
+            },
+          };
+        }
         backupReason = backupPause.message;
       } else {
         backupReason = describeBackupProblem(probed);
