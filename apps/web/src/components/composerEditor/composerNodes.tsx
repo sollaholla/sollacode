@@ -38,6 +38,9 @@ import {
 } from "../composerInlineChip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
+const COMPOSER_INLINE_CHIP_WRAPPER_CLASS_NAME =
+  "composer-inline-chip relative inline-flex max-w-full align-[-0.125em] leading-none";
+
 export type SerializedComposerMentionNode = Spread<
   {
     path: string;
@@ -212,7 +215,7 @@ export class ComposerMentionNode extends DecoratorNode<React.ReactElement> {
 
   override createDOM(): HTMLElement {
     const dom = document.createElement("span");
-    dom.className = "composer-inline-chip relative inline-flex align-[-0.125em] leading-none";
+    dom.className = COMPOSER_INLINE_CHIP_WRAPPER_CLASS_NAME;
     return dom;
   }
 
@@ -377,7 +380,7 @@ export class ComposerSkillNode extends DecoratorNode<React.ReactElement> {
 
   override createDOM(): HTMLElement {
     const dom = document.createElement("span");
-    dom.className = "composer-inline-chip relative inline-flex align-[-0.125em] leading-none";
+    dom.className = COMPOSER_INLINE_CHIP_WRAPPER_CLASS_NAME;
     return dom;
   }
 
@@ -448,7 +451,7 @@ export class ComposerTerminalContextNode extends DecoratorNode<React.ReactElemen
 
   override createDOM(): HTMLElement {
     const dom = document.createElement("span");
-    dom.className = "composer-inline-chip relative inline-flex align-[-0.125em] leading-none";
+    dom.className = COMPOSER_INLINE_CHIP_WRAPPER_CLASS_NAME;
     return dom;
   }
 

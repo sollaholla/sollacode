@@ -109,6 +109,9 @@ const vibeGeometryTestProject = {
     "import.meta.env.VITE_CAPTURE_ATTACHMENT_SHOTS": JSON.stringify(
       process.env.VITE_CAPTURE_ATTACHMENT_SHOTS ?? "",
     ),
+    "import.meta.env.VITE_CAPTURE_INLINE_MENTION_SHOTS": JSON.stringify(
+      process.env.VITE_CAPTURE_INLINE_MENTION_SHOTS ?? "",
+    ),
   },
   extends: true,
   // Setting `allow` replaces Vite's default, the repo root, so it is listed again here.
@@ -142,6 +145,7 @@ const vibeGeometryTestProject = {
       "src/components/chat/SlotWaitTimelineRow.browser.tsx",
       "src/components/chat/TextingNudgeChip.browser.tsx",
       "src/components/chat/VibeComposerLock.browser.tsx",
+      "src/components/ComposerInlineMentionGeometry.browser.tsx",
       ...(process.env.VIBE_CODEX_TRACE ? ["src/components/chat/VibeResume.browser.tsx"] : []),
     ],
     browser: {

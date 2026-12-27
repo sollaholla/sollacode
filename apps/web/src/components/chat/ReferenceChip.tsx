@@ -34,17 +34,27 @@ import {
   COMPOSER_INLINE_CHIP_CLASS_NAME,
 } from "../composerInlineChip";
 
-/** A long title stops here and ends in an ellipsis instead of filling the line. */
-const REFERENCE_CHIP_WIDTH_CLASS_NAME = "max-w-[min(100%,15rem)]";
+/**
+ * A long title stops here and ends in an ellipsis instead of filling the line.
+ *
+ * In the composer, the chip sits inside an auto-sized `inline-flex max-w-full`
+ * Lexical decorator wrapper. A percentage inside `min(100%, 15rem)` is treated
+ * as indefinite during CSS intrinsic sizing, inflating the wrapper to the
+ * untruncated text width and leaving a blank gap after the chip. A definite
+ * cap (`max-w-60`) avoids that cycle while the outer wrapper's `max-w-full`
+ * and this chip's `min-w-0` still shrink on narrower viewports.
+ */
+const COMPOSER_REFERENCE_CHIP_WIDTH_CLASS_NAME = "max-w-60";
+const CHAT_REFERENCE_CHIP_WIDTH_CLASS_NAME = "max-w-[min(100%,15rem)]";
 
 export const COMPOSER_REFERENCE_CHIP_CLASS_NAME = cn(
   COMPOSER_INLINE_CHIP_CLASS_NAME,
-  REFERENCE_CHIP_WIDTH_CLASS_NAME,
+  COMPOSER_REFERENCE_CHIP_WIDTH_CLASS_NAME,
 );
 
 export const CHAT_REFERENCE_CHIP_CLASS_NAME = cn(
   CHAT_INLINE_CHIP_CLASS_NAME,
-  REFERENCE_CHIP_WIDTH_CLASS_NAME,
+  CHAT_REFERENCE_CHIP_WIDTH_CLASS_NAME,
   // `chat-markdown-file-link` opts out of the markdown link colour and
   // dotted hover underline, so the chip reads like a file chip.
   "chat-markdown-file-link relative cursor-pointer transition-colors hover:border-border hover:bg-accent/70 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",

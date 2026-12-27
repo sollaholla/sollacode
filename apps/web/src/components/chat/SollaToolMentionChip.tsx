@@ -57,7 +57,7 @@ export function SollaToolMentionChip(props: {
         }
       >
         <Icon aria-hidden className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
-        <span className="truncate">{props.source}</span>
+        <span className="min-w-0 truncate">{props.source}</span>
       </TooltipTrigger>
       <TooltipPopup align="start" className="max-w-80 whitespace-normal text-pretty">
         <div className="space-y-0.5 px-1 py-1">
