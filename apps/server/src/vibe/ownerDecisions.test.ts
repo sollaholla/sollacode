@@ -26,6 +26,7 @@ import {
   recordOwnerAnswer,
 } from "./ownerDecisions.ts";
 import { vibeQuestionDecision } from "./questionPolicy.ts";
+import { ownerCriterionDigest } from "./reviewEvidence.ts";
 
 const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const layer = () => VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
@@ -253,6 +254,55 @@ describe("owner decisions", () => {
       assert.deepEqual(yield* waivers, ["C2:changed", "C2:changed"]);
       const lines = ownerDecisionLines(yield* getItem(), yield* store.listOwnerDecisions(itemId));
       assert.include(lines!, "Does not waive C2: its wording changed");
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("waives the criterion the brief itself calls C19", () =>
+    Effect.gen(function* () {
+      const store = yield* setUp;
+      yield* store.saveItem({
+        ...(yield* getItem()),
+        description: [
+          "## Acceptance",
+          "From this ticket:",
+          "- C19: Icons show the project status",
+          "- C2: A tap on the icon does nothing",
+          "From support:",
+          "- C1: Icons load offline",
+        ].join("\n"),
+      });
+      yield* ask("r1", [{ label: "Leave them", description: "Waives C19." }]);
+      yield* answer("r1", "Leave them");
+      assert.deepEqual(yield* waivers, ["C19:whole"]);
+      // C19 now names another check, so the owner's answer does not follow the number.
+      const item = yield* getItem();
+      yield* store.saveItem({
+        ...item,
+        description: item.description.replace("C19:", "C20:").replace("C1:", "C19:"),
+      });
+      assert.deepEqual(yield* waivers, ["C19:changed"]);
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("keeps waivers on the earlier numbers for a ticket from before the update", () =>
+    Effect.gen(function* () {
+      const store = yield* setUp;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE vibe_items SET line_numbered_criteria = 1 WHERE item_id = ${itemId}`;
+      yield* store.saveItem({
+        ...(yield* getItem()),
+        description:
+          "## Acceptance\nFrom this ticket:\n- C2: Icons show the project status\n- C1: A tap does nothing",
+      });
+      const waive = (id: string) => [{ label: "Leave it", description: `Waives ${id}.` }];
+      yield* ask("before", waive("C2"));
+      yield* ask("open", waive("C3"));
+      yield* answer("before", "Leave it");
+      yield* answer("open", "Leave it", 11);
+      assert.deepEqual(yield* waivers, ["C2:whole", "C3:whole"]);
+      // By position: the lead-in line was C1, so C3 is the second list item.
+      const [, open] = yield* store.listOwnerDecisions(itemId);
+      assert.strictEqual(open!.criteria["C3"], ownerCriterionDigest("C1: A tap does nothing"));
     }).pipe(Effect.provide(layer())),
   );
 

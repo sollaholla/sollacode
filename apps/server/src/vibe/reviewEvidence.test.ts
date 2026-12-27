@@ -1257,6 +1257,118 @@ describe("owner-attested criteria", () => {
   });
 });
 
+describe("criteria a brief numbers itself", () => {
+  const brief = {
+    title: "Ship saved drafts",
+    description: [
+      "## Acceptance",
+      "From this ticket:",
+      "- C19: [owner] Drafts look right on the phone",
+      "- C2: [execution] Drafts save",
+      "From the long scans:",
+      "- C1: Scans end",
+      "- C3: [owner] Scans look right on the phone",
+    ].join("\n"),
+  };
+  const receiptId = "0123456789abcdef0123456789abcdef";
+  const gate: RunnerGate = {
+    provenReceipts: new Map([
+      [receiptId, { commandId: "unit-tests", adHoc: false, criteria: ["C2"] }],
+    ]),
+    blockers: [],
+  };
+  const receiptFor = (criterion: string) => ({
+    ...checks[0]!,
+    criterion,
+    source: "runner" as const,
+    kind: "execution" as const,
+    artifact: `receipt:${receiptId}`,
+  });
+  const reviewerCheck = (criterion: string) => ({
+    ...checks[0]!,
+    criterion,
+    kind: "execution" as const,
+  });
+
+  it("counts a runner receipt for the criterion the brief gives its ID, and no other", () => {
+    const blockersFor = (cited: ReadonlyArray<VibeReviewEvidence["checks"][number]>) =>
+      reviewBlockers(
+        brief,
+        { ...round, evidence: { revision: reviewRevision(brief, round), checks: [...cited] } },
+        gate,
+      ).join(" ");
+    expect(blockersFor([receiptFor("C2"), reviewerCheck("C1")])).toBe("");
+    // C1 is the third line of the list and C2 the second, and neither position counts.
+    expect(blockersFor([reviewerCheck("C2"), receiptFor("C1")])).toContain("bound to C2, not C1");
+    expect(blockersFor([receiptFor("C2")])).toContain(
+      "C1 has no result for From the long scans / Scans end",
+    );
+  });
+
+  it("holds an owner attestation for the criterion the brief gives its ID, and no other", () => {
+    const attested = {
+      ...round,
+      evidence: {
+        revision: reviewRevision(brief, round),
+        checks: [],
+        ownerAttestations: [
+          {
+            criterion: "C19",
+            textSha256: ownerCriterionDigest(
+              "From this ticket / [owner] Drafts look right on the phone",
+            ),
+            commit: round.reviewedCommit,
+            attestedBy: "Owner (Studio Mac)",
+            attestedAt: "2026-12-26T10:00:00.000Z",
+            note: "Opened three drafts on my phone.",
+          },
+        ],
+      },
+    };
+    expect(outstandingOwnerCriteria(brief, attested)).toEqual(["C3"]);
+    // Swapping the two numbers moves the ID to another check, so the owner is asked again.
+    const swapped = brief.description
+      .replace("C19:", "C0:")
+      .replace("C3:", "C19:")
+      .replace("C0:", "C3:");
+    expect(outstandingOwnerCriteria({ ...brief, description: swapped }, attested)).toEqual([
+      "C3",
+      "C19",
+    ]);
+  });
+
+  it("shows the reviewer the brief's own numbers", () => {
+    const prompt = evidencePrompt(brief, round);
+    expect(prompt).toContain(
+      "\nC2 [requires execution] From this ticket / [execution] Drafts save",
+    );
+    expect(prompt).toContain(
+      "\nC19 [awaiting owner attestation] From this ticket / [owner] Drafts",
+    );
+    expect(prompt).not.toContain("C4");
+  });
+
+  it("keeps a review that passed under the earlier numbering", () => {
+    const reported = {
+      title: "Ship saved drafts",
+      description:
+        "## Acceptance criteria\nFrom this ticket:\n- C2: Save works\n- C1: Load works\n  even when offline\n\nFrom the long scans:\n1. C3: Scan ends\nThe page must also print.",
+      lineNumberedCriteria: true,
+    };
+    const review = {
+      ...round,
+      status: "passed" as const,
+      evidence: {
+        revision: reviewRevision(reported, round),
+        checks: ["C1", "C2", "C3", "C4", "C5", "C6", "C7"].map(reviewerCheck),
+      },
+    };
+    expect(releaseBlockers(reported, review)).toEqual([]);
+    const { lineNumberedCriteria: _, ...renumbered } = reported;
+    expect(releaseBlockers(renumbered, review)).toContain("Unknown or duplicate criterion");
+  });
+});
+
 describe("change-scoped criteria", () => {
   // A scoped visual fix whose brief carries a conditional suite requirement:
   // the gate accepts an inspection check saying the condition does not apply,

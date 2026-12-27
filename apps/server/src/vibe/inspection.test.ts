@@ -18,6 +18,7 @@ import {
   recordChecks,
   reconciled,
 } from "./inspection.ts";
+import { reviewCriteria } from "./reviewCriteria.ts";
 
 const decodeInspection = Schema.decodeUnknownSync(Inspection);
 /** Reads a row the way the store does. */
@@ -559,6 +560,55 @@ describe("builder inspection", () => {
   ])("honors an explicit exemption %s", (waiver) => {
     const state = accepted(record(empty, "a", { status: "waived", waiver }, waiver));
     expect(inspectionStatus(state, "a", criteria, NO_OWNER_CARDS).ready).toBe(true);
+  });
+  it("applies a quoted waiver to the criterion the brief gives that ID", () => {
+    const description = [
+      "Skip C19",
+      "## Acceptance",
+      "From this ticket:",
+      "- C19: Restore the selected language",
+      "- C1: Remember the language after reload",
+    ].join("\n");
+    const waive = (criterion: string) =>
+      recordChecks(
+        empty,
+        {
+          action: "record",
+          revision: "a",
+          checks: [{ ...check, criterion, status: "waived", waiver: "Skip C19" }],
+        },
+        "a",
+        reviewCriteria({ title: item.title, description }),
+        description,
+        NO_OWNER_CARDS,
+      );
+    expect(accepted(waive("C19")).records).toHaveLength(1);
+    expect(waive("C1")).toMatch(/explicit owner/);
+    expect(waive("C2")).toMatch(/Record only the listed/);
+  });
+  it("keeps a ticket's earlier records ready when it stays on line numbers", () => {
+    const description =
+      "## Acceptance\nLanguage menu:\n- C2: French stays selected after reload\n- C1: The menu still shows French";
+    const saved = { ...item, description, lineNumberedCriteria: true };
+    const revision = contentRevision(inspectionFor(saved), "tree");
+    const listed = reviewCriteria(saved);
+    const state = accepted(
+      recordChecks(
+        inspectionFor(saved),
+        {
+          action: "record",
+          revision,
+          checks: ["C1", "C2", "C3"].map((criterion) => ({ ...check, criterion })),
+        },
+        revision,
+        listed,
+        description,
+        NO_OWNER_CARDS,
+      ),
+    );
+    const after = inspectionFor({ ...saved, inspection: state });
+    expect(contentRevision(after, "tree")).toBe(revision);
+    expect(inspectionStatus(after, revision, listed, NO_OWNER_CARDS).ready).toBe(true);
   });
   it("requires a fresh displayed frame after a failed motion check", () => {
     const motion = {
