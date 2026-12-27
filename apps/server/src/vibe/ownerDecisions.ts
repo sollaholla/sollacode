@@ -8,6 +8,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 import {
+  type IsoDateTime,
   type MessageId,
   type ProviderUserInputAnswers,
   type ThreadId,
@@ -519,6 +520,69 @@ const saveOwnerAnswer = Effect.fn("vibe.saveOwnerAnswer")(function* (
       yield* applyOwnerInstruction(store, item, message.text, message.sequence);
   }
   return card.decisionId;
+});
+
+/** The option an owner picks by continuing a waiting ticket, worded as any other card's waiver. */
+const CONTINUE_ANYWAY = "Continue anyway";
+
+/**
+ * Records that the owner chose to go on without what a ticket waited for, as an answered card like
+ * any other: the Builder cites it, the inspection check verifies it, the Reviewer reads it, and a
+ * later owner instruction can take it back. Runs in the caller's transaction.
+ */
+export const recordContinueAnyway = Effect.fn("vibe.recordContinueAnyway")(function* (
+  store: VibeStoreShape,
+  input: {
+    readonly item: VibeItemRecord & { readonly workerThreadId: ThreadId };
+    /** When the wait was set, which tells its card from the one of an earlier wait. */
+    readonly setAt: string;
+    readonly waitedFor: string;
+    readonly criteria: ReadonlyArray<string>;
+    readonly now: IsoDateTime;
+  },
+) {
+  const { item, setAt, waitedFor, criteria, now } = input;
+  const requestId = `vibe-wait:${setAt}`;
+  const threadId = item.workerThreadId;
+  const decision: VibeOwnerDecisionRecord = {
+    decisionId: ownerDecisionId(threadId, requestId),
+    itemId: item.itemId,
+    threadId,
+    requestId,
+    role: "builder",
+    scheduleRun: item.scheduleRunCount ?? 0,
+    questions: [
+      {
+        id: "continue",
+        header: "Waiting",
+        question: `This ticket waits for ${waitedFor}. Go on without it?`,
+        options: [{ label: CONTINUE_ANYWAY, description: `Waives ${criteria.join(", ")}.` }],
+        multiSelect: false,
+      },
+    ],
+    criteria: Object.fromEntries(
+      reviewCriteria(item).map(({ id, text }) => [id, ownerCriterionDigest(text)]),
+    ),
+    askedAt: setAt,
+    answers: { continue: CONTINUE_ANYWAY },
+    answeredAt: now,
+    answeredSequence: yield* store.latestEventSequence(),
+    messageId: null,
+    reversed: {},
+  };
+  yield* store.saveOwnerDecision(decision, {
+    noteId: ownerDecisionNoteId(decision.decisionId),
+    itemId: item.itemId,
+    kind: "system",
+    text: clip(
+      `Owner decision. You chose to continue without ${waitedFor}. Skipped: ${criteria.join(", ")}.`,
+      VIBE_NOTE_MAX_LENGTH,
+    ),
+    createdAt: now,
+  });
+  // It is never delivered through a card, so nothing else would make it final.
+  yield* store.confirmOwnerDecision(decision.decisionId, now);
+  yield* store.pruneNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
 });
 
 /**

@@ -32,6 +32,8 @@ import {
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentScheduledSideChatStore } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { sendOrHold } from "../../../vibe/sendOrHold.ts";
+import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 import { relatedChatSummary, resolveRelatedChats } from "./relationships.ts";
@@ -463,24 +465,6 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
           reason: `${targetAgent.value.name} is stopped, so it cannot be messaged. The person can start it again from its chat.`,
         });
       }
-      const providers = yield* readProviderSnapshots();
-      const usageLimit = detectThreadUsageLimit(target, providers, nowMs);
-      if (usageLimit !== null) {
-        const alternatives = availableAlternativeProviders(
-          providers,
-          usageLimit.providerInstanceId,
-          nowMs,
-        );
-        return yield* new ThreadCollaborationRefusedError({
-          reason: formatMessageUsageLimitRefusal({
-            targetLabel: `"${target.title}"`,
-            usageLimit,
-            alternatives,
-          }),
-          code: usageLimitErrorCode(usageLimit),
-          usageLimit,
-        });
-      }
       const recent = (relatedMessageLog.get(invocation.threadId) ?? []).filter(
         (at) => nowMs - at < RELATED_MESSAGE_WINDOW_MS,
       );
@@ -496,33 +480,71 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
       }
       relatedMessageLog.set(invocation.threadId, [...recent, nowMs]);
 
-      // The sender is what approvals read: a message inside the family counts
-      // as whatever started the sending chat's work (see getTurnTrigger).
-      yield* dispatch(
-        {
-          type: "thread.turn.start",
-          commandId: CommandId.make(yield* randomId),
-          threadId: target.id,
-          message: {
-            messageId: MessageId.make(yield* randomId),
-            role: "user",
-            senderThreadId: invocation.threadId,
-            senderThreadTitle: family.caller.title,
-            text: input.message,
-            attachments: [],
+      const messageId = MessageId.make(yield* randomId);
+      const send = Effect.gen(function* () {
+        const providers = yield* readProviderSnapshots();
+        const usageLimit = detectThreadUsageLimit(target, providers, nowMs);
+        if (usageLimit !== null) {
+          const alternatives = availableAlternativeProviders(
+            providers,
+            usageLimit.providerInstanceId,
+            nowMs,
+          );
+          return yield* new ThreadCollaborationRefusedError({
+            reason: formatMessageUsageLimitRefusal({
+              targetLabel: `"${target.title}"`,
+              usageLimit,
+              alternatives,
+            }),
+            code: usageLimitErrorCode(usageLimit),
+            usageLimit,
+          });
+        }
+        // The sender is what approvals read: a message inside the family counts
+        // as whatever started the sending chat's work (see getTurnTrigger).
+        yield* dispatch(
+          {
+            type: "thread.turn.start",
+            commandId: CommandId.make(yield* randomId),
+            threadId: target.id,
+            message: {
+              messageId,
+              role: "user",
+              senderThreadId: invocation.threadId,
+              senderThreadTitle: family.caller.title,
+              text: input.message,
+              attachments: [],
+            },
+            runtimeMode: target.runtimeMode,
+            interactionMode: target.interactionMode,
+            createdAt: now,
           },
-          runtimeMode: target.runtimeMode,
-          interactionMode: target.interactionMode,
-          createdAt: now,
+          "sending the message",
+          target.id,
+        );
+      });
+      const outcome = yield* sendOrHold({
+        boards: yield* Effect.serviceOption(VibeBoards),
+        message: {
+          threadId: target.id,
+          messageId,
+          senderThreadId: invocation.threadId,
+          senderTitle: family.caller.title,
+          text: input.message,
         },
-        "sending the message",
-        target.id,
-      );
+        send,
+        onBoardError: (error) => new ThreadCollaborationRefusedError({ reason: error.message }),
+      });
       return {
         action: "message_related_chat" as const,
         callerThreadId: invocation.threadId,
         target: relatedChatSummary(family.caller, target, nowMs),
-        delivered: true,
+        delivered: !outcome.held,
+        ...(outcome.held
+          ? {
+              detail: `Saved, so do not send it again. The Vibe ticket "${outcome.itemTitle}" is waiting without an agent slot, and its Builder reads this when the ticket goes on.`,
+            }
+          : {}),
       };
     }
   }

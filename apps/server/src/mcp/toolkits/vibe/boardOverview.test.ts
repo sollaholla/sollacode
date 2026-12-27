@@ -30,8 +30,12 @@ import {
   VIBE_BOARD_REPLY_MAX_BYTES,
   vibeBoardOverviewReply,
 } from "./boardOverview.ts";
-import { handleVibeBoard } from "./handlers.ts";
+import { noConnectedComputers } from "../consult/testing/noConnectedComputers.ts";
+import { handleVibeBoard as handleBoardCall } from "./handlers.ts";
 import { VibeBoardToolInput, VibeBoardToolResult } from "./types.ts";
+
+const handleVibeBoard = (input: Parameters<typeof handleBoardCall>[0]) =>
+  handleBoardCall(input).pipe(Effect.provide(noConnectedComputers));
 
 const projectId = ProjectId.make("project-acme");
 const at = "2026-12-10T00:00:00.000Z";

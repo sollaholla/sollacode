@@ -105,6 +105,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { noConnectedComputers } from "../mcp/toolkits/consult/testing/noConnectedComputers.ts";
 import { handleVibeBoard, VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
 import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
 import type { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
@@ -36673,7 +36674,12 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
             capabilities: new Set(["collaboration"] as const),
             issuedAt: 1,
           }),
-          Effect.provide(Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) })),
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              noConnectedComputers,
+            ),
+          ),
         );
         assert.include(retried.detail, "Queued another deploy of v3.0.0 with this fix.");
         assert.strictEqual((yield* getItem(ordinary.itemId)).status, "working");

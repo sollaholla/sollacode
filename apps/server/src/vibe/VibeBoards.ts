@@ -162,7 +162,8 @@ import {
   type VibeWorkerActivityState,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
-  type VibeItemMergeWait,
+  type VibeItemContinueAnywayInput,
+  type VibeWaitActor,
   type VibeItemResourceWait,
   type VibeHostResourceState,
   type VibeReleaseRejectInput,
@@ -220,7 +221,6 @@ import {
 import {
   buildContainedIn,
   buildMergeAfter,
-  buildMergeWaitResumeNote,
   clipTitle,
   clearMergeWaitForOwnerTx,
   clearMergeWaitForWorkerTx,
@@ -231,13 +231,28 @@ import {
   reconcileMergeWaitsTx,
   requestMergeWaitTx,
   stopContainedItem,
-  toVibeItemMergeWait,
+  requestWaitTx,
+  setWaitTx,
+  waitFields,
   VIBE_MERGE_STALL_MS,
   type ClearMergeWaitWorkerResult,
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
+  type RequestWaitResult,
   type VibeContainedStop,
 } from "./mergeWaits.ts";
+import type { SendOrHoldResult } from "./sendOrHold.ts";
+import {
+  clipCriterion,
+  describeWait,
+  endWaitTx,
+  holdMessageTx,
+  releaseQueuedWait,
+  whyBuilderGoesOn,
+  type BuilderMessage,
+  type VibeItemWaitFields,
+  type WaitRequest,
+} from "./waits.ts";
 import {
   describeGroupMates,
   isMergeGroupLanding,
@@ -419,6 +434,7 @@ import {
   keepOpenCards,
   ownerCards,
   ownerDecisionStatus,
+  recordContinueAnyway,
   VIBE_STEER_MESSAGE_ID_PREFIX,
 } from "./ownerDecisions.ts";
 import {
@@ -1576,7 +1592,32 @@ export interface VibeBoardsShape {
     readonly threadId: ThreadId;
     readonly targetItemId: VibeItemId;
     readonly reason?: string | null | undefined;
+    readonly latestAt?: string | null | undefined;
+    readonly criteria?: ReadonlyArray<string> | null | undefined;
   }) => Effect.Effect<RequestMergeWaitResult, VibeError>;
+  /** MCP: active worker parks its own item until a named chat writes or a time comes. */
+  readonly requestWait: (input: {
+    readonly threadId: ThreadId;
+    readonly request: WaitRequest;
+  }) => Effect.Effect<RequestWaitResult, VibeError>;
+  /** The owner or a chat puts any item into a wait, or changes the one it has. */
+  readonly setWait: (
+    input: { readonly itemId: VibeItemId; readonly request: WaitRequest },
+    by: VibeWaitActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /** Owner action: goes on without what an item waits for, and waives the checks that need it. */
+  readonly continueAnyway: (
+    input: VibeItemContinueAnywayInput,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Hands a chat's message to `send`, unless it is for the Builder of an item that waits: such a
+   * message is kept, and delivered once with the prompt that continues the item. One from the chat
+   * the item waits for ends the wait. Call it through `sendOrHold`.
+   */
+  readonly relayToBuilder: <A, R>(
+    message: BuilderMessage,
+    send: Effect.Effect<A, never, R>,
+  ) => Effect.Effect<SendOrHoldResult<A>, VibeError, R>;
   /** MCP: active worker clears its own merge wait. */
   readonly clearWorkerMergeWait: (input: {
     readonly threadId: ThreadId;
@@ -1585,8 +1626,11 @@ export interface VibeBoardsShape {
   readonly mergeWaitStatus: (input: {
     readonly threadId: ThreadId;
   }) => Effect.Effect<MergeWaitStatusResult, VibeError>;
-  /** Owner action: clears an item's merge wait so it resumes ahead of queued items. */
-  readonly clearMergeWait: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
+  /** Ends an item's wait without skipping any check, so it resumes ahead of queued items. */
+  readonly clearMergeWait: (
+    itemId: VibeItemId,
+    by?: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
   /**
    * Syncs a user-initiated model, provider account, or effort change from an
    * active Vibe Builder, Reviewer, or Advisor chat back to that item's role
@@ -1690,7 +1734,7 @@ export function nextInvalidatedReviewRound(
 export function toVibeItem(
   record: VibeItemRecord,
   resourceWait?: VibeItemResourceWait | null,
-  mergeWait?: VibeItemMergeWait | null,
+  waits?: VibeItemWaitFields | null,
   mergeGroup?: VibeMergeGroup | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
@@ -1720,7 +1764,7 @@ export function toVibeItem(
     submittedSummary: record.submittedSummary,
     ...(vibeReviewIsNext(record) ? { reviewNext: true } : {}),
     ...(resourceWait ? { resourceWait } : {}),
-    ...(mergeWait ? { mergeWait } : {}),
+    ...waits,
     ...(record.mergeAfter ? { mergeAfter: record.mergeAfter } : {}),
     ...(mergeGroup ? { mergeGroup } : {}),
     attention:
@@ -2606,6 +2650,8 @@ const boardPauseResumeNote = (
   if (item.promptSeq === 0) return prior;
   // Its review never reopened, so the note from when that was cancelled still holds.
   if (vibeReviewIsNext(item)) return prior;
+  // The queued ticket still waits, and is told how the wait ended when it does.
+  if (wait !== null && wait.kind !== "item" && wait.state === "waiting") return prior;
   const base = (() => {
     switch (item.status) {
       case "reviewing":
@@ -2616,7 +2662,7 @@ const boardPauseResumeNote = (
         return wait === null
           ? "The board was paused while this item waited for another item to merge. Pick up where you left off."
           : wait.state === "ready"
-            ? buildMergeWaitResumeNote(wait, { baseBranch: item.baseBranch, resumeNote: null })
+            ? whyBuilderGoesOn(wait, item.baseBranch)
             : `The board was paused while this item waited for "${wait.targetItemTitle}" (${wait.targetItemId}) to merge, so that wait was cleared. Check whether it has merged. If this work still depends on it, call vibe_merge_wait again.`;
       case "merging": {
         const files = item.releaseConflictFiles;
@@ -5878,6 +5924,8 @@ export const make = Effect.gen(function* () {
     threadId,
     targetItemId,
     reason,
+    latestAt,
+    criteria,
   }) =>
     Effect.gen(function* () {
       const outcome = yield* withLock(
@@ -5890,6 +5938,8 @@ export const make = Effect.gen(function* () {
                 threadId,
                 targetItemId,
                 reason,
+                latestAt,
+                criteria,
                 now,
                 addSystemNote: addLeaseSystemNote,
               }),
@@ -5903,6 +5953,150 @@ export const make = Effect.gen(function* () {
       yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
       return outcome.result;
     });
+
+  const requestWait: VibeBoardsShape["requestWait"] = ({ threadId, request }) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              requestWaitTx({ store, threadId, request, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("setting the wait")));
+        }),
+      );
+      if (outcome.releasedResources) yield* reconcileResourceLeases();
+      yield* finishChange(outcome.item.projectId);
+      return outcome.result;
+    });
+
+  const setWait: VibeBoardsShape["setWait"] = ({ itemId, request }, by) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const item = yield* requireItem(itemId);
+          const now = yield* nowIso;
+          const result = yield* store
+            .withTransaction(
+              setWaitTx({ store, item, request, by, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("setting the wait")));
+          if (result.kind === "waiting") {
+            // The item is parked already, so its stopped turn is not read as a hand-in.
+            for (const threadId of result.interrupt) yield* interruptThreadIfRunning(threadId);
+          }
+          return result;
+        }),
+      );
+      if (outcome.kind === "landed") {
+        return yield* new VibeInvalidRequestError({
+          detail: `"${outcome.target.title}" has landed already, so there is nothing to wait for.`,
+        });
+      }
+      if (outcome.releasedResources) yield* reconcileResourceLeases();
+      yield* finishChange(outcome.item.projectId);
+      return toVibeItem(outcome.item, null, waitFields(outcome.row, outcome.target?.title));
+    });
+
+  const relayToBuilder: VibeBoardsShape["relayToBuilder"] = (message, send) =>
+    Effect.gen(function* () {
+      if (!isVibeWorkerThreadId(message.threadId)) return { held: false, sent: yield* send };
+      // Under the lock, so a wait set at the same moment either keeps the message or sees it arrive.
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          const held = yield* store
+            .withTransaction(
+              holdMessageTx({ store, message, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("keeping a message for a waiting ticket")));
+          return held === null
+            ? { held: null, sent: yield* send }
+            : { held, projectId: held.projectId };
+        }),
+      );
+      if (outcome.held === null) return { held: false, sent: outcome.sent };
+      const { projectId, itemTitle, endedWait } = outcome.held;
+      yield* endedWait ? finishChange(projectId) : changed(projectId);
+      return { held: true, itemTitle };
+    });
+
+  const continueAnyway: VibeBoardsShape["continueAnyway"] = ({ itemId, expectedSetAt, criteria }) =>
+    Effect.gen(function* () {
+      const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+      const projectId = yield* withLock(
+        store
+          .withTransaction(
+            Effect.gen(function* () {
+              const item = yield* requireItem(itemId);
+              const row = Option.getOrNull(yield* store.getMergeWait(itemId));
+              if (row === null || row.state !== "waiting") {
+                return yield* refuse("This ticket no longer waits, so there is nothing to skip.");
+              }
+              const ids = row.criteria.map(({ id }) => id);
+              if (
+                row.requestedAt !== expectedSetAt ||
+                [...criteria].sort().join() !== [...ids].sort().join()
+              ) {
+                return yield* refuse(
+                  "What this ticket waits for changed while you looked at it. Check it again.",
+                );
+              }
+              // The owner agreed to skip the checks they were shown, not a reworded one.
+              const current = new Map(reviewCriteria(item).map((entry) => [entry.id, entry]));
+              if (
+                row.criteria.some(({ id, text }) => {
+                  const live = current.get(id);
+                  return !live || live.required === "owner" || clipCriterion(live.text) !== text;
+                })
+              ) {
+                return yield* refuse(
+                  "The ticket's checks were changed after this wait was set, so they can't be skipped from here. End the wait instead.",
+                );
+              }
+              const now = yield* nowIso;
+              const { workerThreadId } = item;
+              if (ids.length > 0 && workerThreadId !== null) {
+                yield* recordContinueAnyway(store, {
+                  item: { ...item, workerThreadId },
+                  setAt: row.requestedAt,
+                  waitedFor: describeWait(row),
+                  criteria: ids,
+                  now,
+                });
+              } else {
+                yield* addLeaseSystemNote(
+                  item,
+                  `Owner chose to continue without ${describeWait(row)}. No check is skipped.`,
+                );
+              }
+              yield* endWaitTx({ store, item, row, outcome: "continued", now });
+              return item.projectId;
+            }),
+          )
+          .pipe(Effect.mapError(mapLeaseError("continuing the ticket"))),
+      );
+      yield* finishChange(projectId);
+      return yield* waitingItemDto(itemId);
+    });
+
+  /** An item with the wait it has now. */
+  const waitingItemDto = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      return toVibeItem(item, null, yield* readWaitFields(item));
+    });
+
+  const readWaitFields = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      if (item.status !== "waiting-merge" && item.status !== "queued") return null;
+      const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
+      if (row === null) return null;
+      const target =
+        row.kind === "item" ? Option.getOrNull(yield* store.getItem(row.targetItemId)) : null;
+      return waitFields(row, target?.title ?? null);
+    }).pipe(Effect.mapError(storeFailure("reading the wait")));
 
   const clearWorkerMergeWait: VibeBoardsShape["clearWorkerMergeWait"] = ({ threadId }) =>
     Effect.gen(function* () {
@@ -5965,7 +6159,7 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const clearMergeWait: VibeBoardsShape["clearMergeWait"] = (itemId) =>
+  const clearMergeWait: VibeBoardsShape["clearMergeWait"] = (itemId, by = { kind: "owner" }) =>
     Effect.gen(function* () {
       const outcome = yield* withLock(
         Effect.gen(function* () {
@@ -5975,6 +6169,7 @@ export const make = Effect.gen(function* () {
               clearMergeWaitForOwnerTx({
                 store,
                 itemId,
+                by,
                 now,
                 addSystemNote: addLeaseSystemNote,
               }),
@@ -5987,7 +6182,7 @@ export const make = Effect.gen(function* () {
       } else {
         yield* changed(outcome.item.projectId);
       }
-      return toVibeItem(outcome.item, null, outcome.mergeWait);
+      return toVibeItem(outcome.item, null, outcome.waits);
     });
 
   const resolveLegacyDeployScope = Effect.fn("VibeBoards.resolveLegacyDeployScope")(function* (
@@ -7315,7 +7510,9 @@ export const make = Effect.gen(function* () {
           boardResources = view.boardResources;
         }
       }
-      const projectMergeWaits = items.some((item) => item.status === "waiting-merge")
+      const projectMergeWaits = items.some(
+        (item) => item.status === "waiting-merge" || item.status === "queued",
+      )
         ? yield* store
             .listMergeWaits(projectId)
             .pipe(Effect.mapError(storeFailure("reading merge waits")))
@@ -7323,11 +7520,11 @@ export const make = Effect.gen(function* () {
       const itemTitlesById = new Map<VibeItemId, string>(
         items.map((item) => [item.itemId, item.title]),
       );
-      const mergeWaitsByItem = new Map<VibeItemId, VibeItemMergeWait>();
+      const waitsByItem = new Map<VibeItemId, VibeItemWaitFields>();
       for (const waitRow of projectMergeWaits) {
-        mergeWaitsByItem.set(
+        waitsByItem.set(
           waitRow.itemId,
-          toVibeItemMergeWait(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
+          waitFields(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
         );
       }
       const steering = yield* resolveBoardSteering(storedBoard);
@@ -7388,8 +7585,10 @@ export const make = Effect.gen(function* () {
         items: yield* Effect.forEach(items, (item) => {
           const wait =
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
-          const mergeWait =
-            item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
+          const waits =
+            item.status === "waiting-merge" || item.status === "queued"
+              ? (waitsByItem.get(item.itemId) ?? null)
+              : null;
           const mergeGroup = mergeGroups.get(item.itemId) ?? null;
           const openQuestions = openQuestionsById.get(item.itemId);
           const liveTelemetry = liveTelemetryById.get(item.itemId);
@@ -7422,10 +7621,10 @@ export const make = Effect.gen(function* () {
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait, mergeGroup)),
+                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, waits, mergeGroup)),
                 ),
               )
-            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait, mergeGroup)));
+            : Effect.succeed(withLive(toVibeItem(item, wait, waits, mergeGroup)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -9914,6 +10113,13 @@ export const make = Effect.gen(function* () {
 
         const board = returningToQueue ? yield* ensureBoard(item.projectId) : null;
         const pauseAutoDequeue = returningToQueue && input.pauseAutoDequeue === true;
+        // A wait for a chat or a time goes on in the queue, so the item does not start right away.
+        const row = Option.getOrNull(
+          yield* store
+            .getMergeWait(item.itemId)
+            .pipe(Effect.mapError(storeFailure("reading the wait"))),
+        );
+        const stillWaits = row !== null && row.kind !== "item" && row.state === "waiting";
         const { next, placedAtFront, pausedBoard, switchedToManual } = yield* store
           .withTransaction(
             Effect.gen(function* () {
@@ -10010,6 +10216,7 @@ export const make = Effect.gen(function* () {
                   }
                 } else if (
                   placedAtFront &&
+                  !stillWaits &&
                   board.status === "running" &&
                   board.autoDequeue !== false
                 ) {
@@ -13656,10 +13863,21 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const prepared = prelude ? yield* prelude : null;
           if (prepared && prepared.status !== "queued") return prepared;
+          yield* foldEndedWait(itemId);
           const item = yield* requireItem(itemId);
           if (item.status !== "queued") {
             return yield* new VibeInvalidRequestError({
               detail: "Only queued items can be started manually.",
+            });
+          }
+          const waitRow = Option.getOrNull(
+            yield* store
+              .getMergeWait(itemId)
+              .pipe(Effect.mapError(storeFailure("reading the wait"))),
+          );
+          if (waitRow !== null) {
+            return yield* new VibeInvalidRequestError({
+              detail: `This ticket waits for ${describeWait(waitRow)}. End the wait first, or choose Continue anyway on its card.`,
             });
           }
           if (resettingItems.has(itemId)) {
@@ -13788,6 +14006,15 @@ export const make = Effect.gen(function* () {
         }),
       );
     });
+  /** Tells a queued item's Builder about a wait that ended, before the item starts. */
+  const foldEndedWait = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const item = Option.getOrNull(yield* store.getItem(itemId));
+      const row = Option.getOrNull(yield* store.getMergeWait(itemId));
+      if (item?.status !== "queued" || row?.state !== "ready") return;
+      yield* store.withTransaction(releaseQueuedWait(store, item, row, yield* nowIso));
+    }).pipe(Effect.mapError(storeFailure("reading the wait")));
+
   const startItem: VibeBoardsShape["startItem"] = (itemId, options) =>
     startItemWith(itemId, options).pipe(
       Effect.tap((item) => finishChange(item.projectId)),
@@ -14754,7 +14981,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       const context = yield* projectContext(item.projectId);
-      const [notes, reviews, repositoryRoot, resourceWait, mergeWait] = yield* Effect.all([
+      const [notes, reviews, repositoryRoot, resourceWait, waits] = yield* Effect.all([
         store
           .listItemNotes(itemId, VIBE_MAX_NOTES_PER_ITEM)
           .pipe(Effect.mapError(storeFailure("reading item notes"))),
@@ -14809,14 +15036,7 @@ export const make = Effect.gen(function* () {
               return view.itemWaits.get(item.itemId) ?? null;
             }).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
-        item.status === "waiting-merge"
-          ? Effect.gen(function* () {
-              const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
-              if (!row) return null;
-              const target = Option.getOrNull(yield* store.getItem(row.targetItemId));
-              return toVibeItemMergeWait(row, target?.title ?? null);
-            }).pipe(Effect.orElseSucceed(() => null))
-          : Effect.succeed(null),
+        readWaitFields(item).pipe(Effect.orElseSucceed(() => null)),
       ]);
       const mergeGroup = yield* mergeGroupView(item);
       const [ownerCriteria, reviewerThreadExistsById] = [
@@ -14825,7 +15045,7 @@ export const make = Effect.gen(function* () {
       ];
       return {
         item: {
-          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait, mergeGroup),
+          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, waits, mergeGroup),
           ...liveCheckoutFields(item),
         },
         notes,
@@ -19005,7 +19225,11 @@ export const make = Effect.gen(function* () {
       resumeNote: (item) => boardPauseResumeNote(item, waits.get(item.itemId) ?? null),
     });
     for (const { before } of stopped) {
-      if (waits.has(before.itemId)) yield* store.deleteMergeWait(before.itemId);
+      const wait = waits.get(before.itemId);
+      // A wait for a chat or a time goes on in the queue.
+      if (wait && (wait.kind === "item" || wait.state === "ready")) {
+        yield* store.deleteMergeWait(before.itemId);
+      }
     }
 
     const merging = stopped.filter(({ before }) => before.status === "merging");
@@ -21610,6 +21834,10 @@ export const make = Effect.gen(function* () {
       ),
     stopSwappedChats,
     requestMergeWait,
+    requestWait,
+    setWait,
+    continueAnyway,
+    relayToBuilder,
     clearWorkerMergeWait,
     mergeWaitStatus,
     clearMergeWait,

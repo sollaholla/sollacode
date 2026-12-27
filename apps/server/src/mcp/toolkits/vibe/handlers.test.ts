@@ -27,8 +27,9 @@ import {
   VibeVerification,
 } from "../../../vibe/verification/VibeVerification.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { noConnectedComputers } from "../consult/testing/noConnectedComputers.ts";
 import {
-  handleVibeBoard,
+  handleVibeBoard as handleBoardCall,
   handleVibeReportDeployEta,
   handleVibeReportProgress,
   handleVibeSubmitReleaseDecision,
@@ -37,6 +38,9 @@ import {
   handleVibeVerification,
 } from "./handlers.ts";
 import { VibeSubmitReleaseDecisionInput, VibeVerificationConfigReport } from "./types.ts";
+
+const handleVibeBoard = (input: Parameters<typeof handleBoardCall>[0]) =>
+  handleBoardCall(input).pipe(Effect.provide(noConnectedComputers));
 
 const encodeResult = Schema.encodeEffect(Schema.UnknownFromJsonString);
 

@@ -34,6 +34,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { noConnectedComputers } from "../mcp/toolkits/consult/testing/noConnectedComputers.ts";
 import { VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
 import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
 import { VibeToolError, type VibeMergeWaitResult } from "../mcp/toolkits/vibe/types.ts";
@@ -288,7 +289,11 @@ const callMergeWait = (
     readonly itemId?: VibeItemId;
     readonly reason?: string;
   },
-): Effect.Effect<{ readonly result: VibeMergeWaitResult }, VibeToolError, VibeBoards> =>
+): Effect.Effect<
+  { readonly result: VibeMergeWaitResult },
+  VibeToolError,
+  VibeBoards | ProjectionSnapshotQuery
+> =>
   Effect.gen(function* () {
     const toolkit = yield* VibeToolkit.pipe(Effect.provide(VibeToolkitHandlersLive));
     const outcome = yield* toolkit.handle("vibe_merge_wait", input).pipe(
@@ -309,6 +314,7 @@ const callMergeWait = (
     }
     return { result: outcome.value.result as VibeMergeWaitResult };
   }).pipe(
+    Effect.provide(noConnectedComputers),
     Effect.provideService(McpInvocationContext, {
       environmentId: EnvironmentId.make("env-local"),
       threadId,

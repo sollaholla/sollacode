@@ -42,6 +42,7 @@ import {
   VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemContinueAnywayInput,
   VibeItemMergeAnywayInput,
   VibeItemSetContainedInInput,
   VibeItemSetMergeAfterInput,
@@ -199,6 +200,13 @@ export const WsVibeItemClearMergeGroupRpc = Rpc.make(WS_METHODS.vibeItemClearMer
 /** Ends a merge hold, approves the release and starts the normal merge, all in one step. */
 export const WsVibeItemMergeAnywayRpc = Rpc.make(WS_METHODS.vibeItemMergeAnyway, {
   payload: VibeItemMergeAnywayInput,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Ends a ticket's wait and records the checks it blocked as waived by the owner. */
+export const WsVibeItemContinueAnywayRpc = Rpc.make(WS_METHODS.vibeItemContinueAnyway, {
+  payload: VibeItemContinueAnywayInput,
   success: VibeItem,
   error: VibeRpcError,
 });

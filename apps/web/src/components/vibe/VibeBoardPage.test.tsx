@@ -3083,11 +3083,11 @@ describe("VibeBoardPage", () => {
     try {
       for (const [statuses, label, description] of [
         [["waiting-resource"], "Waiting", "1 item waiting for host resources"],
-        [["waiting-merge"], "Waiting", "1 item waiting for merge"],
+        [["waiting-merge"], "Waiting", "1 item waiting for another item, a chat or a time"],
         [
           ["waiting-resource", "waiting-merge"],
           "Waiting",
-          "1 item waiting for host resources · 1 item waiting for merge",
+          "1 item waiting for host resources · 1 item waiting for another item, a chat or a time",
         ],
         [
           ["working", "waiting-resource"],
@@ -3097,7 +3097,7 @@ describe("VibeBoardPage", () => {
         [
           ["working", "waiting-merge"],
           "Running",
-          "1 active agent running · 1 item waiting for merge",
+          "1 active agent running · 1 item waiting for another item, a chat or a time",
         ],
         [["working"], "Running", "1 active agent running"],
         [["waiting-resource"], "Waiting", "1 item waiting for host resources"],

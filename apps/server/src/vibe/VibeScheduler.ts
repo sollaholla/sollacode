@@ -1,6 +1,7 @@
 import {
   folderStamp,
   contentRevision,
+  blockedCriteria,
   inspectionFor,
   inspectionStatus,
   mayReturnToBuilder,
@@ -224,13 +225,19 @@ import {
   type DeviceUse,
 } from "./hostResources.ts";
 import {
-  buildMergeWaitResumeNote,
   buildMergeWaitResumeSystemNote,
   describeMergeAfter,
   isContainedCheckDue,
   describeMergeFailure,
   VIBE_MERGE_STALL_MS,
 } from "./mergeWaits.ts";
+import {
+  blockedCheckQuestion,
+  buildWaitResumeNote,
+  HELD_MESSAGES_NOTE,
+  outstandingMessages,
+  withHeldMessages,
+} from "./waits.ts";
 import {
   describeGroupConflict,
   isMergeGroupLanding,
@@ -1735,6 +1742,8 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     patch: (current: VibeItemRecord, now: string) => VibeItemRecord | null,
     admit?: (current: VibeItemRecord) => Effect.Effect<boolean, VibeError>,
+    /** Saved together with the item, so neither lands without the other. */
+    alongside?: (next: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>,
   ) =>
     boards
       .withLock(
@@ -1769,7 +1778,9 @@ export const make = Effect.gen(function* () {
                     yield* store.deleteDeployHoldsForItem(next.itemId);
                   }),
                 )
-              : store.saveItem(next)
+              : alongside
+                ? store.withTransaction(store.saveItem(next).pipe(Effect.andThen(alongside(next))))
+                : store.saveItem(next)
           ).pipe(Effect.mapError(storeFailure("saving the item")));
           return next;
         }),
@@ -3866,7 +3877,10 @@ export const make = Effect.gen(function* () {
           : ([] as ReadonlyArray<VibeDisciplineGrade>);
       const seq = item.promptSeq + 1;
       const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${seq}`);
-      const saved = yield* patchItem(item, (latest, now) => {
+      const workerThreadId = item.workerThreadId;
+      // Only a waiting ticket keeps messages, so none can be added while this one works.
+      const held = outstandingMessages(yield* store.listHeldMessages(item.itemId), null);
+      const compose = (latest: VibeItemRecord, now: string) => {
         if (
           latest.status !== "working" ||
           latest.workerThreadId !== item.workerThreadId ||
@@ -3883,14 +3897,15 @@ export const make = Effect.gen(function* () {
             : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
         const standard = !resolveVibeFastMode(latest, board) && !latest.mergeResolution;
         const { inspection: _previous, ...base } = latest;
+        const guided =
+          standard && !finalText.includes(inspectionGuide)
+            ? finalText + "\n" + inspectionGuide
+            : finalText;
         return {
           ...base,
           promptSeq: seq,
           ...(standard ? { inspection: inspectionFor(latest) } : {}),
-          promptText:
-            standard && !finalText.includes(inspectionGuide)
-              ? finalText + "\n" + inspectionGuide
-              : finalText,
+          promptText: withHeldMessages(guided, held),
           promptMessageId: messageId,
           promptDispatchedAt: now,
           promptAttempts: 0,
@@ -3898,7 +3913,20 @@ export const make = Effect.gen(function* () {
           submittedAt: null,
           updatedAt: now,
         };
-      });
+      };
+      const saved = yield* patchItem(
+        item,
+        compose,
+        undefined,
+        held.length === 0
+          ? undefined
+          : () =>
+              store.carryHeldMessages({
+                messageIds: held.map((message) => message.messageId),
+                carriedBy: messageId,
+                threadId: workerThreadId,
+              }),
+      );
       if (saved === null || saved.workerThreadId === null || saved.promptText === null) return;
       const modelSelection = yield* resolveItemBuilderModel(saved, board, context);
       if (!(yield* verifyRevisionCheckout(saved, context))) return;
@@ -4098,24 +4126,66 @@ export const make = Effect.gen(function* () {
       yield* needsYou(item, "no-submit", reason, { builderAttempt: true });
       return;
     }
-    const saved = yield* patchItem(item, (latest, now) =>
-      sameBuilderAttempt(latest, item)
-        ? {
-            ...latest,
-            inspection: { ...inspectionFor(latest), retries: state.retries + 1 },
-            promptMessageId: null,
-            promptDispatchedAt: null,
-            promptText: null,
-            submittedAt: null,
-            submittedSummary: null,
-            resumeNote:
-              reason +
-              " Check inspection status. Reuse current proof, address only missing checks. If blocked, report why and stop.",
-            updatedAt: now,
-          }
-        : null,
+    yield* sendBackToBuilder(
+      item,
+      reason +
+        " Check inspection status. Reuse current proof, address only missing checks. If blocked, report why and stop.",
+      (latest) => ({ inspection: { ...inspectionFor(latest), retries: state.retries + 1 } }),
     );
-    if (saved) yield* boards.wake;
+  });
+
+  /** Gives a Builder that stopped another turn with `resumeNote`. False when it moved on already. */
+  const sendBackToBuilder = (
+    item: VibeItemRecord,
+    resumeNote: string,
+    patch?: (latest: VibeItemRecord, now: string) => Partial<VibeItemRecord> | null,
+  ) =>
+    Effect.gen(function* () {
+      const saved = yield* patchItem(item, (latest, now) => {
+        const extra = patch ? patch(latest, now) : {};
+        return extra !== null && sameBuilderAttempt(latest, item)
+          ? {
+              ...latest,
+              ...extra,
+              promptMessageId: null,
+              promptDispatchedAt: null,
+              promptText: null,
+              submittedAt: null,
+              submittedSummary: null,
+              resumeNote,
+              updatedAt: now,
+            }
+          : null;
+      });
+      if (saved) yield* boards.wake;
+      return saved !== null;
+    });
+
+  /**
+   * Asks a Builder that stopped on a blocked check, once a round, whether a person has to act or
+   * something else will bring what is missing. Whatever comes after that goes to the owner.
+   */
+  const askAboutBlockedChecks = Effect.fn("VibeScheduler.askAboutBlockedChecks")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+  ) {
+    if (item.mergeResolution || resolveVibeFastMode(item, board)) return false;
+    const state = inspectionFor(item);
+    const blocked = blockedCriteria(state);
+    if (blocked.length === 0 || state.blockedAskedAt !== undefined) return false;
+    const asked = yield* sendBackToBuilder(item, blockedCheckQuestion(blocked), (latest, now) => {
+      const current = inspectionFor(latest);
+      return current.blockedAskedAt === undefined
+        ? { inspection: { ...current, blockedAskedAt: now } }
+        : null;
+    });
+    if (asked) {
+      yield* note(
+        item,
+        `The Builder stopped with ${blocked.join(", ")} blocked. Asked it whether a person has to act or something else will bring what is missing.`,
+      );
+    }
+    return asked;
   });
 
   /**
@@ -4358,6 +4428,7 @@ export const make = Effect.gen(function* () {
           ownerCards(item, yield* store.listOwnerDecisions(item.itemId)),
         );
         if (status.blocked.length) {
+          if (yield* askAboutBlockedChecks(item, board)) return;
           yield* needsYou(
             item,
             "no-submit",
@@ -5755,6 +5826,17 @@ export const make = Effect.gen(function* () {
         }
         case "settled": {
           if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          // A Builder that ended its own wait and went on has not read what came in meanwhile.
+          if (observed.state === "completed") {
+            const unread = outstandingMessages(
+              yield* store.listHeldMessages(item.itemId),
+              item.promptMessageId,
+            );
+            if (unread.length > 0) {
+              yield* sendBackToBuilder(item, HELD_MESSAGES_NOTE);
+              return;
+            }
+          }
           const dispatchedAt = isoMs(item.promptDispatchedAt) ?? 0;
           const handedIn =
             item.submittedAt !== null && (isoMs(item.submittedAt) ?? 0) >= dispatchedAt;
@@ -5955,6 +6037,7 @@ export const make = Effect.gen(function* () {
             });
             return;
           }
+          if (yield* askAboutBlockedChecks(item, board)) return;
           yield* needsYou(
             item,
             "no-submit",
@@ -10146,11 +10229,16 @@ export const make = Effect.gen(function* () {
             yield* boards.syncQueuedSpaceWaits(projectId, new Map());
             continue;
           }
-          const queued = yield* store.listProjectItemsByStatus(projectId, ["queued"]).pipe(
-            // A contained item starts nothing, so it needs no room and waits for none.
-            Effect.map((items) => items.filter((item) => !isVibeContained(item))),
-            Effect.orElseSucceed(() => null),
-          );
+          const queued = yield* Effect.gen(function* () {
+            const items = yield* store.listProjectItemsByStatus(projectId, ["queued"]);
+            if (items.length === 0) return items;
+            const waits = new Set(
+              (yield* store.listMergeWaits(projectId)).map(({ itemId }) => itemId),
+            );
+            // A contained item starts nothing, and neither does one that waits for something, so
+            // they need no room and wait for none.
+            return items.filter((item) => !isVibeContained(item) && !waits.has(item.itemId));
+          }).pipe(Effect.orElseSucceed(() => null));
           if (queued === null) continue;
           const queuedIds = new Set(queued.map((item) => item.itemId));
           for (const [itemId, retry] of spaceRetries)
@@ -10552,7 +10640,7 @@ export const make = Effect.gen(function* () {
                   promptText: null,
                   promptDispatchedAt: null,
                   promptAttempts: 0,
-                  resumeNote: buildMergeWaitResumeNote(readyWaiter, waiting),
+                  resumeNote: buildWaitResumeNote(readyWaiter, waiting),
                   updatedAt: now,
                 };
                 const swap = yield* store.withTransaction(

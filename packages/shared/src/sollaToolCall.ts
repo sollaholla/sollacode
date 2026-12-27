@@ -969,7 +969,9 @@ export function describeSollaToolCall(
         case "merge_anyway":
           return described("task", "Merged a held Vibe ticket without waiting");
         case "clear_merge_wait":
-          return described("task", "Cleared a merge wait");
+          return described("task", "Ended a Vibe ticket's wait");
+        case "set_wait":
+          return described("task", "Set a Vibe ticket to wait");
         case "check_verification_config":
           return described("task", "Checked the verification runner settings");
         default:
@@ -987,12 +989,17 @@ export function describeSollaToolCall(
       const targetItemId = text(args, "itemId");
       const reason = text(args, "reason");
       if (waitAction === "wait") {
-        return described("task", "Waiting on another item to merge", reason ?? targetItemId);
+        const what = text(args, "chatThreadId")
+          ? "Waiting for another chat"
+          : text(args, "until")
+            ? "Waiting until a set time"
+            : "Waiting on another item to merge";
+        return described("task", what, reason ?? targetItemId);
       }
       if (waitAction === "clear") {
-        return described("task", "Cleared merge wait");
+        return described("task", "Ended the wait");
       }
-      return described("task", "Checked merge wait status");
+      return described("task", "Checked the wait");
     }
     case "vibe_resource_lease": {
       const leaseAction = text(args, "action");

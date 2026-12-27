@@ -64,6 +64,8 @@ import {
   availableAlternativeProviders,
   detectThreadUsageLimit,
 } from "../provider/usageLimitStatus.ts";
+import { sendOrHold } from "../vibe/sendOrHold.ts";
+import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { resolveOwningVmAgent } from "../vm/owningAgent.ts";
 import {
   isAskWaiting,
@@ -129,6 +131,7 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
   const providerRegistry = yield* ProviderRegistry;
   const agents = yield* VmAgentStore;
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+  const boards = yield* Effect.serviceOption(VibeBoards);
 
   /** Notices waiting for a busy starter, with how the look that produced each was prompted. */
   const held = new Map<string, { readonly schedulerSettled: boolean }>();
@@ -318,30 +321,43 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
         }
       }
       held.delete(childThreadId);
-      yield* engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make(`spawned-chat-notice:${childThreadId}:${key}`),
-        threadId: spawner.value.id,
+      const messageId = MessageId.make(spawnedChatNoticeMessageId(status.kind, childThreadId, key));
+      const text = spawnedChatNoticeText({
+        status,
+        title: child.value.title,
+        threadId: childThreadId,
+        interactionMode: child.value.interactionMode,
+        lastReply: status.kind === "ended" ? lastReply?.text : undefined,
+        errorMessage:
+          status.kind === "blocked" ? (child.value.session?.lastError ?? undefined) : undefined,
+        ...(usageLimitNoticeContext ? { usageLimit: usageLimitNoticeContext } : {}),
+      });
+      yield* sendOrHold({
+        boards,
         message: {
-          messageId: MessageId.make(spawnedChatNoticeMessageId(status.kind, childThreadId, key)),
-          role: "user",
+          threadId: spawner.value.id,
+          messageId,
           senderThreadId: child.value.id,
-          senderThreadTitle: child.value.title,
-          text: spawnedChatNoticeText({
-            status,
-            title: child.value.title,
-            threadId: childThreadId,
-            interactionMode: child.value.interactionMode,
-            lastReply: status.kind === "ended" ? lastReply?.text : undefined,
-            errorMessage:
-              status.kind === "blocked" ? (child.value.session?.lastError ?? undefined) : undefined,
-            ...(usageLimitNoticeContext ? { usageLimit: usageLimitNoticeContext } : {}),
-          }),
-          attachments: [],
+          senderTitle: child.value.title,
+          text,
         },
-        runtimeMode: spawner.value.runtimeMode,
-        interactionMode: spawner.value.interactionMode,
-        createdAt: at,
+        send: engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`spawned-chat-notice:${childThreadId}:${key}`),
+          threadId: spawner.value.id,
+          message: {
+            messageId,
+            role: "user",
+            senderThreadId: child.value.id,
+            senderThreadTitle: child.value.title,
+            text,
+            attachments: [],
+          },
+          runtimeMode: spawner.value.runtimeMode,
+          interactionMode: spawner.value.interactionMode,
+          createdAt: at,
+        }),
+        onBoardError: (error) => error,
       });
       yield* told;
       return false;

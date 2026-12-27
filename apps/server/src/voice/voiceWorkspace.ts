@@ -18,6 +18,7 @@ import {
 import {
   describeVibeMergeGroup,
   describeVibeStuckWait,
+  describeVibeWaitTarget,
   findVibeStuckWaits,
   isVibeContained,
   isVibeMergeHeld,
@@ -36,6 +37,7 @@ import type {
 } from "../mcp/toolkits/consult/types.ts";
 import { describeMergeAfter } from "../vibe/mergeWaits.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
+import { formatUtcMinute } from "../vibe/waits.ts";
 
 const MAX_LISTED_TICKETS = 40;
 const MAX_LISTED_DONE = 8;
@@ -74,6 +76,13 @@ export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | 
   if (item.openQuestions?.some((question) => question.askedAfterReviewRound === undefined))
     return "an answer from the person";
   if (item.attention !== null) return clip(item.attention.message, 200);
+  if (item.wait?.state === "waiting" && item.wait.target.kind !== "item") {
+    const { target, sentence } = item.wait;
+    return clip(
+      [describeVibeWaitTarget(target, formatUtcMinute), ...(sentence ? [sentence] : [])].join(": "),
+      200,
+    );
+  }
   if (item.mergeWait?.state === "waiting") return `"${item.mergeWait.targetItemTitle}" to merge`;
   if (item.mergeAfter && (item.status === "ready-to-release" || isVibeContained(item))) {
     // The hold is over, so what keeps it is the ticket that holds the board.

@@ -58,6 +58,8 @@ export const VIBE_RESOURCE_UNITS = ["percent", "count"] as const;
 export const VibeResourceUnit = Schema.Literals(VIBE_RESOURCE_UNITS);
 export type VibeResourceUnit = typeof VibeResourceUnit.Type;
 export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
+/** How many acceptance criteria one wait can name. */
+export const VIBE_WAIT_MAX_CRITERIA = 50;
 /** Most tickets one merge hold can wait for. */
 export const VIBE_MERGE_AFTER_MAX_TARGETS = 20;
 /** Most tickets that can merge together. */
@@ -401,6 +403,54 @@ const VibeKnownActor = Schema.Union([
 /** Who did something to a ticket: the owner in the app, or a chat through `vibe_board`. */
 export const VibeActor = orFutureKind(VibeKnownActor, ["owner", "chat"]);
 export type VibeActor = typeof VibeActor.Type;
+
+/** Who set a wait: the ticket's own Builder, the owner, or a chat that manages the board. */
+export const VibeWaitActor = orFutureKind(
+  Schema.Union([Schema.Struct({ kind: Schema.Literal("builder") }), ...VibeKnownActor.members]),
+  ["builder", "owner", "chat"],
+);
+export type VibeWaitActor = typeof VibeWaitActor.Type;
+
+/** What ends a wait: a message from a chat, a time, or another ticket on the board landing. */
+export const VibeItemWaitTarget = orFutureKind(
+  Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("chat"),
+      threadId: ThreadId,
+      title: Schema.String,
+      /** Present only for a chat on a connected computer. */
+      environmentId: Schema.optionalKey(EnvironmentId),
+      computer: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({ kind: Schema.Literal("time"), at: IsoDateTime }),
+    Schema.Struct({ kind: Schema.Literal("item"), itemId: VibeItemId, title: Schema.String }),
+  ]),
+  ["chat", "time", "item"],
+);
+export type VibeItemWaitTarget = typeof VibeItemWaitTarget.Type;
+
+/** A check that cannot be done before the wait ends. */
+export const VibeItemWaitCriterion = Schema.Struct({ id: Schema.String, text: Schema.String });
+export type VibeItemWaitCriterion = typeof VibeItemWaitCriterion.Type;
+
+/**
+ * A ticket that waits for something no person has to do. It holds no agent slot and goes on by
+ * itself. A queued ticket keeps its place and is passed over until the wait ends.
+ */
+export const VibeItemWait = Schema.Struct({
+  target: VibeItemWaitTarget,
+  /** What is missing, in one plain sentence. */
+  sentence: Schema.NullOr(Schema.String),
+  /** Absent for a wait saved before this was recorded. */
+  setBy: Schema.optionalKey(VibeWaitActor),
+  setAt: IsoDateTime,
+  /** When the ticket goes to Needs you if nothing ended the wait before. */
+  latestAt: Schema.optionalKey(IsoDateTime),
+  criteria: Schema.Array(VibeItemWaitCriterion),
+  /** `ready` once the wait ended and the ticket is next in line for a free slot. */
+  state: VibeItemMergeWaitState,
+});
+export type VibeItemWait = typeof VibeItemWait.Type;
 
 /**
  * A ticket a merge hold waits for. `landed` is final, even if its row is removed. `gone` means it
@@ -1268,6 +1318,11 @@ export const VibeItem = Schema.Struct({
   requiredResources: Schema.optionalKey(Schema.Array(VibePersistedResourceEstimate)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /**
+   * What the ticket waits for: every kind of wait, while `waiting-merge` or `queued`.
+   * `mergeWait` repeats a wait for another ticket for clients that do not know this field.
+   */
+  wait: Schema.optionalKey(Schema.NullOr(VibeItemWait)),
   /** A merge held on purpose: after other tickets, until a time, or until released. */
   mergeAfter: Schema.optionalKey(Schema.NullOr(VibeMergeAfter)),
   /** The tickets this one merges together with. */
@@ -2094,6 +2149,19 @@ export const VibeItemMergeAnywayInput = Schema.Struct({
   expectedSetAt: IsoDateTime,
 });
 export type VibeItemMergeAnywayInput = typeof VibeItemMergeAnywayInput.Type;
+
+/**
+ * The owner goes on without what a ticket waits for. The checks the wait blocks are recorded as
+ * waived by the owner, so the call names exactly what the dialog showed.
+ */
+export const VibeItemContinueAnywayInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** `setAt` of the wait the person was shown. Any other wait is refused. */
+  expectedSetAt: IsoDateTime,
+  /** Checks the person was told will be skipped. Any other set is refused. */
+  criteria: Schema.Array(Schema.String).check(Schema.isMaxLength(VIBE_WAIT_MAX_CRITERIA)),
+});
+export type VibeItemContinueAnywayInput = typeof VibeItemContinueAnywayInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,

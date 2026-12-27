@@ -2380,7 +2380,7 @@ describe("unknown future VibeItemStatus fallbacks", () => {
 
   it("formats readable fallback labels for known and unknown statuses", () => {
     expect(formatVibeItemStatusLabel("done")).toBe("Staged");
-    expect(formatVibeItemStatusLabel("waiting-merge")).toBe("Waiting on merge");
+    expect(formatVibeItemStatusLabel("waiting-merge")).toBe("Waiting");
     expect(formatVibeItemStatusLabel("waiting-deploy")).toBe("Waiting deploy");
     expect(formatVibeItemStatusLabel("staging_approval")).toBe("Staging approval");
     expect(formatVibeItemStatusLabel("v2:canary-check")).toBe("V2 canary check");

@@ -1,6 +1,5 @@
 import {
   VIBE_ITEM_TITLE_MAX_LENGTH,
-  VIBE_MERGE_WAIT_REASON_MAX_LENGTH,
   VibeInvalidRequestError,
   VibeNotFoundError,
   type IsoDateTime,
@@ -10,21 +9,24 @@ import {
   type VibeItemId,
   type VibeItemMergeWait,
   type VibeActor,
+  type VibeItemWait,
+  type VibeWaitActor,
   type VibeItemSetMergeAfterInput,
   type VibeItemStatus,
   type VibeMergeAfter,
   type VibeMergeAfterTarget,
 } from "@t3tools/contracts";
 import {
+  formatVibeActor,
   formatVibeMergeAfterLabel,
   formatVibeTitles,
   isVibeContained,
   isVibeMergeAfterBroken,
   vibeContainedIn,
+  vibeItemIdForThread,
   vibeRecoveryAwaitsRedeploy,
 } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -34,7 +36,30 @@ import type {
   VibeMergeWaitRow,
   VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
+import { blockedCriteria } from "./inspection.ts";
+import { reviewCriteria } from "./reviewEvidence.ts";
 import { extractQueuedSteeringSection } from "./vibePrompts.ts";
+import {
+  buildWaitRow,
+  describeWait,
+  describeWaitEnd,
+  endWaitTx,
+  formatUtcMinute,
+  normalizeWaitSentence,
+  outstandingMessages,
+  parkForWait,
+  parseFutureTime,
+  parseItemWaitLimit,
+  reconcileWait,
+  releaseQueuedWait,
+  resolveWaitCriteria,
+  toVibeItemWait,
+  waitRefusal,
+  type VibeItemWaitFields,
+  type WaitChat,
+  type WaitRequest,
+  type WaitRowRequest,
+} from "./waits.ts";
 
 /**
  * How long a merge may fail to get going, on something that should clear by itself, before its
@@ -58,15 +83,6 @@ export function clipTitle(title: string): string {
   return title.length > VIBE_ITEM_TITLE_MAX_LENGTH
     ? title.slice(0, VIBE_ITEM_TITLE_MAX_LENGTH)
     : title;
-}
-
-function normalizeMergeWaitReason(reason: string | null | undefined): string | null {
-  if (typeof reason !== "string") return null;
-  const trimmed = reason.trim();
-  if (trimmed.length === 0) return null;
-  return trimmed.length > VIBE_MERGE_WAIT_REASON_MAX_LENGTH
-    ? trimmed.slice(0, VIBE_MERGE_WAIT_REASON_MAX_LENGTH)
-    : trimmed;
 }
 
 export function isVibeItemCancelled(
@@ -98,9 +114,6 @@ export function isContainedCheckDue(item: VibeItemRecord, nowMs: number): boolea
   );
 }
 
-/** A UTC time for notes and chats, which have no viewer whose time zone could be used. */
-export const formatUtcMinute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
-
 /** What holds an item's merge, in words, for its notes and for chats. */
 export const describeMergeAfter = (
   item: Pick<VibeItemRecord, "status">,
@@ -126,6 +139,16 @@ export function toVibeItemMergeWait(
     readyAt: row.readyAt,
   };
 }
+
+/** What a client-facing item says about its wait. */
+export const waitFields = (
+  row: VibeMergeWaitRow,
+  liveTargetTitle?: string | null,
+): VibeItemWaitFields => ({
+  wait: toVibeItemWait(row, liveTargetTitle),
+  // Clients that do not know `wait` only show a parked ticket's wait for another ticket.
+  ...(row.kind === "item" ? { mergeWait: toVibeItemMergeWait(row, liveTargetTitle) } : {}),
+});
 
 type MergeWaitEdge = Pick<
   VibeMergeWaitRow,
@@ -189,7 +212,13 @@ const listMergeWaitEdges = (
   joining: ReadonlySet<VibeItemId>,
 ) =>
   Effect.gen(function* () {
-    const edges: Array<MergeWaitEdge> = [...(yield* store.listMergeWaits(projectId))];
+    const edges = (yield* store.listMergeWaits(projectId)).flatMap((wait): Array<MergeWaitEdge> => {
+      if (wait.kind === "item") return [wait];
+      // A chat that works on another ticket makes this one wait for that ticket.
+      const chatItemId =
+        wait.chat?.environmentId === null ? vibeItemIdForThread(wait.chat.threadId) : null;
+      return chatItemId === null ? [] : [{ ...wait, targetItemId: chatItemId }];
+    });
     for (const item of yield* store.listMergeAfterItems(projectId)) {
       const { itemId, mergeAfter } = item;
       const contained = isVibeContained(item) ? vibeContainedIn(item) : null;
@@ -291,53 +320,16 @@ export function findMergeWaitCycle(
   return null;
 }
 
-/** Builds the resume prompt note injected when a merge waiter re-enters `working`. */
-export function buildMergeWaitResumeNote(
-  wait: Pick<
-    VibeMergeWaitRow,
-    "targetItemId" | "targetItemTitle" | "reason" | "resolution" | "mergedCommit" | "mergedBranch"
-  >,
-  waiting: Pick<VibeItemRecord, "baseBranch" | "resumeNote">,
-): string {
-  const reasonSuffix = wait.reason ? ` (Wait reason: ${wait.reason})` : "";
-  const branch = wait.mergedBranch ?? waiting.baseBranch ?? "the target branch";
-  let base: string;
-  switch (wait.resolution) {
-    case "merged": {
-      const commitPart = wait.mergedCommit ? ` at commit \`${wait.mergedCommit}\`` : "";
-      base = `The Vibe item you were waiting on — "${wait.targetItemTitle}" (${wait.targetItemId}) — has merged into \`${branch}\`${commitPart}.${reasonSuffix} Your merge wait has been cleared. Pull or merge \`${branch}\` into your worktree branch (for example \`git merge ${branch}\`), verify everything builds and passes, and continue your work.`;
-      break;
-    }
-    case "done": {
-      const commitPart = wait.mergedCommit ? ` (commit \`${wait.mergedCommit}\`)` : "";
-      base = `The Vibe item you were waiting on — "${wait.targetItemTitle}" (${wait.targetItemId}) — is now Done${commitPart}.${reasonSuffix} Your merge wait has been cleared. Inspect the latest workspace state and continue your work.`;
-      break;
-    }
-    case "deleted": {
-      base = `The Vibe item you were waiting on — "${wait.targetItemTitle}" (${wait.targetItemId}) — was deleted before merging.${reasonSuffix} Your merge wait has been cleared so you are not stranded. Inspect the current codebase and either continue independently if possible, or ask the owner how to proceed if you are genuinely blocked.`;
-      break;
-    }
-    case "cancelled": {
-      base = `The Vibe item you were waiting on — "${wait.targetItemTitle}" (${wait.targetItemId}) — was cancelled before merging.${reasonSuffix} Your merge wait has been cleared so you are not stranded. Inspect the current codebase and either continue independently if possible, or ask the owner how to proceed if you are genuinely blocked.`;
-      break;
-    }
-    case "cleared": {
-      base = `The owner manually cleared your merge wait on "${wait.targetItemTitle}" (${wait.targetItemId}).${reasonSuffix} Continue your work now without waiting for that item to merge.`;
-      break;
-    }
-    default: {
-      base = `Your merge wait on "${wait.targetItemTitle}" (${wait.targetItemId}) was cleared.${reasonSuffix} Continue your work.`;
-      break;
-    }
-  }
-  const priorSteering = extractQueuedSteeringSection(waiting.resumeNote);
-  return priorSteering ? `${base}\n\n${priorSteering}` : base;
-}
-
 /** Builds a concise board timeline note when a ready merge waiter resumes working. */
 export function buildMergeWaitResumeSystemNote(
-  wait: Pick<VibeMergeWaitRow, "targetItemTitle" | "resolution" | "mergedBranch" | "mergedCommit">,
+  wait: Pick<
+    VibeMergeWaitRow,
+    "targetItemTitle" | "resolution" | "mergedBranch" | "mergedCommit" | "kind" | "outcome"
+  >,
 ): string {
+  if (wait.kind !== "item" || wait.outcome === "continued") {
+    return `${describeWaitEnd(wait)} Resuming work.`;
+  }
   switch (wait.resolution) {
     case "merged": {
       const branchPart = wait.mergedBranch ? ` into ${wait.mergedBranch}` : "";
@@ -351,7 +343,7 @@ export function buildMergeWaitResumeSystemNote(
     case "cancelled":
       return `Dependency "${wait.targetItemTitle}" was cancelled before merging. Resuming work to recover.`;
     case "cleared":
-      return `Merge wait on "${wait.targetItemTitle}" cleared by owner. Resuming work.`;
+      return `Merge wait on "${wait.targetItemTitle}" cleared. Resuming work.`;
     default:
       return `Merge wait on "${wait.targetItemTitle}" cleared. Resuming work.`;
   }
@@ -672,7 +664,7 @@ const reconcileHeldItem = (input: HeldItemInput) =>
 
 /**
  * Reconciles everything that waits for another item to merge against live item states:
- * - Removes stale waits whose waiting item left `waiting-merge` or was deleted.
+ * - Removes stale waits whose waiting item left `waiting-merge` and the queue, or was deleted.
  * - Unblocks (`state = 'ready'`) waiters whose dependency merged/completed, was deleted,
  *   or was cancelled, recording a clear board note so nothing is ever stranded silently.
  * - Brings each merge hold up to date with its targets and the clock (`reconcileHeldItem`).
@@ -718,13 +710,26 @@ export const reconcileMergeWaitsTx = (input: {
 
     for (const wait of waits) {
       const waiter = yield* loadItem(wait.itemId);
-      if (waiter === null || waiter.status !== "waiting-merge") {
+      if (
+        waiter === null ||
+        (waiter.status !== "waiting-merge" && waiter.status !== "queued") ||
+        // A queued ticket whose review comes next has no Builder work to hold back.
+        (waiter.status === "queued" && waiter.resumeReviewId != null)
+      ) {
         yield* store.deleteMergeWait(wait.itemId);
         changedProjects.add(wait.projectId);
         continue;
       }
 
       if (wait.state === "ready") {
+        // Its ticket went back to the queue after the wait ended.
+        if (waiter.status === "queued") {
+          yield* releaseQueuedWait(store, waiter, wait, now);
+          changedProjects.add(wait.projectId);
+          promotedAny = true;
+          continue;
+        }
+        if (wait.kind !== "item") continue;
         const target = yield* loadItem(wait.targetItemId);
         if (target !== null && target.title !== wait.targetItemTitle) {
           yield* store.updateMergeWait({
@@ -741,17 +746,38 @@ export const reconcileMergeWaitsTx = (input: {
         continue;
       }
 
-      const target = yield* loadItem(wait.targetItemId);
-      if (target === null) {
-        yield* store.updateMergeWait({
-          itemId: wait.itemId,
-          targetItemTitle: wait.targetItemTitle,
-          state: "ready",
-          resolution: "deleted",
-          mergedCommit: null,
-          mergedBranch: null,
-          readyAt: now,
+      const settle = (end: Partial<VibeMergeWaitRow>) => {
+        const ended: VibeMergeWaitRow = { ...wait, ...end, state: "ready", readyAt: now };
+        return waiter.status === "queued"
+          ? releaseQueuedWait(store, waiter, ended, now)
+          : store.updateMergeWait({
+              itemId: ended.itemId,
+              targetItemTitle: ended.targetItemTitle,
+              state: ended.state,
+              resolution: ended.resolution,
+              mergedCommit: ended.mergedCommit,
+              mergedBranch: ended.mergedBranch,
+              readyAt: ended.readyAt,
+            });
+      };
+      const target = wait.kind === "item" ? yield* loadItem(wait.targetItemId) : null;
+      if (wait.kind !== "item" || (target !== null && !hasLanded(target))) {
+        const outcome = yield* reconcileWait({
+          store,
+          item: waiter,
+          row: wait,
+          now,
+          addSystemNote,
         });
+        if (outcome !== "unchanged") {
+          changedProjects.add(wait.projectId);
+          if (outcome === "ended") promotedAny = true;
+          continue;
+        }
+        if (wait.kind !== "item") continue;
+      }
+      if (target === null) {
+        yield* settle({ resolution: "deleted" });
         yield* addSystemNote(
           waiter,
           `Waited-on item "${wait.targetItemTitle}" (${wait.targetItemId}) was deleted before merging. Clearing merge wait and resuming on the next free slot.`,
@@ -763,15 +789,7 @@ export const reconcileMergeWaitsTx = (input: {
 
       const liveTitle = clipTitle(target.title);
       if (isVibeItemCancelled(target)) {
-        yield* store.updateMergeWait({
-          itemId: wait.itemId,
-          targetItemTitle: liveTitle,
-          state: "ready",
-          resolution: "cancelled",
-          mergedCommit: null,
-          mergedBranch: null,
-          readyAt: now,
-        });
+        yield* settle({ targetItemTitle: liveTitle, resolution: "cancelled" });
         yield* addSystemNote(
           waiter,
           `Waited-on item "${liveTitle}" (${target.itemId}) was cancelled before merging. Clearing merge wait and resuming on the next free slot.`,
@@ -783,14 +801,11 @@ export const reconcileMergeWaitsTx = (input: {
 
       if (hasLanded(target)) {
         const resolution = target.mergedCommit ? ("merged" as const) : ("done" as const);
-        yield* store.updateMergeWait({
-          itemId: wait.itemId,
+        yield* settle({
           targetItemTitle: liveTitle,
-          state: "ready",
           resolution,
           mergedCommit: target.mergedCommit,
           mergedBranch: target.baseBranch,
-          readyAt: now,
         });
         yield* addSystemNote(
           waiter,
@@ -849,11 +864,226 @@ export interface MergeWaitStatusResult {
   readonly detail: string;
 }
 
+/** The other ticket a wait names, refused when this item could never wait for it to merge. */
+const requireWaitItem = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly targetItemId: VibeItemId;
+}): Effect.Effect<VibeItemRecord, VibeError | ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, item, targetItemId } = input;
+    if (targetItemId === item.itemId) {
+      return yield* new VibeInvalidRequestError({
+        detail: "An item cannot wait on itself to merge.",
+      });
+    }
+    const target = Option.getOrNull(yield* store.getItem(targetItemId));
+    if (target === null) {
+      return yield* new VibeNotFoundError({
+        detail: `Target item "${targetItemId}" was not found on this board.`,
+      });
+    }
+    if (target.projectId !== item.projectId) {
+      return yield* new VibeInvalidRequestError({
+        detail: `Target item "${targetItemId}" belongs to a different board/project. You can only wait on items on the same board.`,
+      });
+    }
+    if (hasLanded(target)) return target;
+    if (isVibeItemCancelled(target)) {
+      return yield* new VibeInvalidRequestError({
+        detail: `Target item "${target.title}" (${target.itemId}) is currently cancelled and will not merge unless retried. Proceed independently or check with the owner.`,
+      });
+    }
+    yield* refuseMergeWaitCycle(
+      yield* listMergeWaitGraph(store, item.projectId),
+      item,
+      target,
+      "Resolve the ordering conflict or proceed without waiting.",
+    );
+    return target;
+  });
+
+/** Refuses a wait for a chat whose own ticket waits, in the end, for this one. */
+const refuseChatWaitCycle = (store: VibeStoreShape, item: VibeItemRecord, chat: WaitChat) =>
+  Effect.gen(function* () {
+    const chatItemId = chat.environmentId === null ? vibeItemIdForThread(chat.threadId) : null;
+    if (chatItemId === null || chatItemId === item.itemId) return;
+    const target = Option.getOrNull(yield* store.getItem(chatItemId));
+    if (target === null || target.projectId !== item.projectId) return;
+    yield* refuseMergeWaitCycle(
+      yield* listMergeWaitGraph(store, item.projectId),
+      item,
+      target,
+      `The chat "${chat.title}" works on "${target.title}", which already waits for this ticket.`,
+    );
+  });
+
+export type SetWaitOutcome =
+  /** The other ticket has landed already, so nothing waits. */
+  | { readonly kind: "landed"; readonly item: VibeItemRecord; readonly target: VibeItemRecord }
+  | {
+      readonly kind: "waiting";
+      readonly item: VibeItemRecord;
+      readonly row: VibeMergeWaitRow;
+      readonly target: VibeItemRecord | null;
+      readonly releasedResources: boolean;
+      /** Chats of a running Builder that did not set this wait itself. */
+      readonly interrupt: ReadonlyArray<ThreadId>;
+    };
+
+/** Puts a ticket into a wait of any kind, or replaces the one it has. */
+export const setWaitTx = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly request: WaitRequest;
+  readonly by: VibeWaitActor;
+  readonly now: IsoDateTime;
+  readonly addSystemNote: (
+    item: VibeItemRecord,
+    text: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+}): Effect.Effect<SetWaitOutcome, VibeError | ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    const { store, item, request, by, now, addSystemNote } = input;
+    const refusal = waitRefusal(item);
+    if (refusal !== null) return yield* new VibeInvalidRequestError({ detail: refusal });
+    const criteria = yield* resolveWaitCriteria(item, request.criteria ?? []);
+    const { target } = request;
+    let row: WaitRowRequest;
+    let waitItem: VibeItemRecord | null = null;
+    if (target.kind === "item") {
+      waitItem = yield* requireWaitItem({ store, item, targetItemId: target.itemId });
+      if (hasLanded(waitItem)) return { kind: "landed", item, target: waitItem };
+      const existing = Option.getOrNull(yield* store.getMergeWait(item.itemId));
+      row = {
+        targetItemId: waitItem.itemId,
+        targetItemTitle: clipTitle(waitItem.title),
+        reason: normalizeWaitSentence(request.sentence),
+        requestedAt: existing?.targetItemId === waitItem.itemId ? existing.requestedAt : now,
+        details: {
+          kind: "item",
+          chat: null,
+          until: null,
+          latestAt: yield* parseItemWaitLimit(request.latestAt, now),
+          setBy: by,
+          criteria,
+        },
+      };
+    } else {
+      if (target.kind === "chat") yield* refuseChatWaitCycle(store, item, target.chat);
+      row = yield* buildWaitRow({ item, target, request, criteria, by, now });
+    }
+    const parked = yield* parkForWait({
+      store,
+      item,
+      row,
+      now,
+      by,
+      note: waitItem
+        ? `Waiting on "${waitItem.title}" (${waitItem.itemId}) to merge${row.reason ? `: ${row.reason}` : ""}. ${item.status === "queued" ? "It keeps its place in the queue until then." : "Freed concurrency slot until it lands."}`
+        : undefined,
+      releaseNote: waitItem
+        ? "Released host resource lease while waiting on merge"
+        : "Released host resource lease for the wait",
+      addSystemNote,
+    });
+    return { kind: "waiting", ...parked, target: waitItem };
+  });
+
+/** What a Builder's own wait for a chat or a time comes to. */
+export interface RequestWaitResult {
+  readonly status: "waiting";
+  readonly wait: VibeItemWait;
+  readonly detail: string;
+}
+
+const requireWorkerItem = (store: VibeStoreShape, threadId: ThreadId) =>
+  Effect.flatMap(
+    store.getItemByWorkerThread(threadId),
+    Option.match({
+      onNone: () =>
+        Effect.fail(
+          new VibeInvalidRequestError({
+            detail: "This chat is not bound to an active Vibe worker item.",
+          }),
+        ),
+      onSome: Effect.succeed,
+    }),
+  );
+
+/** A Builder parks its own ticket until a chat writes or a time comes. */
+export const requestWaitTx = (input: {
+  readonly store: VibeStoreShape;
+  readonly threadId: ThreadId;
+  readonly request: WaitRequest;
+  readonly now: IsoDateTime;
+  readonly addSystemNote: (
+    item: VibeItemRecord,
+    text: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+}): Effect.Effect<
+  {
+    readonly result: RequestWaitResult;
+    readonly item: VibeItemRecord;
+    readonly releasedResources: boolean;
+  },
+  VibeError | ProjectionRepositoryError
+> =>
+  Effect.gen(function* () {
+    const { store, threadId, request, now, addSystemNote } = input;
+    const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+    const item = yield* requireWorkerItem(store, threadId);
+    if (item.status !== "working" && item.status !== "waiting-merge") {
+      return yield* refuse(`Cannot wait while this item is ${item.status}.`);
+    }
+    const existing = Option.getOrNull(yield* store.getMergeWait(item.itemId));
+    if (existing?.state === "ready" && existing.outcome === "message") {
+      return yield* refuse(
+        "The chat you waited for has already written. End your turn with AGENT_STOP; you go on with its message as soon as a slot is free.",
+      );
+    }
+    // Parked now, the ticket would keep waiting for a message that is already here.
+    if (yield* store.hasUnreadMessage(threadId)) {
+      return yield* refuse(
+        "A message for you has already arrived. End your turn to read it, then set a wait only if you still need one.",
+      );
+    }
+    const blocked = item.inspection ? blockedCriteria(item.inspection) : [];
+    const known = new Set(reviewCriteria(item).map(({ id }) => id));
+    const outcome = yield* setWaitTx({
+      store,
+      item,
+      request: { ...request, criteria: request.criteria ?? blocked.filter((id) => known.has(id)) },
+      by: { kind: "builder" },
+      now,
+      addSystemNote,
+    });
+    if (outcome.kind !== "waiting") {
+      return yield* refuse("That ticket has landed already, so there is nothing to wait for.");
+    }
+    const { row } = outcome;
+    const ends =
+      row.kind === "chat"
+        ? `when that chat writes to this one. Make sure it knows to: it can reply with workspace_consult ask, threadId "${threadId}" and waitMs 0. If nothing comes by ${formatUtcMinute(row.latestAt ?? now)}, the owner is asked`
+        : "when that time comes";
+    return {
+      result: {
+        status: "waiting",
+        wait: toVibeItemWait(row),
+        detail: `This ticket now waits for ${describeWait(row)} and holds no agent slot. End your turn now with AGENT_STOP. Solla continues this chat by itself ${ends}. Messages from other chats are kept for you until then.`,
+      },
+      item: outcome.item,
+      releasedResources: outcome.releasedResources,
+    };
+  });
+
 export const requestMergeWaitTx = (input: {
   readonly store: VibeStoreShape;
   readonly threadId: ThreadId;
   readonly targetItemId: VibeItemId;
   readonly reason?: string | null | undefined;
+  readonly latestAt?: string | null | undefined;
+  readonly criteria?: ReadonlyArray<string> | null | undefined;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -870,21 +1100,10 @@ export const requestMergeWaitTx = (input: {
 > =>
   Effect.gen(function* () {
     const { store, threadId, targetItemId, now, addSystemNote } = input;
-    const itemOption = yield* store.getItemByWorkerThread(threadId);
-    if (Option.isNone(itemOption)) {
-      return yield* new VibeInvalidRequestError({
-        detail: "This chat is not bound to an active Vibe worker item.",
-      });
-    }
-    const item = itemOption.value;
+    const item = yield* requireWorkerItem(store, threadId);
     if (item.status !== "working" && item.status !== "waiting-merge") {
       return yield* new VibeInvalidRequestError({
         detail: `Cannot wait on another item to merge while this item is ${item.status}.`,
-      });
-    }
-    if (targetItemId === item.itemId) {
-      return yield* new VibeInvalidRequestError({
-        detail: "An item cannot wait on itself to merge.",
       });
     }
     // Waiting would free the board while it holds it, and its hold stops a
@@ -903,130 +1122,85 @@ export const requestMergeWaitTx = (input: {
       addSystemNote,
     });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
-    let wake = reconciled.promotedAny;
-
-    const targetOption = yield* store.getItem(targetItemId);
-    if (Option.isNone(targetOption)) {
-      return yield* new VibeNotFoundError({
-        detail: `Target item "${targetItemId}" was not found on this board.`,
-      });
-    }
-    const target = targetOption.value;
-    if (target.projectId !== item.projectId) {
-      return yield* new VibeInvalidRequestError({
-        detail: `Target item "${targetItemId}" belongs to a different board/project. You can only wait on items on the same board.`,
-      });
-    }
-
-    const normalizedReason = normalizeMergeWaitReason(input.reason);
-
-    // If the target item already merged/completed, do not park the caller.
-    if (hasLanded(target)) {
-      const branch = target.baseBranch ?? item.baseBranch ?? "the target branch";
-      return {
-        result: {
-          status: "already_merged",
-          targetItemId: target.itemId,
-          targetItemTitle: target.title,
-          targetItemStatus: target.status,
-          reason: normalizedReason,
-          mergedCommit: target.mergedCommit,
-          mergedBranch: target.baseBranch,
-          detail: target.mergedCommit
-            ? `"${target.title}" (${target.itemId}) has already merged into \`${branch}\` at commit \`${target.mergedCommit}\`. Do not wait — merge \`${branch}\` into your worktree branch and continue immediately.`
-            : `"${target.title}" (${target.itemId}) is already Done. Do not wait — inspect the latest workspace state and continue immediately.`,
-        },
-        changedProjects,
-        wake,
-        reconcileResources: false,
-      };
-    }
-
-    if (isVibeItemCancelled(target)) {
-      return yield* new VibeInvalidRequestError({
-        detail: `Target item "${target.title}" (${target.itemId}) is currently cancelled and will not merge unless retried. Proceed independently or check with the owner.`,
-      });
-    }
-
-    yield* refuseMergeWaitCycle(
-      yield* listMergeWaitGraph(store, item.projectId),
-      item,
-      target,
-      "Resolve the ordering conflict or proceed without waiting.",
-    );
-
     const existing = Option.getOrNull(yield* store.getMergeWait(item.itemId));
     if (
       item.status === "waiting-merge" &&
-      existing !== null &&
-      existing.state === "waiting" &&
-      existing.targetItemId === target.itemId &&
-      existing.reason === normalizedReason
+      existing?.state === "waiting" &&
+      existing.targetItemId === targetItemId &&
+      existing.reason === normalizeWaitSentence(input.reason) &&
+      input.latestAt == null &&
+      input.criteria == null
     ) {
+      const waitedFor = Option.getOrNull(yield* store.getItem(targetItemId));
+      if (waitedFor !== null) {
+        return {
+          result: {
+            status: "waiting",
+            targetItemId,
+            targetItemTitle: waitedFor.title,
+            targetItemStatus: waitedFor.status,
+            reason: existing.reason,
+            mergedCommit: null,
+            mergedBranch: null,
+            detail: `Already waiting on "${waitedFor.title}" (${targetItemId}) to merge. Your concurrency slot is freed; end your turn with AGENT_STOP and Solla will resume this chat automatically once it merges.`,
+          },
+          changedProjects,
+          wake: reconciled.promotedAny,
+          reconcileResources: false,
+        };
+      }
+    }
+    const outcome = yield* setWaitTx({
+      store,
+      item,
+      request: {
+        target: { kind: "item", itemId: targetItemId },
+        sentence: input.reason,
+        latestAt: input.latestAt,
+        criteria: input.criteria,
+      },
+      by: { kind: "builder" },
+      now,
+      addSystemNote,
+    });
+
+    // If the target item already merged/completed, do not park the caller.
+    if (outcome.kind === "landed") {
+      const branch = outcome.target.baseBranch ?? item.baseBranch ?? "the target branch";
       return {
         result: {
-          status: "waiting",
-          targetItemId: target.itemId,
-          targetItemTitle: target.title,
-          targetItemStatus: target.status,
-          reason: existing.reason,
-          mergedCommit: null,
-          mergedBranch: null,
-          detail: `Already waiting on "${target.title}" (${target.itemId}) to merge. Your concurrency slot is freed; end your turn with AGENT_STOP and Solla will resume this chat automatically once it merges.`,
+          status: "already_merged",
+          targetItemId: outcome.target.itemId,
+          targetItemTitle: outcome.target.title,
+          targetItemStatus: outcome.target.status,
+          reason: normalizeWaitSentence(input.reason),
+          mergedCommit: outcome.target.mergedCommit,
+          mergedBranch: outcome.target.baseBranch,
+          detail: outcome.target.mergedCommit
+            ? `"${outcome.target.title}" (${outcome.target.itemId}) has already merged into \`${branch}\` at commit \`${outcome.target.mergedCommit}\`. Do not wait — merge \`${branch}\` into your worktree branch and continue immediately.`
+            : `"${outcome.target.title}" (${outcome.target.itemId}) is already Done. Do not wait — inspect the latest workspace state and continue immediately.`,
         },
         changedProjects,
-        wake,
+        wake: reconciled.promotedAny,
         reconcileResources: false,
       };
     }
-
-    // Release any host resource leases held/waited by this item before parking so the
-    // dependency is never deadlocked on a shared host resource.
-    const releasedResources = yield* store.deleteItemResourceLeases(item.itemId);
-    if (releasedResources.length > 0) {
-      yield* addSystemNote(
-        item,
-        `Released host resource lease while waiting on merge: ${releasedResources.map((entry) => entry.resourceName).join(", ")}.`,
-      );
-    }
-
-    const waitingItem: VibeItemRecord = {
-      ...item,
-      status: "waiting-merge",
-      attention: null,
-      updatedAt: now,
-    };
-    yield* store.saveItem(waitingItem);
-    yield* store.upsertMergeWait({
-      projectId: item.projectId,
-      itemId: item.itemId,
-      targetItemId: target.itemId,
-      targetItemTitle: clipTitle(target.title),
-      reason: normalizedReason,
-      requestedAt:
-        existing !== null && existing.targetItemId === target.itemId ? existing.requestedAt : now,
-    });
-    yield* addSystemNote(
-      waitingItem,
-      `Waiting on "${target.title}" (${target.itemId}) to merge${normalizedReason ? `: ${normalizedReason}` : ""}. Freed concurrency slot until it lands.`,
-    );
+    const { row } = outcome;
     changedProjects.add(item.projectId);
-    wake = true;
-
     return {
       result: {
         status: "waiting",
-        targetItemId: target.itemId,
-        targetItemTitle: target.title,
-        targetItemStatus: target.status,
-        reason: normalizedReason,
+        targetItemId: row.targetItemId,
+        targetItemTitle: row.targetItemTitle,
+        targetItemStatus: outcome.target?.status ?? "queued",
+        reason: row.reason,
         mergedCommit: null,
         mergedBranch: null,
-        detail: `Now waiting on "${target.title}" (${target.itemId}) to merge. Your board concurrency slot has been freed so other items (including the dependency) can run. End your turn now with AGENT_STOP; Solla will automatically resume this chat as soon as "${target.title}" merges.`,
+        detail: `Now waiting on "${row.targetItemTitle}" (${row.targetItemId}) to merge. Your board concurrency slot has been freed so other items (including the dependency) can run. End your turn now with AGENT_STOP; Solla will automatically resume this chat as soon as "${row.targetItemTitle}" merges.`,
       },
       changedProjects,
-      wake,
-      reconcileResources: releasedResources.length > 0,
+      wake: true,
+      reconcileResources: outcome.releasedResources,
     };
   });
 
@@ -1130,8 +1304,7 @@ export const buildMergeAfter = (input: {
 }): Effect.Effect<VibeMergeAfter, VibeError | ProjectionRepositoryError> =>
   Effect.gen(function* () {
     const { store, item, request, by, now } = input;
-    const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
-    const reason = normalizeMergeWaitReason(request.reason);
+    const reason = normalizeWaitSentence(request.reason);
     const hold = {
       ...(reason === null ? {} : { reason }),
       mergeWhenMet: request.mergeWhenMet === true,
@@ -1141,18 +1314,8 @@ export const buildMergeAfter = (input: {
     const { condition } = request;
     if (condition.kind === "release") return { condition, ...hold };
     if (condition.kind === "time") {
-      const at = /(?:Z|[+-]\d{2}:?\d{2})$/iu.test(condition.at)
-        ? DateTime.make(condition.at)
-        : Option.none();
-      if (Option.isNone(at)) {
-        return yield* refuse(
-          "Give the time as an ISO date and time with its time zone, such as 2026-12-28T09:00:00-05:00.",
-        );
-      }
-      if (at.value.epochMilliseconds <= Date.parse(now)) {
-        return yield* refuse("Choose a time in the future to hold the merge until.");
-      }
-      return { condition: { kind: "time", at: DateTime.formatIso(at.value) }, ...hold };
+      const at = yield* parseFutureTime(condition.at, now, "to hold the merge until");
+      return { condition: { kind: "time", at }, ...hold };
     }
 
     const graph = yield* listMergeWaitGraph(store, item.projectId);
@@ -1214,9 +1377,21 @@ export const clearMergeWaitForWorkerTx = (input: {
     }
 
     changedProjects.add(item.projectId);
-    const targetLabel = removed
-      ? `"${removed.targetItemTitle}" (${removed.targetItemId})`
-      : "dependency";
+    const waitLabel =
+      removed === null
+        ? "merge wait on dependency"
+        : removed.kind === "item"
+          ? `merge wait on "${removed.targetItemTitle}" (${removed.targetItemId})`
+          : `wait for ${describeWait(removed)}`;
+    const target =
+      removed?.kind === "item"
+        ? { targetItemId: removed.targetItemId, targetItemTitle: removed.targetItemTitle }
+        : {};
+    const kept = outstandingMessages(yield* store.listHeldMessages(item.itemId), null).length;
+    const keptNote =
+      kept === 0
+        ? ""
+        : ` ${kept} message${kept === 1 ? " from another chat is" : "s from other chats are"} kept for you. End your turn to read ${kept === 1 ? "it" : "them"} before you hand anything in.`;
 
     if (item.status === "waiting-merge") {
       const reclaimable = yield* canReclaimSlot(item);
@@ -1228,14 +1403,12 @@ export const clearMergeWaitForWorkerTx = (input: {
           updatedAt: now,
         };
         yield* store.saveItem(working);
-        yield* addSystemNote(working, `Cleared merge wait on ${targetLabel} and resumed work.`);
+        yield* addSystemNote(working, `Cleared ${waitLabel} and resumed work.`);
         return {
           result: {
             status: "cleared",
-            ...(removed
-              ? { targetItemId: removed.targetItemId, targetItemTitle: removed.targetItemTitle }
-              : {}),
-            detail: `Cleared merge wait on ${targetLabel}. Reclaimed a concurrency slot — you may continue working in this turn.`,
+            ...target,
+            detail: `Cleared ${waitLabel}. Reclaimed a concurrency slot — you may continue working in this turn.${keptNote}`,
           },
           changedProjects,
           wake: true,
@@ -1245,7 +1418,7 @@ export const clearMergeWaitForWorkerTx = (input: {
       const bounds = yield* store.queuePositionBounds(item.projectId);
       const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
       const priorSteering = extractQueuedSteeringSection(item.resumeNote);
-      const baseNote = `Merge wait on ${targetLabel} was cleared. Pick up right where you left off.`;
+      const baseNote = `Your ${waitLabel} was cleared. Pick up right where you left off.`;
       const queued: VibeItemRecord = {
         ...item,
         status: "queued",
@@ -1261,29 +1434,25 @@ export const clearMergeWaitForWorkerTx = (input: {
       yield* store.saveItem(queued);
       yield* addSystemNote(
         queued,
-        `Cleared merge wait on ${targetLabel}; placed at the front of the queue until a slot opens.`,
+        `Cleared ${waitLabel}; placed at the front of the queue until a slot opens.`,
       );
       return {
         result: {
           status: "cleared",
-          ...(removed
-            ? { targetItemId: removed.targetItemId, targetItemTitle: removed.targetItemTitle }
-            : {}),
-          detail: `Cleared merge wait on ${targetLabel}. All concurrency slots are currently busy, so this item was placed at the front of the queue; end your turn with AGENT_STOP.`,
+          ...target,
+          detail: `Cleared ${waitLabel}. All concurrency slots are currently busy, so this item was placed at the front of the queue; end your turn with AGENT_STOP.`,
         },
         changedProjects,
         wake: true,
       };
     }
 
-    yield* addSystemNote(item, `Cleared merge wait on ${targetLabel}.`);
+    yield* addSystemNote(item, `Cleared ${waitLabel}.`);
     return {
       result: {
         status: "cleared",
-        ...(removed
-          ? { targetItemId: removed.targetItemId, targetItemTitle: removed.targetItemTitle }
-          : {}),
-        detail: `Cleared merge wait on ${targetLabel}.`,
+        ...target,
+        detail: `Cleared ${waitLabel}.`,
       },
       changedProjects,
       wake: false,
@@ -1293,6 +1462,7 @@ export const clearMergeWaitForWorkerTx = (input: {
 export const clearMergeWaitForOwnerTx = (input: {
   readonly store: VibeStoreShape;
   readonly itemId: VibeItemId;
+  readonly by: VibeActor;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
     item: VibeItemRecord,
@@ -1301,13 +1471,13 @@ export const clearMergeWaitForOwnerTx = (input: {
 }): Effect.Effect<
   {
     readonly item: VibeItemRecord;
-    readonly mergeWait: VibeItemMergeWait | null;
+    readonly waits: VibeItemWaitFields | null;
     readonly wake: boolean;
   },
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, itemId, now, addSystemNote } = input;
+    const { store, itemId, by, now, addSystemNote } = input;
     const itemOption = yield* store.getItem(itemId);
     if (Option.isNone(itemOption)) {
       return yield* new VibeNotFoundError({
@@ -1315,12 +1485,10 @@ export const clearMergeWaitForOwnerTx = (input: {
       });
     }
     const item = itemOption.value;
-    if (item.status !== "waiting-merge") {
-      return yield* new VibeInvalidRequestError({
-        detail: "This item is not currently waiting on another item to merge.",
-      });
-    }
     const waitOption = yield* store.getMergeWait(item.itemId);
+    if (item.status !== "waiting-merge" && Option.isNone(waitOption)) {
+      return yield* new VibeInvalidRequestError({ detail: "This ticket is not waiting." });
+    }
     if (Option.isNone(waitOption)) {
       const bounds = yield* store.queuePositionBounds(item.projectId);
       const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
@@ -1340,45 +1508,29 @@ export const clearMergeWaitForOwnerTx = (input: {
         queued,
         "Owner cleared stale merge wait; returned item to the front of the queue.",
       );
-      return { item: queued, mergeWait: null, wake: true };
+      return { item: queued, waits: null, wake: true };
     }
 
-    const wait = waitOption.value;
-    const liveTarget = Option.getOrNull(yield* store.getItem(wait.targetItemId));
-    const targetTitle = clipTitle(liveTarget?.title ?? wait.targetItemTitle);
-    if (wait.state === "ready") {
-      return {
-        item,
-        mergeWait: toVibeItemMergeWait(wait, targetTitle),
-        wake: true,
-      };
-    }
+    const row = waitOption.value;
+    const liveTarget =
+      row.kind === "item" ? Option.getOrNull(yield* store.getItem(row.targetItemId)) : null;
+    const wait = { ...row, targetItemTitle: clipTitle(liveTarget?.title ?? row.targetItemTitle) };
+    if (wait.state === "ready") return { item, waits: waitFields(wait), wake: true };
 
-    yield* store.updateMergeWait({
-      itemId: wait.itemId,
-      targetItemTitle: targetTitle,
-      state: "ready",
-      resolution: "cleared",
-      mergedCommit: null,
-      mergedBranch: null,
-      readyAt: now,
-    });
+    const ended = yield* endWaitTx({ store, item, row: wait, outcome: "ended", now });
+    const queued = item.status === "queued";
+    const who = formatVibeActor(by, "owner");
     yield* addSystemNote(
       item,
-      `Owner cleared merge wait on "${targetTitle}" (${wait.targetItemId}). Taking the next free slot.`,
+      `${who.charAt(0).toUpperCase()}${who.slice(1)} ${
+        wait.kind === "item"
+          ? `cleared merge wait on "${wait.targetItemTitle}" (${wait.targetItemId})`
+          : `ended the wait for ${describeWait(wait)}`
+      }. ${queued ? "It can start from the queue." : "Taking the next free slot."}`,
     );
-    const updatedRow: VibeMergeWaitRow = {
-      ...wait,
-      targetItemTitle: targetTitle,
-      state: "ready",
-      resolution: "cleared",
-      mergedCommit: null,
-      mergedBranch: null,
-      readyAt: now,
-    };
     return {
-      item,
-      mergeWait: toVibeItemMergeWait(updatedRow, targetTitle),
+      item: queued ? Option.getOrElse(yield* store.getItem(itemId), () => item) : item,
+      waits: queued ? null : waitFields(ended),
       wake: true,
     };
   });
@@ -1404,6 +1556,16 @@ export const readWorkerMergeWaitStatus = (input: {
       };
     }
     const wait = waitOption.value;
+    if (wait.kind !== "item") {
+      return {
+        status: wait.state,
+        reason: wait.reason,
+        detail:
+          wait.state === "ready"
+            ? `${describeWaitEnd(wait)} You go on as soon as a slot is free. End your turn with AGENT_STOP.`
+            : `Waiting for ${describeWait(wait)}.`,
+      };
+    }
     const liveTarget = Option.getOrNull(yield* store.getItem(wait.targetItemId));
     const targetTitle = liveTarget?.title ?? wait.targetItemTitle;
     const targetStatus = liveTarget?.status ?? null;

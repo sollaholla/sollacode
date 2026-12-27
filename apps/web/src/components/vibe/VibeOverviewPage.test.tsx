@@ -2670,11 +2670,11 @@ describe("VibeOverviewPage", () => {
       expect(titles.slice(3)).toEqual(["Queued", "Empty"]);
       for (const [name, label, copy] of [
         ["Resources", "Waiting", "11 items waiting for host resources"],
-        ["Merge", "Waiting", "1 item waiting for merge"],
+        ["Merge", "Waiting", "1 item waiting for another item, a chat or a time"],
         [
           "Active",
           "Running",
-          "1 active agent running · 1 item waiting for host resources · 1 item waiting for merge",
+          "1 active agent running · 1 item waiting for host resources · 1 item waiting for another item, a chat or a time",
         ],
         ["Queued", "Idle", "Board is enabled and idle — no active agents"],
         ["Empty", "Idle", "Board is enabled and idle — no active agents"],
