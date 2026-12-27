@@ -7293,7 +7293,7 @@ describe("VibeBoardPage", () => {
   defineTest.runIf(inBrowser)(
     "fits the finished-worktrees line, a waiting card and every kind of kept row on phones and desktop",
     async () => {
-      const { page } = await import("vite-plus/test/browser");
+      const { page, userEvent } = await import("vite-plus/test/browser");
       await import("../../index.css");
       const GB = 1024 ** 3;
       const waiting: VibeItem = {
@@ -7335,15 +7335,15 @@ describe("VibeBoardPage", () => {
           notes: [],
           freeBytes: 13 * GB,
           usage: [
-            usageRow("flags", "Faster startup on slow drives", 21),
+            usageRow("flags", "Faster startup on slow drives", 21, { state: "review" }),
             usageRow("deploying", "Remember the last open tab", 14, { cause: "deploy" }),
             usageRow("chat", "Import settings from a file", 9, {
               cause: "chat",
               chatTitle: "Try the importer with a very long list of old settings",
             }),
             usageRow("failed", "Quieter notifications", 5, { cause: "failed-deploy" }),
-            usageRow("unknown", "Sort projects by name", 2),
-            usageRow("clean", "Fix the date picker", 1),
+            usageRow("unknown", "Sort projects by name", 2, { state: "unverified" }),
+            usageRow("clean", "Fix the date picker", 1, { state: "clean" }),
           ],
           keptDetails: [
             keptRow("flags", "Faster startup on slow drives", {
@@ -7404,7 +7404,8 @@ describe("VibeBoardPage", () => {
           // Nothing of it is cut off.
           expect(wait.scrollHeight).toBeLessThanOrEqual(wait.clientHeight + 1);
 
-          await act(async () => seeWhy.click());
+          seeWhy.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
           const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
             el.textContent?.includes("Storage & archive"),
           )!;
@@ -7430,6 +7431,7 @@ describe("VibeBoardPage", () => {
               .find((button) => button.textContent === "Close")!
               .click(),
           );
+          await expect.poll(() => document.activeElement).toBe(seeWhy);
         }
       } finally {
         document.documentElement.classList.toggle("dark", hadDark);
