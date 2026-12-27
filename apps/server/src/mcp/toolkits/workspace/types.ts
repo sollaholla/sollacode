@@ -292,7 +292,9 @@ export const WorkspaceOrchestrationResult = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("send_to_thread"),
     threadId: ThreadId,
+    /** False when a waiting Vibe ticket keeps the message for its Builder; `detail` says so. */
     delivered: Schema.Boolean,
+    detail: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     action: Schema.Literal("interrupt_thread"),

@@ -31,10 +31,14 @@ import {
   isVibeWorkerThreadId,
   type ThreadId,
   type VibeActor,
+  type VibeItemWait,
+  type VibeItemWaitTarget,
+  type VibeWaitActor,
   type VibeBoard,
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
+  type VibeFinishedWorktrees,
   type VibeGrade,
   type VibeHostResourceConfig,
   type VibeHostResourceMode,
@@ -62,6 +66,7 @@ import {
 } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
 
+import { formatBytes } from "./formatBytes.ts";
 import {
   hasVibePriorityAllocation,
   isVibeItemHeldBySchedule,
@@ -319,8 +324,13 @@ export function isVibeComputerBusyPause(
 export const VIBE_MERGE_CANCELLED_PREFIX = "You cancelled the merge";
 
 /** Names who acted, for the middle of a sentence. `owner` is how to address the owner. */
-export function formatVibeActor(actor: VibeActor | null | undefined, owner: string): string {
+export function formatVibeActor(
+  actor: VibeActor | VibeWaitActor | null | undefined,
+  owner: string,
+): string {
   switch (actor?.kind) {
+    case "builder":
+      return "the Builder";
     case "owner":
       return owner;
     case "chat": {
@@ -885,8 +895,9 @@ export function formatVibeItemStatusLabel(status: VibeItemStatus): string {
       return "In progress";
     case "waiting-resource":
       return "Waiting on host resource";
+    // For another item, a chat or a time. `item.wait` says which.
     case "waiting-merge":
-      return "Waiting on merge";
+      return "Waiting";
     case "reviewing":
       return "In review";
     case "ready-to-release":
@@ -1114,6 +1125,41 @@ export function formatVibeMergeWaitLabel(
     }
   }
   return `Waiting on ${wait.targetItemTitle} to merge`;
+}
+
+/** What ends a wait, for the middle of a sentence such as "Waiting for …". */
+export function describeVibeWaitTarget(
+  target: VibeItemWaitTarget,
+  formatTime: (iso: string) => string,
+): string {
+  switch (target.kind) {
+    case "chat": {
+      const title = target.title.trim() || "another";
+      const chat = /\bchat$/iu.test(title) ? title : `${title} chat`;
+      return target.computer ? `${chat} on ${target.computer}` : chat;
+    }
+    case "time":
+      return formatTime(target.at);
+    case "item":
+      return `${target.title} to merge`;
+    default:
+      return "something else";
+  }
+}
+
+/** What a waiting ticket shows: who or what it waits for, and why, in one line. */
+export function formatVibeWaitLabel(
+  wait: Pick<VibeItemWait, "target" | "sentence" | "state">,
+  formatTime: (iso: string) => string,
+): string {
+  if (wait.state === "ready") return "The wait is over · next slot";
+  const lead = `Waiting ${wait.target.kind === "time" ? "until" : "for"} ${describeVibeWaitTarget(wait.target, formatTime)}`;
+  return wait.sentence ? `${lead}: ${wait.sentence}` : lead;
+}
+
+/** True while something other than a free slot keeps this ticket from going on. */
+export function isVibeItemWaiting(item: Partial<Pick<VibeItem, "wait">>): boolean {
+  return item.wait?.state === "waiting";
 }
 
 /** True while an item's merge is held on purpose and the condition is not met yet. */
@@ -2027,6 +2073,16 @@ function isVibeStagedBehindGroup(item: VibeItem): boolean {
   );
 }
 
+/** The ticket this one waits for, or `null` when it waits for a chat, a time or nothing. */
+function vibeWaitedTicketId(
+  item: Partial<Pick<VibeItem, "wait" | "mergeWait">>,
+): VibeItemId | null {
+  if (item.wait?.state === "waiting") {
+    return item.wait.target.kind === "item" ? item.wait.target.itemId : null;
+  }
+  return item.mergeWait?.state === "waiting" ? item.mergeWait.targetItemId : null;
+}
+
 /** True when a merge wait on this ticket is about to end, so its waiter is not stuck. */
 export function vibeItemEndsMergeWaits(item: VibeItem): boolean {
   return (
@@ -2056,6 +2112,7 @@ export function findVibeStuckWaits(input: {
       item.status === "waiting-merge" ||
       item.status === "waiting-resource" ||
       item.status === "merging" ||
+      isVibeItemWaiting(item) ||
       isVibeContained(item) ||
       isVibeStagedBehindHold(item) ||
       isVibeStagedBehindGroup(item),
@@ -2076,6 +2133,12 @@ export function findVibeStuckWaits(input: {
   const follow = (item: VibeItem, seen: ReadonlySet<VibeItemId>): VibeStuckWait | null => {
     if (seen.has(item.itemId)) return null;
     const next = (target: VibeItem) => follow(target, new Set([...seen, item.itemId]));
+    // A chat or a time ends its wait by itself. Only another ticket can be held up in turn.
+    const waitedTicket = () => {
+      const targetId = vibeWaitedTicketId(item);
+      const target = targetId === null ? undefined : byId.get(targetId);
+      return target === undefined || vibeItemEndsMergeWaits(target) ? null : next(target);
+    };
     const holder = blocker !== undefined && blocker.itemId !== item.itemId ? blocker : null;
     // Pickup skips a paused or usage-limited board, even for tickets that are ready to resume.
     const waitingForPickup = () => {
@@ -2091,9 +2154,8 @@ export function findVibeStuckWaits(input: {
     }
     switch (item.status) {
       case "waiting-merge": {
-        if (item.mergeWait?.state === "ready") return waitingForPickup();
-        const target = item.mergeWait ? byId.get(item.mergeWait.targetItemId) : undefined;
-        return target === undefined || vibeItemEndsMergeWaits(target) ? null : next(target);
+        if ((item.wait ?? item.mergeWait)?.state === "ready") return waitingForPickup();
+        return waitedTicket();
       }
       case "waiting-resource":
         if (holder) return next(holder);
@@ -2135,6 +2197,8 @@ export function findVibeStuckWaits(input: {
         }
       }
       case "queued": {
+        // It is passed over in the queue, so nothing else keeps it before its wait ends.
+        if (isVibeItemWaiting(item)) return waitedTicket();
         if (holder) return next(holder);
         if (item.deployRecovery?.capacityHold || item.deployRecovery?.targetBranch === null) {
           return stoppedAt(item, "hold-decision");
@@ -2180,7 +2244,7 @@ const VIBE_STUCK_COPY: Record<
 
 type VibeStuckWaiter = Pick<
   VibeItem,
-  "itemId" | "status" | "mergeWait" | "mergeAfter" | "mergeGroup"
+  "itemId" | "status" | "wait" | "mergeWait" | "mergeAfter" | "mergeGroup"
 >;
 
 /** Whether the ticket is passed work that merges together with the stuck ticket. */
@@ -2212,9 +2276,8 @@ export function vibeWaitsToMerge(
 /** Whether the stuck ticket is the one this ticket's merge wait names. */
 function vibeStuckOnTarget(item: VibeStuckWaiter, stuck: VibeStuckWait): boolean {
   return (
-    item.status === "waiting-merge" &&
-    item.mergeWait?.state === "waiting" &&
-    item.mergeWait.targetItemId === stuck.itemId
+    (item.status === "waiting-merge" || item.status === "queued") &&
+    vibeWaitedTicketId(item) === stuck.itemId
   );
 }
 
@@ -2234,7 +2297,10 @@ export function describeVibeStuckWait(item: VibeStuckWaiter, stuck: VibeStuckWai
   if (vibeMergesWithStuck(item, stuck)) return `Merges together with ${cause}`;
   if (vibeStuckOnTarget(item, stuck)) return `Waiting on ${cause}`;
   if (vibeWaitsToMerge(item)) return `Waiting to merge, held up by ${cause}`;
-  if (item.status === "waiting-merge" && item.mergeWait?.state === "waiting") {
+  if (
+    (item.status === "waiting-merge" || item.status === "queued") &&
+    item.mergeWait?.state === "waiting"
+  ) {
     return `${formatVibeMergeWaitLabel(item.mergeWait)}. It is held up by ${cause}`;
   }
   return item.status === "waiting-merge"
@@ -3599,4 +3665,21 @@ const VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES = [
 
 export function isVibeAutomatedPromptMessageId(messageId: string): boolean {
   return VIBE_AUTOMATED_PROMPT_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+}
+
+/** One plain line on how much room finished tickets' worktrees take, for the board and waiting tickets. */
+export function describeVibeFinishedWorktrees(finished: VibeFinishedWorktrees): string {
+  const { count, unmeasured } = finished;
+  const one = count === 1;
+  const size = formatBytes(finished.bytes).replace(/\.0+(?= )/u, "");
+  const tickets = `${count} finished ${one ? "ticket" : "tickets"} still`;
+  if (unmeasured >= count)
+    return one
+      ? `${tickets} has a worktree here. Its size isn't known yet.`
+      : `${tickets} have worktrees here. Their sizes aren't known yet.`;
+  const use = `${tickets} ${one ? "uses" : "use"}`;
+  if (unmeasured === 0) return `${use} ${size} here`;
+  return `${use} at least ${size} here. ${unmeasured} ${
+    unmeasured === 1 ? "size isn't" : "sizes aren't"
+  } known yet.`;
 }

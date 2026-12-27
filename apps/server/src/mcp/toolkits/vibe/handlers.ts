@@ -4,6 +4,7 @@ import {
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
+  type EnvironmentId,
   NonNegativeInt,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   type ModelSelection,
@@ -19,6 +20,7 @@ import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   describeVibeMergeGroup,
   formatVibeQueuedBehindBlocker,
+  isVibeItemWaiting,
   resolveVibeAllowedTags,
   validateVibeAgentTags,
   vibeActivationBlocker,
@@ -34,13 +36,18 @@ import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { HttpClient } from "effect/unstable/http";
 
+import type { ServerEnvironment } from "../../../environment/ServerEnvironment.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import type { RelayedEnvironments } from "../../../relay/RelayedEnvironments.ts";
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
 import { VibeBoards, vibeItemTargetBranch } from "../../../vibe/VibeBoards.ts";
+import type { WaitTargetRequest } from "../../../vibe/waits.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { capToolCallWait, submitWorkWaitSeconds } from "../../toolWaits.ts";
+import { findChat } from "../consult/findChat.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
 import { vibeBoardOverviewReply, vibeBoardSettingsReply } from "./boardOverview.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
@@ -417,6 +424,48 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
   }
 });
 
+/** What a wait was asked to end with. A named chat is looked up, so a wrong id is refused at once. */
+const readWaitTarget = Effect.fn("VibeToolkit.readWaitTarget")(function* (
+  threadId: ThreadId,
+  input: {
+    readonly itemId: VibeItemId | null | undefined;
+    readonly chatThreadId: ThreadId | null | undefined;
+    readonly environmentId: EnvironmentId | null | undefined;
+    readonly until: string | null | undefined;
+    /** The names of the three choices in the calling tool. */
+    readonly names: string;
+  },
+): Effect.fn.Return<
+  WaitTargetRequest,
+  VibeToolError,
+  ProjectionSnapshotQuery | RelayedEnvironments | ServerEnvironment | HttpClient.HttpClient
+> {
+  const { itemId, chatThreadId, environmentId, until, names } = input;
+  const refuse = (detail: string) => new VibeToolError({ threadId, detail });
+  if ([itemId, chatThreadId, until].filter((choice) => choice != null).length !== 1) {
+    return yield* refuse(`Pass exactly one of ${names}.`);
+  }
+  if (environmentId != null && chatThreadId == null) {
+    return yield* refuse("An environmentId only goes with a chat to wait for.");
+  }
+  if (itemId != null) return { kind: "item", itemId };
+  if (until != null) return { kind: "time", at: until };
+  const chat = yield* findChat({
+    callerThreadId: threadId,
+    threadId: chatThreadId!,
+    environmentId,
+  }).pipe(
+    Effect.mapError((error) =>
+      refuse(
+        error._tag === "WorkspaceConsultNotFoundError"
+          ? `${error.message} Find the chat with workspace_consult list_threads and pass its threadId, with its environmentId when it is on a connected computer.`
+          : error.message,
+      ),
+    ),
+  );
+  return { kind: "chat", chat };
+});
+
 export const handleVibeMergeWait = Effect.fn("VibeToolkit.mergeWait")(function* (
   input: VibeMergeWaitInput,
 ) {
@@ -430,17 +479,32 @@ export const handleVibeMergeWait = Effect.fn("VibeToolkit.mergeWait")(function* 
   const mapErr = toToolError(threadId);
   switch (input.action) {
     case "wait": {
-      if (!input.itemId) {
-        return yield* new VibeToolError({
-          threadId,
-          detail: "itemId is required for action='wait'.",
-        });
+      const target = yield* readWaitTarget(threadId, {
+        itemId: input.itemId,
+        chatThreadId: input.chatThreadId,
+        environmentId: input.environmentId,
+        until: input.until,
+        names: "itemId, chatThreadId or until",
+      });
+      const limits = { latestAt: input.latest, criteria: input.criteria };
+      if (target.kind !== "item") {
+        const waiting = yield* boards
+          .requestWait({ threadId, request: { target, sentence: input.reason, ...limits } })
+          .pipe(Effect.mapError(mapErr));
+        return {
+          action: "wait" as const,
+          status: waiting.status,
+          reason: waiting.wait.sentence,
+          wait: waiting.wait,
+          detail: waiting.detail,
+        };
       }
       const res = yield* boards
         .requestMergeWait({
           threadId,
-          targetItemId: input.itemId,
-          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          targetItemId: target.itemId,
+          reason: input.reason,
+          ...limits,
         })
         .pipe(Effect.mapError(mapErr));
       return {
@@ -1549,10 +1613,47 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "clear_merge_wait": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const item = yield* boards.clearMergeWait(itemId).pipe(Effect.mapError(mapErr));
+      const item = yield* boards
+        .clearMergeWait(itemId, yield* callingChat(threadId))
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Cleared merge wait on "${item.title}". It will resume on the next free slot.`,
+        detail: `Ended the wait of "${item.title}". ${
+          item.status === "queued"
+            ? "It is an ordinary queued item again, in the place it kept."
+            : "It will resume on the next free slot."
+        }`,
+        item,
+      };
+    }
+    case "set_wait": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const target = yield* readWaitTarget(threadId, {
+        itemId: input.waitForItemId,
+        chatThreadId: input.waitForThreadId,
+        environmentId: input.waitForEnvironmentId,
+        until: input.waitUntil,
+        names: "waitForItemId, waitForThreadId or waitUntil",
+      });
+      const item = yield* boards
+        .setWait(
+          {
+            itemId,
+            request: {
+              target,
+              sentence: input.waitSentence,
+              latestAt: input.waitLatest,
+              criteria: input.waitCriteria,
+            },
+          },
+          yield* callingChat(threadId),
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: isVibeItemWaiting(item)
+          ? `"${item.title}" waits. It holds no agent slot, nobody is alerted, and it goes on by itself.${item.status === "queued" ? " It keeps its place in the queue, and items behind it start as usual." : ""}`
+          : `Nothing to wait for: "${item.title}" goes on as usual.`,
         item,
       };
     }

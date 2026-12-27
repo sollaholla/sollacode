@@ -76,6 +76,8 @@ export const Inspection = Schema.Struct({
   ),
   started: Schema.optionalKey(Schema.Struct({ revision: field, at: field })),
   retries: Schema.Number,
+  /** When Solla asked the Builder whether a blocked check needs a person. It asks once a round. */
+  blockedAskedAt: Schema.optionalKey(field),
 });
 export type Inspection = typeof Inspection.Type;
 export const InspectionAction = Schema.Union([
@@ -122,6 +124,14 @@ export function inspectionFor(item: Brief): Inspection {
  * two returns something else has to decide, so an item never goes in circles.
  */
 export const mayReturnToBuilder = (item: Brief) => inspectionFor(item).retries < 2;
+/** The criteria whose latest check says something outside the Builder's reach holds them up. */
+export const blockedCriteria = (state: Inspection): ReadonlyArray<string> => [
+  ...new Set(
+    state.records.flatMap(({ criterion }) =>
+      last(state, criterion)?.status === "blocked" ? [criterion] : [],
+    ),
+  ),
+];
 export const contentRevision = (inspection: Inspection, tree: string) =>
   digest([inspection.scope, inspection.round, tree]);
 // Folders still require manual acceptance. Detect ordinary edits between inspection

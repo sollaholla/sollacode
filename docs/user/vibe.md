@@ -12,7 +12,7 @@ On phones, each board reopens on the column you last chose, even after you close
 
 On the dashboard, **Queue** shows ready items on the left and items that need your attention in yellow on the right. For example, **5 • 2** means five are queued and two need you. When nothing is ready to start, Queue shows only how many items need your attention. Scheduled and routing items appear separately.
 
-The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **3 • 2** means three active and two waiting for a resource or a merge, five in total. When nothing is waiting, you see a single count. This is not a limit: hover over the count to see the total and how many agent slots are in use. Reviews, merges, and some items that need you use slots too, so that number can differ from the active count.
+The **Working** count on the dashboard and **In progress** on the board show active items first and waiting items second. For example, **3 • 2** means three active and two waiting for a resource, another item, a chat or a time, five in total. When nothing is waiting, you see a single count. This is not a limit: hover over the count to see the total and how many agent slots are in use. Reviews, merges, and some items that need you use slots too, so that number can differ from the active count.
 
 ### Quick actions on a project
 
@@ -272,7 +272,7 @@ With **Manual dequeue** on, nothing in **Queue** starts until you press **Start*
 
 ### Pausing a board
 
-**Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. Finished, staged and **Needs you** items stay where they are.
+**Pause** stops the whole board at once. Everything **In progress**, **In review**, **Merging**, or waiting for a device resource or another merge goes back to the front of **Queue** in the same order, ahead of what was already queued. Each item keeps its branch, its files and any steering you gave it. One that [waits for a chat or a time](#waiting-for-a-chat-or-a-time) keeps waiting there. Finished, staged and **Needs you** items stay where they are.
 
 - **Reviews** in progress are cancelled, and the item [goes straight back to review](#when-a-review-is-cancelled) when it starts again.
 - **Merges** that have not landed are cancelled and the target branch is left alone. The item goes through review and release again, so on a manual-release board you ship it again. A **Merge priority** item keeps its approval. If a merge lands just as you pause, the item is marked done and is not deployed automatically.
@@ -647,6 +647,29 @@ Pausing or retiring an item stops its owned processes, including detached tools 
 - **Keep worktree** starts off. In **New item**, either Auto or Manual can save a checkout after completion or deletion. Changing the switch and submitting saves your choice for this project. Auto only applies it to new cards. **Use Settings default** clears the project preference. Set the fallback in **Settings → Storage → Keep Vibe worktrees by default**.
 - Change an individual card’s switch without changing the project preference. After deleting the card, expand its row in **Storage & archive**. Turning preservation off immediately retries safe cleanup. Activity on a finished card includes the path, branch, merged commit and cleanup time. Release History survives card removal.
 - **Worktree storage**. Open **Storage** or **Clean up** in the Staged column. The **Storage & archive** dialog shows worktree usage, the amount safe to remove and free space on the managed volume. Expand a row in the size-sorted list to see why it was kept, review sample files or copy its path. Use **Refresh** to recheck the disk. Remove an individual clean checkout or remove all clean ones. Sizes and totals stay blank when unavailable. A measured zero appears as **0 B**. Shared files can reduce the space recovered.
+- **Finished tickets still using space**. When a worktree drive has less than 20 GiB free, or a ticket waits for disk space, the board shows one line about its own finished tickets, such as "3 finished tickets still use 52 GB here". A ticket that waits for disk space shows the same total. The line leaves out tickets that finished in the last five minutes, and says when a size is still missing from the total. It goes away by itself once the folders are gone or at least 22 GiB is free. For a waiting ticket it also covers the backup drive, when the board uses one. It counts everything finished that still takes up room, including folders with **Keep worktree** on and folders of cleared tickets. It isn't a notification, and nothing is removed because of it.
+- **Why a worktree is still there**. Choose **See why** on that line, then expand a row. It gives the reason and what to do:
+
+  | Reason                                                        | What to do                                                          |
+  | ------------------------------------------------------------- | ------------------------------------------------------------------- |
+  | Changed or untracked files                                    | Save what you need, then discard the worktree.                      |
+  | Commits added after the ticket landed                         | Merge or save them, then discard the worktree.                      |
+  | Private files, such as `.env` or credentials                  | Copy the ones you need, then discard the worktree.                  |
+  | Hidden Git settings, such as a sparse checkout or index flags | Check the files, then discard the worktree.                         |
+  | Unfinished Git work, such as a merge or submodules            | Finish or save it, then discard the worktree.                       |
+  | A Git lock                                                    | Unlock the worktree once no Git command is running in it.           |
+  | A failed deploy still attached to the ticket                  | Open the ticket and delete it when you no longer need it.           |
+  | Open in a chat                                                | Answer what the chat still asks, then archive it.                   |
+  | Keep worktree is on                                           | Turn it off.                                                        |
+  | No merge on record                                            | Check that the work landed, then discard the worktree.              |
+  | A folder Git doesn't know                                     | Check the folder and delete it yourself.                            |
+  | The drive or folder is missing                                | Reconnect the drive, then refresh.                                  |
+  | Reason unknown                                                | Refresh. If it stays, look through the folder before you delete it. |
+
+  Where the advice is to discard a worktree but the row has no **Discard worktree** button, delete the folder yourself after checking it. Rows that say they wait for a deploy, a background job or a chat to finish need nothing from you, and neither do rows that will be checked again. Cleanup returns to them and removes the folder if nothing else holds it. **Ready to remove** means the next cleanup takes it.
+
+  A finished ticket's own chats close by themselves. If you write to one again, or it still waits for your answer or approval, it stays open until you archive it, and the row names it. **Open item** takes you to the ticket.
+
 - **Targeted cleanup**. Below 20 GiB free, Solla watches for growth in actively used managed worktrees. If a single running chat owns a checkout that grows by at least 512 MiB during its turn, Solla asks that chat to check its outputs and reclaim verified disposable files. Idle chats, ambiguous workspaces and providers without live steering are skipped. Builders also receive routine cleanup instructions before starting work.
 - **Project worktree folder**. Open a board's settings and set **Folder for new worktrees** to keep one project's worktrees on another drive. It applies to every worktree Vibe creates for the project: builders, reviewers and `vibe_verification` runs. Leave it empty for the default folder. Saving creates the folder and checks it the same way as the backup folder below: the drive must be mounted, writable and able to hold symbolic links and file permissions (so not ExFAT or FAT32). It can't be inside the project's own repository. Changing it needs terminal access. Existing worktrees stay where they are and keep building, merging and cleaning up from there.
 - **When the project folder is missing**. If its drive is unplugged or the folder can't be used, queued items stay in the queue and reviews wait, each with the reason on its card. Vibe never uses the default or backup folder instead. Items start by themselves when the folder is back.
@@ -858,6 +881,38 @@ Vibe follows the whole chain. If the other item is ready to merge but is itself 
 - **Start `<item>`** starts the named item in the usual way. Vibe never starts it for you on a board with **Manual dequeue**. When it can't simply be started, for example because all slots are busy, the button is **Open `<item>`** and takes you to its details, where you can choose what to pause for it. The waiting item then resumes by itself once the other one lands.
 - **Resume without it** ends the wait: the item goes ahead of queued work without the other item's changes. Agents managing the board can do the same with `vibe_board` (`action: "clear_merge_wait"`).
 - Dragging a waiting card back to **Queue** parks it there instead.
+
+## Waiting for a chat or a time
+
+Sometimes an item is finished except for something that no person has to do: test results another chat is about to deliver, or an export that runs overnight. It can wait for that the same way it waits for another item. It does not move to **Needs you**, sends no notification, and uses no agent slot or device while it waits. **Needs you** stays for things you have to do.
+
+**What an item can wait for:**
+
+- **A chat**, on this computer or a connected one. The wait ends when that chat writes to the item's Builder chat.
+- **A time**, up to 30 days ahead.
+- **Another item** on the same board, as [described above](#waiting-on-another-item-to-merge).
+
+**Who sets it.** The Builder sets it for its own item with `vibe_merge_wait`, giving `chatThreadId` or `until` and one plain sentence as `reason`. It can name the checks that need what is missing. You can also ask a chat that manages the board to set, change or end a wait, also on an item that is still queued. It uses `vibe_board` with `set_wait` (`waitForThreadId`, `waitUntil` or `waitForItemId`, plus `waitSentence`) and `clear_merge_wait`.
+
+**What you see.** The card says what the item waits for and why, since when, and who set it, for example "Waiting for Test results chat: ten scans are still running". The details add the checks that need it and when Vibe stops waiting. An item in **Queue** keeps its place and shows the same lines. Vibe passes over it, so the items behind it start as usual.
+
+**When the wait ends**, the item goes on by itself on the next free agent slot. The Builder gets the chat's message once, together with the reason it was waiting. This also works after Solla restarts.
+
+**Other messages.** A message from any other chat does not end the wait. Vibe keeps it and gives it to the Builder when the item goes on. What you type in the Builder chat yourself reaches the Builder right away. So does what the orchestrator posts there for you, unless the item waits for the orchestrator: then its message ends the wait like any other chat's.
+
+**Ending it yourself:**
+
+- **End the wait** (**Resume without it** for a wait on another item) lets the item go on now. No check is skipped.
+- **Continue anyway…** in the item's details goes on without the checks that need what is missing. It first lists the checks it will skip. They are recorded as skipped by you, and the Reviewer sees that. Only you can choose this, never an agent. If the wait or its checks changed in the meantime, nothing is skipped until you have seen the new ones.
+
+**When a wait needs you.** No wait for a chat lasts unnoticed. The item moves to **Needs you**, says what it was waiting for and what you can do, when:
+
+- the chat has not written by the latest time, which is 24 hours unless the wait names another one (30 days at most)
+- the chat it waits for is deleted or archived. For a chat on a connected computer, Vibe only notices this at the latest time.
+
+Items cannot wait for each other in a circle; Vibe refuses such a wait.
+
+**When a Builder stops at a blocked check.** If it has not set a wait, Vibe asks it once whether a person has to do something or something else will bring what is missing. The item moves to **Needs you** only if a person is needed, or if the Builder stops again without setting a wait.
 
 ## Holding a merge on purpose
 

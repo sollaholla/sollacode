@@ -784,6 +784,8 @@ export const ServerConfig = Schema.Struct({
   vibeMergeGroups: Schema.optionalKey(Schema.Boolean),
   /** Whether a held Vibe ticket can be merged without waiting (`vibe.item.mergeAnyway`). */
   vibeMergeAnyway: Schema.optionalKey(Schema.Boolean),
+  /** Whether the owner can go on without what a ticket waits for (`vibe.item.continueAnyway`). */
+  vibeContinueAnyway: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
   threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
 });

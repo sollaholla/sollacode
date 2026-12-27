@@ -65,6 +65,9 @@ import {
   type WorkspaceConsultInput,
   type WorkspaceConsultResult,
 } from "./types.ts";
+import { waitingBoard } from "../../../vibe/testing/waitingBoard.ts";
+import type { BuilderMessage } from "../../../vibe/waits.ts";
+import { findChat } from "./findChat.ts";
 
 const encodeContent = Schema.encodeEffect(Schema.UnknownFromJsonString);
 
@@ -2997,5 +3000,113 @@ it.effect("wakes on delayed start failure even while another turn is active", ()
     const result = yield* Fiber.join(waitingAsk);
     assert.strictEqual(result.delivery, "failed");
     assert.include(result.status, "Do not resend");
+  }),
+);
+
+const builderThreadId = ThreadId.make("vibe-item:item-1:abc");
+const builderThreadShell = threadShell({ id: builderThreadId, title: "Publish the report" });
+
+it.effect("ask keeps a message for a waiting ticket's Builder and starts nothing", () =>
+  Effect.gen(function* () {
+    const kept: Array<BuilderMessage> = [];
+    const { layer, commands } = makeHarness({ threads: [builderThreadShell, agentThreadShell] });
+    // Even a caller that would wait gets its answer at once, since no reply can come now.
+    const result = yield* consultAsk(ask(builderThreadId, 60_000), layer).pipe(
+      Effect.provide(waitingBoard(kept)),
+    );
+    assert.deepStrictEqual(commands, []);
+    assert.lengthOf(kept, 1);
+    assert.strictEqual(kept[0]!.threadId, builderThreadId);
+    assert.strictEqual(kept[0]!.senderThreadId, agentThreadId);
+    assert.strictEqual(kept[0]!.messageId, result.messageId);
+    assert.strictEqual(result.delivery, "queued");
+    assert.isFalse(result.answered);
+    assert.include(result.status, 'the Vibe ticket "Publish the report"');
+    assert.include(result.status, "do not send it again");
+  }),
+);
+
+it.effect("a kept message says which chat wrote it when that chat acts for another computer", () =>
+  Effect.gen(function* () {
+    const kept: Array<BuilderMessage> = [];
+    const farOrchestrator = makeRemoteThreadId(windowsEnvironmentId, ORCHESTRATOR_THREAD_ID);
+    const { layer } = makeHarness({
+      threads: [...orchestratorThreads(), builderThreadShell],
+      senders: { [ORCHESTRATOR_THREAD_ID]: farOrchestrator },
+    });
+    yield* consultAsk(ask(builderThreadId), layer, { caller: ORCHESTRATOR_THREAD_ID }).pipe(
+      Effect.provide(waitingBoard(kept)),
+    );
+    assert.strictEqual(kept[0]?.senderThreadId, farOrchestrator);
+    assert.strictEqual(kept[0]?.writtenBy, ORCHESTRATOR_THREAD_ID);
+  }),
+);
+
+it.effect("a kept message still counts toward how often a chat may ask", () =>
+  Effect.gen(function* () {
+    const kept: Array<BuilderMessage> = [];
+    const { layer } = makeHarness({ threads: [builderThreadShell, agentThreadShell] });
+    const askLog: ConsultAskLog = new Map();
+    const send = consultAsk(ask(builderThreadId), layer, { askLog }).pipe(
+      Effect.provide(waitingBoard(kept)),
+    );
+    for (let sent = 0; sent < 20; sent += 1) yield* send;
+    assert.match((yield* Effect.flip(send)).message, /asked other chats 20 times/);
+    assert.lengthOf(kept, 20);
+  }),
+);
+
+it.effect("a chat to wait for is found here or on a connected computer, and only if open", () =>
+  Effect.gen(function* () {
+    const { layer, remoteRequests } = makeHarness({
+      threads: [notesThreadShell],
+      shellById: notesThreadShell,
+      computers: [windows],
+      remote: () => answerWith(windowsThreads),
+    });
+    const find = (threadId: ThreadId, environmentId?: EnvironmentId) =>
+      findChat({ callerThreadId: agentThreadId, threadId, environmentId }).pipe(
+        Effect.provide(layer),
+      );
+    assert.deepStrictEqual(yield* find(notesThreadId), {
+      threadId: notesThreadId,
+      title: "Release notes",
+      environmentId: null,
+      computer: null,
+    });
+    assert.lengthOf(remoteRequests, 0, "a chat on this computer asks no other one");
+
+    const onWindows = {
+      threadId: remoteThreadId,
+      title: "Windows build",
+      environmentId: windowsEnvironmentId,
+      computer: "Windows PC",
+    };
+    assert.deepStrictEqual(yield* find(remoteThreadId, windowsEnvironmentId), onWindows);
+    assert.match(
+      (yield* Effect.flip(find(ThreadId.make("thread-gone"), windowsEnvironmentId))).message,
+      /No such open chat/,
+    );
+    assert.match(
+      (yield* Effect.flip(find(remoteThreadId, EnvironmentId.make("env-unknown")))).message,
+      /No such connected computer/,
+    );
+  }),
+);
+
+it.effect("a computer that does not answer is named instead of calling the chat unknown", () =>
+  Effect.gen(function* () {
+    const { layer } = makeHarness({
+      threads: [],
+      computers: [windows],
+      remote: () => new Response(null, { status: 503 }),
+    });
+    const error = yield* Effect.flip(
+      findChat({ callerThreadId: agentThreadId, threadId: remoteThreadId }).pipe(
+        Effect.provide(layer),
+      ),
+    );
+    assert.strictEqual(error._tag, "WorkspaceConsultFailedError");
+    assert.include(error.message, "Windows PC could not be reached");
   }),
 );

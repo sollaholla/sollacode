@@ -9,6 +9,8 @@ import {
   describeVibeStuckWait,
   findVibeStuckWaits,
   formatVibeMergeWaitLabel,
+  formatVibeWaitLabel,
+  isVibeItemWaiting,
   formatVibeResourceWaitLabel,
   isVibeContained,
   isVibeWaitingForMergeGroup,
@@ -22,6 +24,7 @@ import {
 } from "@t3tools/shared/vibeSchedule";
 
 import { describeMergeAfter } from "../../../vibe/mergeWaits.ts";
+import { formatUtcMinute } from "../../../vibe/waits.ts";
 import type { VibeBoardSettings, VibeBoardToolBoard, VibeBoardToolRow } from "./types.ts";
 
 /**
@@ -145,6 +148,17 @@ function describeStuckWait(item: VibeItem, stuck: VibeStuckWait): string {
   return stuck.itemId === item.itemId ? text : `${text} (${stuck.itemId})`;
 }
 
+/** What an item put on hold waits for, with the id of the chat or item to look at. */
+function describeItemWait(item: VibeItem): string {
+  const { wait, mergeWait } = item;
+  if (wait?.target.kind === "chat" || wait?.target.kind === "time") {
+    const label = shorten(formatVibeWaitLabel(wait, formatUtcMinute));
+    return wait.target.kind === "chat" ? `${label} (${wait.target.threadId})` : label;
+  }
+  const label = shorten(formatVibeMergeWaitLabel(mergeWait));
+  return mergeWait ? `${label} (${mergeWait.targetItemId})` : label;
+}
+
 /**
  * What an open item is waiting on, in one short line; `undefined` when nothing holds it.
  * `stuck` is its entry from `findVibeStuckWaits`, if it has one.
@@ -172,15 +186,14 @@ export function describeVibeItemWait(
         : "The owner";
     case "waiting-resource":
       return shorten(formatVibeResourceWaitLabel(item.resourceWait));
-    case "waiting-merge": {
-      const label = shorten(formatVibeMergeWaitLabel(item.mergeWait));
-      return item.mergeWait ? `${label} (${item.mergeWait.targetItemId})` : label;
-    }
+    case "waiting-merge":
+      return describeItemWait(item);
     case "ready-to-release":
       if (item.mergeAfter) return shorten(describeMergeAfter(item, item.mergeAfter));
       if (isVibeWaitingForMergeGroup(item)) return shorten(describeVibeMergeGroup(item));
       return item.releaseApprovedAt ? "Its release to start" : "Release approval";
   }
+  if (isVibeItemWaiting(item)) return describeItemWait(item);
   if (item.spaceWait) return shorten(item.spaceWait.message);
   if (isVibeItemHeldBySchedule(item, nowMs))
     return isVibeItemSchedulePaused(item)
@@ -268,6 +281,7 @@ export function vibeBoardSettingsReply(snapshot: VibeBoardSnapshot): VibeBoardTo
     ...(snapshot.failedDeployCount ? { failedDeployCount: snapshot.failedDeployCount } : {}),
     ...(snapshot.activeDeployCount ? { activeDeployCount: snapshot.activeDeployCount } : {}),
     ...(snapshot.keptWorktreeCount ? { keptWorktreeCount: snapshot.keptWorktreeCount } : {}),
+    ...(snapshot.finishedWorktrees ? { finishedWorktrees: snapshot.finishedWorktrees } : {}),
     ...(snapshot.schedulerStall ? { schedulerStall: snapshot.schedulerStall } : {}),
   };
   return leases.length === 0

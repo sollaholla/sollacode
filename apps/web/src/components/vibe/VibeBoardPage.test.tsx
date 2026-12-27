@@ -27,6 +27,7 @@ import {
   type VibeBoardSteeringState,
   type VibeItem,
   type VibeItemId,
+  type VibeItemWait,
   type VibeMergeGroupId,
   type VibeNote,
   type VibeNoteId,
@@ -34,6 +35,7 @@ import {
   type VibeReleaseId,
   type VibeReview,
   type VibeTag,
+  NonNegativeInt,
 } from "@t3tools/contracts";
 import { VIBE_ATTENTION_ASK_MAX_LENGTH } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
@@ -877,6 +879,12 @@ function makeSnapshot(overrides: {
     availableBranches: ["main"],
   };
 }
+
+const finishedWorktrees = {
+  count: NonNegativeInt.make(3),
+  bytes: NonNegativeInt.make(52 * 1024 ** 3),
+  unmeasured: NonNegativeInt.make(0),
+};
 
 function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
@@ -3084,11 +3092,11 @@ describe("VibeBoardPage", () => {
     try {
       for (const [statuses, label, description] of [
         [["waiting-resource"], "Waiting", "1 item waiting for host resources"],
-        [["waiting-merge"], "Waiting", "1 item waiting for merge"],
+        [["waiting-merge"], "Waiting", "1 item waiting for another item, a chat or a time"],
         [
           ["waiting-resource", "waiting-merge"],
           "Waiting",
-          "1 item waiting for host resources · 1 item waiting for merge",
+          "1 item waiting for host resources · 1 item waiting for another item, a chat or a time",
         ],
         [
           ["working", "waiting-resource"],
@@ -3098,7 +3106,7 @@ describe("VibeBoardPage", () => {
         [
           ["working", "waiting-merge"],
           "Running",
-          "1 active agent running · 1 item waiting for merge",
+          "1 active agent running · 1 item waiting for another item, a chat or a time",
         ],
         [["working"], "Running", "1 active agent running"],
         [["waiting-resource"], "Waiting", "1 item waiting for host resources"],
@@ -7287,6 +7295,170 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
+    "fits the finished-worktrees line, a waiting card and every kind of kept row on phones and desktop",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const GB = 1024 ** 3;
+      // One size is still missing, which makes the longest line.
+      const finished = { ...finishedWorktrees, unmeasured: NonNegativeInt.make(1) };
+      const waiting: VibeItem = {
+        ...makeItem("waiting", "queued"),
+        title: "Add keyboard shortcuts",
+        spaceWait: {
+          message: "Not enough room.",
+          neededBytes: NonNegativeInt.make(14 * GB),
+          freeBytes: NonNegativeInt.make(9 * GB),
+          finishedWorktrees: finished,
+        },
+      };
+      const usageRow = (name: string, title: string, gb: number, fields: object = {}) => ({
+        worktreePath: `/Users/me/worktrees/acme/vibe-${name}`,
+        title,
+        bytes: gb * GB,
+        state: "protected",
+        ...fields,
+      });
+      const keptRow = (name: string, title: string, fields: object) => ({
+        itemId: `item-${name}`,
+        title,
+        worktreePath: `/Users/me/worktrees/acme/vibe-${name}`,
+        branch: `vibe/${name}`,
+        mergedCommit: "abcdef123456",
+        reason: "remove-failed",
+        detail: "",
+        removableCleanly: false,
+        keepWorktree: false,
+        ...fields,
+      });
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 3,
+          cleanRemovableCount: 1,
+          notes: [],
+          freeBytes: 13 * GB,
+          usage: [
+            usageRow("flags", "Faster startup on slow drives", 21, { state: "review" }),
+            usageRow("deploying", "Remember the last open tab", 14, { cause: "deploy" }),
+            usageRow("chat", "Import settings from a file", 9, {
+              itemId: "item-chat",
+              cause: "chat",
+              chatTitle: "Try the importer with a very long list of old settings",
+            }),
+            usageRow("failed", "Quieter notifications", 5, {
+              itemId: "item-failed",
+              cause: "failed-deploy",
+            }),
+            usageRow("unknown", "Sort projects by name", 2, { state: "unverified" }),
+            usageRow("clean", "Fix the date picker", 1, { state: "clean" }),
+          ],
+          keptDetails: [
+            keptRow("flags", "Faster startup on slow drives", {
+              cause: "git-flags",
+              detail: "1 file is marked skip-worktree.",
+              dirtyFiles: ["Skip-worktree · config/local.json"],
+              dirtyFileCount: 1,
+              discardable: true,
+              discardToken: "token-flags",
+            }),
+            keptRow("unknown", "Sort projects by name", {
+              cause: "unknown",
+              detail: "Could not verify inactivity.",
+            }),
+            keptRow("clean", "Fix the date picker", { reason: null, removableCleanly: true }),
+          ],
+        },
+      }));
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [waiting] }),
+        usesWorktrees: true,
+        finishedWorktrees: finished,
+      });
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      container.style.cssText = "display:flex;flex-direction:column;height:100dvh";
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const expectInside = (element: Element, width: number) => {
+        const rect = element.getBoundingClientRect();
+        expect(rect.left).toBeGreaterThanOrEqual(0);
+        expect(rect.right).toBeLessThanOrEqual(width + 1);
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+      };
+      try {
+        for (const [width, height, dark] of [
+          [320, 700, false],
+          [390, 844, true],
+          [430, 932, false],
+          [1280, 800, false],
+          [1280, 800, true],
+        ] as const) {
+          document.documentElement.classList.toggle("dark", dark);
+          await page.viewport(width, height);
+          await render();
+
+          const strip = container.querySelector('[data-testid="vibe-board-finished-worktrees"]')!;
+          expectInside(strip, width);
+          expect(strip.textContent).toContain(
+            "3 finished tickets still use at least 52 GB here. 1 size isn't known yet.",
+          );
+          const seeWhy = strip.querySelector("button")!;
+          expect(seeWhy.getBoundingClientRect().height).toBeLessThan(36);
+          expect(strip.getBoundingClientRect().height).toBeLessThan(96);
+
+          const wait = container.querySelector(
+            '[data-testid="vibe-item-space-wait-waiting"] span',
+          )!;
+          expect(wait.textContent).toContain("1 size isn't known yet.");
+          // Nothing of it is cut off.
+          expect(wait.scrollHeight).toBeLessThanOrEqual(wait.clientHeight + 1);
+
+          seeWhy.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
+          const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+            el.textContent?.includes("Storage & archive"),
+          )!;
+          const rows = Array.from(dialog.querySelectorAll("details"));
+          expect(
+            rows.map((row) => row.querySelector("summary > span > span + span")!.textContent),
+          ).toEqual([
+            "Hidden Git settingsShipped1 flagged file",
+            "Waits for a deploy",
+            "Open in a chat",
+            "Held by a failed deploy",
+            "Reason unknownShipped",
+            "Ready to removeShipped",
+          ]);
+          for (const row of rows) {
+            await act(async () => row.querySelector("summary")!.click());
+            expect(row.open).toBe(true);
+            expectInside(row, width);
+          }
+          expect(dialog.textContent).not.toContain("/Users/me");
+          await act(async () =>
+            Array.from(dialog.querySelectorAll("button"))
+              .find((button) => button.textContent === "Close")!
+              .click(),
+          );
+          await expect.poll(() => document.activeElement).toBe(seeWhy);
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        fixture.cleanupStorage.mockReset();
+        fixture.cleanupStorage.mockImplementation(async () => ({
+          _tag: "Success" as const,
+          value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+        }));
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
     "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
     async () => {
       const { page, userEvent } = await import("vite-plus/test/browser");
@@ -7755,7 +7927,7 @@ describe("VibeBoardPage", () => {
       );
       expect(dialog!.textContent).toContain("Owner unknown");
       const unknown = Array.from(dialog!.querySelectorAll("details")).find((row) =>
-        row.textContent?.includes("/worktrees/acme/vibe-unknown"),
+        row.textContent?.includes("…/acme/vibe-unknown"),
       );
       expect(unknown?.textContent).toContain("Copy path");
       expect(unknown?.textContent).not.toContain("Discard");
@@ -7846,7 +8018,8 @@ describe("VibeBoardPage", () => {
       await render();
       await act(async () => buttonIn(container, "Clean up")!.click());
       const rows = Array.from(document.querySelectorAll('[role="dialog"] details'));
-      const rowOf = (path: string) => rows.find((row) => row.textContent?.includes(path))!;
+      const rowOf = (path: string) =>
+        rows.find((row) => row.textContent?.includes(`…/${path.split("/").slice(-2).join("/")}`))!;
       expect(buttonIn(rowOf(working.worktreePath!), "Reset…")).toBeUndefined();
       const left = rowOf(leftover.worktreePath);
       expect(left.textContent).toContain("Left by a reset");
@@ -7868,6 +8041,102 @@ describe("VibeBoardPage", () => {
       expect(fixture.cleanupStorage).toHaveBeenLastCalledWith(
         expect.objectContaining({ input: expect.objectContaining({ dryRun: true }) }),
       );
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("says what finished tickets use while space is short, and opens the reasons from there", async () => {
+    const worktreePath = "/Users/me/worktrees/acme/vibe-shipped";
+    const waiting: VibeItem = {
+      ...makeItem("waiting", "queued"),
+      spaceWait: {
+        message: "Not enough room.",
+        neededBytes: NonNegativeInt.make(14 * 1024 ** 3),
+        freeBytes: NonNegativeInt.make(9 * 1024 ** 3),
+        finishedWorktrees,
+      },
+    };
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: {
+        removedWorktrees: 0,
+        removedBranches: 0,
+        keptWorktrees: 0,
+        cleanRemovableCount: 0,
+        notes: [],
+        keptDetails: [],
+        usage: [
+          {
+            worktreePath,
+            title: "Shipped card",
+            state: "protected",
+            cause: "chat",
+            chatTitle: "Poke at the result",
+            bytes: 4096,
+          },
+          {
+            worktreePath: "/Users/me/worktrees/acme/vibe-held",
+            itemId: "held",
+            title: "Held card",
+            state: "protected",
+            cause: "failed-deploy",
+            bytes: 2048,
+          },
+        ],
+      },
+    }));
+    // No worktrees in use and nothing cleanup counts: only the line points here.
+    const held: VibeItem = { ...makeItem("held", "done"), title: "Held card" };
+    const quiet = makeSnapshot({ items: [waiting, held] });
+    fixture.boardResult = AsyncResult.success({ ...quiet, finishedWorktrees });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    const strip = () => container.querySelector('[data-testid="vibe-board-finished-worktrees"]');
+    try {
+      await render();
+      expect(strip()?.querySelector('[role="status"]')?.textContent).toBe(
+        "3 finished tickets still use 52 GB here",
+      );
+      expect(strip()!.closest('[data-testid="vibe-board-alerts"]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="vibe-item-space-wait-waiting"]')?.textContent,
+      ).toContain("3 finished tickets still use 52 GB here.");
+
+      await act(async () => strip()!.querySelector("button")!.click());
+      const [row, heldRow] = document.querySelectorAll('[role="dialog"] details');
+      const openItem = (of: Element) =>
+        Array.from(of.querySelectorAll("button")).find(
+          (button) => button.textContent === "Open item",
+        );
+      expect(row!.querySelector("summary")!.textContent).toContain("Open in a chat");
+      // Its ticket is gone from the board.
+      expect(openItem(row!)).toBeUndefined();
+      expect(row!.textContent).toContain(
+        "Answer anything the chat “Poke at the result” still asks",
+      );
+      expect(row!.textContent).toContain("…/acme/vibe-shipped");
+      expect(row!.textContent).not.toContain("/Users/me");
+
+      // The way out of a failed deploy is in its ticket.
+      expect(heldRow!.textContent).toContain("open it and choose Delete item");
+      await act(async () => openItem(heldRow!)!.click());
+      const ticket = document.querySelector('[role="dialog"]')!;
+      expect(ticket.textContent).not.toContain("Storage & archive");
+      expect(ticket.textContent).toContain("Held card");
+
+      fixture.boardResult = AsyncResult.success(quiet);
+      await render();
+      expect(strip()).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-board-alerts"]')).toBeNull();
     } finally {
       fixture.cleanupStorage.mockReset();
       fixture.cleanupStorage.mockImplementation(async () => ({
@@ -13625,6 +13894,138 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  describe("a wait for something no person has to do", () => {
+    const wait: VibeItemWait = {
+      target: { kind: "chat", threadId: "scans" as ThreadId, title: "Test results" },
+      sentence: "ten scans are still running",
+      setBy: { kind: "builder" },
+      setAt: "2026-12-10T10:00:00.000Z",
+      latestAt: "2026-12-11T10:00:00.000Z",
+      criteria: [{ id: "C7", text: "All ten scans pass." }],
+      state: "waiting",
+    };
+    const active: VibeItem = {
+      ...makeItem("waiter", "waiting-merge"),
+      title: "Build dashboard card",
+      wait,
+    };
+    const queued: VibeItem = {
+      ...makeItem("queued-waiter", "queued"),
+      title: "Send the weekly summary",
+      wait: {
+        target: { kind: "time", at: "2099-12-28T14:00:00.000Z" },
+        sentence: "the nightly export is done by then",
+        setBy: { kind: "chat", threadId: "steer" as ThreadId, title: "Release planning" },
+        setAt: "2026-12-10T10:00:00.000Z",
+        criteria: [],
+        state: "waiting",
+      },
+    };
+    const open = async (items: ReadonlyArray<VibeItem>) => {
+      fixture.clearMergeWait.mockClear();
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ autoDequeue: false, items }));
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const board = renderBoard(container);
+      await board.render();
+      return {
+        container,
+        render: board.render,
+        find: (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`),
+        close: async () => {
+          await board.unmount();
+          container.remove();
+        },
+      };
+    };
+
+    it("shows who it waits for, why, since when and who set it, outside Needs you", async () => {
+      const board = await open([active]);
+      try {
+        expect(board.find("vibe-item-merge-wait-waiter")?.textContent).toBe("Waiting");
+        const line = board.find("vibe-item-wait-waiter")!.textContent!;
+        expect(line).toContain("Waiting for Test results chat: ten scans are still running");
+        expect(line).toMatch(/Since .*Dec.* · set by the Builder/u);
+        expect(board.container.textContent).not.toContain("Needs you");
+        const end = board.find("vibe-item-clear-merge-wait-waiter")!;
+        expect(end.textContent).toBe("End the wait");
+        await act(async () => end.click());
+        expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "waiter" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("shows the wait of a queued ticket and offers to end it instead of Start", async () => {
+      const board = await open([queued, makeItem("next", "queued")]);
+      try {
+        const card = document.getElementById("vibe-item-card-queued-waiter")!.parentElement!;
+        const line = board.find("vibe-item-wait-queued-waiter")!.textContent!;
+        expect(line).toMatch(/Waiting until .*2099.*: the nightly export is done by then/u);
+        expect(line).toContain('set by the chat "Release planning"');
+        const labels = [...card.parentElement!.querySelectorAll("button")].map(
+          (entry) => entry.textContent,
+        );
+        expect(labels).toContain("End the wait");
+        expect(labels.some((label) => label?.startsWith("Start"))).toBe(false);
+        await act(async () => board.find("vibe-item-clear-merge-wait-queued-waiter")!.click());
+        expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "queued-waiter" },
+        });
+      } finally {
+        await board.close();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "stays inside its card from desktop to 320px",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const board = await open([active, queued]);
+        try {
+          for (const width of [1280, 430, 390, 320]) {
+            await act(async () => page.viewport(width, 760));
+            await board.render();
+            for (const [lane, id] of [
+              ["In progress", "waiter"],
+              ["Queue", "queued-waiter"],
+            ] as const) {
+              if (width < 768) {
+                const tab = [...board.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                  (entry) => entry.textContent?.startsWith(lane),
+                )!;
+                await act(async () => tab.click());
+              }
+              const card = document
+                .getElementById(`vibe-item-card-${id}`)!
+                .parentElement!.getBoundingClientRect();
+              for (const part of ["merge-wait", "wait", "clear-merge-wait"]) {
+                const element = board.find(`vibe-item-${part}-${id}`)!;
+                const box = element.getBoundingClientRect();
+                expect(box.width).toBeGreaterThan(0);
+                expect(box.left).toBeGreaterThanOrEqual(card.left);
+                expect(box.right).toBeLessThanOrEqual(card.right);
+                expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+              }
+              // The badge keeps its descenders.
+              const label = board.find(`vibe-item-merge-wait-${id}`)!.querySelector("span")!;
+              expect(label.scrollHeight).toBeLessThanOrEqual(label.clientHeight);
+            }
+          }
+        } finally {
+          await board.close();
+        }
+      },
+      20_000,
+    );
   });
 
   describe("a wait that needs someone", () => {

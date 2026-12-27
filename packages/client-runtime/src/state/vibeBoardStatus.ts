@@ -199,7 +199,7 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
         if (count) parts.push(`${count} ${count === 1 ? "item" : "items"} waiting for ${reason}`);
       };
       addWait(status.waitingResource ?? 0, "host resources");
-      addWait(status.waitingMerge ?? 0, "merge");
+      addWait(status.waitingMerge ?? 0, "another item, a chat or a time");
       return parts.join(" · ");
     }
     case "idle":

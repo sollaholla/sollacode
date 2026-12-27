@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import { describeVibeFinishedWorktrees } from "@t3tools/shared/vibe";
 import * as Schema from "effect/Schema";
 import { HardDriveIcon } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
@@ -32,7 +33,18 @@ const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 const GB = 1024 ** 3;
 const MAX_RESERVE_GB = VIBE_MAX_WORKTREE_RESERVE_BYTES / GB;
 
-/** The card's one-line reason why an item, or its review, has not started. */
+/** Adds how much finished tickets still use to the text of a wait for disk space. */
+export function withVibeFinishedWorktrees(
+  text: string,
+  wait: NonNullable<VibeItem["spaceWait"]>,
+): string {
+  if (!wait.finishedWorktrees) return text;
+  return [text, describeVibeFinishedWorktrees(wait.finishedWorktrees)]
+    .map((sentence) => sentence.replace(/\.?$/u, "."))
+    .join(" ");
+}
+
+/** The card's short reason why an item, or its review, has not started. */
 export function formatVibeSpaceWait(wait: NonNullable<VibeItem["spaceWait"]>): string {
   if (wait.neededBytes === null) return wait.message;
   const free =
@@ -41,7 +53,10 @@ export function formatVibeSpaceWait(wait: NonNullable<VibeItem["spaceWait"]>): s
     wait.promisedBytes === undefined
       ? ""
       : `, ${formatBytes(wait.promisedBytes)} of it for another checkout`;
-  return `Waiting for disk space: needs ${formatBytes(wait.neededBytes)}, ${free}${promised}`;
+  return withVibeFinishedWorktrees(
+    `Waiting for disk space: needs ${formatBytes(wait.neededBytes)}, ${free}${promised}`,
+    wait,
+  );
 }
 
 /** What a manual start leads to. An item without a worktree may still have to wait for room. */

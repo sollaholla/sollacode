@@ -3,6 +3,7 @@ import {
   describeVibeStuckWait,
   formatVibeResourceWaitLabel,
   formatVibeStuckBadge,
+  isVibeItemWaiting,
   type VibeStuckWait,
 } from "@t3tools/shared/vibe";
 import { GitMergeIcon, PanelRightOpenIcon, PlayIcon } from "lucide-react";
@@ -52,7 +53,7 @@ export function VibeStuckBadge({
       ? `${formatVibeResourceWaitLabel(item.resourceWait)}.`
       : null,
     describeVibeStuckWait(item, stuck),
-    item.status === "waiting-merge"
+    item.status === "waiting-merge" || isVibeItemWaiting(item)
       ? item.mergeWait?.reason
       : (item.mergeAfter ?? item.mergeGroup)?.reason,
   ];

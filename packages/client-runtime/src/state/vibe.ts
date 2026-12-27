@@ -149,6 +149,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemMergeAnyway,
       scheduler: mutationScheduler,
     }),
+    continueAnyway: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-continue-anyway",
+      tag: WS_METHODS.vibeItemContinueAnyway,
+      scheduler: mutationScheduler,
+    }),
     clearDone: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:board-clear-done",
       tag: WS_METHODS.vibeClearDone,

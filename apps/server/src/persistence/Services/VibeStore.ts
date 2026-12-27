@@ -5,6 +5,7 @@ import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
   type ChatImageAttachment,
+  type EnvironmentId,
   IsoDateTime,
   type CommandId,
   ModelSelection,
@@ -41,6 +42,8 @@ import {
   VibeReview,
   VibeItemId,
   type VibeItemMergeWaitResolution,
+  type VibeItemWaitCriterion,
+  type VibeWaitActor,
   VibeActor,
   type VibeMergeAfter,
   VibeMergeGroupId,
@@ -248,6 +251,21 @@ export interface DeletedWorktree {
   readonly branch: string;
   readonly baseBranch: string;
   readonly checkoutId: string;
+}
+
+/** An item's worktree while no agent works in it. */
+export interface ParkedWorktree {
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly worktreePath: string;
+  readonly updatedAt: string;
+  /** The item is Done. */
+  readonly finished: boolean;
+  readonly completedAt: string | null;
+  /** A failed deploy waits for this item, whatever became of the item itself. */
+  readonly deployHeld: boolean;
+  readonly keepWorktree: boolean;
 }
 
 /** A hidden Git ref holding work that a reset removed from an item's checkout. */
@@ -527,19 +545,62 @@ export interface VibeResourceLeaseRow {
   readonly grantedAt: IsoDateTime | null;
 }
 
-export interface VibeMergeWaitRow {
+/** What a saved wait is for, beside the `targetItem*` fields every row has. */
+export interface VibeWaitDetails {
+  readonly kind: "item" | "chat" | "time";
+  /** The chat a `chat` wait names. `environmentId` is `null` for one on this computer. */
+  readonly chat: {
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId | null;
+    readonly computer: string | null;
+  } | null;
+  /** When a `time` wait ends. */
+  readonly until: IsoDateTime | null;
+  /** When the ticket goes to Needs you if nothing ended the wait before. */
+  readonly latestAt: IsoDateTime | null;
+  /** `null` for a wait saved before this was recorded; a Builder set those. */
+  readonly setBy: VibeWaitActor | null;
+  readonly criteria: ReadonlyArray<VibeItemWaitCriterion>;
+}
+
+/** How a wait ended when `resolution` does not say. `continued`: the owner skipped its checks. */
+export type VibeWaitOutcome = "message" | "time" | "ended" | "continued";
+
+/** A row whose `kind` is `chat` or `time` has a placeholder `targetItemId`. */
+export interface VibeMergeWaitRow extends VibeWaitDetails {
   readonly seq: number;
   readonly projectId: ProjectId;
   readonly itemId: VibeItemId;
   readonly targetItemId: VibeItemId;
+  /** The other ticket's title, the chat's title, or a word for a time. */
   readonly targetItemTitle: string;
   readonly reason: string | null;
+  readonly outcome: VibeWaitOutcome | null;
   readonly state: VibeItemMergeWaitState;
   readonly resolution: VibeItemMergeWaitResolution | null;
   readonly mergedCommit: string | null;
   readonly mergedBranch: string | null;
   readonly requestedAt: IsoDateTime;
   readonly readyAt: IsoDateTime | null;
+}
+
+/** A message another chat sent a Builder while its ticket waited. */
+export interface VibeHeldMessage {
+  readonly messageId: MessageId;
+  readonly itemId: VibeItemId;
+  readonly senderThreadId: ThreadId;
+  readonly senderTitle: string | null;
+  readonly text: string;
+  /** What the ticket was waiting for when the message came, in words. */
+  readonly waitedFor: string;
+  readonly createdAt: IsoDateTime;
+}
+
+export interface VibeHeldMessageRow extends VibeHeldMessage {
+  /** The Builder prompt that took it along. */
+  readonly carriedBy: MessageId | null;
+  /** That prompt reached the chat, so the message has too. */
+  readonly delivered: boolean;
 }
 
 export interface VibeProcessSessionInfo {
@@ -868,13 +929,9 @@ export interface VibeStoreShape {
   readonly forgetBackupWorktreesDir: (
     path: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  /** Worktrees of items no agent is working on, for measuring their size. */
+  /** Worktrees of items no agent is working on, including finished ones a deploy holds. */
   readonly listParkedWorktrees: () => Effect.Effect<
-    ReadonlyArray<{
-      readonly projectId: ProjectId;
-      readonly worktreePath: string;
-      readonly updatedAt: string;
-    }>,
+    ReadonlyArray<ParkedWorktree>,
     ProjectionRepositoryError
   >;
   /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
@@ -898,6 +955,21 @@ export interface VibeStoreShape {
   /** Paths held by live sessions or open threads, excluding idle finished Vibe helpers. */
   readonly listActiveThreadWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * The chats behind `listActiveThreadWorktreePaths`. `helper` marks a finished
+   * item's own Builder, Reviewer, Advisor or Release chat, and `awaitsPerson` one
+   * with an open question or approval.
+   */
+  readonly listActiveWorktreeChats: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly worktreePath: string;
+      readonly title: string;
+      readonly helper: boolean;
+      readonly running: boolean;
+      readonly awaitsPerson: boolean;
+    }>,
     ProjectionRepositoryError
   >;
   /** Done items eligible to clear on a board (never includes items holding active deploy holds). */
@@ -1031,6 +1103,8 @@ export interface VibeStoreShape {
     readonly at: string;
   }) => Effect.Effect<void, ProjectionRepositoryError>;
   /** User messages stored in a chat after an event sequence, leaving out other chats' messages. */
+  /** The newest event's sequence, for an owner decision that no chat message or card carried. */
+  readonly latestEventSequence: () => Effect.Effect<number, ProjectionRepositoryError>;
   readonly listUserMessagesAfter: (input: {
     readonly threadId: ThreadId;
     readonly sequence: number;
@@ -1614,12 +1688,15 @@ export interface VibeStoreShape {
     readonly targetItemTitle: string;
     readonly reason: string | null;
     readonly requestedAt: IsoDateTime;
+    /** Omitted for a plain wait for another ticket. */
+    readonly details?: VibeWaitDetails;
   }) => Effect.Effect<VibeMergeWaitRow, ProjectionRepositoryError>;
   readonly updateMergeWait: (input: {
     readonly itemId: VibeItemId;
     readonly targetItemTitle: string;
     readonly state: VibeItemMergeWaitState;
     readonly resolution: VibeItemMergeWaitResolution | null;
+    readonly outcome?: VibeWaitOutcome | null;
     readonly mergedCommit: string | null;
     readonly mergedBranch: string | null;
     readonly readyAt: IsoDateTime | null;
@@ -1634,6 +1711,27 @@ export interface VibeStoreShape {
   readonly listReadyMergeWaiters: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
+
+  /** Keeps a message for the ticket's next Builder prompt. A known message ID changes nothing. */
+  readonly holdMessage: (
+    message: VibeHeldMessage,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly getHeldMessage: (
+    messageId: MessageId,
+  ) => Effect.Effect<Option.Option<VibeHeldMessageRow>, ProjectionRepositoryError>;
+  /** Everything held for a ticket since it was created, oldest first. */
+  readonly listHeldMessages: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeHeldMessageRow>, ProjectionRepositoryError>;
+  readonly carryHeldMessages: (input: {
+    readonly messageIds: ReadonlyArray<MessageId>;
+    readonly carriedBy: MessageId;
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Whether a message someone sent this chat is still on its way to the agent. */
+  readonly hasUnreadMessage: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
 
   // Durable Auto-intake runs
   readonly insertAutoIntakeRun: (

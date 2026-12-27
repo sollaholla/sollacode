@@ -146,6 +146,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           boards.mergeAnyway(input, { kind: "owner" }),
           { "rpc.aggregate": "vibe-item" },
         ),
+      [WS_METHODS.vibeItemContinueAnyway]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemContinueAnyway, boards.continueAnyway(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeReviewerEditDiff]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReviewerEditDiff, boards.inspectReviewerEdit(input), {
           "rpc.aggregate": "vibe-item",

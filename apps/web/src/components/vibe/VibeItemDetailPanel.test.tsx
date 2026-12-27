@@ -17,6 +17,7 @@ import type {
   VibeItemId,
   VibeMergeGroupId,
   VibeItemImage,
+  VibeItemWait,
   VibeMergeAfter,
   VibeNote,
   VibeNoteId,
@@ -48,6 +49,7 @@ const fixture = vi.hoisted(() => ({
   deleteItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  continueAnyway: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   liftMergeAfter: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   setContainedIn: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
@@ -144,6 +146,7 @@ vi.mock("../../state/vibe", () => ({
     durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
     clearMergeWait: { _tag: "clearMergeWait" },
+    continueAnyway: { _tag: "continueAnyway" },
     steerItem: { _tag: "steerItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -174,6 +177,7 @@ vi.mock("../../state/use-atom-command", () => ({
         decideHold: fixture.decideHold,
         startItem: fixture.startItem,
         clearMergeWait: fixture.clearMergeWait,
+        continueAnyway: fixture.continueAnyway,
         steerItem: fixture.steerItem,
         acceptItem: fixture.acceptItem,
       }) as Record<string, unknown>
@@ -298,6 +302,7 @@ async function renderPanel({
   onEditMergeAfter,
   onEditContainedIn,
   onEditMergeGroup,
+  canContinueAnyway,
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
@@ -330,6 +335,7 @@ async function renderPanel({
   readonly onEditContainedIn?: ComponentProps<typeof VibeItemDetailPanel>["onEditContainedIn"];
   readonly onEditMergeAfter?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeAfter"];
   readonly onEditMergeGroup?: ComponentProps<typeof VibeItemDetailPanel>["onEditMergeGroup"];
+  readonly canContinueAnyway?: boolean;
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
@@ -376,6 +382,7 @@ async function renderPanel({
             onEditMergeAfter={onEditMergeAfter}
             onEditContainedIn={onEditContainedIn}
             onEditMergeGroup={onEditMergeGroup}
+            canContinueAnyway={canContinueAnyway}
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
@@ -4506,6 +4513,164 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  describe("a wait for something no person has to do", () => {
+    const chatWait: VibeItemWait = {
+      target: { kind: "chat", threadId: "scans" as ThreadId, title: "Test results" },
+      sentence: "ten scans are still running",
+      setBy: { kind: "builder" },
+      setAt: "2026-12-10T10:00:00.000Z",
+      latestAt: "2026-12-11T10:00:00.000Z",
+      criteria: [
+        { id: "C7", text: "All ten scans pass." },
+        { id: "C9", text: "The scan report is attached." },
+      ],
+      state: "waiting",
+    };
+    const open = (overrides: Partial<VibeItem>, canContinueAnyway = true) =>
+      renderPanel({ item: makeItem(overrides), canContinueAnyway });
+    const find = (testId: string) =>
+      document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    const section = () => find("vibe-detail-merge-wait")!;
+    const dialog = () => find("vibe-continue-anyway-dialog");
+    const button = (scope: ParentNode, label: string) =>
+      [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+        (entry) => entry.textContent === label,
+      )!;
+
+    beforeEach(() => {
+      fixture.clearMergeWait.mockClear();
+      fixture.continueAnyway.mockClear();
+    });
+
+    it("says what it waits for, why, since when, who set it and what ends it", async () => {
+      const panel = await open({ status: "waiting-merge", wait: chatWait });
+      try {
+        const text = section().textContent!;
+        expect(text).toContain("Waiting for Test results chat");
+        expect(text).toContain("ten scans are still running");
+        expect(text).toMatch(/Since .*Dec.* · set by the Builder/u);
+        expect(text).toContain("All ten scans pass.");
+        expect(text).toContain("Once that chat writes to this item, this item goes on by itself.");
+        expect(text).toMatch(/If nothing comes by .*, it goes to Needs you\./u);
+        expect(panel.container.textContent).not.toContain("Waiting on merge");
+
+        await act(async () => button(section(), "End the wait").click());
+        expect(fixture.clearMergeWait).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: ITEM_ID },
+        });
+        expect(fixture.continueAnyway).not.toHaveBeenCalled();
+      } finally {
+        await panel.unmount();
+      }
+    });
+
+    it("names every check it skips before it continues anyway", async () => {
+      const panel = await open({ status: "waiting-merge", wait: chatWait });
+      try {
+        await act(async () => button(section(), "Continue anyway…").click());
+        const text = dialog()!.textContent!;
+        expect(text).toContain("waits for Test results chat: ten scans are still running");
+        expect(text).toContain("These 2 checks will be skipped:");
+        expect(text).toContain("All ten scans pass.");
+        expect(text).toContain("The scan report is attached.");
+        expect(text).toContain("the Reviewer is told");
+        expect(fixture.continueAnyway).not.toHaveBeenCalled();
+
+        await act(async () => button(dialog()!, "Continue anyway").click());
+        expect(fixture.continueAnyway).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: ITEM_ID, expectedSetAt: chatWait.setAt, criteria: ["C7", "C9"] },
+        });
+        await vi.waitFor(() => expect(dialog()).toBeNull());
+      } finally {
+        await panel.unmount();
+      }
+    });
+
+    it("shows a wait that changed meanwhile before anyone can continue", async () => {
+      const panel = await open({ status: "waiting-merge", wait: chatWait });
+      const latest: VibeItemWait = {
+        ...chatWait,
+        setAt: "2026-12-10T12:00:00.000Z",
+        criteria: [{ id: "C8", text: "The totals match." }],
+      };
+      try {
+        await act(async () => button(section(), "Continue anyway…").click());
+        await panel.rerender({ item: makeItem({ status: "waiting-merge", wait: latest }) });
+        expect(dialog()!.textContent).toContain("This wait was changed while you were reading.");
+        await act(async () => button(dialog()!, "Show new wait").click());
+        expect(fixture.continueAnyway).not.toHaveBeenCalled();
+        expect(dialog()!.textContent).toContain("This check will be skipped:");
+        expect(dialog()!.textContent).toContain("The totals match.");
+
+        await panel.rerender({ item: makeItem({ status: "working" }) });
+        expect(dialog()!.textContent).toContain("its wait has ended");
+        expect(button(dialog()!, "Continue anyway")).toBeUndefined();
+      } finally {
+        await panel.unmount();
+      }
+    });
+
+    it("keeps the dialog open and says why when the server refuses", async () => {
+      fixture.continueAnyway.mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(new VibeInvalidRequestError({ detail: "End the wait instead." })),
+        ),
+      );
+      const panel = await open({ status: "waiting-merge", wait: { ...chatWait, criteria: [] } });
+      try {
+        await act(async () => button(section(), "Continue anyway…").click());
+        expect(dialog()!.textContent).toContain("This wait names no checks, so none is skipped.");
+        await act(async () => button(dialog()!, "Continue anyway").click());
+        await vi.waitFor(() =>
+          expect(dialog()!.querySelector('[role="alert"]')?.textContent).toContain(
+            "End the wait instead.",
+          ),
+        );
+      } finally {
+        await panel.unmount();
+      }
+    });
+
+    it("offers no skipping where the board's computer cannot do it", async () => {
+      const panel = await open({ status: "waiting-merge", wait: chatWait }, false);
+      try {
+        expect(button(section(), "Continue anyway…")).toBeUndefined();
+        expect(button(section(), "End the wait")).toBeDefined();
+      } finally {
+        await panel.unmount();
+      }
+    });
+
+    it("shows the wait of a queued item in place of Start now", async () => {
+      const panel = await open({
+        status: "queued",
+        workerThreadId: null,
+        wait: {
+          target: { kind: "time", at: "2099-12-28T14:00:00.000Z" },
+          sentence: "the nightly export is done by then",
+          setBy: { kind: "chat", threadId: "steer" as ThreadId, title: "Release planning" },
+          setAt: chatWait.setAt,
+          criteria: [],
+          state: "waiting",
+        },
+      });
+      try {
+        const text = section().textContent!;
+        expect(text).toMatch(/Waiting until .*2099/u);
+        expect(text).toContain('set by the chat "Release planning"');
+        expect(text).toContain("It keeps its place in the queue");
+        expect(panel.container.textContent).not.toContain("Start now");
+        await panel.rerender({ item: makeItem({ status: "queued", workerThreadId: null }) });
+        expect(section()).toBeNull();
+        expect(panel.container.textContent).toContain("Start now");
+      } finally {
+        await panel.unmount();
+      }
+    });
+  });
+
   it("shows who holds a merge and what follows, and offers no change where it cannot be made", async () => {
     const held = (mergeWhenMet: boolean) =>
       makeItem({
@@ -5151,6 +5316,20 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, abandonDeploy: true },
       });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("offers Delete item on a finished ticket, which the storage dialog sends its owner to", async () => {
+    const panel = await renderPanel({
+      item: makeItem({ status: "done", completedAt: "2026-12-10T10:06:00.000Z" }),
+      // The board lists no deploy holds for finished tickets.
+      heldDeployReleaseIds: [],
+    });
+    try {
+      expect(buttonLabels(panel.container)).toContain("Delete item");
+      expect(buttonLabels(panel.container)).not.toContain("Abandon deploy & delete");
     } finally {
       await panel.unmount();
     }

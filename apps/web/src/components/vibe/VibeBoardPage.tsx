@@ -88,14 +88,15 @@ import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/sha
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
+  describeVibeFinishedWorktrees,
   isVibeContained,
+  isVibeItemWaiting,
   describeVibeMergeGroup,
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   describeVibeBoardHold,
   findVibeStuckWaits,
   formatVibeItemStatusLabel,
-  formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeReleaseDeployLabel,
   formatVibeResourceEstimate,
@@ -146,7 +147,6 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
-  GitMergeIcon,
   GripVerticalIcon,
   HardDriveIcon,
   HammerIcon,
@@ -295,6 +295,13 @@ import { VibeBulkBar, VibeBulkSelectToggle } from "./VibeBulkSelect";
 import { useVibeBulkSelect } from "./useVibeBulkSelect";
 import type { VibeBulkLane } from "./vibeBulkSelection";
 import { useAutoDequeueResumeLabel, VibeAutoDequeueTimer } from "./VibeAutoDequeueTimer";
+import {
+  describeVibeEndedWait,
+  vibeEndWaitLabel,
+  vibeItemWait,
+  VibeWaitBadge,
+  VibeWaitLine,
+} from "./VibeItemWait";
 import {
   VibeStuckBadge,
   vibeUnblockLabel,
@@ -1466,6 +1473,9 @@ function VibeItemCard({
           : []),
       ];
   const waitsForGroup = isVibeWaitingForMergeGroup(item);
+  // Its latest note only repeats what the wait line says.
+  const wait = vibeItemWait(item);
+  const waits = wait?.state === "waiting";
   // Passed work that only waits for its hold or its group: that is what its card has to say.
   const mergeHeld =
     waitsForGroup || (item.status === "ready-to-release" && item.mergeAfter != null);
@@ -1515,22 +1525,8 @@ function VibeItemCard({
           >
             <span className="truncate">{formatVibeResourceWaitLabel(item.resourceWait)}</span>
           </span>
-        ) : item.status === "waiting-merge" ? (
-          <span
-            data-testid={`vibe-item-merge-wait-${item.itemId}`}
-            title={
-              item.mergeWait?.reason
-                ? `${formatVibeMergeWaitLabel(item.mergeWait)} — ${item.mergeWait.reason}`
-                : formatVibeMergeWaitLabel(item.mergeWait)
-            }
-            className={cn(
-              VIBE_CARD_STATUS_BADGE_CLASS,
-              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
-            )}
-          >
-            <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{formatVibeMergeWaitLabel(item.mergeWait)}</span>
-          </span>
+        ) : item.status === "waiting-merge" || isVibeItemWaiting(item) ? (
+          <VibeWaitBadge item={item} />
         ) : !isKnownVibeItemStatus(item.status) ? (
           <span
             data-testid={`vibe-item-unknown-status-${item.itemId}`}
@@ -1886,11 +1882,16 @@ function VibeItemCard({
           )}
         >
           <HardDriveIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span className="line-clamp-3 min-w-0 wrap-anywhere tabular-nums">
+          <span
+            className={cn(
+              "min-w-0 wrap-anywhere tabular-nums",
+              item.spaceWait.finishedWorktrees ? "line-clamp-6" : "line-clamp-3",
+            )}
+          >
             <RedactedInlineText text={formatVibeSpaceWait(item.spaceWait)} />
           </span>
         </div>
-      ) : mergeHeld ? null : activity ? (
+      ) : mergeHeld || waits ? null : activity ? (
         <div
           data-testid={
             activity.kind === "interruption"
@@ -1919,6 +1920,7 @@ function VibeItemCard({
         </p>
       ) : null}
 
+      <VibeWaitLine item={item} />
       {waitSaidElsewhere ? null : <VibeMergeHoldLine item={item} />}
       {/* The badge of a stuck ticket names the group already when the group is what it waits for. */}
       {waitsForGroup &&
@@ -2160,9 +2162,13 @@ function VibeItemCard({
                   size="xs"
                   variant="outline"
                   data-testid={`vibe-item-clear-merge-wait-${item.itemId}`}
-                  aria-label={`Resume without it: ${item.title} goes on without ${item.mergeWait?.targetItemTitle ?? "the other ticket"}`}
+                  aria-label={
+                    wait?.target.kind === "item"
+                      ? `Resume without it: ${item.title} goes on without ${wait.target.title}`
+                      : `End the wait of ${item.title}`
+                  }
                   disabled={clearMergeWaitDisabled}
-                  title={`Go on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot`}
+                  title={describeVibeEndedWait(item)}
                   className={cn(
                     VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
                     "shrink-0",
@@ -2176,7 +2182,7 @@ function VibeItemCard({
                   }}
                 >
                   {canUnblock ? null : <PlayIcon className="size-2.5" aria-hidden="true" />}
-                  Resume without it
+                  {vibeEndWaitLabel(wait)}
                 </Button>
               ) : null}
               {hasSwapMenu ? (
@@ -2312,6 +2318,8 @@ interface VibeCardActions {
   /** Selects or deselects the card while its lane selects several. */
   readonly bulkToggle: (itemId: VibeItemId, range: boolean) => void;
   readonly unblock: VibeUnblockHandler;
+  /** Ends the wait of a ticket, so it goes on without skipping any check. */
+  readonly endWait: (item: VibeItem) => void;
   readonly mergeHold: VibeMergeHoldHandlers;
   readonly mergeGroup: VibeMergeGroupHandlers;
 }
@@ -2385,6 +2393,8 @@ interface QueuedCardProps extends VibeListCardProps {
   /** The active items this one could replace. Empty while a slot is free. */
   readonly swapOptions: ReadonlyArray<SwappableActiveOption>;
   readonly addSlotOffer: VibeAddSlotOffer | null;
+  /** Set while the ticket it waits for needs someone. */
+  readonly stuckWait: VibeStuckCardWait | undefined;
 }
 
 /** The queued card itself. Separate from its drag wrapper, which redraws on every drag movement. */
@@ -2409,9 +2419,12 @@ const QueuedCard = memo(function QueuedCard({
   const parked = vibeItemHoldVetoed(item);
   // Its work is already in another ticket, so there is nothing to start.
   const contained = isVibeContained(item);
+  // It starts once its wait is over, so the card offers to end that instead.
+  const waits = isVibeItemWaiting(item);
   const slotsFull = capacityLabel !== null;
   const nothingToSwap = slotsFull && swapOptions.length === 0;
-  const canSwapStart = !contained && !held && !parked && slotsFull && swapOptions.length > 0;
+  const canSwapStart =
+    !contained && !waits && !held && !parked && slotsFull && swapOptions.length > 0;
   const mobileActions: ReadonlyArray<MobileCardAction> = [
     {
       id: "move-top",
@@ -2445,7 +2458,19 @@ const QueuedCard = memo(function QueuedCard({
       disabled: isLast,
       onSelect: () => actions.move(item.itemId, "bottom"),
     },
-    ...(contained
+    ...(waits
+      ? [
+          {
+            id: "clear-merge-wait",
+            label: vibeEndWaitLabel(vibeItemWait(item)),
+            icon: <PlayIcon className="size-4" />,
+            separatorBefore: true,
+            disabled: busy,
+            onSelect: () => actions.endWait(item),
+          },
+        ]
+      : []),
+    ...(contained || waits
       ? []
       : [
           {
@@ -2495,7 +2520,10 @@ const QueuedCard = memo(function QueuedCard({
       workflowChats={resolveVibeItemWorkflowChats({ item, reviews, recentReleases })}
       onSelect={(event) => actions.open(item.itemId, event.currentTarget)}
       onBulkToggle={actions.bulkToggle}
-      onStart={canSwapStart || contained ? undefined : () => actions.start(item)}
+      onStart={canSwapStart || contained || waits ? undefined : () => actions.start(item)}
+      onClearMergeWait={waits ? () => actions.endWait(item) : undefined}
+      clearMergeWaitDisabled={busy}
+      onUnblock={actions.unblock}
       startDisabled={held || parked || busy || nothingToSwap}
       startTooltip={startTooltip}
       swapOptions={canSwapStart ? swapOptions : undefined}
@@ -3122,6 +3150,7 @@ export function VibeBoardPage({
   const snapshotItemsRef = useLatestRef<ReadonlyArray<VibeItem>>(snapshot?.items ?? []);
   const keptWorktreeCountRef = useLatestRef(keptWorktreeCount);
   const usesWorktreesRef = useLatestRef(snapshot?.usesWorktrees === true);
+  const hasFinishedWorktreesRef = useLatestRef(snapshot?.finishedWorktrees !== undefined);
 
   const buildFallbackKeptDetails = useCallback(
     (keptCount: number): ReadonlyArray<VibeKeptWorktreeDetail> => {
@@ -3190,7 +3219,11 @@ export function VibeBoardPage({
       setStorageInspection(null);
       return;
     }
-    if (keptWorktreeCountRef.current > 0 || usesWorktreesRef.current) {
+    if (
+      keptWorktreeCountRef.current > 0 ||
+      usesWorktreesRef.current ||
+      hasFinishedWorktreesRef.current
+    ) {
       void inspectStorage();
     } else {
       setStorageInspection({
@@ -5188,7 +5221,8 @@ export function VibeBoardPage({
       draggingQueuedItem &&
       draggingItem &&
       !heldByBlocker(draggingItem) &&
-      !vibeItemHoldVetoed(draggingItem),
+      !vibeItemHoldVetoed(draggingItem) &&
+      !isVibeItemWaiting(draggingItem),
     ) &&
     (!slotsFull || swappableActiveItems.length > 0);
   const inProgressDropHint = !slotsFull
@@ -5361,15 +5395,15 @@ export function VibeBoardPage({
         const failure = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: `Could not resume "${item.title}"`,
+          title: `Could not end the wait of "${item.title}"`,
           description: failure instanceof Error ? failure.message : String(failure),
         });
         return;
       }
       toastManager.add({
         type: "success",
-        title: `Cleared merge wait on "${item.title}"`,
-        description: `It goes on without the work from "${item.mergeWait?.targetItemTitle ?? "the other ticket"}", on the next free slot.`,
+        title: `Ended the wait of "${item.title}"`,
+        description: describeVibeEndedWait(item),
       });
     } finally {
       markItemPending(item.itemId, false);
@@ -5826,6 +5860,7 @@ export function VibeBoardPage({
     retry: (item) => void handleRetryItem(item),
     bulkToggle: bulk.toggle,
     unblock: handleUnblock,
+    endWait: (item) => void handleClearMergeWait(item),
     mergeHold: {
       edit: (itemId) => openMergeDialog("merge-after", itemId),
       lift: (item) => void handleLiftMergeAfter(item),
@@ -5850,6 +5885,7 @@ export function VibeBoardPage({
       retry: (...args) => latestCardActions.current.retry(...args),
       bulkToggle: (...args) => latestCardActions.current.bulkToggle(...args),
       unblock: (...args) => latestCardActions.current.unblock(...args),
+      endWait: (...args) => latestCardActions.current.endWait(...args),
       mergeHold: {
         edit: (...args) => latestCardActions.current.mergeHold.edit(...args),
         lift: (...args) => latestCardActions.current.mergeHold.lift(...args),
@@ -6344,8 +6380,13 @@ export function VibeBoardPage({
   const soleReadyTitle =
     readyToReleaseItems.length === 1 ? readyToReleaseItems[0]?.title : undefined;
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
+  const finishedWorktrees = snapshot?.finishedWorktrees;
   const hasBoardAlerts =
-    schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
+    schedulerStall !== undefined ||
+    showQueueHoldBanner ||
+    showAttentionBanner ||
+    finishedWorktrees !== undefined ||
+    showReleaseBanner;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -8101,6 +8142,30 @@ export function VibeBoardPage({
                 />
               ) : null}
 
+              {finishedWorktrees ? (
+                <VibeBoardStrip
+                  data-testid="vibe-board-finished-worktrees"
+                  tone="amber"
+                  icon={<HardDriveIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Finished worktrees"
+                  title={describeVibeFinishedWorktrees(finishedWorktrees)}
+                  titleProps={{ className: "tabular-nums" }}
+                  actions={
+                    <VibeBoardStripActions>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={vibeBoardStripActionClass("amber")}
+                        onClick={() => setCleanupDialogOpen(true)}
+                      >
+                        See why
+                      </Button>
+                    </VibeBoardStripActions>
+                  }
+                />
+              ) : null}
+
               {/* Priority 3: Actionable release banner when passed worktree items await approval */}
               {showReleaseBanner ? (
                 <VibeBoardStrip
@@ -8568,6 +8633,9 @@ export function VibeBoardPage({
                                 capacityLabel={slotsFull ? capacityLabel : null}
                                 swapOptions={slotsFull ? swappableActiveItems : NO_SWAP_OPTIONS}
                                 addSlotOffer={addSlotOffer}
+                                stuckWait={
+                                  isVibeItemWaiting(item) ? stuckWaits.get(item.itemId) : undefined
+                                }
                                 bulkSelected={bulk.selectedIn("queue", item.itemId)}
                               />
                             )}
@@ -8795,7 +8863,8 @@ export function VibeBoardPage({
                             const hasKnownStatus = isKnownVibeItemStatus(item.status);
                             const acceptEligible = canAcceptBoardItem(item);
                             const canClearWait =
-                              item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
+                              item.status === "waiting-merge" &&
+                              vibeItemWait(item)?.state !== "ready";
                             const stuckWait = stuckWaits.get(item.itemId);
                             const unblockLabel = stuckWait
                               ? vibeUnblockLabel(item, stuckWait)
@@ -8859,7 +8928,7 @@ export function VibeBoardPage({
                                     ? [
                                         {
                                           id: "clear-merge-wait",
-                                          label: "Resume without it",
+                                          label: vibeEndWaitLabel(vibeItemWait(item)),
                                           icon: <PlayIcon className="size-4" />,
                                           disabled: pendingItemIds.has(item.itemId),
                                           onSelect: () => void handleClearMergeWait(item),
@@ -9603,6 +9672,7 @@ export function VibeBoardPage({
               : undefined
           }
           onMergeAnyway={canMergeAnyway ? openMergeAnyway : undefined}
+          canContinueAnyway={config?.vibeContinueAnyway === true}
           acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
@@ -9913,7 +9983,7 @@ export function VibeBoardPage({
                               "Shared files can reduce the space recovered."
                             ) : rows.length ? (
                               rows.some((row) => row.state === "review") ? (
-                                "Expand a row to see why it’s kept. Open any amber row to inspect or discard."
+                                "Expand a row to see why it’s kept. Amber ones need you."
                               ) : (
                                 "Expand a row to see why it’s kept."
                               )
@@ -9966,6 +10036,22 @@ export function VibeBoardPage({
                                 entryItemId ??
                                 (entry?.deletedCheckoutId ? entry.deletedItemId : undefined);
                               const canDiscard = entry && canDiscardEntry(entry);
+                              // A finished ticket something still holds has no entry to act on.
+                              const ticketId = entryItemId ?? (row.cause ? row.itemId : undefined);
+                              const openTicket = ticketId ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                                  onClick={() => {
+                                    setCleanupDialogOpen(false);
+                                    openItem(ticketId);
+                                  }}
+                                >
+                                  Open item
+                                </Button>
+                              ) : null;
                               const checkedOutItem = row.itemId
                                 ? snapshot?.items.find((item) => item.itemId === row.itemId)
                                 : undefined;
@@ -9976,6 +10062,7 @@ export function VibeBoardPage({
                                   key={row.worktreePath}
                                   row={row}
                                   busy={busy}
+                                  canDiscard={!!canDiscard}
                                   onCopy={(path) => void handleCopyWorktreePath(path)}
                                   onRemove={
                                     storageInspection?.usage
@@ -10009,6 +10096,7 @@ export function VibeBoardPage({
                                         : "Exclude this checkout from cleanup."}
                                     </KeepWorktreeSwitch>
                                   ) : null}
+                                  {entry ? null : openTicket}
                                   {entry && !entry.removableCleanly ? (
                                     <>
                                       {confirmingThis ? (
@@ -10043,20 +10131,7 @@ export function VibeBoardPage({
                                         </div>
                                       ) : (
                                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                          {entryItemId ? (
-                                            <Button
-                                              type="button"
-                                              size="xs"
-                                              variant="outline"
-                                              className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
-                                              onClick={() => {
-                                                setCleanupDialogOpen(false);
-                                                openItem(entryItemId);
-                                              }}
-                                            >
-                                              Open item
-                                            </Button>
-                                          ) : null}
+                                          {openTicket}
                                           {canDiscard ? (
                                             <Button
                                               type="button"

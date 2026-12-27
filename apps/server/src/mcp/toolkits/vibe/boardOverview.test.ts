@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -10,6 +11,7 @@ import {
   type VibeBoardSnapshot,
   type VibeItem,
   type VibeItemQuestion,
+  type VibeItemWait,
   type VibeResourceLeaseEntry,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -30,8 +32,12 @@ import {
   VIBE_BOARD_REPLY_MAX_BYTES,
   vibeBoardOverviewReply,
 } from "./boardOverview.ts";
-import { handleVibeBoard } from "./handlers.ts";
+import { noConnectedComputers } from "../consult/testing/noConnectedComputers.ts";
+import { handleVibeBoard as handleBoardCall } from "./handlers.ts";
 import { VibeBoardToolInput, VibeBoardToolResult } from "./types.ts";
+
+const handleVibeBoard = (input: Parameters<typeof handleBoardCall>[0]) =>
+  handleBoardCall(input).pipe(Effect.provide(noConnectedComputers));
 
 const projectId = ProjectId.make("project-acme");
 const at = "2026-12-10T00:00:00.000Z";
@@ -147,6 +153,20 @@ const lease = (index: number, state: "held" | "waiting"): VibeResourceLeaseEntry
   position: state === "held" ? null : index,
   requestedAt: at,
   grantedAt: null,
+});
+
+describe("finished worktrees on a short drive", () => {
+  it("are in the reply only while the board mentions them", () => {
+    const finishedWorktrees = {
+      count: NonNegativeInt.make(3),
+      bytes: NonNegativeInt.make(4096),
+      unmeasured: NonNegativeInt.make(1),
+    };
+    const reply = read(snapshotOf([], { finishedWorktrees }));
+    assert.deepStrictEqual(reply.board.finishedWorktrees, finishedWorktrees);
+    assert.include(sent(reply), '"unmeasured":1');
+    assert.notProperty(read(snapshotOf([])).board, "finishedWorktrees");
+  });
 });
 
 describe("the size of a get_board reply", () => {
@@ -336,6 +356,14 @@ describe("what a row says an item is waiting on", () => {
     waitingOn: "owner",
     ...fields,
   });
+  const chatWait: VibeItemWait = {
+    target: { kind: "chat", threadId: ThreadId.make("chat-results"), title: "Test results" },
+    sentence: "ten scans are still running",
+    setBy: { kind: "builder" },
+    setAt: at,
+    criteria: [],
+    state: "waiting",
+  };
   const mergeWait = {
     targetItemId: VibeItemId.make("item-9"),
     targetItemTitle: "Add the parser",
@@ -395,6 +423,16 @@ describe("what a row says an item is waiting on", () => {
       "another item, without the builder's reason",
       { status: "waiting-merge", mergeWait },
       "Waiting on Add the parser to merge (item-9)",
+    ],
+    [
+      "a chat, with its id to look at",
+      { status: "waiting-merge", wait: chatWait },
+      "Waiting for Test results chat: ten scans are still running (chat-results)",
+    ],
+    [
+      "a time, while it is queued",
+      { wait: { ...chatWait, target: { kind: "time", at: "2026-06-02T09:00:00.000Z" } } },
+      "Waiting until 2026-06-02 09:00 UTC: ten scans are still running",
     ],
     [
       "disk space",

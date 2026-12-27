@@ -113,6 +113,7 @@ import {
   type VibeBoardSubscribeInput,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
+  type VibeFinishedWorktrees,
   type VibeItemSpaceWait,
   type VibeCleanupStorageInput,
   type VibeWorktreeRetentionInput,
@@ -148,6 +149,7 @@ import {
   type VibeItemSteerResult,
   type VibeItemUpdateInput,
   type VibeKeptWorktreeDetail,
+  type VibeKnownKeptWorktreeCause,
   type VibeNoteKind,
   type VibeOverview,
   type VibeOverviewStreamItem,
@@ -163,7 +165,8 @@ import {
   type VibeWorkerActivityState,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
-  type VibeItemMergeWait,
+  type VibeItemContinueAnywayInput,
+  type VibeWaitActor,
   type VibeItemResourceWait,
   type VibeHostResourceState,
   type VibeReleaseRejectInput,
@@ -221,7 +224,6 @@ import {
 import {
   buildContainedIn,
   buildMergeAfter,
-  buildMergeWaitResumeNote,
   clipTitle,
   clearMergeWaitForOwnerTx,
   clearMergeWaitForWorkerTx,
@@ -232,13 +234,28 @@ import {
   reconcileMergeWaitsTx,
   requestMergeWaitTx,
   stopContainedItem,
-  toVibeItemMergeWait,
+  requestWaitTx,
+  setWaitTx,
+  waitFields,
   VIBE_MERGE_STALL_MS,
   type ClearMergeWaitWorkerResult,
   type MergeWaitStatusResult,
   type RequestMergeWaitResult,
+  type RequestWaitResult,
   type VibeContainedStop,
 } from "./mergeWaits.ts";
+import type { SendOrHoldResult } from "./sendOrHold.ts";
+import {
+  clipCriterion,
+  describeWait,
+  endWaitTx,
+  holdMessageTx,
+  releaseQueuedWait,
+  whyBuilderGoesOn,
+  type BuilderMessage,
+  type VibeItemWaitFields,
+  type WaitRequest,
+} from "./waits.ts";
 import {
   describeGroupMates,
   isMergeGroupLanding,
@@ -421,6 +438,7 @@ import {
   keepOpenCards,
   ownerCards,
   ownerDecisionStatus,
+  recordContinueAnyway,
   VIBE_STEER_MESSAGE_ID_PREFIX,
 } from "./ownerDecisions.ts";
 import {
@@ -564,7 +582,7 @@ import { threadHasQueuedTurnStart } from "../orchestration/decider/shared.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { storagePolicy, worktreeReserveBytes } from "./vibeStoragePolicy.ts";
+import { isDriveShort, storagePolicy, worktreeReserveBytes } from "./vibeStoragePolicy.ts";
 import {
   manageSparse,
   journalPath,
@@ -576,6 +594,7 @@ import {
   allManagedWorktreesDirs,
   presentWorktreesDirs,
   checkProjectWorktreesDir,
+  destinationFreeBytes,
   holdsNoVibeWorktree,
   isWithinDirectory,
   matchingWorktreesDir,
@@ -595,6 +614,7 @@ import {
   repoVolumeRunsDirectory,
   worktreesFolderRunsDirectory,
   resolveVerificationRunsDirectory,
+  sameVolume,
 } from "./verification/runsDirectory.ts";
 import { makeVibeRepositoryBootstrap } from "./vibeRepositoryBootstrap.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
@@ -640,6 +660,8 @@ const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
 /** Sizes on cards: measured again when the item changed, or after this long anyway. */
 const WORKTREE_SIZE_MAX_AGE_MS = 6 * 60 * 60_000;
 const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
+/** How long a finished ticket's worktree may stay before the board mentions it. */
+const FINISHED_WORKTREE_GRACE_MS = 5 * 60_000;
 /** One maintenance pass starts no further measurement after this long. */
 const WORKTREE_SIZE_PASS_MS = 60_000;
 const WORKTREE_SIZE_TIMEOUT = "60 seconds";
@@ -1327,6 +1349,12 @@ export interface VibeBoardsShape {
   readonly clearStaleReviewRegistrations: Effect.Effect<void>;
   /** Measures parked worktrees whose size is unknown or old, a few at a time. */
   readonly refreshWorktreeSizes: Effect.Effect<void>;
+  /**
+   * Notes which finished tickets' worktrees use space that is running short, for
+   * the board to show. Never measures sizes, and asks Git only about a cleared
+   * ticket's folder whose removal was interrupted.
+   */
+  readonly checkFinishedWorktrees: Effect.Effect<void>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
   /** Archives idle orphaned per-item Vibe threads whose owning item was deleted. */
   readonly archiveOrphanedItemThreads: (projectId?: ProjectId) => Effect.Effect<void>;
@@ -1578,7 +1606,32 @@ export interface VibeBoardsShape {
     readonly threadId: ThreadId;
     readonly targetItemId: VibeItemId;
     readonly reason?: string | null | undefined;
+    readonly latestAt?: string | null | undefined;
+    readonly criteria?: ReadonlyArray<string> | null | undefined;
   }) => Effect.Effect<RequestMergeWaitResult, VibeError>;
+  /** MCP: active worker parks its own item until a named chat writes or a time comes. */
+  readonly requestWait: (input: {
+    readonly threadId: ThreadId;
+    readonly request: WaitRequest;
+  }) => Effect.Effect<RequestWaitResult, VibeError>;
+  /** The owner or a chat puts any item into a wait, or changes the one it has. */
+  readonly setWait: (
+    input: { readonly itemId: VibeItemId; readonly request: WaitRequest },
+    by: VibeWaitActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /** Owner action: goes on without what an item waits for, and waives the checks that need it. */
+  readonly continueAnyway: (
+    input: VibeItemContinueAnywayInput,
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Hands a chat's message to `send`, unless it is for the Builder of an item that waits: such a
+   * message is kept, and delivered once with the prompt that continues the item. One from the chat
+   * the item waits for ends the wait. Call it through `sendOrHold`.
+   */
+  readonly relayToBuilder: <A, R>(
+    message: BuilderMessage,
+    send: Effect.Effect<A, never, R>,
+  ) => Effect.Effect<SendOrHoldResult<A>, VibeError, R>;
   /** MCP: active worker clears its own merge wait. */
   readonly clearWorkerMergeWait: (input: {
     readonly threadId: ThreadId;
@@ -1587,8 +1640,11 @@ export interface VibeBoardsShape {
   readonly mergeWaitStatus: (input: {
     readonly threadId: ThreadId;
   }) => Effect.Effect<MergeWaitStatusResult, VibeError>;
-  /** Owner action: clears an item's merge wait so it resumes ahead of queued items. */
-  readonly clearMergeWait: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
+  /** Ends an item's wait without skipping any check, so it resumes ahead of queued items. */
+  readonly clearMergeWait: (
+    itemId: VibeItemId,
+    by?: VibeActor,
+  ) => Effect.Effect<VibeItem, VibeError>;
   /**
    * Syncs a user-initiated model, provider account, or effort change from an
    * active Vibe Builder, Reviewer, or Advisor chat back to that item's role
@@ -1692,7 +1748,7 @@ export function nextInvalidatedReviewRound(
 export function toVibeItem(
   record: VibeItemRecord,
   resourceWait?: VibeItemResourceWait | null,
-  mergeWait?: VibeItemMergeWait | null,
+  waits?: VibeItemWaitFields | null,
   mergeGroup?: VibeMergeGroup | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
@@ -1726,7 +1782,7 @@ export function toVibeItem(
     submittedSummary: record.submittedSummary,
     ...(vibeReviewIsNext(record) ? { reviewNext: true } : {}),
     ...(resourceWait ? { resourceWait } : {}),
-    ...(mergeWait ? { mergeWait } : {}),
+    ...waits,
     ...(record.mergeAfter ? { mergeAfter: record.mergeAfter } : {}),
     ...(mergeGroup ? { mergeGroup } : {}),
     attention: record.attention
@@ -2615,6 +2671,8 @@ const boardPauseResumeNote = (
   if (item.promptSeq === 0) return prior;
   // Its review never reopened, so the note from when that was cancelled still holds.
   if (vibeReviewIsNext(item)) return prior;
+  // The queued ticket still waits, and is told how the wait ended when it does.
+  if (wait !== null && wait.kind !== "item" && wait.state === "waiting") return prior;
   const base = (() => {
     switch (item.status) {
       case "reviewing":
@@ -2625,7 +2683,7 @@ const boardPauseResumeNote = (
         return wait === null
           ? "The board was paused while this item waited for another item to merge. Pick up where you left off."
           : wait.state === "ready"
-            ? buildMergeWaitResumeNote(wait, { baseBranch: item.baseBranch, resumeNote: null })
+            ? whyBuilderGoesOn(wait, item.baseBranch)
             : `The board was paused while this item waited for "${wait.targetItemTitle}" (${wait.targetItemId}) to merge, so that wait was cleared. Check whether it has merged. If this work still depends on it, call vibe_merge_wait again.`;
       case "merging": {
         const files = item.releaseConflictFiles;
@@ -3781,7 +3839,23 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  /**
+   * Finished tickets' worktrees on drives that are short of space, by board and
+   * path. Kept between checks, so a cleanup pass does not make the line flicker.
+   */
+  let finishedWorktrees: ReadonlyMap<ProjectId, Map<string, VibeItemId>> = new Map();
   const cleanUpItemWorktreeBestEffort = (
+    ...[item, options]: Parameters<typeof attemptItemWorktreeCleanup>
+  ) =>
+    attemptItemWorktreeCleanup(item, options).pipe(
+      Effect.tap(({ worktreeRemoved }) =>
+        Effect.sync(() => {
+          if (worktreeRemoved && item.worktreePath)
+            finishedWorktrees.get(item.projectId)?.delete(item.worktreePath);
+        }),
+      ),
+    );
+  const attemptItemWorktreeCleanup = (
     item: CleanupCandidate,
     options?: {
       readonly clearItemRecord?: boolean;
@@ -5887,6 +5961,8 @@ export const make = Effect.gen(function* () {
     threadId,
     targetItemId,
     reason,
+    latestAt,
+    criteria,
   }) =>
     Effect.gen(function* () {
       const outcome = yield* withLock(
@@ -5899,6 +5975,8 @@ export const make = Effect.gen(function* () {
                 threadId,
                 targetItemId,
                 reason,
+                latestAt,
+                criteria,
                 now,
                 addSystemNote: addLeaseSystemNote,
               }),
@@ -5912,6 +5990,150 @@ export const make = Effect.gen(function* () {
       yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
       return outcome.result;
     });
+
+  const requestWait: VibeBoardsShape["requestWait"] = ({ threadId, request }) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              requestWaitTx({ store, threadId, request, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("setting the wait")));
+        }),
+      );
+      if (outcome.releasedResources) yield* reconcileResourceLeases();
+      yield* finishChange(outcome.item.projectId);
+      return outcome.result;
+    });
+
+  const setWait: VibeBoardsShape["setWait"] = ({ itemId, request }, by) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const item = yield* requireItem(itemId);
+          const now = yield* nowIso;
+          const result = yield* store
+            .withTransaction(
+              setWaitTx({ store, item, request, by, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("setting the wait")));
+          if (result.kind === "waiting") {
+            // The item is parked already, so its stopped turn is not read as a hand-in.
+            for (const threadId of result.interrupt) yield* interruptThreadIfRunning(threadId);
+          }
+          return result;
+        }),
+      );
+      if (outcome.kind === "landed") {
+        return yield* new VibeInvalidRequestError({
+          detail: `"${outcome.target.title}" has landed already, so there is nothing to wait for.`,
+        });
+      }
+      if (outcome.releasedResources) yield* reconcileResourceLeases();
+      yield* finishChange(outcome.item.projectId);
+      return toVibeItem(outcome.item, null, waitFields(outcome.row, outcome.target?.title));
+    });
+
+  const relayToBuilder: VibeBoardsShape["relayToBuilder"] = (message, send) =>
+    Effect.gen(function* () {
+      if (!isVibeWorkerThreadId(message.threadId)) return { held: false, sent: yield* send };
+      // Under the lock, so a wait set at the same moment either keeps the message or sees it arrive.
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          const held = yield* store
+            .withTransaction(
+              holdMessageTx({ store, message, now, addSystemNote: addLeaseSystemNote }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("keeping a message for a waiting ticket")));
+          return held === null
+            ? { held: null, sent: yield* send }
+            : { held, projectId: held.projectId };
+        }),
+      );
+      if (outcome.held === null) return { held: false, sent: outcome.sent };
+      const { projectId, itemTitle, endedWait } = outcome.held;
+      yield* endedWait ? finishChange(projectId) : changed(projectId);
+      return { held: true, itemTitle };
+    });
+
+  const continueAnyway: VibeBoardsShape["continueAnyway"] = ({ itemId, expectedSetAt, criteria }) =>
+    Effect.gen(function* () {
+      const refuse = (detail: string) => Effect.fail(new VibeInvalidRequestError({ detail }));
+      const projectId = yield* withLock(
+        store
+          .withTransaction(
+            Effect.gen(function* () {
+              const item = yield* requireItem(itemId);
+              const row = Option.getOrNull(yield* store.getMergeWait(itemId));
+              if (row === null || row.state !== "waiting") {
+                return yield* refuse("This ticket no longer waits, so there is nothing to skip.");
+              }
+              const ids = row.criteria.map(({ id }) => id);
+              if (
+                row.requestedAt !== expectedSetAt ||
+                [...criteria].sort().join() !== [...ids].sort().join()
+              ) {
+                return yield* refuse(
+                  "What this ticket waits for changed while you looked at it. Check it again.",
+                );
+              }
+              // The owner agreed to skip the checks they were shown, not a reworded one.
+              const current = new Map(reviewCriteria(item).map((entry) => [entry.id, entry]));
+              if (
+                row.criteria.some(({ id, text }) => {
+                  const live = current.get(id);
+                  return !live || live.required === "owner" || clipCriterion(live.text) !== text;
+                })
+              ) {
+                return yield* refuse(
+                  "The ticket's checks were changed after this wait was set, so they can't be skipped from here. End the wait instead.",
+                );
+              }
+              const now = yield* nowIso;
+              const { workerThreadId } = item;
+              if (ids.length > 0 && workerThreadId !== null) {
+                yield* recordContinueAnyway(store, {
+                  item: { ...item, workerThreadId },
+                  setAt: row.requestedAt,
+                  waitedFor: describeWait(row),
+                  criteria: ids,
+                  now,
+                });
+              } else {
+                yield* addLeaseSystemNote(
+                  item,
+                  `Owner chose to continue without ${describeWait(row)}. No check is skipped.`,
+                );
+              }
+              yield* endWaitTx({ store, item, row, outcome: "continued", now });
+              return item.projectId;
+            }),
+          )
+          .pipe(Effect.mapError(mapLeaseError("continuing the ticket"))),
+      );
+      yield* finishChange(projectId);
+      return yield* waitingItemDto(itemId);
+    });
+
+  /** An item with the wait it has now. */
+  const waitingItemDto = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      return toVibeItem(item, null, yield* readWaitFields(item));
+    });
+
+  const readWaitFields = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      if (item.status !== "waiting-merge" && item.status !== "queued") return null;
+      const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
+      if (row === null) return null;
+      const target =
+        row.kind === "item" ? Option.getOrNull(yield* store.getItem(row.targetItemId)) : null;
+      return waitFields(row, target?.title ?? null);
+    }).pipe(Effect.mapError(storeFailure("reading the wait")));
 
   const clearWorkerMergeWait: VibeBoardsShape["clearWorkerMergeWait"] = ({ threadId }) =>
     Effect.gen(function* () {
@@ -5974,7 +6196,7 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const clearMergeWait: VibeBoardsShape["clearMergeWait"] = (itemId) =>
+  const clearMergeWait: VibeBoardsShape["clearMergeWait"] = (itemId, by = { kind: "owner" }) =>
     Effect.gen(function* () {
       const outcome = yield* withLock(
         Effect.gen(function* () {
@@ -5984,6 +6206,7 @@ export const make = Effect.gen(function* () {
               clearMergeWaitForOwnerTx({
                 store,
                 itemId,
+                by,
                 now,
                 addSystemNote: addLeaseSystemNote,
               }),
@@ -5996,7 +6219,7 @@ export const make = Effect.gen(function* () {
       } else {
         yield* changed(outcome.item.projectId);
       }
-      return toVibeItem(outcome.item, null, outcome.mergeWait);
+      return toVibeItem(outcome.item, null, outcome.waits);
     });
 
   const resolveLegacyDeployScope = Effect.fn("VibeBoards.resolveLegacyDeployScope")(function* (
@@ -7324,7 +7547,9 @@ export const make = Effect.gen(function* () {
           boardResources = view.boardResources;
         }
       }
-      const projectMergeWaits = items.some((item) => item.status === "waiting-merge")
+      const projectMergeWaits = items.some(
+        (item) => item.status === "waiting-merge" || item.status === "queued",
+      )
         ? yield* store
             .listMergeWaits(projectId)
             .pipe(Effect.mapError(storeFailure("reading merge waits")))
@@ -7332,11 +7557,11 @@ export const make = Effect.gen(function* () {
       const itemTitlesById = new Map<VibeItemId, string>(
         items.map((item) => [item.itemId, item.title]),
       );
-      const mergeWaitsByItem = new Map<VibeItemId, VibeItemMergeWait>();
+      const waitsByItem = new Map<VibeItemId, VibeItemWaitFields>();
       for (const waitRow of projectMergeWaits) {
-        mergeWaitsByItem.set(
+        waitsByItem.set(
           waitRow.itemId,
-          toVibeItemMergeWait(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
+          waitFields(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
         );
       }
       const steering = yield* resolveBoardSteering(storedBoard);
@@ -7390,6 +7615,7 @@ export const make = Effect.gen(function* () {
       const cancelledAutoIntakeRuns = attachedAutoIntakeRuns.filter(
         (run) => run.status === "cancelled",
       );
+      const finishedTotal = totalFinishedWorktrees(projectId, items);
       return {
         board: effectiveBoard,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -7397,8 +7623,10 @@ export const make = Effect.gen(function* () {
         items: yield* Effect.forEach(items, (item) => {
           const wait =
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
-          const mergeWait =
-            item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
+          const waits =
+            item.status === "waiting-merge" || item.status === "queued"
+              ? (waitsByItem.get(item.itemId) ?? null)
+              : null;
           const mergeGroup = mergeGroups.get(item.itemId) ?? null;
           const openQuestions = openQuestionsById.get(item.itemId);
           const liveTelemetry = liveTelemetryById.get(item.itemId);
@@ -7413,7 +7641,7 @@ export const make = Effect.gen(function* () {
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                 }
               : {}),
-            ...liveCheckoutFields(item),
+            ...liveCheckoutFields(item, finishedTotal),
             ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
               ? { releaseAuditRunning: true }
               : {}),
@@ -7431,10 +7659,10 @@ export const make = Effect.gen(function* () {
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait, mergeGroup)),
+                  withLive(toVibeItem({ ...item, repositoryRoot }, wait, waits, mergeGroup)),
                 ),
               )
-            : Effect.succeed(withLive(toVibeItem(item, wait, mergeWait, mergeGroup)));
+            : Effect.succeed(withLive(toVibeItem(item, wait, waits, mergeGroup)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -7472,6 +7700,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         availableBranches,
         keptWorktreeCount,
+        ...(finishedTotal === null ? {} : { finishedWorktrees: finishedTotal }),
         deviceHardware: getCachedVibeDeviceHardware(),
         ...(boardResources ? { hostResources: boardResources } : {}),
         ...(failedAutoIntakeRuns.length > 0 ? { autoIntakeRuns: failedAutoIntakeRuns } : {}),
@@ -8025,18 +8254,57 @@ export const make = Effect.gen(function* () {
       }
       return updated ? changed(projectId) : Effect.void;
     });
+  /** Waits for memory or a missing folder name no size, and freeing space ends neither. */
+  const isDiskWait = (wait: VibeItemSpaceWait) => wait.neededBytes !== null;
+  /** Null when space is not short or nothing finished uses it. */
+  const totalFinishedWorktrees = (
+    projectId: ProjectId,
+    items: ReadonlyArray<Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">> = [],
+  ): VibeFinishedWorktrees | null => {
+    const noted = finishedWorktrees.get(projectId);
+    if (noted === undefined || noted.size === 0) return null;
+    const current = new Map(items.map((item) => [item.itemId, item]));
+    // An item can leave Done, or lose its folder, between two checks.
+    const paths = [...noted].flatMap(([path, itemId]) => {
+      const item = current.get(itemId);
+      const moved = item && (item.status !== "done" || item.worktreePath !== path);
+      return moved ? [] : [path];
+    });
+    if (paths.length === 0) return null;
+    let bytes = 0;
+    let unmeasured = 0;
+    for (const path of paths) {
+      const size = worktreeSizes.get(path)?.bytes ?? null;
+      if (size === null) unmeasured += 1;
+      else bytes += size;
+    }
+    return {
+      count: NonNegativeInt.make(paths.length),
+      bytes: NonNegativeInt.make(bytes),
+      unmeasured: NonNegativeInt.make(unmeasured),
+    };
+  };
   /** What the server knows about an item's checkout beyond its saved record. */
   const liveCheckoutFields = (
     item: Pick<VibeItemRecord, "itemId" | "status" | "worktreePath">,
+    finished: VibeFinishedWorktrees | null,
   ): Pick<VibeItem, "spaceWait" | "worktreeBytes"> => {
     const entry = spaceWaits.get(item.itemId);
+    const wait = entry?.stage === item.status ? entry.wait : null;
     // An agent at work changes the size all the time, so only parked items show it.
     const bytes =
       item.worktreePath && !vibeItemHoldsAgentSlot(item.status)
         ? (worktreeSizes.get(item.worktreePath)?.bytes ?? null)
         : null;
     return {
-      ...(entry?.stage === item.status ? { spaceWait: entry.wait } : {}),
+      ...(wait === null
+        ? {}
+        : {
+            spaceWait:
+              finished !== null && isDiskWait(wait)
+                ? { ...wait, finishedWorktrees: finished }
+                : wait,
+          }),
       ...(bytes === null ? {} : { worktreeBytes: NonNegativeInt.make(bytes) }),
     };
   };
@@ -9927,6 +10195,13 @@ export const make = Effect.gen(function* () {
 
         const board = returningToQueue ? yield* ensureBoard(item.projectId) : null;
         const pauseAutoDequeue = returningToQueue && input.pauseAutoDequeue === true;
+        // A wait for a chat or a time goes on in the queue, so the item does not start right away.
+        const row = Option.getOrNull(
+          yield* store
+            .getMergeWait(item.itemId)
+            .pipe(Effect.mapError(storeFailure("reading the wait"))),
+        );
+        const stillWaits = row !== null && row.kind !== "item" && row.state === "waiting";
         const { next, placedAtFront, pausedBoard, switchedToManual } = yield* store
           .withTransaction(
             Effect.gen(function* () {
@@ -10023,6 +10298,7 @@ export const make = Effect.gen(function* () {
                   }
                 } else if (
                   placedAtFront &&
+                  !stillWaits &&
                   board.status === "running" &&
                   board.autoDequeue !== false
                 ) {
@@ -13671,10 +13947,21 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const prepared = prelude ? yield* prelude : null;
           if (prepared && prepared.status !== "queued") return prepared;
+          yield* foldEndedWait(itemId);
           const item = yield* requireItem(itemId);
           if (item.status !== "queued") {
             return yield* new VibeInvalidRequestError({
               detail: "Only queued items can be started manually.",
+            });
+          }
+          const waitRow = Option.getOrNull(
+            yield* store
+              .getMergeWait(itemId)
+              .pipe(Effect.mapError(storeFailure("reading the wait"))),
+          );
+          if (waitRow !== null) {
+            return yield* new VibeInvalidRequestError({
+              detail: `This ticket waits for ${describeWait(waitRow)}. End the wait first, or choose Continue anyway on its card.`,
             });
           }
           if (resettingItems.has(itemId)) {
@@ -13803,6 +14090,15 @@ export const make = Effect.gen(function* () {
         }),
       );
     });
+  /** Tells a queued item's Builder about a wait that ended, before the item starts. */
+  const foldEndedWait = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const item = Option.getOrNull(yield* store.getItem(itemId));
+      const row = Option.getOrNull(yield* store.getMergeWait(itemId));
+      if (item?.status !== "queued" || row?.state !== "ready") return;
+      yield* store.withTransaction(releaseQueuedWait(store, item, row, yield* nowIso));
+    }).pipe(Effect.mapError(storeFailure("reading the wait")));
+
   const startItem: VibeBoardsShape["startItem"] = (itemId, options) =>
     startItemWith(itemId, options).pipe(
       Effect.tap((item) => finishChange(item.projectId)),
@@ -14769,7 +15065,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       const context = yield* projectContext(item.projectId);
-      const [notes, reviews, repositoryRoot, resourceWait, mergeWait] = yield* Effect.all([
+      const [notes, reviews, repositoryRoot, resourceWait, waits] = yield* Effect.all([
         store
           .listItemNotes(itemId, VIBE_MAX_NOTES_PER_ITEM)
           .pipe(Effect.mapError(storeFailure("reading item notes"))),
@@ -14824,14 +15120,7 @@ export const make = Effect.gen(function* () {
               return view.itemWaits.get(item.itemId) ?? null;
             }).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
-        item.status === "waiting-merge"
-          ? Effect.gen(function* () {
-              const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
-              if (!row) return null;
-              const target = Option.getOrNull(yield* store.getItem(row.targetItemId));
-              return toVibeItemMergeWait(row, target?.title ?? null);
-            }).pipe(Effect.orElseSucceed(() => null))
-          : Effect.succeed(null),
+        readWaitFields(item).pipe(Effect.orElseSucceed(() => null)),
       ]);
       const mergeGroup = yield* mergeGroupView(item);
       const [ownerCriteria, reviewerThreadExistsById] = [
@@ -14840,8 +15129,8 @@ export const make = Effect.gen(function* () {
       ];
       return {
         item: {
-          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait, mergeGroup),
-          ...liveCheckoutFields(item),
+          ...toVibeItem({ ...item, repositoryRoot }, resourceWait, waits, mergeGroup),
+          ...liveCheckoutFields(item, totalFinishedWorktrees(item.projectId)),
         },
         notes,
         reviews: reviews.map((review) => ({
@@ -15369,7 +15658,7 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: true }));
 
-  /** Last measured size of each parked worktree; `bytes` is null when it could not be measured. */
+  /** Last known size of each parked worktree; `bytes` is null when it was never measured. */
   const worktreeSizes = new Map<
     string,
     {
@@ -15380,15 +15669,40 @@ export const make = Effect.gen(function* () {
       readonly failures: number;
     }
   >();
-  const saveWorktreeSize = (worktreePath: string, bytes: number | null, updatedAt: string | null) =>
+  interface FinishedCheckout {
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly worktreePath: string;
+    /** Null once the ticket is cleared. */
+    readonly title: string | null;
+    /** The worktree folder it is in. */
+    readonly dir: string;
+    readonly completedAt: string | null;
+    readonly deployHeld: boolean;
+    readonly keepWorktree: boolean;
+    readonly deleted: boolean;
+  }
+  const saveWorktreeSize = (
+    worktreePath: string,
+    bytes: number | null,
+    updatedAt: string | null,
+    failed = false,
+  ) =>
     Effect.map(Clock.currentTimeMillis, (atMs) => {
       const before = worktreeSizes.get(worktreePath);
-      const failures = bytes === null ? (before?.failures ?? 0) + 1 : 0;
+      const failures = failed ? (before?.failures ?? 0) + 1 : 0;
       worktreeSizes.set(worktreePath, { bytes, atMs, updatedAt, failures });
       return (before?.bytes ?? null) !== bytes;
     });
+  /** Checkouts that tickets left when they were cleared or deleted. A reset one is not finished. */
+  const listLeftoverCheckouts = store
+    .listDeletedWorktrees()
+    .pipe(Effect.map((records) => records.filter((record) => record.reset !== true)));
   const refreshWorktreeSizes: VibeBoardsShape["refreshWorktreeSizes"] = Effect.gen(function* () {
-    const parked = yield* store.listParkedWorktrees();
+    const parked = [
+      ...(yield* store.listParkedWorktrees()),
+      ...(yield* listLeftoverCheckouts).map((record) => ({ ...record, updatedAt: null })),
+    ];
     const paths = new Set(parked.map((entry) => entry.worktreePath));
     for (const path of worktreeSizes.keys()) if (!paths.has(path)) worktreeSizes.delete(path);
     const startedMs = yield* Clock.currentTimeMillis;
@@ -15418,12 +15732,151 @@ export const make = Effect.gen(function* () {
           ? WORKTREE_SIZE_RETRY_TIMEOUT
           : WORKTREE_SIZE_TIMEOUT,
       );
-      if (yield* saveWorktreeSize(worktreePath, usage[0]?.bytes ?? null, updatedAt))
+      const measured = usage[0]?.bytes ?? null;
+      // Too slow or unreadable this time says nothing about the last known size.
+      const bytes =
+        measured === null && (yield* pathExistsOnDisk(worktreePath))
+          ? (worktreeSizes.get(worktreePath)?.bytes ?? null)
+          : measured;
+      if (yield* saveWorktreeSize(worktreePath, bytes, updatedAt, measured === null))
         updated.add(projectId);
       if ((yield* Clock.currentTimeMillis) - startedMs >= WORKTREE_SIZE_PASS_MS) break;
     }
     yield* Effect.forEach(updated, changed, { discard: true });
   }).pipe(Effect.ignoreCause({ log: true }));
+
+  /**
+   * Every finished ticket's checkout that is still on disk: Done ones, also
+   * while a deploy or chat holds them, and those left by cleared tickets.
+   */
+  const listFinishedCheckouts = (only?: ProjectId) =>
+    Effect.gen(function* () {
+      const dirs = yield* loadExistingManagedWorktreesDirs;
+      const windows = hostPlatform === "win32";
+      const dirOf = (path: string) => dirs.find((dir) => isWithinDirectory(path, dir, windows));
+      const found: FinishedCheckout[] = [];
+      for (const item of yield* store.listParkedWorktrees()) {
+        if (!item.finished || (only !== undefined && item.projectId !== only)) continue;
+        const dir = dirOf(item.worktreePath);
+        if (dir !== undefined && (yield* pathExistsOnDisk(item.worktreePath)))
+          found.push({ ...item, dir, deleted: false });
+      }
+      for (const record of yield* listLeftoverCheckouts) {
+        if (only !== undefined && record.projectId !== only) continue;
+        const dir = dirOf(record.worktreePath);
+        if (dir !== undefined && (yield* checkDeletion(record, true)) === "current")
+          found.push({
+            projectId: record.projectId,
+            itemId: record.itemId,
+            worktreePath: record.worktreePath,
+            title: null,
+            dir,
+            completedAt: null,
+            deployHeld: false,
+            keepWorktree: record.keepWorktree === true,
+            deleted: true,
+          });
+      }
+      return found;
+    });
+  /** Finds what uses a finished checkout. Read once for all of them. */
+  const loadWorktreeHolders = Effect.gen(function* () {
+    const deploys = yield* store.listActiveDeploys();
+    const deploying = new Set(deploys.flatMap((release) => release.itemIds));
+    const matcher = (paths: ReadonlyArray<string>) =>
+      buildWorktreePathMatcher(new Set(paths), { matchDescendants: true });
+    const deployed = yield* matcher(deploys.flatMap((release) => release.workspaceRoot ?? []));
+    const chats = yield* Effect.forEach(yield* store.listActiveWorktreeChats(), (chat) =>
+      Effect.map(matcher([chat.worktreePath]), ({ matches }) => ({ ...chat, matches })),
+    );
+    const settledBefore = (yield* Clock.currentTimeMillis) - FINISHED_WORKTREE_GRACE_MS;
+    return (checkout: FinishedCheckout) =>
+      Effect.gen(function* () {
+        const { itemId, worktreePath, deployHeld, keepWorktree, completedAt, deleted } = checkout;
+        const cause = (known: VibeKnownKeptWorktreeCause) => ({ cause: known });
+        // It stays whatever else lets go of it.
+        if (keepWorktree) return cause("keep-worktree");
+        if (deploying.has(itemId) || (yield* deployed.matches(worktreePath)))
+          return cause("deploy");
+        if (deployHeld) return cause("failed-deploy");
+        const holding = yield* Effect.filter(chats, (chat) => chat.matches(worktreePath));
+        // The ticket's own chats are settled once, soon after it finishes. One still
+        // idle later was opened again, so only its owner can close it.
+        const settlesSoon =
+          deleted || (completedAt !== null && Date.parse(completedAt) > settledBefore);
+        const needsPerson =
+          holding.find((chat) => !chat.helper) ??
+          holding.find((chat) => chat.awaitsPerson || !(chat.running || settlesSoon));
+        if (needsPerson) return { ...cause("chat"), chatTitle: needsPerson.title };
+        return cause(holding.length > 0 ? "helper-chat" : "unknown");
+      });
+  });
+  /** Worktree folders on a drive that ran short and has not recovered yet. */
+  let shortWorktreesDirs: ReadonlySet<string> = new Set();
+  /** Boards where a ticket waits for disk space, with the folders its worktree could go to. */
+  const loadDiskWaitFolders = Effect.gen(function* () {
+    const waiting = new Set<ProjectId>();
+    for (const { projectId, wait } of spaceWaits.values())
+      if (isDiskWait(wait)) waiting.add(projectId);
+    const primary = Option.isSome(serverConfig) ? serverConfig.value.worktreesDir : null;
+    const backup =
+      waiting.size > 0 && Option.isSome(retentionSettings)
+        ? yield* retentionSettings.value.getSettings.pipe(
+            Effect.flatMap((settings) =>
+              settings.backupWorktreesEnabled ? configuredBackupWorktreesDir : Effect.succeed(null),
+            ),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    const folders = new Map<ProjectId, ReadonlyArray<string>>();
+    for (const projectId of waiting) {
+      const board = Option.getOrNull(yield* store.getBoard(projectId));
+      const own = board?.worktreesDir;
+      const shared = [primary, board?.useBackupWorktrees === false ? null : backup];
+      folders.set(projectId, own ? [own] : shared.filter((dir) => dir !== null));
+    }
+    return folders;
+  });
+  const checkFinishedWorktrees: VibeBoardsShape["checkFinishedWorktrees"] = Effect.gen(
+    function* () {
+      const dirs = yield* loadExistingManagedWorktreesDirs;
+      const short = new Set<string>();
+      for (const dir of dirs)
+        if (isDriveShort(yield* destinationFreeBytes(dir), shortWorktreesDirs.has(dir)))
+          short.add(dir);
+      shortWorktreesDirs = short;
+      const waitFolders = yield* loadDiskWaitFolders;
+      const found = new Map<ProjectId, Map<string, VibeItemId>>();
+      if (short.size > 0 || waitFolders.size > 0) {
+        const windows = hostPlatform === "win32";
+        // One that just landed gets its first cleanup before anyone is told.
+        const settledBefore = (yield* Clock.currentTimeMillis) - FINISHED_WORKTREE_GRACE_MS;
+        for (const checkout of yield* listFinishedCheckouts()) {
+          const { projectId, worktreePath, itemId, dir, completedAt } = checkout;
+          const isShort =
+            short.has(dir) ||
+            waitFolders
+              .get(projectId)
+              ?.some((folder) => folder === dir || sameVolume(folder, dir, windows) === true);
+          if (!isShort || (completedAt !== null && Date.parse(completedAt) > settledBefore))
+            continue;
+          const paths = found.get(projectId) ?? new Map<string, VibeItemId>();
+          found.set(projectId, paths.set(worktreePath, itemId));
+        }
+      }
+      const before = finishedWorktrees;
+      finishedWorktrees = found;
+      const samePaths = (projectId: ProjectId) => {
+        const [old, next] = [before.get(projectId), found.get(projectId)];
+        return (
+          (old?.size ?? 0) === (next?.size ?? 0) &&
+          [...(next?.keys() ?? [])].every((path) => old?.has(path))
+        );
+      };
+      for (const projectId of new Set([...before.keys(), ...found.keys()]))
+        if (!samePaths(projectId)) yield* changed(projectId);
+    },
+  ).pipe(Effect.ignoreCause({ log: true }));
 
   const cleanupWorktrees: VibeBoardsShape["cleanupStorage"] = (input) =>
     Effect.gen(function* () {
@@ -15501,6 +15954,9 @@ export const make = Effect.gen(function* () {
         }
         return current;
       });
+      // Cleanup and discard both skip an item while one of its jobs runs, or
+      // while that can't be told.
+      const jobHolds = yield* durableJobHolds(projectId).pipe(Effect.orElseSucceed(() => null));
       const inspectCandidate = (item: CleanupCandidate) =>
         Effect.gen(function* () {
           if (
@@ -15569,13 +16025,29 @@ export const make = Effect.gen(function* () {
               if (!matchesRemnant) return null;
             }
           }
+          const jobHeld = jobHolds === null || jobHolds.has(item.itemId);
           const removableCleanly = !!(
             !item.keepWorktree &&
+            !jobHeld &&
             verified &&
             inspection?.removableCleanly &&
             policy.eligible
           );
-          const canDiscard = !!(!item.keepWorktree && ownerVerified && inspection?.discard);
+          const canDiscard = !!(
+            !item.keepWorktree &&
+            !jobHeld &&
+            ownerVerified &&
+            inspection?.discard
+          );
+          const cause: VibeKnownKeptWorktreeCause = item.keepWorktree
+            ? "keep-worktree"
+            : jobHeld
+              ? jobHolds === null
+                ? "unknown"
+                : "background-job"
+              : isManaged && !policy.eligible
+                ? "no-merge-record"
+                : (inspection?.cause ?? "unknown");
           const leftByReset = deleted && item.reset === true;
           const title = leftByReset
             ? yield* store.getItem(item.itemId).pipe(
@@ -15595,12 +16067,15 @@ export const make = Effect.gen(function* () {
             branch: item.branch,
             mergedCommit: deleted ? null : item.mergedCommit,
             reason: inspection?.reason ?? (removableCleanly ? null : ("remove-failed" as const)),
+            ...(removableCleanly ? {} : { cause }),
             detail:
               item.keepWorktree && inspection?.removableCleanly
                 ? "Kept by request. Turn off Keep worktree to allow automatic cleanup."
-                : !inspection || (inspection.removableCleanly && !removableCleanly)
-                  ? "Could not verify worktree ownership and release."
-                  : inspection.detail,
+                : cause === "background-job"
+                  ? "A background verification job of this ticket still uses it."
+                  : !inspection || (inspection.removableCleanly && !removableCleanly)
+                    ? "Could not verify worktree ownership and release."
+                    : inspection.detail,
             discardable: canDiscard,
             ...(canDiscard && inspection?.discard
               ? { discardToken: inspection.discard.token }
@@ -15924,9 +16399,6 @@ export const make = Effect.gen(function* () {
           "needs-you",
         ])
         .pipe(Effect.mapError(storeFailure("listing protected worktrees")));
-      const done = yield* store
-        .listDoneItemsWithWorktrees(projectId)
-        .pipe(Effect.mapError(storeFailure("listing retained worktrees")));
       const rows = new Map<
         string,
         Omit<NonNullable<VibeStorageCleanupResult["usage"]>[number], "bytes">
@@ -15939,9 +16411,28 @@ export const make = Effect.gen(function* () {
         });
       }
       const managedDirs = yield* loadManagedWorktreesDirs;
-      for (const item of [...done, ...active]) {
+      // Finished checkouts the inspection skipped, because something still uses them.
+      const skipped = yield* listFinishedCheckouts(projectId).pipe(
+        Effect.map((checkouts) => checkouts.filter(({ worktreePath }) => !rows.has(worktreePath))),
+        Effect.mapError(storeFailure("listing retained worktrees")),
+      );
+      if (skipped.length > 0) {
+        const holderOf = yield* loadWorktreeHolders.pipe(
+          Effect.mapError(storeFailure("reading what uses the retained worktrees")),
+        );
+        for (const checkout of skipped) {
+          const { worktreePath, title, deleted } = checkout;
+          rows.set(worktreePath, {
+            worktreePath,
+            ...(deleted ? {} : { itemId: checkout.itemId }),
+            title,
+            state: "protected",
+            ...(yield* holderOf(checkout)),
+          });
+        }
+      }
+      for (const item of active) {
         if (!item.worktreePath || !isManagedCheckout(item, managedDirs)) continue;
-        if (item.status === "done" && rows.has(item.worktreePath)) continue;
         rows.set(item.worktreePath, {
           worktreePath: item.worktreePath,
           itemId: item.itemId,
@@ -19020,7 +19511,11 @@ export const make = Effect.gen(function* () {
       resumeNote: (item) => boardPauseResumeNote(item, waits.get(item.itemId) ?? null),
     });
     for (const { before } of stopped) {
-      if (waits.has(before.itemId)) yield* store.deleteMergeWait(before.itemId);
+      const wait = waits.get(before.itemId);
+      // A wait for a chat or a time goes on in the queue.
+      if (wait && (wait.kind === "item" || wait.state === "ready")) {
+        yield* store.deleteMergeWait(before.itemId);
+      }
     }
 
     const merging = stopped.filter(({ before }) => before.status === "merging");
@@ -21567,6 +22062,7 @@ export const make = Effect.gen(function* () {
     setWorktreeRetention,
     clearStaleReviewRegistrations,
     refreshWorktreeSizes,
+    checkFinishedWorktrees,
     clearThreadWorktreePath,
     archiveOrphanedItemThreads,
     withInFlightWorktree,
@@ -21625,6 +22121,10 @@ export const make = Effect.gen(function* () {
       ),
     stopSwappedChats,
     requestMergeWait,
+    requestWait,
+    setWait,
+    continueAnyway,
+    relayToBuilder,
     clearWorkerMergeWait,
     mergeWaitStatus,
     clearMergeWait,

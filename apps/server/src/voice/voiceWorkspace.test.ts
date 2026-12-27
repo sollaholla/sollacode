@@ -1,8 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ThreadId, type VibeItem, type VibeItemWait } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { makeVoiceLookups } from "./VoiceLookups.ts";
+import { ticketWaitsFor } from "./voiceWorkspace.ts";
 import { at, SCOUT, ticket, voiceWorld } from "./voiceWorld.test-fixture.ts";
 
 const decodeResult = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Any));
@@ -55,6 +57,29 @@ describe("list_projects", () => {
 });
 
 describe("read_board", () => {
+  it("says a ticket's wait for a chat or a time out loud", () => {
+    const waiting = (target: VibeItemWait["target"]) =>
+      ({
+        status: "waiting-merge",
+        attention: null,
+        wait: {
+          target,
+          sentence: "ten scans are still running",
+          setAt: "2026-06-01T12:00:00.000Z",
+          criteria: [],
+          state: "waiting",
+        },
+      }) as unknown as VibeItem;
+    expect(
+      ticketWaitsFor(
+        waiting({ kind: "chat", threadId: ThreadId.make("chat-1"), title: "Test results" }),
+      ),
+    ).toBe("Test results chat: ten scans are still running");
+    expect(ticketWaitsFor(waiting({ kind: "time", at: "2026-06-02T09:00:00.000Z" }))).toBe(
+      "2026-06-02 09:00 UTC: ten scans are still running",
+    );
+  });
+
   it.effect("says what each open ticket waits for, and what was finished last", () =>
     Effect.gen(function* () {
       expect(yield* look("read_board", { project: "the racer project" }, tickets)).toEqual({

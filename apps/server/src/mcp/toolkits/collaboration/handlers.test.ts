@@ -35,6 +35,8 @@ import {
 } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
+import { waitingBoard } from "../../../vibe/testing/waitingBoard.ts";
+import type { BuilderMessage } from "../../../vibe/waits.ts";
 
 const createdAt = "2026-08-03T12:00:00.000Z" as IsoDateTime;
 const projectId = ProjectId.make("project-collaboration-test");
@@ -851,6 +853,31 @@ it.effect("lets a side chat message its main chat, and the main chat answer, as 
       message: { senderThreadId: mainThreadId },
     });
   }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("keeps a message for a waiting Vibe ticket's Builder until the ticket goes on", () => {
+  const builderThreadId = ThreadId.make("vibe-item:item-1:abc");
+  const harness = makeHarness([
+    makeThread(builderThreadId, "Publish the report"),
+    makeThread(sideThreadId, "Side", { isSideChat: true, parentThreadId: builderThreadId }),
+  ]);
+  const kept: Array<BuilderMessage> = [];
+  const board = waitingBoard(kept);
+  return Effect.gen(function* () {
+    const sent = yield* callTool(
+      { action: "message_related_chat", threadId: builderThreadId, message: "Checked, all fine." },
+      invocationFor(sideThreadId),
+    );
+    expect(sent.isError).toBe(false);
+    expect(sent.structuredContent).toMatchObject({
+      delivered: false,
+      detail: expect.stringContaining("do not send it again"),
+    });
+    expect(harness.commands).toEqual([]);
+    expect(kept).toMatchObject([
+      { threadId: builderThreadId, senderThreadId: sideThreadId, text: "Checked, all fine." },
+    ]);
+  }).pipe(Effect.provide(Layer.merge(harness.layer, board)));
 });
 
 it.effect("refuses to message an unrelated chat or the calling chat itself", () => {

@@ -20,6 +20,21 @@ import { makeThreadWorkLifecycleQueries } from "./threadWorkObligations/lifecycl
 import { makeThreadWorkReadAndInsertQueries } from "./threadWorkObligations/readAndInsertQueries.ts";
 import { ThreadWorkHandoffConflict } from "./threadWorkObligations/shared.ts";
 
+/** Whether a message someone sent this chat can still be released to the agent. */
+export const threadHasWaitingUserDelivery = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<{ readonly waiting: number }>`
+    SELECT EXISTS (
+      SELECT 1 FROM thread_work_obligations
+      WHERE thread_id = ${threadId}
+        AND state IN ('pending', 'sleeping')
+        AND kind = 'active-turn-recovery'
+        AND (
+          state = 'pending'
+          OR blocked_reason = ${ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON}
+        )
+    ) AS "waiting"
+  `.pipe(Effect.map((rows) => rows[0]?.waiting === 1));
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const pendingWorkSignal = yield* ThreadPendingWorkSignal;
@@ -92,21 +107,7 @@ const make = Effect.gen(function* () {
         .listUndeliveredUserDeliveriesRows(input)
         .pipe(mapError("listUndeliveredUserDeliveries")),
     hasWaitingUserDelivery: (threadId) =>
-      sql<{ readonly waiting: number }>`
-        SELECT EXISTS (
-          SELECT 1 FROM thread_work_obligations
-          WHERE thread_id = ${threadId}
-            AND state IN ('pending', 'sleeping')
-            AND kind = 'active-turn-recovery'
-            AND (
-              state = 'pending'
-              OR blocked_reason = ${ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON}
-            )
-        ) AS "waiting"
-      `.pipe(
-        Effect.map((rows) => rows[0]?.waiting === 1),
-        mapError("hasWaitingUserDelivery"),
-      ),
+      threadHasWaitingUserDelivery(sql, threadId).pipe(mapError("hasWaitingUserDelivery")),
     summarize: () => readAndInsert.summarizeRows().pipe(mapError("summarize")),
     summarizeSchedulable: (now) =>
       readAndInsert.summarizeSchedulableRows({ now }).pipe(mapError("summarizeSchedulable")),

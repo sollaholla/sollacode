@@ -10,6 +10,8 @@ import {
   describeVibeAttention,
   isVibeSessionCleanupNote,
   vibeSessionCleanupLead,
+  vibeWaitChatGoneLead,
+  vibeWaitExpiredLead,
   type VibeAttentionAction,
   type VibeAttentionInput,
 } from "./vibeAttention.ts";
@@ -483,6 +485,39 @@ describe("isVibeSessionCleanupNote", () => {
       expect(isVibeSessionCleanupNote(text)).toBe(false);
     }
   });
+});
+
+describe("a wait nothing ended", () => {
+  const sentence = (message: string) => {
+    const guide = describeVibeAttention({ kind: "no-submit", message });
+    expect(guide).toMatchObject({ action: "retry", retryHelps: true });
+    return guide.sentence;
+  };
+
+  it("says what the ticket waited for and what to do", () => {
+    const missing = " What was missing: ten scans are still running.";
+    expect(sentence(vibeWaitExpiredLead("24 hours", "the Test results chat") + missing)).toBe(
+      "This ticket waited 24 hours for the Test results chat and nothing came, so check on it, then retry.",
+    );
+    expect(sentence(vibeWaitExpiredLead("3 days", "Add a menu to merge"))).toMatch(
+      /^This ticket waited 3 days for Add a menu to merge and nothing came/u,
+    );
+    expect(sentence(vibeWaitChatGoneLead("the Test results chat", "archived") + missing)).toBe(
+      "The Test results chat this ticket waited for was archived, so get the answer another way, then retry.",
+    );
+  });
+
+  it.each(["Fix /Users/me/acme", "Mail work@example.com", `Scan ${COMMIT}`, "long ".repeat(20)])(
+    "leaves a technical or long name to the note: %s",
+    (title) => {
+      expect(sentence(vibeWaitExpiredLead("1 hour", `the ${title} chat`))).toBe(
+        "This ticket waited 1 hour and nothing came, so check what it waited for, then retry.",
+      );
+      expect(sentence(vibeWaitChatGoneLead(`the ${title} chat`, "deleted"))).toBe(
+        "The chat this ticket waited for was deleted, so get the answer another way, then retry.",
+      );
+    },
+  );
 });
 
 describe("the Builder's own sentence", () => {

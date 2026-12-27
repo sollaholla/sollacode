@@ -35,6 +35,7 @@ import {
   selectWorktreeDestination,
   type WorktreeRootProbeResult,
 } from "./vibeStorage.ts";
+import { isDriveShort } from "./vibeStoragePolicy.ts";
 
 import { clearSpacePromises, listSpacePromises, openSpaceClaim } from "./spacePromises.ts";
 import { checkoutLinkStamp, makeStampedAnswers, refStamp } from "./vibeRefStamp.ts";
@@ -443,6 +444,29 @@ describe("vibeStorage backup worktrees", () => {
         primary,
         backup,
       ]);
+    }),
+  );
+
+  it.effect("keeps the given folder order whichever check finishes first", () =>
+    Effect.gen(function* () {
+      // Three checked folders, not two: `backup` resumes before the check that
+      // releases it is recorded, so only `link`, already done, can get ahead of it.
+      const [primary, backup, link, spare] = ["primary", "backup", "link", "spare"].map((name) =>
+        NodePath.join(scratch, name),
+      ) as [string, string, string, string];
+      for (const folder of [primary, backup, spare]) NodeFS.mkdirSync(folder);
+      NodeFS.symlinkSync(backup, link);
+      const gate = yield* Deferred.make<void>();
+      const isPresent = (dir: string) =>
+        Effect.gen(function* () {
+          if (dir === backup) yield* Deferred.await(gate);
+          if (dir === spare) yield* Deferred.succeed(gate, undefined);
+          return true;
+        });
+      assert.deepStrictEqual(
+        yield* presentWorktreesDirs([primary, backup, link, spare], undefined, isPresent),
+        [primary, backup, spare],
+      );
     }),
   );
 
@@ -1389,4 +1413,16 @@ describe("polling the size of a new checkout", () => {
       assert.isNull(yield* checkoutLinkStamp(linked));
     }),
   );
+});
+
+describe("isDriveShort", () => {
+  it("takes more room to end than to start, and a failed reading changes nothing", () => {
+    const gib = 1024 ** 3;
+    assert.isTrue(isDriveShort(20 * gib - 1, false));
+    assert.isFalse(isDriveShort(20 * gib, false));
+    assert.isTrue(isDriveShort(22 * gib - 1, true));
+    assert.isFalse(isDriveShort(22 * gib, true));
+    assert.isTrue(isDriveShort(null, true));
+    assert.isFalse(isDriveShort(null, false));
+  });
 });

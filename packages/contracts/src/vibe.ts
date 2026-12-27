@@ -58,6 +58,8 @@ export const VIBE_RESOURCE_UNITS = ["percent", "count"] as const;
 export const VibeResourceUnit = Schema.Literals(VIBE_RESOURCE_UNITS);
 export type VibeResourceUnit = typeof VibeResourceUnit.Type;
 export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
+/** How many acceptance criteria one wait can name. */
+export const VIBE_WAIT_MAX_CRITERIA = 50;
 /** Most tickets one merge hold can wait for. */
 export const VIBE_MERGE_AFTER_MAX_TARGETS = 20;
 /** Most tickets that can merge together. */
@@ -401,6 +403,54 @@ const VibeKnownActor = Schema.Union([
 /** Who did something to a ticket: the owner in the app, or a chat through `vibe_board`. */
 export const VibeActor = orFutureKind(VibeKnownActor, ["owner", "chat"]);
 export type VibeActor = typeof VibeActor.Type;
+
+/** Who set a wait: the ticket's own Builder, the owner, or a chat that manages the board. */
+export const VibeWaitActor = orFutureKind(
+  Schema.Union([Schema.Struct({ kind: Schema.Literal("builder") }), ...VibeKnownActor.members]),
+  ["builder", "owner", "chat"],
+);
+export type VibeWaitActor = typeof VibeWaitActor.Type;
+
+/** What ends a wait: a message from a chat, a time, or another ticket on the board landing. */
+export const VibeItemWaitTarget = orFutureKind(
+  Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("chat"),
+      threadId: ThreadId,
+      title: Schema.String,
+      /** Present only for a chat on a connected computer. */
+      environmentId: Schema.optionalKey(EnvironmentId),
+      computer: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({ kind: Schema.Literal("time"), at: IsoDateTime }),
+    Schema.Struct({ kind: Schema.Literal("item"), itemId: VibeItemId, title: Schema.String }),
+  ]),
+  ["chat", "time", "item"],
+);
+export type VibeItemWaitTarget = typeof VibeItemWaitTarget.Type;
+
+/** A check that cannot be done before the wait ends. */
+export const VibeItemWaitCriterion = Schema.Struct({ id: Schema.String, text: Schema.String });
+export type VibeItemWaitCriterion = typeof VibeItemWaitCriterion.Type;
+
+/**
+ * A ticket that waits for something no person has to do. It holds no agent slot and goes on by
+ * itself. A queued ticket keeps its place and is passed over until the wait ends.
+ */
+export const VibeItemWait = Schema.Struct({
+  target: VibeItemWaitTarget,
+  /** What is missing, in one plain sentence. */
+  sentence: Schema.NullOr(Schema.String),
+  /** Absent for a wait saved before this was recorded. */
+  setBy: Schema.optionalKey(VibeWaitActor),
+  setAt: IsoDateTime,
+  /** When the ticket goes to Needs you if nothing ended the wait before. */
+  latestAt: Schema.optionalKey(IsoDateTime),
+  criteria: Schema.Array(VibeItemWaitCriterion),
+  /** `ready` once the wait ended and the ticket is next in line for a free slot. */
+  state: VibeItemMergeWaitState,
+});
+export type VibeItemWait = typeof VibeItemWait.Type;
 
 /**
  * A ticket a merge hold waits for. `landed` is final, even if its row is removed. `gone` means it
@@ -1230,6 +1280,16 @@ export type VibeWorkerActivityState = typeof VibeWorkerActivityState.Type;
 
 export const VIBE_NOTE_RECENT_TIMESTAMPS_MAX = 10;
 
+/** Worktrees that finished tickets of one board still have on a drive that is short of space. */
+export const VibeFinishedWorktrees = Schema.Struct({
+  count: NonNegativeInt,
+  /** Total of the sizes that are known. */
+  bytes: NonNegativeInt,
+  /** How many of `count` have no known size, and so are missing from `bytes`. */
+  unmeasured: NonNegativeInt,
+});
+export type VibeFinishedWorktrees = typeof VibeFinishedWorktrees.Type;
+
 /**
  * Why an item's worktree has not been created yet. `null` numbers were not
  * measured, or do not apply because the folder itself is unavailable.
@@ -1243,6 +1303,8 @@ export const VibeItemSpaceWait = Schema.Struct({
    * when the worktree would fit without them.
    */
   promisedBytes: Schema.optionalKey(NonNegativeInt),
+  /** Only on a wait for disk space, when finished tickets use some of it. */
+  finishedWorktrees: Schema.optionalKey(VibeFinishedWorktrees),
 });
 export type VibeItemSpaceWait = typeof VibeItemSpaceWait.Type;
 
@@ -1275,6 +1337,11 @@ export const VibeItem = Schema.Struct({
   requiredResources: Schema.optionalKey(Schema.Array(VibePersistedResourceEstimate)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /**
+   * What the ticket waits for: every kind of wait, while `waiting-merge` or `queued`.
+   * `mergeWait` repeats a wait for another ticket for clients that do not know this field.
+   */
+  wait: Schema.optionalKey(Schema.NullOr(VibeItemWait)),
   /** A merge held on purpose: after other tickets, until a time, or until released. */
   mergeAfter: Schema.optionalKey(Schema.NullOr(VibeMergeAfter)),
   /** The tickets this one merges together with. */
@@ -1781,6 +1848,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   ),
   /** Done items on this board that still have a worktree path waiting on cleanup. */
   keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  /** Omitted while there is enough room, or nothing finished is using it. */
+  finishedWorktrees: Schema.optionalKey(VibeFinishedWorktrees),
   /** Host-wide lease status for resources configured on this board (omitted when none configured). */
   hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceState)),
   /** Read-only summary of the target execution device's hardware for peak usage estimation. */
@@ -2101,6 +2170,19 @@ export const VibeItemMergeAnywayInput = Schema.Struct({
   expectedSetAt: IsoDateTime,
 });
 export type VibeItemMergeAnywayInput = typeof VibeItemMergeAnywayInput.Type;
+
+/**
+ * The owner goes on without what a ticket waits for. The checks the wait blocks are recorded as
+ * waived by the owner, so the call names exactly what the dialog showed.
+ */
+export const VibeItemContinueAnywayInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** `setAt` of the wait the person was shown. Any other wait is refused. */
+  expectedSetAt: IsoDateTime,
+  /** Checks the person was told will be skipped. Any other set is refused. */
+  criteria: Schema.Array(Schema.String).check(Schema.isMaxLength(VIBE_WAIT_MAX_CRITERIA)),
+});
+export type VibeItemContinueAnywayInput = typeof VibeItemContinueAnywayInput.Type;
 
 export const VibeItemDeleteInput = Schema.Struct({
   itemId: VibeItemId,
@@ -2587,6 +2669,47 @@ export const VibeKeptWorktreeReason = Schema.Literals([
 ]);
 export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
 
+export const VIBE_KNOWN_KEPT_WORKTREE_CAUSES = [
+  /** The owner switched Keep worktree on. */
+  "keep-worktree",
+  /** A sparse checkout or hidden index flags, whoever set them. */
+  "git-flags",
+  /** Submodules, an unfinished merge or rebase, or recovery data. */
+  "git-state",
+  "git-lock",
+  "sensitive-files",
+  /** Commits that are not on the target branch, such as ones added after landing. */
+  "unlanded-commits",
+  "local-changes",
+  /** Git does not list the folder, or something else is checked out in it. */
+  "unrecognized-folder",
+  /** The drive or folder that held it is away. */
+  "folder-unavailable",
+  /** It moved or was busy while being checked. The next pass looks again. */
+  "rechecking",
+  /** A queued or running deploy. */
+  "deploy",
+  /** A failed deploy that has not been retried or abandoned. */
+  "failed-deploy",
+  "background-job",
+  /** One of the ticket's own chats, which close by themselves. */
+  "helper-chat",
+  /** Any other chat that is open in the folder. */
+  "chat",
+  /** Finished without a recorded merge, so nothing shows that its work landed. */
+  "no-merge-record",
+  /** The server could not tell. */
+  "unknown",
+] as const;
+export type VibeKnownKeptWorktreeCause = (typeof VIBE_KNOWN_KEPT_WORKTREE_CAUSES)[number];
+export type VibeKeptWorktreeCause = VibeKnownKeptWorktreeCause | (string & {});
+
+/**
+ * What keeps a finished worktree on disk, in more detail than
+ * `VibeKeptWorktreeReason`. Any string decodes, so a newer server can add one.
+ */
+export const VibeKeptWorktreeCause: Schema.Codec<VibeKeptWorktreeCause, string> = Schema.String;
+
 export const VibeKeptWorktreeDetail = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString),
@@ -2605,6 +2728,8 @@ export const VibeKeptWorktreeDetail = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   mergedCommit: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(VibeKeptWorktreeReason),
+  /** Omitted for a checkout that cleanup can remove, and by older servers. */
+  cause: Schema.optionalKey(VibeKeptWorktreeCause),
   detail: Schema.String,
   /** Whether this worktree is clean and safe for automatic removal right now. */
   removableCleanly: Schema.Boolean,
@@ -2657,6 +2782,10 @@ export const VibeStorageCleanupResult = Schema.Struct({
         title: Schema.NullOr(Schema.String),
         bytes: Schema.NullOr(NonNegativeInt),
         state: Schema.Literals(["protected", "clean", "review", "unverified"]),
+        /** Set for finished tickets' checkouts that cleanup skips. */
+        cause: Schema.optionalKey(VibeKeptWorktreeCause),
+        /** The open chat that holds it, for the `chat` cause. */
+        chatTitle: Schema.optionalKey(Schema.String),
       }),
     ),
   ),

@@ -218,7 +218,9 @@ const MessageRelatedChatResult = Schema.Struct({
   action: Schema.Literal("message_related_chat"),
   callerThreadId: ThreadId,
   target: RelatedChatSummary,
+  /** False when a waiting Vibe ticket keeps the message for its Builder; `detail` says so. */
   delivered: Schema.Boolean,
+  detail: Schema.optionalKey(Schema.String),
 });
 
 export const ThreadCollaborationResult = Schema.Union([

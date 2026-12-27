@@ -4,6 +4,7 @@ import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   CommandId,
   isVibeIntakeThreadId,
+  isVibeWorkerThreadId,
   MessageId,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -34,6 +35,7 @@ import {
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import { sendOrHold } from "../../../vibe/sendOrHold.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import {
   availableAlternativeProviders,
@@ -108,6 +110,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   const engine = yield* OrchestrationEngineService;
   const providerRegistry = yield* ProviderRegistry;
   const crypto = yield* Crypto.Crypto;
+  const boards = yield* Effect.serviceOption(VibeBoards);
   const readProviders = () => providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []));
 
   const randomId = crypto.randomUUIDv4.pipe(
@@ -289,9 +292,8 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
         const delivered = yield* Deferred.succeed(waiter.deferred, question);
         if (delivered) {
           if (actor.kind === "local" && isVibeIntakeThreadId(actor.threadId)) {
-            const boardsOpt = yield* Effect.serviceOption(VibeBoards);
-            if (Option.isSome(boardsOpt)) {
-              yield* boardsOpt.value
+            if (Option.isSome(boards)) {
+              yield* boards.value
                 .recordAutoIntakeRouting({
                   intakeThreadId: actor.threadId,
                   outcome: "notified_thread",
@@ -309,6 +311,57 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
           });
         }
       }
+    }
+  }
+
+  const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);
+  const requireAskBudget =
+    recentAsks.length < MAX_ASKS_PER_WINDOW
+      ? Effect.void
+      : Effect.fail(
+          new WorkspaceConsultRefusedError({
+            reason: `This chat has asked other chats ${recentAsks.length} times in the last 10 minutes. Wait a few minutes before asking again; poll read_thread for replies already on their way.`,
+          }),
+        );
+  const countAsk = Effect.sync(() => {
+    for (const [threadId, times] of askLog) {
+      if (times.every((at) => nowMs - at >= ASK_WINDOW_MS)) askLog.delete(threadId);
+    }
+    askLog.set(actor.threadId, [...recentAsks, nowMs]);
+  });
+
+  // The Builder of a waiting Vibe ticket reads this when the ticket goes on. Nothing starts now, so
+  // the checks below, about who waits for whom and whether the chat can run, do not apply.
+  const sendUnlessWaiting = <A, E, R>(threadId: ThreadId, send: Effect.Effect<A, E, R>) =>
+    sendOrHold({
+      boards,
+      message: {
+        threadId,
+        messageId,
+        senderThreadId,
+        senderTitle: senderThreadTitle,
+        ...(relayedFrom === undefined ? {} : { writtenBy: actor.threadId }),
+        text: question,
+      },
+      send,
+      onBoardError: (error) => new WorkspaceConsultRefusedError({ reason: error.message }),
+    });
+  const savedForBuilder = (threadId: ThreadId, itemTitle: string) =>
+    consultResult({
+      action: "ask",
+      threadId,
+      messageId,
+      delivery: "queued",
+      answered: false,
+      status: `Saved for the Builder of the Vibe ticket "${itemTitle}", which is waiting without an agent slot. It reads this when the ticket goes on, so do not send it again or wait for a reply.`,
+    });
+  if (destination.kind === "thread" && isVibeWorkerThreadId(destination.thread.id)) {
+    yield* requireAskBudget;
+    const { id } = destination.thread;
+    const outcome = yield* sendUnlessWaiting(id, Effect.void);
+    if (outcome.held) {
+      yield* countAsk;
+      return savedForBuilder(id, outcome.itemTitle);
     }
   }
 
@@ -402,16 +455,8 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   const blocked = consultSendBlock(selection, providers, target, stoppedByPerson);
   if (blocked) return yield* refuse(blocked);
 
-  const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);
-  if (recentAsks.length >= MAX_ASKS_PER_WINDOW) {
-    return yield* new WorkspaceConsultRefusedError({
-      reason: `This chat has asked other chats ${recentAsks.length} times in the last 10 minutes. Wait a few minutes before asking again; poll read_thread for replies already on their way.`,
-    });
-  }
-  for (const [threadId, times] of askLog) {
-    if (times.every((at) => nowMs - at >= ASK_WINDOW_MS)) askLog.delete(threadId);
-  }
-  askLog.set(actor.threadId, [...recentAsks, nowMs]);
+  yield* requireAskBudget;
+  yield* countAsk;
 
   // A waiting ask blocks this chat's turn right here in this process, so
   // the block is registered where every depth walk can see it, under the
@@ -486,24 +531,29 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
             target.interactionMode,
             callerInteractionMode,
           );
-          yield* engine
-            .dispatch({
-              type: "thread.turn.start",
-              commandId: CommandId.make("consult-start-" + sendKey),
-              threadId: targetId,
-              message: {
-                messageId,
-                role: "user",
-                senderThreadId,
-                senderThreadTitle,
-                text: question,
-                attachments: [],
-              },
-              runtimeMode: dispatchedRuntimeMode,
-              interactionMode: dispatchedInteractionMode,
-              createdAt: askedAt,
-            })
-            .pipe(Effect.mapError(dispatchFailure));
+          // The ticket may have started to wait since the first look.
+          const outcome = yield* sendUnlessWaiting(
+            targetId,
+            engine
+              .dispatch({
+                type: "thread.turn.start",
+                commandId: CommandId.make("consult-start-" + sendKey),
+                threadId: targetId,
+                message: {
+                  messageId,
+                  role: "user",
+                  senderThreadId,
+                  senderThreadTitle,
+                  text: question,
+                  attachments: [],
+                },
+                runtimeMode: dispatchedRuntimeMode,
+                interactionMode: dispatchedInteractionMode,
+                createdAt: askedAt,
+              })
+              .pipe(Effect.mapError(dispatchFailure)),
+          );
+          if (outcome.held) return { heldBy: outcome.itemTitle, targetId };
         } else {
           const { project, modelSelection } = destination;
           // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
@@ -561,9 +611,8 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
             .pipe(Effect.mapError(dispatchFailure));
         }
         if (actor.kind === "local" && isVibeIntakeThreadId(actor.threadId)) {
-          const boardsOpt = yield* Effect.serviceOption(VibeBoards);
-          if (Option.isSome(boardsOpt)) {
-            yield* boardsOpt.value
+          if (Option.isSome(boards)) {
+            yield* boards.value
               .recordAutoIntakeRouting({
                 intakeThreadId: actor.threadId,
                 outcome: "notified_thread",
@@ -657,11 +706,13 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
                 beginAskWait(targetId, actor.threadId);
                 return awaitReply;
               }).pipe(Effect.ensuring(Effect.sync(() => endAskWait(targetId, actor.threadId))));
-        return { targetId, outcome, delivery };
+        return { heldBy: null, targetId, outcome, delivery };
       }),
     );
   });
-  const { targetId, outcome, delivery } = yield* registeredAsWaiting(askAndAwaitReply);
+  const asked = yield* registeredAsWaiting(askAndAwaitReply);
+  if (asked.heldBy !== null) return savedForBuilder(asked.targetId, asked.heldBy);
+  const { targetId, outcome, delivery } = asked;
   const resolvedAnswer = Option.getOrNull(outcome);
   const where = destination.kind === "project" ? "a new conversation" : "that conversation";
 

@@ -43,6 +43,8 @@ import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts
 import * as ServerSettings from "../../../serverSettings.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
 import { TerminalManager } from "../../../terminal/Manager.ts";
+import { waitingBoard } from "../../../vibe/testing/waitingBoard.ts";
+import type { BuilderMessage } from "../../../vibe/waits.ts";
 import { handleWorkspaceOrchestration, summarizeThread } from "./handlers.ts";
 import { WorkspaceOrchestrationInput } from "./types.ts";
 
@@ -1015,6 +1017,51 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
       expect(command.message.role).toBe("user");
       expect(command.message.senderThreadId).toBe(ORCHESTRATOR_THREAD_ID);
       expect(command.message.senderThreadTitle).toBe("Orchestrator");
+    }),
+  );
+
+  it.effect("keeps a message for a waiting Vibe ticket's Builder, and says so", () =>
+    Effect.gen(function* () {
+      const builderThreadId = ThreadId.make("vibe-item:item-1:abc");
+      const harness = makeHarness([
+        ...DEFAULT_THREADS,
+        makeThread(builderThreadId, "Publish the report"),
+      ]);
+      const kept: Array<BuilderMessage> = [];
+      const send = (threadId: ThreadId) =>
+        runAs(
+          ORCHESTRATOR_THREAD_ID,
+          harness,
+          handleWorkspaceOrchestration({
+            action: "send_to_thread",
+            threadId,
+            message: "All ten passed.",
+          }),
+        ).pipe(Effect.provide(waitingBoard(kept)));
+
+      expect(yield* send(builderThreadId)).toMatchObject({
+        delivered: false,
+        detail: expect.stringContaining("do not send it again"),
+      });
+      expect(harness.commands).toHaveLength(0);
+      expect(kept).toMatchObject([
+        {
+          threadId: builderThreadId,
+          senderThreadId: ORCHESTRATOR_THREAD_ID,
+          writtenBy: ORCHESTRATOR_THREAD_ID,
+          forPerson: true,
+          text: "All ten passed.",
+        },
+      ]);
+
+      // A chat that is no Builder gets its message at once.
+      expect(yield* send(workingThreadId)).toEqual({
+        action: "send_to_thread",
+        threadId: workingThreadId,
+        delivered: true,
+      });
+      expect(harness.commands).toHaveLength(1);
+      expect(kept).toHaveLength(1);
     }),
   );
 

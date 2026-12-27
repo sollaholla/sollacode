@@ -68,7 +68,9 @@ Posting into a thread as if you had typed it and interrupting its turn stay with
 read and type into live panes with `thread_terminals` (see [Terminals](#terminals)). The server
 checks the caller is the orchestrator's reserved thread. Another chat that tries one of these
 actions is told to message the thread with `workspace_consult` `ask` instead. The orchestrator can't
-interrupt its own thread.
+interrupt its own thread. If a Vibe item [waits for the orchestrator](./vibe.md#waiting-for-a-chat-or-a-time),
+a message it posts to that item's Builder ends the wait, and the Builder reads it on the next free
+agent slot.
 
 The orchestrator and any chat in Full access can also settle idle chats with `settle_threads`; see
 [Marking a thread settled](#marking-a-thread-settled).

@@ -18,6 +18,7 @@ import {
 } from "@t3tools/shared/vibe";
 import {
   ChatImageAttachment,
+  EnvironmentId,
   IsoDateTime,
   MessageId,
   ModelSelection,
@@ -57,6 +58,8 @@ import {
   type VibeHostResourceMode,
   type VibeResourceUnit,
   VibeItemId,
+  VibeItemWaitCriterion,
+  VibeWaitActor,
   type VibeItemMergeWaitResolution,
   type VibeItemMergeWaitState,
   VibeMergeAfter,
@@ -105,7 +108,11 @@ import {
 } from "@t3tools/shared/vibe";
 
 import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
-import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
+import {
+  ACTIVE_TURN_WORK_SOURCE_PREFIX,
+  activeTurnWorkSourceId,
+} from "../../orchestration/agentModeContinuation.ts";
+import { threadHasWaitingUserDelivery } from "./ThreadWorkObligations.ts";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import { readProjectWorktreeFolders } from "../ProjectWorktreeFolders.ts";
 import {
@@ -118,7 +125,9 @@ import {
   VibeDeployReservation,
   VibeWorkspaceSettings,
   type VibeStoredBoard,
+  type VibeHeldMessageRow,
   type VibeMergeWaitRow,
+  type VibeWaitOutcome,
   type VibeProcessSessionInfo,
   type VibeResourceLeaseRow,
   VibeStore,
@@ -664,6 +673,156 @@ const toMergeGroupRecord = (row: typeof MergeGroupDbRow.Type): VibeMergeGroupRec
     row.candidate === null ? null : Option.getOrNull(decodeMergeGroupCandidate(row.candidate)),
 });
 
+const MERGE_WAIT_COLUMNS = `
+  seq,
+  project_id AS "projectId",
+  item_id AS "itemId",
+  target_item_id AS "targetItemId",
+  target_item_title AS "targetItemTitle",
+  reason,
+  state,
+  resolution,
+  outcome,
+  merged_commit AS "mergedCommit",
+  merged_branch AS "mergedBranch",
+  requested_at AS "requestedAt",
+  ready_at AS "readyAt",
+  kind,
+  chat_thread_id AS "chatThreadId",
+  chat_environment_id AS "chatEnvironmentId",
+  chat_computer AS "chatComputer",
+  until_at AS "untilAt",
+  latest_at AS "latestAt",
+  set_by_json AS "setByJson",
+  criteria_json AS "criteriaJson"
+`;
+
+interface MergeWaitDbRow {
+  readonly seq: number;
+  readonly projectId: string;
+  readonly itemId: string;
+  readonly targetItemId: string;
+  readonly targetItemTitle: string;
+  readonly reason: string | null;
+  readonly state: VibeItemMergeWaitState;
+  readonly resolution: VibeItemMergeWaitResolution | null;
+  readonly outcome: VibeWaitOutcome | null;
+  readonly mergedCommit: string | null;
+  readonly mergedBranch: string | null;
+  readonly requestedAt: string;
+  readonly readyAt: string | null;
+  readonly kind: VibeMergeWaitRow["kind"];
+  readonly chatThreadId: string | null;
+  readonly chatEnvironmentId: string | null;
+  readonly chatComputer: string | null;
+  readonly untilAt: string | null;
+  readonly latestAt: string | null;
+  readonly setByJson: string | null;
+  readonly criteriaJson: string | null;
+}
+
+const decodeWaitActor = Schema.decodeUnknownOption(Schema.fromJsonString(VibeWaitActor));
+const decodeWaitCriteria = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(VibeItemWaitCriterion)),
+);
+const isoOrNull = (value: string | null) => (value ? IsoDateTime.make(value) : null);
+
+const toMergeWaitRow = (row: MergeWaitDbRow): VibeMergeWaitRow => ({
+  seq: Number(row.seq),
+  projectId: ProjectId.make(row.projectId),
+  itemId: VibeItemId.make(row.itemId),
+  targetItemId: VibeItemId.make(row.targetItemId),
+  targetItemTitle: row.targetItemTitle,
+  reason: row.reason,
+  state: row.state,
+  resolution: row.resolution,
+  outcome: row.outcome,
+  mergedCommit: row.mergedCommit,
+  mergedBranch: row.mergedBranch,
+  requestedAt: IsoDateTime.make(row.requestedAt),
+  readyAt: isoOrNull(row.readyAt),
+  kind: row.kind,
+  chat: row.chatThreadId
+    ? {
+        threadId: ThreadId.make(row.chatThreadId),
+        environmentId: row.chatEnvironmentId ? EnvironmentId.make(row.chatEnvironmentId) : null,
+        computer: row.chatComputer,
+      }
+    : null,
+  until: isoOrNull(row.untilAt),
+  latestAt: isoOrNull(row.latestAt),
+  setBy: Option.getOrNull(decodeWaitActor(row.setByJson)),
+  criteria: Option.getOrElse(decodeWaitCriteria(row.criteriaJson), () => []),
+});
+
+/**
+ * A queued ticket that waits keeps its place, and nothing starts it. A wait that ended is first
+ * folded into the ticket's next prompt by `reconcileMergeWaitsTx`, so its row holds the start too.
+ */
+const HAS_WAIT =
+  "EXISTS (SELECT 1 FROM vibe_merge_waits AS w WHERE w.item_id = vibe_items.item_id)";
+const WAITING_FOR_SOMETHING = `EXISTS (
+  SELECT 1 FROM vibe_merge_waits AS w
+  WHERE w.item_id = vibe_items.item_id AND w.state = 'waiting'
+)`;
+
+/**
+ * `delivered` asks the chat itself whether the prompt that carries a message reached the agent, as
+ * `hasDeliveredBuilderPrompt` does, because a restart can fall between saving a prompt and sending it.
+ */
+const HELD_MESSAGE_COLUMNS = `
+  held.message_id AS "messageId",
+  held.item_id AS "itemId",
+  held.sender_thread_id AS "senderThreadId",
+  held.sender_title AS "senderTitle",
+  held.text,
+  held.waited_for AS "waitedFor",
+  held.created_at AS "createdAt",
+  held.carried_by AS "carriedBy",
+  held.carried_by IS NOT NULL AND (
+    EXISTS (
+      SELECT 1 FROM projection_turns
+      WHERE thread_id = held.carried_thread_id AND turn_id IS NOT NULL
+        AND pending_message_id = held.carried_by
+    )
+    OR EXISTS (
+      SELECT 1 FROM thread_work_obligations
+      WHERE thread_id = held.carried_thread_id AND kind = 'active-turn-recovery'
+        AND state = 'completed' AND blocked_reason IS NULL
+        AND source_turn_id = '${ACTIVE_TURN_WORK_SOURCE_PREFIX}' || held.carried_by
+    )
+    OR EXISTS (
+      SELECT 1 FROM projection_thread_activities
+      WHERE thread_id = held.carried_thread_id AND kind = 'message.delivered'
+        AND json_extract(payload_json, '$.messageId') = held.carried_by
+    )
+  ) AS delivered
+`;
+
+interface HeldMessageDbRow {
+  readonly messageId: string;
+  readonly itemId: string;
+  readonly senderThreadId: string;
+  readonly senderTitle: string | null;
+  readonly text: string;
+  readonly waitedFor: string;
+  readonly createdAt: string;
+  readonly carriedBy: string | null;
+  readonly delivered: number;
+}
+
+const toHeldMessageRow = (row: HeldMessageDbRow): VibeHeldMessageRow => ({
+  messageId: MessageId.make(row.messageId),
+  itemId: VibeItemId.make(row.itemId),
+  senderThreadId: ThreadId.make(row.senderThreadId),
+  senderTitle: row.senderTitle,
+  text: row.text,
+  waitedFor: row.waitedFor,
+  createdAt: IsoDateTime.make(row.createdAt),
+  carriedBy: row.carriedBy ? MessageId.make(row.carriedBy) : null,
+  delivered: Number(row.delivered) === 1,
+});
+
 /** SQL for `isVibeMergeHeld`: a merge hold whose condition is not met yet. */
 const MERGE_HELD =
   "(merge_after_json IS NOT NULL AND (CASE WHEN json_valid(merge_after_json)" +
@@ -1119,6 +1278,37 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         instr(t.thread_id || ':', ${VIBE_RELEASE_THREAD_ID_PREFIX} || i.item_id || ':') = 1
         OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
       )`;
+
+    // The chats of finished items, for telling them apart from chats a person opened.
+    const withItemHelperChats = sql`WITH finished AS (
+          SELECT item_id, project_id, worktree_path, worker_thread_id, advisor_thread_id, release_thread_id
+          FROM vibe_items WHERE status = 'done' AND worktree_path IS NOT NULL
+        ), helpers(thread_id) AS (
+          SELECT worker_thread_id FROM finished UNION ALL
+          SELECT advisor_thread_id FROM finished UNION ALL
+          SELECT release_thread_id FROM finished UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
+          SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
+          WHERE r.status != 'running'
+        )`;
+    const isItemHelperChat = sql`(t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
+                OR EXISTS (
+                  SELECT 1 FROM vibe_deleted_worktrees d, json_tree(d.helper_ids) j
+                  WHERE d.worktree_path = t.worktree_path AND j.atom = t.thread_id
+                ))`;
+    // Needs `withItemHelperChats` in front.
+    const chatsHoldingWorktrees = sql`
+        FROM projection_threads AS t
+        LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
+        WHERE t.deleted_at IS NULL AND t.worktree_path IS NOT NULL
+          AND (
+            s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
+            OR (t.archived_at IS NULL AND NOT (
+              ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
+              AND ${isItemHelperChat}
+            ))
+          )`;
 
     // A deleted item's checkout is up for cleanup once no item uses it. After a reset
     // the item lives on, so only its current folder and branch still protect a checkout.
@@ -3079,6 +3269,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         SELECT project_id AS "projectId", MIN(${sql.literal(allocationRank())}) AS "allocationRank"
         FROM vibe_items
         WHERE status IN ('queued', 'waiting-resource', 'waiting-merge')
+          AND NOT ${sql.literal(WAITING_FOR_SOMETHING)}
         GROUP BY project_id
       `.pipe(
           Effect.map((rows) =>
@@ -3099,6 +3290,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               AND status = 'queued'
               AND merge_priority = 1
               AND NOT ${sql.literal(MERGE_HELD)}
+              AND NOT ${sql.literal(HAS_WAIT)}
               AND (
                 started_at IS NOT NULL
                 OR worker_thread_id IS NOT NULL
@@ -3118,6 +3310,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               AND status = 'queued'
               AND ${notHoldVetoed}
               AND NOT ${sql.literal(CONTAINED)}
+              AND NOT ${sql.literal(HAS_WAIT)}
               AND item_id NOT IN (SELECT value FROM json_each(${JSON.stringify([...(skip ?? [])])}))
               AND (
                 started_at IS NOT NULL
@@ -3481,20 +3674,39 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listParkedWorktrees: () =>
         sql<{
           readonly projectId: string;
+          readonly itemId: string;
+          readonly title: string;
           readonly worktreePath: string;
           readonly updatedAt: string;
+          readonly finished: number;
+          readonly completedAt: string | null;
+          readonly deployHeld: number;
+          readonly keepWorktree: number;
         }>`
         SELECT
           project_id AS "projectId",
+          item_id AS "itemId",
+          title,
           worktree_path AS "worktreePath",
-          updated_at AS "updatedAt"
+          updated_at AS "updatedAt",
+          status = 'done' AS "finished",
+          completed_at AS "completedAt",
+          item_id IN (SELECT item_id FROM vibe_deploy_holds) AS "deployHeld",
+          keep_worktree AS "keepWorktree"
         FROM vibe_items
         WHERE worktree_path IS NOT NULL
           AND status NOT IN ('working', 'reviewing', 'merging')
         ORDER BY updated_at DESC, item_id
       `.pipe(
           Effect.map((rows) =>
-            rows.map((row) => ({ ...row, projectId: ProjectId.make(row.projectId) })),
+            rows.map((row) => ({
+              ...row,
+              projectId: ProjectId.make(row.projectId),
+              itemId: VibeItemId.make(row.itemId),
+              finished: !!row.finished,
+              deployHeld: !!row.deployHeld,
+              keepWorktree: !!row.keepWorktree,
+            })),
           ),
           Effect.mapError(mapStoreError("VibeStore.listParkedWorktrees")),
         ),
@@ -3532,36 +3744,36 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       listActiveThreadWorktreePaths: () =>
         sql<{ readonly worktreePath: string }>`
-        WITH finished AS (
-          SELECT item_id, project_id, worktree_path, worker_thread_id, advisor_thread_id, release_thread_id
-          FROM vibe_items WHERE status = 'done' AND worktree_path IS NOT NULL
-        ), helpers(thread_id) AS (
-          SELECT worker_thread_id FROM finished UNION ALL
-          SELECT advisor_thread_id FROM finished UNION ALL
-          SELECT release_thread_id FROM finished UNION ALL
-          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
-          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
-          SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
-          WHERE r.status != 'running'
-        )
-        SELECT DISTINCT t.worktree_path AS "worktreePath"
-        FROM projection_threads AS t
-        LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
-        WHERE t.deleted_at IS NULL AND t.worktree_path IS NOT NULL
-          AND (
-            s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
-            OR (t.archived_at IS NULL AND NOT (
-              ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
-              AND (t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
-                OR EXISTS (
-                  SELECT 1 FROM vibe_deleted_worktrees d, json_tree(d.helper_ids) j
-                  WHERE d.worktree_path = t.worktree_path AND j.atom = t.thread_id
-                ))
-            ))
-          )
+        ${withItemHelperChats}
+        SELECT DISTINCT t.worktree_path AS "worktreePath" ${chatsHoldingWorktrees}
       `.pipe(
           Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
           Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
+        ),
+      listActiveWorktreeChats: () =>
+        sql<{
+          readonly worktreePath: string;
+          readonly title: string;
+          readonly helper: number;
+          readonly running: number;
+          readonly awaitsPerson: number;
+        }>`
+        ${withItemHelperChats}
+        SELECT t.worktree_path AS "worktreePath", t.title, ${isItemHelperChat} AS "helper",
+          COALESCE(s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL, 0) AS "running",
+          t.pending_approval_count + t.pending_user_input_count > 0 AS "awaitsPerson"
+        ${chatsHoldingWorktrees}
+        ORDER BY t.thread_id
+      `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              helper: !!row.helper,
+              running: !!row.running,
+              awaitsPerson: !!row.awaitsPerson,
+            })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listActiveWorktreeChats")),
         ),
       listDoneItemsForClear: (projectId, completedBeforeIso) =>
         (completedBeforeIso === undefined
@@ -3863,6 +4075,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           )
           WHERE decision_id = ${decisionId}
         `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.reverseOwnerDecision"))),
+      latestEventSequence: () =>
+        sql<{ readonly sequence: number }>`
+          SELECT COALESCE(MAX(sequence), 0) AS "sequence" FROM orchestration_events
+        `.pipe(
+          Effect.map((rows) => rows[0]?.sequence ?? 0),
+          Effect.mapError(mapStoreError("VibeStore.latestEventSequence")),
+        ),
       listUserMessagesAfter: ({ threadId, sequence }) =>
         sql<{ readonly messageId: string; readonly text: string; readonly sequence: number }>`
           SELECT json_extract(payload_json, '$.messageId') AS "messageId",
@@ -5866,179 +6085,35 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.hasUninspectedPreviousEpochLeaseSessions")),
         ),
       listMergeWaits: (projectId) =>
-        (projectId === undefined
-          ? sql<{
-              readonly seq: number;
-              readonly projectId: string;
-              readonly itemId: string;
-              readonly targetItemId: string;
-              readonly targetItemTitle: string;
-              readonly reason: string | null;
-              readonly state: VibeItemMergeWaitState;
-              readonly resolution: VibeItemMergeWaitResolution | null;
-              readonly mergedCommit: string | null;
-              readonly mergedBranch: string | null;
-              readonly requestedAt: string;
-              readonly readyAt: string | null;
-            }>`
-            SELECT
-              seq,
-              project_id AS "projectId",
-              item_id AS "itemId",
-              target_item_id AS "targetItemId",
-              target_item_title AS "targetItemTitle",
-              reason,
-              state,
-              resolution,
-              merged_commit AS "mergedCommit",
-              merged_branch AS "mergedBranch",
-              requested_at AS "requestedAt",
-              ready_at AS "readyAt"
-            FROM vibe_merge_waits
-            ORDER BY seq ASC
-          `
-          : sql<{
-              readonly seq: number;
-              readonly projectId: string;
-              readonly itemId: string;
-              readonly targetItemId: string;
-              readonly targetItemTitle: string;
-              readonly reason: string | null;
-              readonly state: VibeItemMergeWaitState;
-              readonly resolution: VibeItemMergeWaitResolution | null;
-              readonly mergedCommit: string | null;
-              readonly mergedBranch: string | null;
-              readonly requestedAt: string;
-              readonly readyAt: string | null;
-            }>`
-            SELECT
-              seq,
-              project_id AS "projectId",
-              item_id AS "itemId",
-              target_item_id AS "targetItemId",
-              target_item_title AS "targetItemTitle",
-              reason,
-              state,
-              resolution,
-              merged_commit AS "mergedCommit",
-              merged_branch AS "mergedBranch",
-              requested_at AS "requestedAt",
-              ready_at AS "readyAt"
-            FROM vibe_merge_waits
-            WHERE project_id = ${projectId}
-            ORDER BY seq ASC
-          `
-        ).pipe(
-          Effect.map(
-            (rows): ReadonlyArray<VibeMergeWaitRow> =>
-              rows.map((row) => ({
-                seq: Number(row.seq),
-                projectId: ProjectId.make(row.projectId),
-                itemId: VibeItemId.make(row.itemId),
-                targetItemId: VibeItemId.make(row.targetItemId),
-                targetItemTitle: row.targetItemTitle,
-                reason: row.reason,
-                state: row.state,
-                resolution: row.resolution,
-                mergedCommit: row.mergedCommit,
-                mergedBranch: row.mergedBranch,
-                requestedAt: IsoDateTime.make(row.requestedAt),
-                readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
-              })),
-          ),
+        sql<MergeWaitDbRow>`
+        SELECT ${sql.literal(MERGE_WAIT_COLUMNS)} FROM vibe_merge_waits
+        WHERE ${projectId ?? null} IS NULL OR project_id = ${projectId ?? null}
+        ORDER BY seq ASC
+      `.pipe(
+          Effect.map((rows) => rows.map(toMergeWaitRow)),
           Effect.mapError(mapStoreError("VibeStore.listMergeWaits")),
         ),
       getMergeWait: (itemId) =>
-        sql<{
-          readonly seq: number;
-          readonly projectId: string;
-          readonly itemId: string;
-          readonly targetItemId: string;
-          readonly targetItemTitle: string;
-          readonly reason: string | null;
-          readonly state: VibeItemMergeWaitState;
-          readonly resolution: VibeItemMergeWaitResolution | null;
-          readonly mergedCommit: string | null;
-          readonly mergedBranch: string | null;
-          readonly requestedAt: string;
-          readonly readyAt: string | null;
-        }>`
-        SELECT
-          seq,
-          project_id AS "projectId",
-          item_id AS "itemId",
-          target_item_id AS "targetItemId",
-          target_item_title AS "targetItemTitle",
-          reason,
-          state,
-          resolution,
-          merged_commit AS "mergedCommit",
-          merged_branch AS "mergedBranch",
-          requested_at AS "requestedAt",
-          ready_at AS "readyAt"
-        FROM vibe_merge_waits
-        WHERE item_id = ${itemId}
-        LIMIT 1
+        sql<MergeWaitDbRow>`
+        SELECT ${sql.literal(MERGE_WAIT_COLUMNS)} FROM vibe_merge_waits WHERE item_id = ${itemId}
       `.pipe(
-          Effect.map((rows) => {
-            const row = rows[0];
-            if (!row) return Option.none<VibeMergeWaitRow>();
-            return Option.some<VibeMergeWaitRow>({
-              seq: Number(row.seq),
-              projectId: ProjectId.make(row.projectId),
-              itemId: VibeItemId.make(row.itemId),
-              targetItemId: VibeItemId.make(row.targetItemId),
-              targetItemTitle: row.targetItemTitle,
-              reason: row.reason,
-              state: row.state,
-              resolution: row.resolution,
-              mergedCommit: row.mergedCommit,
-              mergedBranch: row.mergedBranch,
-              requestedAt: IsoDateTime.make(row.requestedAt),
-              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
-            });
-          }),
+          Effect.map((rows) => Option.map(Option.fromUndefinedOr(rows[0]), toMergeWaitRow)),
           Effect.mapError(mapStoreError("VibeStore.getMergeWait")),
         ),
-      upsertMergeWait: (input) =>
-        sql<{
-          readonly seq: number;
-          readonly projectId: string;
-          readonly itemId: string;
-          readonly targetItemId: string;
-          readonly targetItemTitle: string;
-          readonly reason: string | null;
-          readonly state: VibeItemMergeWaitState;
-          readonly resolution: VibeItemMergeWaitResolution | null;
-          readonly mergedCommit: string | null;
-          readonly mergedBranch: string | null;
-          readonly requestedAt: string;
-          readonly readyAt: string | null;
-        }>`
+      upsertMergeWait: ({ details, ...input }) =>
+        sql<MergeWaitDbRow>`
         INSERT INTO vibe_merge_waits (
-          project_id,
-          item_id,
-          target_item_id,
-          target_item_title,
-          reason,
-          state,
-          resolution,
-          merged_commit,
-          merged_branch,
-          requested_at,
-          ready_at
+          project_id, item_id, target_item_id, target_item_title, reason, state, requested_at,
+          kind, chat_thread_id, chat_environment_id, chat_computer, until_at, latest_at,
+          set_by_json, criteria_json
         ) VALUES (
-          ${input.projectId},
-          ${input.itemId},
-          ${input.targetItemId},
-          ${input.targetItemTitle},
-          ${input.reason},
-          'waiting',
-          NULL,
-          NULL,
-          NULL,
-          ${input.requestedAt},
-          NULL
+          ${input.projectId}, ${input.itemId}, ${input.targetItemId}, ${input.targetItemTitle},
+          ${input.reason}, 'waiting', ${input.requestedAt},
+          ${details?.kind ?? "item"}, ${details?.chat?.threadId ?? null},
+          ${details?.chat?.environmentId ?? null}, ${details?.chat?.computer ?? null},
+          ${details?.until ?? null}, ${details?.latestAt ?? null},
+          ${details?.setBy ? JSON.stringify(details.setBy) : null},
+          ${details?.criteria.length ? JSON.stringify(details.criteria) : null}
         )
         ON CONFLICT(item_id) DO UPDATE SET
           project_id = excluded.project_id,
@@ -6047,48 +6122,30 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           reason = excluded.reason,
           state = 'waiting',
           resolution = NULL,
+          outcome = NULL,
           merged_commit = NULL,
           merged_branch = NULL,
           requested_at = excluded.requested_at,
-          ready_at = NULL
-        RETURNING
-          seq,
-          project_id AS "projectId",
-          item_id AS "itemId",
-          target_item_id AS "targetItemId",
-          target_item_title AS "targetItemTitle",
-          reason,
-          state,
-          resolution,
-          merged_commit AS "mergedCommit",
-          merged_branch AS "mergedBranch",
-          requested_at AS "requestedAt",
-          ready_at AS "readyAt"
+          ready_at = NULL,
+          kind = excluded.kind,
+          chat_thread_id = excluded.chat_thread_id,
+          chat_environment_id = excluded.chat_environment_id,
+          chat_computer = excluded.chat_computer,
+          until_at = excluded.until_at,
+          latest_at = excluded.latest_at,
+          set_by_json = excluded.set_by_json,
+          criteria_json = excluded.criteria_json
+        RETURNING ${sql.literal(MERGE_WAIT_COLUMNS)}
       `.pipe(
-          Effect.flatMap((rows) => {
-            const row = rows[0];
-            if (!row) {
-              return Effect.fail(
-                toPersistenceSqlError("VibeStore.upsertMergeWait")(
-                  new Error("Upsert did not return a merge wait row."),
+          Effect.flatMap((rows) =>
+            rows[0]
+              ? Effect.succeed(toMergeWaitRow(rows[0]))
+              : Effect.fail(
+                  toPersistenceSqlError("VibeStore.upsertMergeWait")(
+                    new Error("Upsert did not return a merge wait row."),
+                  ),
                 ),
-              );
-            }
-            return Effect.succeed<VibeMergeWaitRow>({
-              seq: Number(row.seq),
-              projectId: ProjectId.make(row.projectId),
-              itemId: VibeItemId.make(row.itemId),
-              targetItemId: VibeItemId.make(row.targetItemId),
-              targetItemTitle: row.targetItemTitle,
-              reason: row.reason,
-              state: row.state,
-              resolution: row.resolution,
-              mergedCommit: row.mergedCommit,
-              mergedBranch: row.mergedBranch,
-              requestedAt: IsoDateTime.make(row.requestedAt),
-              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
-            });
-          }),
+          ),
           Effect.mapError(mapStoreError("VibeStore.upsertMergeWait")),
         ),
       updateMergeWait: (input) =>
@@ -6097,120 +6154,74 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         SET target_item_title = ${input.targetItemTitle},
             state = ${input.state},
             resolution = ${input.resolution},
+            outcome = ${input.outcome ?? null},
             merged_commit = ${input.mergedCommit},
             merged_branch = ${input.mergedBranch},
             ready_at = ${input.readyAt}
         WHERE item_id = ${input.itemId}
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateMergeWait"))),
       deleteMergeWait: (itemId) =>
-        sql<{
-          readonly seq: number;
-          readonly projectId: string;
-          readonly itemId: string;
-          readonly targetItemId: string;
-          readonly targetItemTitle: string;
-          readonly reason: string | null;
-          readonly state: VibeItemMergeWaitState;
-          readonly resolution: VibeItemMergeWaitResolution | null;
-          readonly mergedCommit: string | null;
-          readonly mergedBranch: string | null;
-          readonly requestedAt: string;
-          readonly readyAt: string | null;
-        }>`
-        DELETE FROM vibe_merge_waits
-        WHERE item_id = ${itemId}
-        RETURNING
-          seq,
-          project_id AS "projectId",
-          item_id AS "itemId",
-          target_item_id AS "targetItemId",
-          target_item_title AS "targetItemTitle",
-          reason,
-          state,
-          resolution,
-          merged_commit AS "mergedCommit",
-          merged_branch AS "mergedBranch",
-          requested_at AS "requestedAt",
-          ready_at AS "readyAt"
+        sql<MergeWaitDbRow>`
+        DELETE FROM vibe_merge_waits WHERE item_id = ${itemId}
+        RETURNING ${sql.literal(MERGE_WAIT_COLUMNS)}
       `.pipe(
-          Effect.map((rows) => {
-            const row = rows[0];
-            if (!row) return Option.none<VibeMergeWaitRow>();
-            return Option.some<VibeMergeWaitRow>({
-              seq: Number(row.seq),
-              projectId: ProjectId.make(row.projectId),
-              itemId: VibeItemId.make(row.itemId),
-              targetItemId: VibeItemId.make(row.targetItemId),
-              targetItemTitle: row.targetItemTitle,
-              reason: row.reason,
-              state: row.state,
-              resolution: row.resolution,
-              mergedCommit: row.mergedCommit,
-              mergedBranch: row.mergedBranch,
-              requestedAt: IsoDateTime.make(row.requestedAt),
-              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
-            });
-          }),
+          Effect.map((rows) => Option.map(Option.fromUndefinedOr(rows[0]), toMergeWaitRow)),
           Effect.mapError(mapStoreError("VibeStore.deleteMergeWait")),
         ),
       listReadyMergeWaiters: (projectId) =>
-        sql<{
-          readonly seq: number;
-          readonly projectId: string;
-          readonly itemId: string;
-          readonly targetItemId: string;
-          readonly targetItemTitle: string;
-          readonly reason: string | null;
-          readonly state: VibeItemMergeWaitState;
-          readonly resolution: VibeItemMergeWaitResolution | null;
-          readonly mergedCommit: string | null;
-          readonly mergedBranch: string | null;
-          readonly requestedAt: string;
-          readonly readyAt: string | null;
-        }>`
-        SELECT
-          w.seq,
-          w.project_id AS "projectId",
-          w.item_id AS "itemId",
-          w.target_item_id AS "targetItemId",
-          w.target_item_title AS "targetItemTitle",
-          w.reason,
-          w.state,
-          w.resolution,
-          w.merged_commit AS "mergedCommit",
-          w.merged_branch AS "mergedBranch",
-          w.requested_at AS "requestedAt",
-          w.ready_at AS "readyAt"
-        FROM vibe_merge_waits AS w
-        JOIN vibe_items AS i ON i.item_id = w.item_id
-        WHERE w.project_id = ${projectId}
+        sql<MergeWaitDbRow>`
+        SELECT w.* FROM (SELECT ${sql.literal(MERGE_WAIT_COLUMNS)} FROM vibe_merge_waits) AS w
+        JOIN vibe_items AS i ON i.item_id = w."itemId"
+        WHERE w."projectId" = ${projectId}
           AND w.state = 'ready'
           AND i.status = 'waiting-merge'
         ORDER BY
           i.merge_priority DESC,
           ${sql.literal(allocationRank("i."))},
           CASE ${sql.literal(allocationRank("i."))} WHEN 0 THEN ${sql.literal(allocationPriorityRank("i."))} END,
-          COALESCE(w.ready_at, w.requested_at) ASC,
+          COALESCE(w."readyAt", w."requestedAt") ASC,
           w.seq ASC
       `.pipe(
-          Effect.map(
-            (rows): ReadonlyArray<VibeMergeWaitRow> =>
-              rows.map((row) => ({
-                seq: Number(row.seq),
-                projectId: ProjectId.make(row.projectId),
-                itemId: VibeItemId.make(row.itemId),
-                targetItemId: VibeItemId.make(row.targetItemId),
-                targetItemTitle: row.targetItemTitle,
-                reason: row.reason,
-                state: row.state,
-                resolution: row.resolution,
-                mergedCommit: row.mergedCommit,
-                mergedBranch: row.mergedBranch,
-                requestedAt: IsoDateTime.make(row.requestedAt),
-                readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
-              })),
-          ),
+          Effect.map((rows) => rows.map(toMergeWaitRow)),
           Effect.mapError(mapStoreError("VibeStore.listReadyMergeWaiters")),
+        ),
+
+      holdMessage: (message) =>
+        sql`
+        INSERT INTO vibe_held_messages (
+          message_id, item_id, sender_thread_id, sender_title, text, waited_for, created_at
+        ) VALUES (
+          ${message.messageId}, ${message.itemId}, ${message.senderThreadId}, ${message.senderTitle},
+          ${message.text}, ${message.waitedFor}, ${message.createdAt}
+        )
+        ON CONFLICT(message_id) DO NOTHING
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.holdMessage"))),
+      getHeldMessage: (messageId) =>
+        sql<HeldMessageDbRow>`
+        SELECT ${sql.literal(HELD_MESSAGE_COLUMNS)} FROM vibe_held_messages AS held
+        WHERE held.message_id = ${messageId}
+      `.pipe(
+          Effect.map((rows) => Option.map(Option.fromUndefinedOr(rows[0]), toHeldMessageRow)),
+          Effect.mapError(mapStoreError("VibeStore.getHeldMessage")),
+        ),
+      listHeldMessages: (itemId) =>
+        sql<HeldMessageDbRow>`
+        SELECT ${sql.literal(HELD_MESSAGE_COLUMNS)} FROM vibe_held_messages AS held
+        WHERE held.item_id = ${itemId}
+        ORDER BY held.seq
+      `.pipe(
+          Effect.map((rows) => rows.map(toHeldMessageRow)),
+          Effect.mapError(mapStoreError("VibeStore.listHeldMessages")),
+        ),
+      carryHeldMessages: ({ messageIds, carriedBy, threadId }) =>
+        sql`
+        UPDATE vibe_held_messages
+        SET carried_by = ${carriedBy}, carried_thread_id = ${threadId}
+        WHERE message_id IN (SELECT value FROM json_each(${JSON.stringify(messageIds)}))
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.carryHeldMessages"))),
+      hasUnreadMessage: (threadId) =>
+        threadHasWaitingUserDelivery(sql, threadId).pipe(
+          Effect.mapError(mapStoreError("VibeStore.hasUnreadMessage")),
         ),
 
       insertAutoIntakeRun: (run) =>

@@ -69,6 +69,49 @@ function plainAsk(ask: string | undefined): string | null {
   return /[.!?]$/u.test(text) ? text : `${text}.`;
 }
 
+/** Opens the note of a ticket whose wait passed its latest time. `target` is "the Test results chat". */
+export const vibeWaitExpiredLead = (waited: string, target: string) =>
+  `This ticket waited ${waited} for ${target}, and nothing came.`;
+
+/** Opens the note of a ticket whose awaited chat can no longer write. */
+export const vibeWaitChatGoneLead = (target: string, gone: "archived" | "deleted") =>
+  `This ticket was waiting for ${target}, but that chat was ${gone}, so no answer can come from it.`;
+
+const WAIT_EXPIRED_PATTERN =
+  /^This ticket waited (\d+ (?:hours?|days)) for (.+?), and nothing came\./u;
+const WAIT_CHAT_GONE_PATTERN =
+  /^This ticket was waiting for (.+?), but that chat was (archived|deleted)\b/u;
+const WAIT_TARGET_MAX_LENGTH = 60;
+
+/** What a ticket waited for, or null when its name is too long or technical for a card. */
+const plainWaitTarget = (target: string): string | null =>
+  target.length > WAIT_TARGET_MAX_LENGTH ||
+  NOT_PLAIN_PATTERN.test(target) ||
+  containsInlineSensitiveText(target)
+    ? null
+    : target;
+
+/** A wait that nothing ended, or null for any other stop. */
+function describeBrokenWait(message: string): VibeAttentionGuide | null {
+  const [, waited, awaited] = WAIT_EXPIRED_PATTERN.exec(message) ?? [];
+  if (waited && awaited) {
+    const target = plainWaitTarget(awaited);
+    return guide(
+      target
+        ? `This ticket waited ${waited} for ${target} and nothing came, so check on it, then retry.`
+        : `This ticket waited ${waited} and nothing came, so check what it waited for, then retry.`,
+      "retry",
+    );
+  }
+  const [, chat, gone] = WAIT_CHAT_GONE_PATTERN.exec(message) ?? [];
+  if (!chat || !gone) return null;
+  const target = plainWaitTarget(chat) ?? "the chat";
+  return guide(
+    `${target.charAt(0).toUpperCase()}${target.slice(1)} this ticket waited for was ${gone}, so get the answer another way, then retry.`,
+    "retry",
+  );
+}
+
 const ROLE_PATTERN = /\b(release agent|reviewer|advisor|builder)\b/iu;
 
 /** The role a message is about: the first one it names. */
@@ -385,7 +428,9 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
       return describeTurnFailed(message);
     case "stopped":
       return describeStopped(message);
-    case "no-submit":
+    case "no-submit": {
+      const brokenWait = describeBrokenWait(message);
+      if (brokenWait !== null) return brokenWait;
       if (message.startsWith(VIBE_BLOCKED_CHECK_PREFIX)) {
         return guide(
           plainAsk(attention.ask) ??
@@ -402,6 +447,7 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
         );
       }
       return guide("The Builder stopped before it was done, so retry to let it carry on.", "retry");
+    }
     case "review-not-submitted":
       return describeReviewNotSubmitted(message);
     case "reviewer-edited": {
