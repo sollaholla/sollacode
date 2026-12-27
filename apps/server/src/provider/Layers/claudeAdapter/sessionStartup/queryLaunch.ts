@@ -8,6 +8,7 @@ import {
   type CanUseTool,
   type Options as ClaudeQueryOptions,
   type PermissionMode,
+  type SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
 import { REVIEWER_POLICY } from "../../../../vibe/reviewerPolicy.ts";
 import {
@@ -41,6 +42,7 @@ import {
   makeClaudeAutoEffortState,
   readClaudeSetEffortRequest,
 } from "../../../claudeAutoEffort.ts";
+import { forceTerminateSpawnedClaudeProcess } from "../../../claudeProcessGroup.ts";
 import { isMissingClaudeSdkExecutable } from "../../../Drivers/ClaudeExecutable.ts";
 import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../../Errors.ts";
 import { projectCheckHooks } from "../../../projectCheckHook.ts";
@@ -425,6 +427,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     | "claudeEnvironment"
     | "claudeSdkExecutablePath"
     | "createQuery"
+    | "spawnClaudeCodeProcess"
     | "createMcpProxy"
     | "makeEventStamp"
     | "offerRuntimeEvent"
@@ -468,7 +471,17 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     claudeEnvironment,
     claudeSdkExecutablePath,
     createQuery,
+    spawnClaudeCodeProcess,
   } = runtime;
+
+  let spawnedProcess: SpawnedProcess | undefined;
+  const trackingSpawnClaudeCodeProcess: NonNullable<
+    ClaudeQueryOptions["spawnClaudeCodeProcess"]
+  > = (spawnOptions) => {
+    const child = spawnClaudeCodeProcess(spawnOptions);
+    spawnedProcess = child;
+    return child;
+  };
 
   let effectiveSessionId = existingResumeSessionId ?? newSessionId;
   let effectiveResumeSessionAt = resumeState?.resumeSessionAt;
@@ -653,6 +666,9 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
           },
         }
       : {}),
+    ...(options?.createQuery === undefined || options?.spawnClaudeCodeProcess !== undefined
+      ? { spawnClaudeCodeProcess: trackingSpawnClaudeCodeProcess }
+      : {}),
   };
 
   yield* Effect.annotateCurrentSpan({
@@ -717,6 +733,8 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     delete freshQueryOptions.forkSession;
     effectiveSessionId = missingResumeFallbackSessionId;
     effectiveResumeSessionAt = undefined;
+    forceTerminateSpawnedClaudeProcess(spawnedProcess);
+    spawnedProcess = undefined;
 
     yield* Effect.logWarning("claude.resume.session-missing", {
       threadId,
@@ -731,6 +749,8 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
   });
 
   const cleanupProxiesOnStartupError = Effect.fnUntraced(function* () {
+    forceTerminateSpawnedClaudeProcess(spawnedProcess);
+    spawnedProcess = undefined;
     if (mcpProxy) {
       yield* Effect.promise(() => mcpProxy.close()).pipe(
         Effect.catchCause((cause) =>
@@ -751,6 +771,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
 
   return {
     queryRuntime,
+    spawnedProcess,
     mcpProxy,
     tokenOptimizerProxy,
     modelSelection,

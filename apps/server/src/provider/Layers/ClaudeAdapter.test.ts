@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import * as NodeEvents from "node:events";
+import type * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -34,6 +36,7 @@ import {
 import { automaticAnswerText } from "@t3tools/shared/agentModeAnswer";
 import { AGENT_CONTINUE_PROMPT, AGENT_MODE_RULES } from "@t3tools/shared/agentMode";
 
+import { createClaudeProcessGroupSpawner } from "../claudeProcessGroup.ts";
 import { LOCAL_SERVER_POLICY } from "../sollaThreadTag.ts";
 import {
   SYSTEM_PROMPT_MEMORY_POLICY,
@@ -260,6 +263,7 @@ function makeHarness(config?: {
   readonly forkSession?: ClaudeAdapterLiveOptions["forkSession"];
   readonly createMcpProxy?: ClaudeAdapterLiveOptions["createMcpProxy"];
   readonly createQuery?: ClaudeAdapterLiveOptions["createQuery"];
+  readonly spawnClaudeCodeProcess?: ClaudeAdapterLiveOptions["spawnClaudeCodeProcess"];
   readonly environment?: ClaudeAdapterLiveOptions["environment"];
 }) {
   const query = new FakeClaudeQuery();
@@ -280,6 +284,9 @@ function makeHarness(config?: {
       createInput = input;
       return config?.createQuery?.(input) ?? query;
     },
+    ...(config?.spawnClaudeCodeProcess
+      ? { spawnClaudeCodeProcess: config.spawnClaudeCodeProcess }
+      : {}),
     ...(config?.forkSession ? { forkSession: config.forkSession } : {}),
     ...(config?.createMcpProxy ? { createMcpProxy: config.createMcpProxy } : {}),
     environment: config?.environment ?? {},
@@ -7859,6 +7866,274 @@ describe("Claude idle compaction", () => {
       Effect.provide(harness.layer),
     );
   });
+
+  it.effect(
+    "stopSession attempts bounded best-effort stopTask for open background tasks before closing the query",
+    () => {
+      const order: Array<string> = [];
+      const customQuery = new FakeClaudeQuery();
+      let failTaskId: string | null = "bg-fail";
+      let hangTaskId: string | null = null;
+      (customQuery as { stopTask: (taskId: string) => Promise<void> }).stopTask = async (
+        taskId: string,
+      ) => {
+        order.push(`stopTask:${taskId}`);
+        customQuery.stopTaskCalls.push(taskId);
+        if (taskId === failTaskId) {
+          throw new Error("task already gone");
+        }
+        if (taskId === hangTaskId) {
+          await new Promise<void>(() => {});
+        }
+      };
+      const origClose = customQuery.close.bind(customQuery);
+      (customQuery as { close: () => void }).close = () => {
+        order.push("close");
+        origClose();
+      };
+
+      const harness = makeHarness({
+        createQuery: () => customQuery,
+      });
+
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const started = yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "task.started"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+        for (const taskId of ["bg-fail", "bg-ok"]) {
+          customQuery.emit({
+            type: "system",
+            subtype: "task_started",
+            task_id: taskId,
+            task_type: "local_bash",
+            description: taskId,
+            session_id: "bg-stop-session",
+            uuid: taskId,
+          } as SDKMessage);
+        }
+        yield* Fiber.join(started);
+
+        yield* adapter.stopSession(THREAD_ID);
+        assert.deepEqual(order.slice(0, 2).toSorted(), ["stopTask:bg-fail", "stopTask:bg-ok"]);
+        assert.equal(order[2], "close");
+        assert.deepEqual(yield* adapter.listSessions(), []);
+
+        // A hung stopTask must not deadlock stopSession past the bounded cancellation timeout.
+        order.length = 0;
+        failTaskId = null;
+        hangTaskId = "bg-hang";
+        const hangQuery = new FakeClaudeQuery();
+        (hangQuery as { stopTask: (taskId: string) => Promise<void> }).stopTask = async (
+          taskId: string,
+        ) => {
+          order.push(`stopTask:${taskId}`);
+          if (taskId === hangTaskId) {
+            await new Promise<void>(() => {});
+          }
+        };
+        const origHangClose = hangQuery.close.bind(hangQuery);
+        (hangQuery as { close: () => void }).close = () => {
+          order.push("close");
+          origHangClose();
+        };
+
+        const hangHarness = makeHarness({ createQuery: () => hangQuery });
+        yield* Effect.gen(function* () {
+          const hangAdapter = yield* ClaudeAdapter;
+          const hangStarted = yield* hangAdapter.streamEvents.pipe(
+            Stream.filter((event) => event.type === "task.started"),
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* hangAdapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
+          });
+          hangQuery.emit({
+            type: "system",
+            subtype: "task_started",
+            task_id: "bg-hang",
+            task_type: "local_monitor",
+            description: "hung watcher",
+            session_id: "bg-hang-session",
+            uuid: "bg-hang",
+          } as unknown as SDKMessage);
+          yield* Fiber.join(hangStarted);
+
+          const stopping = yield* hangAdapter.stopSession(THREAD_ID).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("1500 millis");
+          yield* Fiber.join(stopping);
+
+          assert.deepEqual(order, ["stopTask:bg-hang", "close"]);
+          assert.deepEqual(yield* hangAdapter.listSessions(), []);
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(hangHarness.layer),
+        );
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
+
+  it.effect(
+    "stopSession forcefully terminates a lingering spawned Claude process tree on Windows after query.close grace",
+    () => {
+      class StubWindowsChild extends NodeEvents.EventEmitter {
+        public exitCode: number | null = null;
+        public signalCode: NodeJS.Signals | null = null;
+        public killed = false;
+        public readonly pid = 9191;
+        public readonly stdin = {} as never;
+        public readonly stdout = {} as never;
+        public readonly stdio = [this.stdin, this.stdout, null];
+        kill(): boolean {
+          this.killed = true;
+          return true;
+        }
+      }
+
+      const taskkillPids: Array<number> = [];
+      const child = new StubWindowsChild();
+      const windowsSpawner = createClaudeProcessGroupSpawner({
+        isWindows: true,
+        spawn: (() => child) as unknown as typeof NodeChildProcess.spawn,
+        runTaskkill: (pid) => {
+          taskkillPids.push(pid);
+        },
+        lowerPriority: () => {},
+        noteProcess: () => {},
+        resolveOwnedCommand: (command) => command,
+      });
+
+      const fakeQuery = new FakeClaudeQuery();
+      const harness = makeHarness({
+        spawnClaudeCodeProcess: windowsSpawner,
+        createQuery: (input) => {
+          input.options.spawnClaudeCodeProcess?.({
+            command: "C:\\Tools\\claude.exe",
+            args: [],
+            env: { SOLLA_THREAD_ID: THREAD_ID },
+            signal: new AbortController().signal,
+          });
+          return fakeQuery;
+        },
+      });
+
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+
+        const stopping = yield* adapter.stopSession(THREAD_ID).pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        assert.equal(fakeQuery.closeCalls, 1);
+        assert.deepEqual(taskkillPids, []);
+
+        yield* TestClock.adjust("1000 millis");
+        yield* Fiber.join(stopping);
+
+        assert.deepEqual(taskkillPids, [9191]);
+        assert.deepEqual(yield* adapter.listSessions(), []);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
+
+  it.effect(
+    "stopSession returns immediately without waiting for exit grace when the spawned child already exited via signal during query.close",
+    () => {
+      class StubPosixChild extends NodeEvents.EventEmitter {
+        public exitCode: number | null = null;
+        public signalCode: NodeJS.Signals | null = null;
+        public killed = false;
+        public readonly pid = 9292;
+        public readonly stdin = {} as never;
+        public readonly stdout = {} as never;
+        public readonly stdio = [this.stdin, this.stdout, null, { destroy: () => {} }];
+        kill(): boolean {
+          this.killed = true;
+          return true;
+        }
+        markSignaled(signal: NodeJS.Signals): void {
+          this.exitCode = null;
+          this.signalCode = signal;
+          this.emit("exit", null, signal);
+        }
+      }
+
+      const signals: Array<[number | undefined, NodeJS.Signals]> = [];
+      const child = new StubPosixChild();
+      const posixSpawner = createClaudeProcessGroupSpawner({
+        isWindows: false,
+        spawn: (() => child) as unknown as typeof NodeChildProcess.spawn,
+        signalProcessGroup: (pid, signal) => {
+          signals.push([pid, signal]);
+        },
+        lowerPriority: () => {},
+        noteProcess: () => {},
+        resolveOwnedCommand: (command) => command,
+      });
+
+      const fakeQuery = new FakeClaudeQuery();
+      const origClose = fakeQuery.close.bind(fakeQuery);
+      (fakeQuery as { close: () => void }).close = () => {
+        origClose();
+        child.markSignaled("SIGTERM");
+        // Clear the single exit-triggered group cleanup signal so we assert
+        // stopSession itself does not re-signal or stall waiting for exit.
+        signals.length = 0;
+      };
+
+      const harness = makeHarness({
+        spawnClaudeCodeProcess: posixSpawner,
+        createQuery: (input) => {
+          input.options.spawnClaudeCodeProcess?.({
+            command: "claude",
+            args: [],
+            env: { SOLLA_THREAD_ID: THREAD_ID },
+            signal: new AbortController().signal,
+          });
+          return fakeQuery;
+        },
+      });
+
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+
+        // Must complete immediately without advancing TestClock by 1,000ms.
+        yield* adapter.stopSession(THREAD_ID);
+        assert.deepEqual(signals, []);
+        assert.deepEqual(yield* adapter.listSessions(), []);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
 });
 
 describe("withClaudeResumeNote", () => {

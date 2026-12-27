@@ -494,29 +494,31 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
   const commandTypes = (harness: ReturnType<typeof makeHarness>) =>
     harness.commands.map((command) => command.type);
 
-  it.effect("lets any chat close a side chat, with the same cleanup a person's close gets", () =>
-    Effect.gen(function* () {
-      const live = DEFAULT_THREADS.map((thread) =>
-        thread.id === sideChatThreadId
-          ? { ...thread, session: readySession(sideChatThreadId) }
-          : thread,
-      );
-      for (const caller of [ORCHESTRATOR_THREAD_ID, blockedThreadId]) {
-        const harness = makeHarness(live);
-        const result = yield* runAs(
-          caller,
-          harness,
-          handleWorkspaceOrchestration({ action: "close_side_chat", threadId: sideChatThreadId }),
+  it.effect(
+    "lets any chat close a side chat via thread.archive without duplicate stop or terminal close",
+    () =>
+      Effect.gen(function* () {
+        const live = DEFAULT_THREADS.map((thread) =>
+          thread.id === sideChatThreadId
+            ? { ...thread, session: readySession(sideChatThreadId) }
+            : thread,
         );
-        expect(result).toEqual({
-          action: "close_side_chat",
-          threadId: sideChatThreadId,
-          closed: "archived",
-        });
-        expect(commandTypes(harness)).toEqual(["thread.archive", "thread.session.stop"]);
-        expect(harness.closedTerminals).toEqual([sideChatThreadId]);
-      }
-    }),
+        for (const caller of [ORCHESTRATOR_THREAD_ID, blockedThreadId]) {
+          const harness = makeHarness(live);
+          const result = yield* runAs(
+            caller,
+            harness,
+            handleWorkspaceOrchestration({ action: "close_side_chat", threadId: sideChatThreadId }),
+          );
+          expect(result).toEqual({
+            action: "close_side_chat",
+            threadId: sideChatThreadId,
+            closed: "archived",
+          });
+          expect(commandTypes(harness)).toEqual(["thread.archive"]);
+          expect(harness.closedTerminals).toEqual([]);
+        }
+      }),
   );
 
   it.effect("lets one side chat close another", () =>

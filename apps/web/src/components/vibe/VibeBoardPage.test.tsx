@@ -20490,4 +20490,173 @@ describe("VibeBoardPage", () => {
       },
     );
   });
+
+  defineTest(
+    "clears red deploy alerts and shows the calm fix-merged deploy bar at desktop and 320-430px widths until a newer deploy queues",
+    async () => {
+      const page = inBrowser ? (await import("vite-plus/test/browser")).page : null;
+      if (page) await import("../../index.css");
+
+      const repairedRelease: VibeReleaseHistoryEntry = {
+        releaseId: "rel-repaired-1" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1234",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["abcdef1234567890"],
+        createdAt: "2026-12-27T09:50:00.000Z",
+        shippedAt: "2026-12-27T09:51:00.000Z",
+        deployStatus: "failed",
+        deployThreadId: "vibe-deploy:rel-repaired-1:1" as ThreadId,
+        deploySummary: "Build failed",
+        deployError: "Build failed",
+        deployStartedAt: "2026-12-27T09:51:00.000Z",
+        deployCompletedAt: "2026-12-27T09:53:00.000Z",
+        deployFailureAcknowledgedAt: null,
+        deployFailureRepairedAt: "2026-12-27T10:14:00.000Z",
+        deployConfigured: true,
+      };
+
+      const snapshotWithRepaired = {
+        ...makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 0,
+          recentReleases: [repairedRelease],
+        }),
+        failedDeployCount: 0,
+      };
+      fixture.boardResult = AsyncResult.success(snapshotWithRepaired);
+
+      const container = document.createElement("div");
+      if (page) {
+        container.style.height = "100dvh";
+      }
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+
+        const assertNoRedAlertAndCalmBanner = () => {
+          // Red alerts are gone from menu dot, desktop Release button, and board status badge.
+          const menuDot = container.querySelector(
+            '[data-testid="vibe-board-mobile-menu-indicator"]',
+          );
+          expect(menuDot).toBeNull();
+          const desktopRelease = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
+          );
+          expect(desktopRelease?.textContent).not.toContain("Deploy failed");
+          const statusBadge = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-badge"]',
+          );
+          expect(statusBadge?.getAttribute("data-status-kind")).not.toBe("held");
+          expect(statusBadge?.textContent).not.toContain("Board held");
+
+          // Calm fix-merged banner is visible, not rose, and offers the Deploy button.
+          const strip = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-repaired-deploy-banner"]',
+          );
+          expect(strip).not.toBeNull();
+          expect(strip!.className).not.toContain("rose");
+          expect(strip!.textContent).toContain("Fix merged. Deploy when you're ready.");
+          expect(strip!.textContent).toContain("v0.1.1234");
+          expect(strip!.textContent).toContain("deploys current main");
+          const deployBtn = strip!.querySelector<HTMLButtonElement>(
+            'button[aria-label="Deploy v0.1.1234"]',
+          );
+          expect(deployBtn).not.toBeNull();
+          expect(deployBtn!.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+          return { strip: strip!, deployBtn: deployBtn! };
+        };
+
+        assertNoRedAlertAndCalmBanner();
+
+        if (page) {
+          for (const [width, height] of [
+            [1280, 800],
+            [320, 760],
+            [390, 844],
+            [430, 932],
+          ] as const) {
+            await act(async () => page.viewport(width, height));
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+            const { strip, deployBtn } = assertNoRedAlertAndCalmBanner();
+            const stripRect = strip.getBoundingClientRect();
+            const btnRect = deployBtn.getBoundingClientRect();
+            expect(stripRect.width).toBeGreaterThan(0);
+            expect(stripRect.height).toBeGreaterThan(0);
+            expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth + 1);
+            expect(btnRect.width).toBeGreaterThan(0);
+            expect(btnRect.right).toBeLessThanOrEqual(stripRect.right + 1);
+            if (width <= 430) {
+              const mobileStatus = container.querySelector<HTMLElement>(
+                '[data-testid="vibe-board-status-light"]',
+              );
+              expect(mobileStatus?.getAttribute("data-status-kind")).not.toBe("held");
+            }
+          }
+        }
+
+        // Clicking Deploy queues the release and immediately clears the calm bar.
+        let resolveDeploy!: (value: { _tag: "Success" }) => void;
+        fixture.deployRelease.mockImplementationOnce(
+          () =>
+            new Promise<{ _tag: "Success" }>((resolve) => {
+              resolveDeploy = resolve;
+            }),
+        );
+        const { deployBtn } = assertNoRedAlertAndCalmBanner();
+        await act(async () => {
+          deployBtn.click();
+        });
+        expect(fixture.deployRelease).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { releaseId: repairedRelease.releaseId },
+        });
+        await act(async () => {
+          resolveDeploy({ _tag: "Success" });
+        });
+        expect(
+          container.querySelector('[data-testid="vibe-board-repaired-deploy-banner"]'),
+        ).toBeNull();
+
+        // Re-rendering with a newer queued deploy of the same target also keeps the calm bar gone.
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            deployMode: "manual",
+            deployWorkflowFiles: ["scripts/deploy.sh"],
+            activeDeployCount: 1,
+            recentReleases: [
+              {
+                ...repairedRelease,
+                releaseId: "rel-newer-queued" as VibeReleaseId,
+                releaseVersion: "v0.1.1235",
+                createdAt: "2026-12-27T10:30:00.000Z",
+                shippedAt: "2026-12-27T10:30:00.000Z",
+                deployStatus: "queued",
+                deployError: null,
+                deployCompletedAt: null,
+                deployFailureRepairedAt: null,
+              },
+              { ...repairedRelease, blockedByNewerDeploy: true },
+            ],
+          }),
+          failedDeployCount: 0,
+        });
+        await render();
+        expect(
+          container.querySelector('[data-testid="vibe-board-repaired-deploy-banner"]'),
+        ).toBeNull();
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

@@ -13,13 +13,13 @@ it.layer(
   makeVibeStoreLayer({ runtimeEpoch: "epoch" }).pipe(
     Layer.provideMerge(NodeSqliteClient.layerMemory()),
   ),
-)("181_VibeSkipReview", (it) => {
+)("182_VibeSkipReview", (it) => {
   it.effect(
     "leaves existing tickets off, runs twice idempotently, and omits skipReview when off",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 180 });
+        yield* runMigrations({ toMigrationInclusive: 181 });
         const now = "2026-12-27T08:00:00.000Z";
         const projectId = ProjectId.make("project");
         yield* sql`INSERT INTO vibe_boards (project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
@@ -30,7 +30,7 @@ it.layer(
         }
 
         yield* runMigrations();
-        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 181`;
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 182`;
         yield* runMigrations();
 
         const store = yield* VibeStore;

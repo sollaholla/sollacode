@@ -13,6 +13,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
   type SettingSource,
+  type SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
 import { type IdleCompactionReason } from "@t3tools/shared/idleCompaction";
 import {
@@ -301,6 +302,7 @@ export interface ClaudeSessionContext {
   readonly promptQueue: Queue.Queue<PromptQueueItem>;
   readonly pendingPromptAcceptances: Set<Deferred.Deferred<void, ProviderAdapterRequestError>>;
   readonly query: ClaudeQueryRuntime;
+  readonly spawnedProcess: SpawnedProcess | undefined;
   readonly mcpProxy: ClaudeMcpSdkProxy | undefined;
   readonly tokenOptimizerProxy: ClaudeTokenOptimizerProxy | undefined;
   readonly tokenOptimizerState: ClaudeTokenOptimizerState;
@@ -413,6 +415,7 @@ export interface ClaudeAdapterLiveOptions {
     readonly prompt: AsyncIterable<SDKUserMessage>;
     readonly options: ClaudeQueryOptions;
   }) => ClaudeQueryRuntime | Promise<ClaudeQueryRuntime>;
+  readonly spawnClaudeCodeProcess?: NonNullable<ClaudeQueryOptions["spawnClaudeCodeProcess"]>;
   readonly createMcpProxy?: typeof createClaudeMcpSdkProxy;
   readonly forkSession?: typeof forkClaudeSession;
   readonly nativeEventLogPath?: string;

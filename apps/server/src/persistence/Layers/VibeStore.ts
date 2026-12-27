@@ -155,7 +155,10 @@ const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
 /** A generated file named only by an ID, such as `exec-<uuid>.png` or `ig_<hex>.png`. */
 const MACHINE_FILE_NAME_PATTERN = /^(?:[a-z]+[-_])?[0-9a-f][0-9a-f-]{15,}\.\w+$/iu;
 
-const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
+const UNACKNOWLEDGED_DEPLOY =
+  "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL AND deploy_failure_repaired_at IS NULL";
+const REPAIRED_DEPLOY =
+  "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL AND deploy_failure_repaired_at IS NOT NULL";
 
 // Release eligibility follows ship order. Only alerts follow the latest attempt.
 const deployScopeRank = (order: "release" | "attempt") => `ROW_NUMBER() OVER (
@@ -363,6 +366,8 @@ const ReleaseDbRow = Schema.Struct({
   deployEtaUpdatedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
+  deployFailureRepairedAt: Schema.NullOr(IsoDateTime),
+  deployFailureRepairedCommit: NullableString,
   deployAbandonedAt: Schema.NullOr(IsoDateTime),
   deployAbandonNote: NullableString,
   latestArchivedDeployAttemptId: Schema.NullOr(NonNegativeInt),
@@ -414,6 +419,12 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   ...(row.deployEtaUpdatedAt !== null ? { deployEtaUpdatedAt: row.deployEtaUpdatedAt } : {}),
   deployCompletedAt: row.deployCompletedAt,
   deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
+  ...(row.deployFailureRepairedAt !== null
+    ? { deployFailureRepairedAt: row.deployFailureRepairedAt }
+    : {}),
+  ...(row.deployFailureRepairedCommit !== null
+    ? { deployFailureRepairedCommit: nonEmptyOrNull(row.deployFailureRepairedCommit) }
+    : {}),
   ...(row.deployAbandonedAt
     ? {
         deployAbandonedAt: row.deployAbandonedAt,
@@ -1160,6 +1171,8 @@ const RELEASE_COLUMNS = `
   deploy_eta_updated_at AS "deployEtaUpdatedAt",
   deploy_completed_at AS "deployCompletedAt",
   deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
+  deploy_failure_repaired_at AS "deployFailureRepairedAt",
+  deploy_failure_repaired_commit AS "deployFailureRepairedCommit",
   deploy_abandoned_at AS "deployAbandonedAt",
   deploy_abandon_note AS "deployAbandonNote",
   deploy_prompt_message_id AS "deployPromptMessageId",
@@ -2685,7 +2698,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     });
 
     const deployAlertRows = SqlSchema.findAll({
-      Request: Schema.UndefinedOr(ProjectId),
+      Request: Schema.Struct({
+        projectId: Schema.UndefinedOr(ProjectId),
+        includeRepaired: Schema.Boolean,
+      }),
       Result: Schema.Struct({
         projectId: ProjectId,
         releaseId: VibeReleaseId,
@@ -2694,19 +2710,24 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         shippedAt: Schema.NullOr(IsoDateTime),
         attemptOrder: NonNegativeInt,
         unacknowledged: Schema.Number,
+        repaired: Schema.Number,
         releaseVersion: NullableString,
         deployError: NullableString,
         deploySummary: NullableString,
         deployCompletedAt: Schema.NullOr(IsoDateTime),
         createdAt: IsoDateTime,
       }),
-      execute: (projectId) => sql`
+      execute: ({ projectId, includeRepaired }) => sql`
       WITH ranked AS (
         SELECT release_id, ${sql.literal(deployScopeRank("attempt"))} AS scope_rank
         FROM vibe_releases
         WHERE project_id IN (
           SELECT project_id FROM vibe_releases
-          WHERE ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
+          WHERE ${
+            includeRepaired
+              ? sql`deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL`
+              : sql`${sql.literal(UNACKNOWLEDGED_DEPLOY)}`
+          }
           ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
         )
         AND status != 'cancelled'
@@ -2722,6 +2743,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         shipped_at AS "shippedAt",
         deploy_attempt_order AS "attemptOrder",
         CASE WHEN ${sql.literal(UNACKNOWLEDGED_DEPLOY)} THEN 1 ELSE 0 END AS unacknowledged,
+        CASE WHEN ${sql.literal(REPAIRED_DEPLOY)} THEN 1 ELSE 0 END AS repaired,
         project_id AS "projectId",
         release_id AS "releaseId",
         release_version AS "releaseVersion",
@@ -4316,8 +4338,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         activeDeployCountRows(projectId).pipe(
           Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
         ),
-      deployAlertCandidates: (projectId) =>
-        deployAlertRows(projectId).pipe(
+      deployAlertCandidates: (projectId, options) =>
+        deployAlertRows({
+          projectId,
+          includeRepaired: options?.includeRepaired === true,
+        }).pipe(
           Effect.map((rows) =>
             rows.map((row) => ({
               workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
@@ -4326,6 +4351,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               shippedAt: row.shippedAt,
               attemptOrder: row.attemptOrder,
               unacknowledged: row.unacknowledged === 1,
+              repaired: row.repaired === 1,
               projectId: row.projectId,
               releaseId: row.releaseId,
               releaseVersion: nonEmptyOrNull(row.releaseVersion),
@@ -4734,6 +4760,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                   deploy_estimated_completion_at = NULL,
                   deploy_eta_updated_at = NULL,
                   deploy_failure_acknowledged_at = NULL,
+                  deploy_failure_repaired_at = NULL,
+                  deploy_failure_repaired_commit = NULL,
                   deploy_abandoned_at = NULL,
                   deploy_abandon_note = NULL
               WHERE release_id = ${releaseId}
@@ -5301,6 +5329,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
           deploy_started_at, deploy_estimated_completion_at, deploy_eta_updated_at,
           deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_failure_repaired_at, deploy_failure_repaired_commit,
           deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
@@ -5324,6 +5353,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployStatus === "running" ? (release.deployEtaUpdatedAt ?? null) : null},
           ${release.deployCompletedAt ?? null},
           ${release.deployFailureAcknowledgedAt ?? null},
+          ${release.deployFailureRepairedAt ?? null},
+          ${release.deployFailureRepairedCommit ?? null},
           ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null},
@@ -5380,6 +5411,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           END,
           deploy_completed_at = ${release.deployCompletedAt ?? null},
           deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
+          deploy_failure_repaired_at = ${release.deployFailureRepairedAt ?? null},
+          deploy_failure_repaired_commit = ${release.deployFailureRepairedCommit ?? null},
           deploy_abandoned_at = ${release.deployAbandonedAt ?? null},
           deploy_abandon_note = ${release.deployAbandonNote ?? null},
           deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
@@ -5413,9 +5446,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           if (keepCount <= 0) return 0;
           const latestDeployed = yield* listLatestDeployedReleaseRows(projectId);
           const protectedIds = new Set<string>(latestDeployed.map((row) => row.releaseId));
-          // Pruning an acknowledged replacement could expose an older, unacknowledged
-          // failure again. Keep the latest attempt per target on boards with failures.
-          for (const row of yield* deployAlertRows(projectId)) protectedIds.add(row.releaseId);
+          // Pruning an acknowledged or repaired replacement could expose an older,
+          // unacknowledged failure again. Keep the latest attempt per target on boards with failures.
+          for (const row of yield* deployAlertRows({ projectId, includeRepaired: true })) {
+            protectedIds.add(row.releaseId);
+          }
           // Keep both ends of a supersession link. Deleting either release
           // would also cascade to its archived deploy attempts.
           const rows = yield* sql<{ readonly releaseId: VibeReleaseId }>`

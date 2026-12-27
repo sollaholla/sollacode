@@ -115,6 +115,7 @@ export function makeClaudeSessionStartup(
 
       const {
         queryRuntime,
+        spawnedProcess,
         mcpProxy,
         tokenOptimizerProxy,
         modelSelection,
@@ -168,6 +169,7 @@ export function makeClaudeSessionStartup(
         promptQueue,
         pendingPromptAcceptances: new Set(),
         query: queryRuntime,
+        spawnedProcess,
         mcpProxy,
         tokenOptimizerProxy,
         tokenOptimizerState,

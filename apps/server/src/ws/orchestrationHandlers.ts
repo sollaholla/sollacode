@@ -41,7 +41,6 @@ import * as ThreadPendingWorkSignal from "../persistence/Services/ThreadPendingW
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import { deleteArchivedThreads } from "../archivedThreadRetention.ts";
 import { PausedThreadResumer } from "../orchestration/PausedThreadResumer.ts";
-import * as TerminalManager from "../terminal/Manager.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -89,7 +88,6 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
     const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
-    const terminalManager = yield* TerminalManager.TerminalManager;
     const config = yield* ServerConfig.ServerConfig;
     const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
     const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
@@ -119,7 +117,6 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
         projectionSnapshotQuery,
         orchestrationEngine,
         startup,
-        terminalManager,
         commandReceipts,
         ...(Option.isSome(vibeStore) ? { vibeStore: vibeStore.value } : {}),
         ...(Option.isSome(vibeBoards) ? { vibeBoards: vibeBoards.value } : {}),

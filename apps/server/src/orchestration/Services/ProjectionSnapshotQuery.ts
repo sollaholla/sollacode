@@ -52,6 +52,8 @@ export interface ProjectionSnapshotSequence {
   readonly snapshotSequence: number;
 }
 
+export type ProjectionThreadLifecycleState = "active" | "archived" | "deleted" | "absent";
+
 export interface ProjectionThreadCheckpointContext {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -257,6 +259,14 @@ export interface ProjectionSnapshotQueryShape {
   readonly getThreadShellById: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
+
+  /**
+   * Lightweight lifecycle check for a single thread id (`active`, `archived`,
+   * `deleted`, or `absent`). Optional for compatibility with narrow test doubles.
+   */
+  readonly getThreadLifecycleState?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProjectionThreadLifecycleState, ProjectionRepositoryError>;
 
   /**
    * The rows Settings → Projects is built from: every live project and

@@ -9617,7 +9617,11 @@ export const make = Effect.gen(function* () {
               break;
             }
             if (reusable.kind === "reuse-active") {
-              if (vibeThreadHasActiveTurn(reusable.shell)) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              if (
+                vibeThreadHasActiveTurn(reusable.shell, nowMs) ||
+                liveBackgroundTasks(reusable.shell, nowMs) !== null
+              ) {
                 break;
               }
               const userTurns = yield* store
@@ -9628,7 +9632,7 @@ export const make = Effect.gen(function* () {
                   .dispatch({
                     type: "thread.archive",
                     commandId: CommandId.make(
-                      `vibe-rotate-release:${candidateId}:${randomSuffix()}`,
+                      `server:vibe-rotate-release:${candidateId}:${randomSuffix()}`,
                     ),
                     threadId: candidateId,
                   })
@@ -14204,7 +14208,7 @@ export const make = Effect.gen(function* () {
         yield* engine
           .dispatch({
             type: "thread.archive",
-            commandId: CommandId.make(`vibe-auto-archive:${threadId}:${randomSuffix()}`),
+            commandId: CommandId.make(`server:vibe-auto-archive:${threadId}:${randomSuffix()}`),
             threadId,
           })
           .pipe(Effect.ignoreCause({ log: false }));

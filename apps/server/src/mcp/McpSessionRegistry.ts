@@ -338,6 +338,9 @@ export const revokeActiveMcpProviderSession = (providerSessionId: string): Effec
     ? activeMcpSessionRegistry.revokeProviderSession(providerSessionId)
     : Effect.void;
 
+export const revokeActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
+  activeMcpSessionRegistry ? activeMcpSessionRegistry.revokeThread(threadId) : Effect.void;
+
 export const touchActiveMcpProviderSession = (providerSessionId: string): Effect.Effect<void> =>
   activeMcpSessionRegistry
     ? activeMcpSessionRegistry.touchProviderSession(providerSessionId)

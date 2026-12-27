@@ -51,6 +51,7 @@ import {
   formatVibeReleaseDeployLabel,
   formatVibeStuckBadge,
   getVibeItemAcceptIneligibilityReason,
+  hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
   isKnownVibeItemStatus,
@@ -69,6 +70,7 @@ import {
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
   resolveVibeManualDeployBannerState,
+  resolveVibeRepairedDeployBannerState,
   isVibeTagAllowed,
   latestAcceptableVibeReview,
   lowestVibeGrade,
@@ -2719,6 +2721,72 @@ describe("resolveVibeManualDeployBannerState", () => {
       resolveVibeManualDeployBannerState({
         board: { ...baseBoard, deployMode: "auto" },
         recentReleases: [r2],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+  });
+
+  it("treats repaired failed deploys as cleared alerts and resolves the calm post-repair deploy banner", () => {
+    const failedRepaired = makeRelease("rel-1", "v0.1.1", "2026-12-27T09:50:00.000Z", {
+      deployStatus: "failed",
+      deployError: "Build failed",
+      deployCompletedAt: "2026-12-27T09:53:00.000Z",
+      deployFailureRepairedAt: "2026-12-27T10:14:00.000Z",
+    });
+    const failedUnrepaired = makeRelease("rel-2", "v0.1.2", "2026-12-27T09:55:00.000Z", {
+      baseBranch: "staging",
+      deployStatus: "failed",
+      deployError: "Staging failed",
+      deployCompletedAt: "2026-12-27T09:56:00.000Z",
+    });
+
+    expect(hasUnacknowledgedDeployFailure(failedRepaired)).toBe(false);
+    expect(hasUnacknowledgedDeployFailure(failedUnrepaired)).toBe(true);
+
+    const calm = resolveVibeRepairedDeployBannerState({
+      board: baseBoard,
+      recentReleases: [failedUnrepaired, failedRepaired],
+      repositoryRoot: "/repo",
+    });
+    expect(calm?.repairedRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(calm?.targetRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(calm?.pendingTargetCount).toBe(1);
+
+    // A newer undeployed shipped release on the same target becomes the Deploy button target.
+    const newerUndeployed = makeRelease("rel-3", "v0.1.3", "2026-12-27T10:20:00.000Z");
+    const withNewer = resolveVibeRepairedDeployBannerState({
+      board: baseBoard,
+      recentReleases: [newerUndeployed, failedRepaired],
+      repositoryRoot: "/repo",
+    });
+    expect(withNewer?.repairedRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(withNewer?.targetRelease.releaseId).toBe(newerUndeployed.releaseId);
+
+    // Queueing a newer deploy on that target ends the calm state.
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [{ ...newerUndeployed, deployStatus: "queued" }, failedRepaired],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+
+    // A newer deploy failing on that target also ends the calm state (red alert replaces it).
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [{ ...newerUndeployed, deployStatus: "failed" }, failedRepaired],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+
+    // Retrying the repaired release itself (queued or failed again without repair) ends the calm state.
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [
+          { ...failedRepaired, deployStatus: "failed", deployFailureRepairedAt: null },
+        ],
         repositoryRoot: "/repo",
       }),
     ).toBeNull();

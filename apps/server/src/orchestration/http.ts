@@ -25,7 +25,6 @@ import { VibeStore } from "../persistence/Services/VibeStore.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
-import * as TerminalManager from "../terminal/Manager.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { makeBootstrapTurnStartDispatcher } from "../ws/orchestrationBootstrapTurn.ts";
 import { makeWorkspaceAuthorizer } from "../ws/workspaceAuthorization.ts";
@@ -50,7 +49,6 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
     // Resolve full server runtime lifecycle services when mounted in the full
     // server layer while remaining compatible with lightweight CLI test harnesses.
     const startup = yield* Effect.serviceOption(ServerRuntimeStartup.ServerRuntimeStartup);
-    const terminalManager = yield* Effect.serviceOption(TerminalManager.TerminalManager);
     const commandReceipts = yield* Effect.serviceOption(OrchestrationCommandReceiptRepository);
     const vibeStore = yield* Effect.serviceOption(VibeStore);
     const vibeBoards = yield* Effect.serviceOption(VibeBoards);
@@ -95,7 +93,6 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
       projectionSnapshotQuery,
       orchestrationEngine,
       ...(Option.isSome(startup) ? { startup: startup.value } : {}),
-      ...(Option.isSome(terminalManager) ? { terminalManager: terminalManager.value } : {}),
       ...(Option.isSome(commandReceipts) ? { commandReceipts: commandReceipts.value } : {}),
       ...(Option.isSome(vibeStore) ? { vibeStore: vibeStore.value } : {}),
       ...(Option.isSome(vibeBoards) ? { vibeBoards: vibeBoards.value } : {}),

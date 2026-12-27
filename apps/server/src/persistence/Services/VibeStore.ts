@@ -393,6 +393,8 @@ export const VibeReleaseRecord = Schema.Struct({
   deployStopRecordedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   deployReconcileToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deployReconciledAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Merged repair commit recorded when a manual-deploy recovery cleared this failure. */
+  deployFailureRepairedCommit: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
@@ -453,6 +455,7 @@ export interface VibeDeployAlertCandidate {
   readonly createdAt: IsoDateTime;
   readonly shippedAt: IsoDateTime | null;
   readonly unacknowledged: boolean;
+  readonly repaired: boolean;
   readonly projectId: ProjectId;
   readonly releaseId: VibeReleaseId;
   readonly releaseVersion: string | null;
@@ -1231,6 +1234,7 @@ export interface VibeStoreShape {
   >;
   readonly deployAlertCandidates: (
     projectId?: ProjectId,
+    options?: { readonly includeRepaired?: boolean },
   ) => Effect.Effect<ReadonlyArray<VibeDeployAlertCandidate>, ProjectionRepositoryError>;
 
   /** Reports whether a thread ID is absent, active, archived, or deleted. */
