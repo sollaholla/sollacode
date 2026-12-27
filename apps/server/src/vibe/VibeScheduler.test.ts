@@ -18236,17 +18236,25 @@ describe("VibeBoards", () => {
       }),
   );
 
-  /** Makes every drive report `free` bytes until `restore`, whatever this machine has. */
+  /**
+   * Makes every drive report `free` bytes until `restore`, whatever this machine has. An existing
+   * folder in `folders` reports its own number.
+   */
   const fakeFreeSpace = (free: number) => {
     const drive = { free };
-    const statfs = vi
-      .spyOn(NodeFS.promises, "statfs")
-      .mockImplementation((async () => ({ bavail: drive.free, bsize: 1 })) as never);
+    const folders = new Map<string, number>();
+    const statfs = vi.spyOn(NodeFS.promises, "statfs").mockImplementation((async (
+      path: string,
+    ) => ({
+      bavail: [...folders].find(([folder]) => path.startsWith(folder))?.[1] ?? drive.free,
+      bsize: 1,
+    })) as never);
     NodeModule.syncBuiltinESMExports();
     const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
     let lstat: { readonly mockRestore: () => void } | undefined;
     return {
       drive,
+      folders,
       /** Every test folder is on one drive otherwise. */
       putOnOwnDrive: (folder: string) => {
         const real = fs.lstatSync;
@@ -19153,6 +19161,335 @@ describe("VibeBoards", () => {
         settings.backupWorktreesEnabled = false;
         yield* boards.checkFinishedWorktrees;
         assert.isUndefined(yield* total);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  /** Two tickets that merge together, stopped short of the last review's verdict. */
+  const openGroupedReviews = Effect.fn("test.openGroupedReviews")(function* (
+    paths: { readonly world: World; readonly backupWorktreesDir: string },
+    write: (worktree: string, name: string) => void = (worktree, name) =>
+      NodeFS.writeFileSync(NodePath.join(worktree, `${name}.txt`), "Acme\n"),
+  ) {
+    const { world, backupWorktreesDir } = paths;
+    // The free space of a folder that isn't there yet is read from its parent.
+    NodeFS.mkdirSync(backupWorktreesDir);
+    const boards = yield* setUp;
+    const store = yield* VibeStore;
+    yield* boards.updateBoard({
+      projectId,
+      maxConcurrentAgents: 2,
+      releaseApproval: "auto",
+      autoReleaseReview: true,
+    });
+    const lead = yield* startItem(world, "Add shared schema");
+    yield* TestClock.adjust("1 second");
+    const other = yield* startItem(world, "Show the new field");
+    yield* boards.setMergeGroup(
+      { itemId: lead.itemId, itemIds: [other.itemId], reason: "only good together" },
+      { kind: "owner" },
+    );
+    for (const [item, name] of [
+      [lead, "schema"],
+      [other, "field"],
+    ] as const) {
+      assert.ok(item.worktreePath);
+      write(item.worktreePath, name);
+    }
+    yield* gradeAndSettle(world, yield* handInAndOpenReview(world, lead.itemId), passingGrades);
+    const last = yield* handInAndOpenReview(world, other.itemId);
+    const leadNow = getItem(lead.itemId);
+    const noteCount = Effect.map(store.listItemNotes(lead.itemId, 200), (notes) => notes.length);
+    return {
+      boards,
+      store,
+      leadId: lead.itemId,
+      otherId: other.itemId,
+      leadNow,
+      /** The last ticket passes, so the group's merge starts. */
+      passLast: gradeAndSettle(world, last, passingGrades),
+      candidate: Effect.map(
+        store.listMergeGroups(projectId),
+        (groups) => groups[0]?.candidate ?? null,
+      ),
+      /** The lead stopped for space, and stays that way however often it is looked at. */
+      expectStaysStopped: Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const stopped = yield* leadNow;
+        assert.strictEqual(stopped.status, "needs-you");
+        assert.strictEqual(stopped.attention?.kind, "low-disk");
+        assert.strictEqual(stopped.attention?.resumeStatus, "merging");
+        const notes = yield* noteCount;
+        for (let poll = 0; poll < 6; poll += 1) {
+          yield* TestClock.adjust("3 minutes");
+          yield* scheduler.drain;
+        }
+        assert.deepStrictEqual((yield* leadNow).attention, stopped.attention);
+        assert.strictEqual(yield* noteCount, notes);
+      }),
+    };
+  });
+
+  for (const [name, free] of [
+    ["below the reserve", 4 * GIB],
+    ["just above the reserve", 5.1 * GIB],
+  ] as const)
+    projectFolderTest(
+      `a merge group stopped for space goes on once the backup drive has room, with the default drive ${name}`,
+      ({ world, backupWorktreesDir }) => {
+        const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+        return Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+          drive.free = free;
+          folders.set(backupWorktreesDir, GIB);
+          yield* group.passLast;
+          // Stops, and is sized for the first time.
+          for (let poll = 0; poll < 2; poll += 1) yield* scheduler.drain;
+          const git = vi.spyOn(group.boards.git, "run");
+          yield* group.expectStaysStopped;
+          // Nothing moved, so the tickets are not merged together again to size the checkout.
+          assert.lengthOf(
+            git.mock.calls.filter(([, args]) => args[0] === "merge-tree"),
+            0,
+          );
+          git.mockRestore();
+          assert.isNull(yield* group.candidate);
+
+          folders.set(backupWorktreesDir, 100 * GIB);
+          for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+          const lead = yield* group.leadNow;
+          assert.strictEqual(lead.status, "merging");
+          assert.isNull(lead.attention);
+          assert.ok(lead.releaseThreadId);
+          const candidate = yield* group.candidate;
+          assert.strictEqual(folderOf(candidate?.checkout), backupWorktreesDir);
+          for (const file of ["schema.txt", "field.txt"])
+            assert.isTrue(NodeFS.existsSync(NodePath.join(candidate!.checkout, file)));
+        }).pipe(Effect.ensuring(restore));
+      },
+      { backup: true },
+    );
+
+  projectFolderTest(
+    "a merge group stopped for space waits for room for all its tickets' files together",
+    ({ world, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      const MIB = 1024 ** 2;
+      return Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const group = yield* openGroupedReviews({ world, backupWorktreesDir }, (worktree, name) =>
+          NodeFS.writeFileSync(NodePath.join(worktree, `${name}.bin`), name[0]!.repeat(4 * MIB)),
+        );
+        // Room for either ticket's 4 MiB beside the reserve and the buffer, not for both.
+        drive.free = 5 * GIB + (256 + 6) * MIB;
+        folders.set(backupWorktreesDir, GIB);
+        yield* group.passLast;
+        yield* scheduler.drain;
+        yield* group.expectStaysStopped;
+
+        drive.free += 4 * MIB;
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        assert.strictEqual((yield* group.leadNow).status, "merging");
+        const candidate = yield* group.candidate;
+        assert.ok(candidate);
+        assert.notStrictEqual(folderOf(candidate.checkout), backupWorktreesDir);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "a merge group whose checkout fills a drive that had room is not tried again on every pass",
+    ({ world, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        const { added } = watchReviewCheckouts(group.boards, () => ({
+          exitCode: 128,
+          stderr: "error: unable to write file assets/level.bin",
+        }));
+        const expectTries = (tries: number) =>
+          Effect.gen(function* () {
+            for (let poll = 0; poll < 4; poll += 1) yield* scheduler.drain;
+            assert.lengthOf(added, tries);
+            assert.strictEqual((yield* group.leadNow).attention?.kind, "low-disk");
+          });
+        drive.free = 4 * GIB;
+        folders.set(backupWorktreesDir, 50 * GIB);
+        yield* group.passLast;
+        yield* expectTries(2);
+        folders.set(backupWorktreesDir, 50.5 * GIB);
+        yield* expectTries(2);
+        folders.set(backupWorktreesDir, 51 * GIB);
+        yield* expectTries(3);
+        // Another drive may have been the full one, so time allows one more try as well.
+        yield* TestClock.adjust("11 minutes");
+        yield* expectTries(4);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "a checked merge group stopped for space lands without room for another checkout",
+    ({ world, repo, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        yield* group.passLast;
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        const { releaseThreadId } = yield* group.leadNow;
+        assert.ok(releaseThreadId);
+        yield* group.boards.submitReleaseDecision({
+          threadId: releaseThreadId,
+          verdict: "approve",
+          summary: "Checked the combined result.",
+        });
+        const approved = yield* group.leadNow;
+        assert.strictEqual(approved.releaseDecision, "approved");
+        yield* group.store.saveItem({
+          ...approved,
+          status: "needs-you",
+          attention: {
+            kind: "low-disk",
+            message: "Merge paused due to low disk space.",
+            at: approved.updatedAt,
+            resumeStatus: "merging",
+          },
+        });
+        // The drive the tickets are on still has to have its reserve.
+        drive.free = 4 * GIB;
+        folders.set(backupWorktreesDir, GIB);
+        yield* group.expectStaysStopped;
+        drive.free = 5.1 * GIB;
+        for (let poll = 0; poll < 4; poll += 1) yield* scheduler.drain;
+        assert.strictEqual((yield* group.leadNow).status, "done");
+        assert.strictEqual((yield* getItem(group.otherId)).status, "done");
+        for (const file of ["schema.txt", "field.txt"])
+          assert.strictEqual(runGit(repo, ["cat-file", "-e", `main:${file}`]).exitCode, 0);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "a merge group stopped for space goes to its Builder when the target conflicts meanwhile",
+    ({ world, repo, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        drive.free = 5.1 * GIB;
+        folders.set(backupWorktreesDir, GIB);
+        yield* group.passLast;
+        yield* scheduler.drain;
+        yield* group.expectStaysStopped;
+
+        // The merge finds this before it needs any room for a checkout.
+        NodeFS.writeFileSync(NodePath.join(repo, "schema.txt"), "Other\n");
+        for (const args of [
+          ["add", "schema.txt"],
+          ["commit", "-m", "Add another schema"],
+        ])
+          assert.strictEqual(runGit(repo, args).exitCode, 0);
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        const lead = yield* group.leadNow;
+        assert.strictEqual(lead.status, "working");
+        assert.isNull(lead.attention);
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "a merge group stopped for space keeps waiting while Git cannot size it, and asks again later",
+    ({ world, repo, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const group = yield* openGroupedReviews({ world, backupWorktreesDir });
+        drive.free = 4 * GIB;
+        folders.set(backupWorktreesDir, GIB);
+        yield* group.passLast;
+        yield* scheduler.drain;
+        yield* group.expectStaysStopped;
+        const { run } = group.boards.git;
+        let asked = 0;
+        const broken = vi
+          .spyOn(group.boards.git, "run")
+          .mockImplementation((cwd, args, options) => {
+            if (args[0] !== "merge-tree") return run(cwd, args, options);
+            asked += 1;
+            return Effect.succeed({ exitCode: 128, stdout: "", stderr: "fatal: cannot read" });
+          });
+        // The target moved, so what the group would land has to be worked out again.
+        const moved = runGit(repo, ["commit", "--allow-empty", "-m", "Move the target"]);
+        assert.strictEqual(moved.exitCode, 0, moved.stderr);
+        folders.set(backupWorktreesDir, 100 * GIB);
+        for (let poll = 0; poll < 4; poll += 1) yield* scheduler.drain;
+        assert.strictEqual(asked, 1);
+        assert.strictEqual((yield* group.leadNow).attention?.kind, "low-disk");
+
+        broken.mockRestore();
+        yield* TestClock.adjust("61 seconds");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* group.leadNow).status, "merging");
+      }).pipe(Effect.ensuring(restore));
+    },
+    { backup: true },
+  );
+
+  projectFolderTest(
+    "tickets that merge alone or are being built still wait for room on their own drive",
+    ({ world, backupWorktreesDir }) => {
+      const { drive, folders, restore } = fakeFreeSpace(100 * GIB);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        NodeFS.mkdirSync(backupWorktreesDir);
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const building = yield* startItem(world, "Being built");
+        const merging = yield* startItem(world, "Merges alone");
+        for (const [{ itemId }, resumeStatus] of [
+          [building, undefined],
+          [merging, "merging"],
+        ] as const) {
+          const item = yield* getItem(itemId);
+          yield* store.saveItem({
+            ...item,
+            status: "needs-you",
+            attention: {
+              kind: "low-disk",
+              message: "Paused due to low disk space.",
+              at: item.updatedAt,
+              ...(resumeStatus ? { resumeStatus } : {}),
+            },
+          });
+        }
+        const resumed = (itemId: VibeItemId) =>
+          Effect.map(
+            store.listItemNotes(itemId, 50),
+            (notes) =>
+              notes.filter(({ text }) => text.startsWith("Disk headroom recovered.")).length,
+          );
+        drive.free = 4 * GIB;
+        folders.set(backupWorktreesDir, 100 * GIB);
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+        for (const { itemId } of [building, merging]) {
+          assert.strictEqual((yield* getItem(itemId)).attention?.kind, "low-disk");
+          assert.strictEqual(yield* resumed(itemId), 0);
+        }
+        drive.free = 100 * GIB;
+        yield* scheduler.drain;
+        for (const { itemId } of [building, merging]) {
+          assert.notStrictEqual((yield* getItem(itemId)).attention?.kind, "low-disk");
+          assert.strictEqual(yield* resumed(itemId), 1);
+        }
       }).pipe(Effect.ensuring(restore));
     },
     { backup: true },

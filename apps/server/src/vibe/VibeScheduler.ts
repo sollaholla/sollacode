@@ -358,6 +358,7 @@ import {
   vibeReviewWorktreePath,
   vibeReviewWorktreePathIn,
   workspaceFingerprint,
+  type VibeGroupCandidateResult,
 } from "./vibeGit.ts";
 import {
   filterUnrequestedVibeDocsScreenshots,
@@ -3468,6 +3469,86 @@ export const make = Effect.gen(function* () {
             : null,
         ).pipe(Effect.map((saved) => saved ?? item))
       : Effect.succeed(item);
+
+  /** The last answers about what stopped groups would land. `null` when Git could not tell. */
+  const polledGroupCandidates = makeStampedAnswers<VibeGroupCandidateResult | null>((built) =>
+    built === null || built.kind === "blocked" ? POLLED_GIT_RETRY_MS : Number.POSITIVE_INFINITY,
+  );
+  /** Merges that went on by themselves after a stop for space, in case they stop again. */
+  const groupResumes = new Map<VibeItemId, SpaceRetry>();
+  /**
+   * Whether the merge of a group that stopped for space can go on. It needs a new checkout with
+   * every ticket in it, which may go to another drive than the one its own ticket is on.
+   * `own-drive` when it only has to land what is checked out already, and `wait` while there is
+   * no room or nobody can tell. Otherwise the drive it goes on with.
+   */
+  const groupMergeRoom = Effect.fn("VibeScheduler.groupMergeRoom")(
+    function* (
+      item: VibeItemRecord,
+      context: VibeProjectContext,
+      resolved: VibeResolvedDirectories,
+    ) {
+      const state = yield* loadMergeGroup(store, item);
+      const root = yield* boards.itemRepositoryRoot(item, context, resolved);
+      const targetBranch = item.releaseTargetBranch;
+      if (state === null || !root || !targetBranch) return "wait" as const;
+      const targetCommit = yield* polledBranchHead(root, targetBranch);
+      if (targetCommit === null) return "wait" as const;
+      const { candidate, groupId } = state.group;
+      if (
+        item.releaseDecision === "approved" &&
+        candidate?.targetBranch === targetBranch &&
+        candidate.targetCommit === targetCommit &&
+        mergeGroupCandidateCovers(state)
+      )
+        return "own-drive" as const;
+      const members: Array<{ readonly itemId: VibeItemId; readonly commit: string }> = [];
+      for (const { itemId, branch } of state.members) {
+        const commit = branch ? yield* polledBranchHead(root, branch) : null;
+        if (commit === null) return "wait" as const;
+        members.push({ itemId, commit });
+      }
+      const built = yield* polledGroupCandidates(
+        groupId,
+        Effect.succeed(
+          [root, targetBranch, targetCommit, ...members.map(({ commit }) => commit)].join("\0"),
+        ),
+        buildVibeGroupCandidate(boards.git, {
+          root,
+          targetBranch,
+          requireExistingTarget: true,
+          members,
+        }).pipe(
+          Effect.timeout(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => null),
+        ),
+      );
+      if (built === null || built.kind === "blocked") return "wait" as const;
+      let destination: { readonly worktreesDir: string; readonly freeBytes: number | null };
+      if (built.kind === "conflict") {
+        // A Builder gets this before anything is checked out, so only Git needs room to say so.
+        destination = { worktreesDir: root, freeBytes: yield* destinationFreeBytes(root) };
+      } else {
+        const choice = yield* probeDisk(
+          chooseWorktreeDestination(root, built.commit, item.projectId, true),
+        );
+        if (!choice?.ok) return "wait" as const;
+        destination = choice;
+      }
+      const pause = yield* spaceRetryPause(groupResumes.get(item.itemId), destination.freeBytes);
+      return pause === null ? destination : ("wait" as const);
+    },
+    // One group that cannot be read must not keep the other tickets from going on.
+    (effect, item) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.as(
+            Effect.logWarning("vibe.merge_group.room_unknown", { itemId: item.itemId, error }),
+            "wait" as const,
+          ),
+        ),
+      ),
+  );
 
   /** Gives a freshly claimed item its worktree and chat. */
   const setUpWorker = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
@@ -11676,8 +11757,17 @@ export const make = Effect.gen(function* () {
         if (!settings) continue;
         const checked = new Map<string, boolean>();
         for (const item of lowDiskWaiting) {
+          const room =
+            item.mergeGroupId != null && item.attention?.resumeStatus === "merging"
+              ? yield* groupMergeRoom(item, context.value, resolved)
+              : "own-drive";
+          if (room === "wait") continue;
           if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
-            if (yield* checkBuilderDisk(workingDirectory(item, context.value), false)) continue;
+            if (
+              room === "own-drive" &&
+              (yield* checkBuilderDisk(workingDirectory(item, context.value), false))
+            )
+              continue;
             if (yield* restoreSparse(item, "probe")) continue;
             if (item.worktreePath && item.branch && !(yield* pathExistsOnDisk(item.worktreePath))) {
               const root = item.repositoryRoot ?? workspaceRoot;
@@ -11726,6 +11816,11 @@ export const make = Effect.gen(function* () {
             };
           });
           if (saved !== null) {
+            if (room !== "own-drive")
+              groupResumes.set(
+                item.itemId,
+                yield* Effect.flatMap(describeFullDrive(room), makeSpaceRetry),
+              );
             yield* note(
               saved,
               saved.status === "queued"
