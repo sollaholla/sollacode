@@ -690,7 +690,7 @@ describe("a pause in a ticket's details", () => {
     document.body.append(host);
     const root = createRoot(host);
     await act(async () => root.render(<Details item={item} onClose={() => undefined} />));
-    await settle();
+    await settle(200);
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
     const sentence = find("vibe-detail-attention");
     const note = find("vibe-detail-technical-note");
@@ -704,7 +704,7 @@ describe("a pause in a ticket's details", () => {
 
     const folded = controls.map((control) => control.getBoundingClientRect().top);
     await act(async () => note.querySelector("button")!.click());
-    await settle();
+    await settle(200);
     // The whole note is there, scrolls inside its own box, and moves nothing above it.
     const text = note.querySelector<HTMLElement>('[role="region"]')!;
     expect(text.textContent).toContain("C12 (The card opens)");

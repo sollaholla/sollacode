@@ -2776,7 +2776,7 @@ const cancelledHold = (
         ? "The owner cancelled this item's merge-priority hold, so it is now an ordinary item and the Release Agent's earlier verdict no longer applies."
         : "The owner sent this item back to a normal build round instead of only finishing its merge, so the Release Agent's earlier verdict no longer applies."
   } Continue only if the work is still useful.${
-    attention ? ` It had stopped because: ${attention.message}` : ""
+    attention ? ` It had stopped because: ${clip(attention.message, VIBE_NOTE_MAX_LENGTH)}` : ""
   }`;
   const earlier =
     attention === null ? item.resumeNote : extractQueuedSteeringSection(item.resumeNote);

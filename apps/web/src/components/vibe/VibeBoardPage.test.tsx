@@ -5575,9 +5575,11 @@ describe("VibeBoardPage", () => {
             )!;
             const warning = panel.nextElementSibling!;
             const body = warning.querySelector("span")!;
-            expect(body.textContent).toBe(message);
+            expect(body.textContent).toBe(
+              "Something on the computer stopped the deploy, so fix that and retry it in Release History.",
+            );
             expect(warning.querySelector("svg")).not.toBeNull();
-            expect(getComputedStyle(body).webkitLineClamp).toBe("2");
+            expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight + 1);
             panel.scrollIntoView({ block: "center", inline: "center" });
             for (const theme of ["light", "dark"]) {
               document.documentElement.classList.toggle("dark", theme === "dark");
@@ -8803,10 +8805,19 @@ describe("VibeBoardPage", () => {
       for (const width of [390, 1280]) {
         await page.viewport(width, 820);
         document.documentElement.classList.toggle("dark", width === 390);
-        for (const message of [
-          "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
-          "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
-          "Reviewer startup retries were exhausted. Check provider availability or change the reviewer model. Then choose Retry now.",
+        for (const [message, sentence] of [
+          [
+            "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
+            "The Reviewer reached its usage limit, so switch its model or account, then retry.",
+          ],
+          [
+            "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
+            "The Reviewer is signed out, so sign in to its account or switch its model, then retry.",
+          ],
+          [
+            "Reviewer startup retries were exhausted. Check provider availability or change the reviewer model. Then choose Retry now.",
+            "The Reviewer could not start, so retry, or switch its model if it happens again.",
+          ],
         ] as const) {
           for (const paused of [true, false]) {
             const item: VibeItem = {
@@ -8834,11 +8845,11 @@ describe("VibeBoardPage", () => {
             expect(card?.textContent).toContain(item.title);
             expect(card?.getBoundingClientRect().width).toBeGreaterThan(0);
             if (paused) {
-              expect(banner?.textContent).toContain(message);
-              expect(card?.textContent).toContain(message);
+              expect(banner?.textContent).toContain(sentence);
+              expect(card?.textContent).toContain(sentence);
             } else {
               expect(banner).toBeNull();
-              expect(container.textContent).not.toContain(message);
+              expect(container.textContent).not.toContain(sentence);
             }
           }
         }

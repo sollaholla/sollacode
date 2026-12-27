@@ -510,6 +510,8 @@ describe("the Builder's own sentence", () => {
     "Go to https://example.com now.",
     "Ask work@example.com for access.",
     "Connect to 192.0.2.10 first.",
+    "Wake studio-mac.local and retry.",
+    "Connect to 2001:db8::1 first.",
     "Run `vp test` again.",
     "Connect a phone.\nThen retry.",
     "Connect a phone. Then retry.",

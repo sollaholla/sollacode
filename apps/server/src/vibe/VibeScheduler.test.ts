@@ -4690,7 +4690,10 @@ describe("VibeScheduler in a folder project", () => {
         assert.isNull(held.activeReviewId);
         assert.isNull(held.submittedAt);
         assert.strictEqual(held.status, "working");
-        assert.include(held.resumeNote ?? held.promptText ?? "", "C1 stale");
+        assert.include(
+          held.resumeNote ?? held.promptText ?? "",
+          "C1 ([inspection] Inspect the settings page source.) stale",
+        );
       }),
     ),
   );

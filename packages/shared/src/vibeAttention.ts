@@ -1,5 +1,6 @@
 import type { VibeAttention, VibeItem } from "@t3tools/contracts";
 
+import { containsInlineSensitiveText } from "./sensitiveTextRedaction.ts";
 import {
   isVibeMergeBlockedByLocalChanges,
   isVibeReleaseRetestPause,
@@ -64,7 +65,7 @@ const NOT_PLAIN_PATTERN =
 function plainAsk(ask: string | undefined): string | null {
   const text = ask?.trim() ?? "";
   if (!text.includes(" ") || text.length > VIBE_ATTENTION_ASK_MAX_LENGTH) return null;
-  if (NOT_PLAIN_PATTERN.test(text)) return null;
+  if (NOT_PLAIN_PATTERN.test(text) || containsInlineSensitiveText(text)) return null;
   return /[.!?]$/u.test(text) ? text : `${text}.`;
 }
 
