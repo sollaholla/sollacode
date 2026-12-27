@@ -5150,6 +5150,20 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
     }
   });
 
+  it("offers Delete item on a finished ticket, which the storage dialog sends its owner to", async () => {
+    const panel = await renderPanel({
+      item: makeItem({ status: "done", completedAt: "2026-12-10T10:06:00.000Z" }),
+      // The board lists no deploy holds for finished tickets.
+      heldDeployReleaseIds: [],
+    });
+    try {
+      expect(buttonLabels(panel.container)).toContain("Delete item");
+      expect(buttonLabels(panel.container)).not.toContain("Abandon deploy & delete");
+    } finally {
+      await panel.unmount();
+    }
+  });
+
   it("deletes an ordinary item without abandoning anything", async () => {
     const panel = await renderPanel({
       item: makeItem({

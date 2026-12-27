@@ -18869,15 +18869,37 @@ describe("VibeBoards", () => {
         const store = yield* VibeStore;
         const sql = yield* SqlClient.SqlClient;
         const { finish } = yield* makeFinisher(repo, worktreesDir);
-        const withBuilder = (name: string) =>
+        const withChat = (name: string, role: "Builder" | "Reviewer" = "Builder") =>
           Effect.gen(function* () {
             const { itemId, worktreePath } = yield* finish(name);
-            const threadId = ThreadId.make(`vibe-item:${itemId}`);
-            const item = Option.getOrThrow(yield* store.getItem(itemId));
-            yield* store.saveItem({ ...item, workerThreadId: threadId });
             const createdAt = DateTime.formatIso(yield* DateTime.now);
+            const threadId = ThreadId.make(
+              role === "Builder" ? `vibe-item:${itemId}` : `vibe-review:${itemId}:1`,
+            );
+            const item = Option.getOrThrow(yield* store.getItem(itemId));
+            if (role === "Builder") yield* store.saveItem({ ...item, workerThreadId: threadId });
+            else
+              yield* store.insertReview({
+                reviewId: VibeReviewId.make(`review-${itemId}`),
+                itemId,
+                round: 1,
+                status: "passed",
+                reviewerThreadId: threadId,
+                promptMessageId: MessageId.make(`review-${itemId}`),
+                promptDispatchedAt: createdAt,
+                promptAttempts: 1,
+                nudgedAt: null,
+                targetGrade: "A",
+                grades: [],
+                summary: "Fine.",
+                reviewedCommit: null,
+                workspaceFingerprint: null,
+                evidence: null,
+                createdAt,
+                completedAt: createdAt,
+              });
             yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
-              VALUES (${threadId},${projectId},${`Builder of ${name}`},${worktreePath},${createdAt},${createdAt})`;
+              VALUES (${threadId},${projectId},${`${role} of ${name}`},${worktreePath},${createdAt},${createdAt})`;
             world.shells.set(threadId, {
               id: threadId,
               projectId,
@@ -18904,11 +18926,16 @@ describe("VibeBoards", () => {
             VALUES (${threadId},${status},'2026-12-10T11:00:00.000Z')
             ON CONFLICT(thread_id) DO UPDATE SET status = excluded.status`;
 
-        const reopened = yield* withBuilder("reopened");
-        const asking = yield* withBuilder("asking");
-        const approving = yield* withBuilder("approving");
-        const running = yield* withBuilder("running");
+        const reopened = yield* withChat("reopened");
+        const asking = yield* withChat("asking", "Reviewer");
+        const approving = yield* withChat("approving");
+        const running = yield* withChat("running");
         yield* sql`UPDATE projection_threads SET pending_user_input_count=1 WHERE thread_id=${asking.threadId}`;
+        yield* sql`UPDATE vibe_reviews SET question_left_open_at='2026-12-10T11:00:00.000Z' WHERE reviewer_thread_id=${asking.threadId}`;
+        world.shells.set(asking.threadId, {
+          ...world.shells.get(asking.threadId)!,
+          hasPendingUserInput: true,
+        });
         yield* sql`UPDATE projection_threads SET pending_approval_count=1 WHERE thread_id=${approving.threadId}`;
         world.shells.set(approving.threadId, {
           ...world.shells.get(approving.threadId)!,
@@ -18918,27 +18945,31 @@ describe("VibeBoards", () => {
 
         // It just finished, so its idle chat is about to be settled.
         assert.deepStrictEqual(yield* held(reopened.worktreePath), ["helper-chat", undefined]);
-        assert.deepStrictEqual(yield* held(asking.worktreePath), ["chat", "Builder of asking"]);
+        assert.deepStrictEqual(yield* held(asking.worktreePath), ["chat", "Reviewer of asking"]);
         assert.deepStrictEqual(yield* held(approving.worktreePath), [
           "chat",
           "Builder of approving",
         ]);
 
         yield* scheduler.drain;
-        const settles = () =>
-          world.commands.filter(
-            (command) => command.type === "thread.settle" && command.threadId === reopened.threadId,
-          ).length;
-        assert.strictEqual(settles(), 1);
+        const settled = () =>
+          world.commands.flatMap((command) =>
+            command.type === "thread.settle" ? [command.threadId] : [],
+          );
+        assert.include(settled(), reopened.threadId);
+        assert.notInclude(settled(), asking.threadId);
         // The owner writes to it again, which is what unsettles a chat.
         yield* sql`UPDATE projection_threads SET settled_override=NULL,settled_at=NULL WHERE thread_id=${reopened.threadId}`;
+        const before = settled().length;
         for (let round = 0; round < 6; round++) {
           yield* TestClock.adjust("4 hours");
           yield* scheduler.drain;
           yield* scheduler.runStorageMaintenance;
         }
-        assert.strictEqual(settles(), 1);
-        assert.isTrue(NodeFS.existsSync(reopened.worktreePath));
+        assert.lengthOf(settled(), before);
+        for (const { worktreePath } of [reopened, asking, approving])
+          assert.isTrue(NodeFS.existsSync(worktreePath));
+        assert.deepStrictEqual(yield* held(asking.worktreePath), ["chat", "Reviewer of asking"]);
         assert.deepStrictEqual(yield* held(reopened.worktreePath), ["chat", "Builder of reopened"]);
         assert.deepStrictEqual(yield* held(approving.worktreePath), [
           "chat",
@@ -18973,10 +19004,27 @@ describe("VibeBoards", () => {
           ({ usage }) => usage?.find((row) => row.worktreePath === worktreePath)?.cause,
         );
         assert.strictEqual(yield* cause, "failed-deploy");
-        // Neither the ticket's Abandon deploy action nor a successful retry looks at
-        // holds of finished tickets.
+        // What the ticket's Abandon deploy action is shown for.
         assert.deepStrictEqual((yield* boards.snapshot(projectId)).deployHolds, []);
-        assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+
+        const releaseId = VibeReleaseId.make(`release-${itemId}`);
+        const retryThread = ThreadId.make("vibe-deploy:retry");
+        yield* store.saveRelease({
+          ...Option.getOrThrow(yield* store.getRelease(releaseId)),
+          deployStatus: "running",
+          deployThreadId: retryThread,
+        });
+        assert.strictEqual(yield* cause, "deploy");
+        yield* boards.submitDeployResult({
+          threadId: retryThread,
+          status: "succeeded",
+          summary: "Done",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).deployStatus,
+          "succeeded",
+        );
+        assert.strictEqual(yield* cause, "failed-deploy");
 
         yield* boards.cleanupStorage(projectId);
         assert.isTrue(NodeFS.existsSync(worktreePath));
