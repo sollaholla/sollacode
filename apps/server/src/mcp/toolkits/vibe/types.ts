@@ -606,11 +606,11 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   deployCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
     description:
-      "For acknowledge_deploy_failure: deployCompletedAt from the failed release in release_history. Pass null if the release has no completion time.",
+      "For acknowledge_deploy_failure: deployCompletedAt from the failed merge in release_history. Pass null if the merge has no completion time.",
   }),
   deployThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotate({
     description:
-      "For acknowledge_deploy_failure: deployThreadId from the failed release in release_history, if any.",
+      "For acknowledge_deploy_failure: deployThreadId from the failed merge in release_history, if any.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:

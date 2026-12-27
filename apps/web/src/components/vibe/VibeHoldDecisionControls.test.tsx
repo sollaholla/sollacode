@@ -332,7 +332,7 @@ describe("VibeHoldDecisionControls", () => {
       await click(button("Cancel blocker"));
       expect(dialog()?.textContent).toContain("stops being a priority merge");
       expect(dialog()?.textContent).toContain("goes through a normal build round");
-      expect(dialog()?.textContent).not.toContain("Release History");
+      expect(dialog()?.textContent).not.toContain("Merge History");
       await unmount();
     });
 

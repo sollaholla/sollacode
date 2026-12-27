@@ -133,7 +133,7 @@ export function decideDeployReconciliation(
   if (input.superseded || input.stopIntent === "superseded") {
     return {
       kind: "retire-superseded",
-      reason: "Deploy attempt was superseded by a newer release and will not restart.",
+      reason: "Deploy attempt was superseded by a newer merge and will not restart.",
     };
   }
   if (input.stopIntent === "cancelled") {

@@ -16,6 +16,7 @@ import {
   VIBE_DEPLOY_THREAD_TITLE,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeNoteId,
   type ModelSelection,
   type OrchestrationCommand,
   type UploadChatImageAttachment,
@@ -3417,6 +3418,92 @@ describe("VibeBoards", () => {
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
       );
+    },
+  );
+
+  it.effect(
+    "writes Merge summary notes when settling Merge Agent chats and deduplicates legacy Release summary notes",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const summaryText = "Verified candidate merge commit and landed cleanly.";
+
+        const seedDoneMergeChat = (title: string, seedLegacyNote: boolean) =>
+          Effect.gen(function* () {
+            const created = yield* boards.createItem({
+              projectId,
+              title,
+              description: "Check settled Merge Agent summary note.",
+            });
+            const releaseThreadId = ThreadId.make(
+              `${VIBE_RELEASE_THREAD_ID_PREFIX}${created.itemId}`,
+            );
+            const latest = yield* getItem(created.itemId);
+            yield* store.saveItem({
+              ...latest,
+              status: "done",
+              releaseThreadId,
+              releaseSummary: null,
+              completedAt: now,
+              updatedAt: now,
+            });
+            yield* sql`INSERT INTO projection_threads
+              (thread_id, project_id, title, created_at, updated_at)
+              VALUES (${releaseThreadId}, ${projectId}, ${`Merge: ${title}`}, ${now}, ${now})`;
+            yield* sql`INSERT INTO projection_thread_messages
+              (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+              VALUES (${`msg-${created.itemId}`}, ${releaseThreadId}, 'assistant', ${`${summaryText}\n\nAGENT_STOP`}, 0, ${now}, ${now})`;
+            world.shells.set(releaseThreadId, {
+              id: releaseThreadId,
+              projectId,
+              isSideChat: false,
+              archivedAt: null,
+              session: null,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              settledOverride: null,
+              settledAt: null,
+            } as never);
+            if (seedLegacyNote) {
+              yield* store.insertNote({
+                noteId: VibeNoteId.make(`legacy-note-${created.itemId}`),
+                itemId: created.itemId,
+                kind: "system",
+                text: `Release summary: ${summaryText}`,
+                createdAt: now,
+              });
+            }
+            return created.itemId;
+          });
+
+        const freshItemId = yield* seedDoneMergeChat("Fresh merge summary", false);
+        const legacyItemId = yield* seedDoneMergeChat("Legacy release summary", true);
+
+        yield* scheduler.drain;
+
+        const freshDetail = yield* boards.itemDetail(freshItemId);
+        const freshSummaryNotes = freshDetail.notes
+          .map((n) => n.text)
+          .filter(
+            (text) => text.startsWith("Merge summary: ") || text.startsWith("Release summary: "),
+          );
+        assert.deepStrictEqual(freshSummaryNotes, [`Merge summary: ${summaryText}`]);
+        assert.strictEqual(freshDetail.item.releaseSummary, summaryText);
+
+        const legacyDetail = yield* boards.itemDetail(legacyItemId);
+        const legacySummaryNotes = legacyDetail.notes
+          .map((n) => n.text)
+          .filter(
+            (text) => text.startsWith("Merge summary: ") || text.startsWith("Release summary: "),
+          );
+        assert.deepStrictEqual(legacySummaryNotes, [`Release summary: ${summaryText}`]);
+        assert.strictEqual(legacyDetail.item.releaseSummary, summaryText);
+      }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 });

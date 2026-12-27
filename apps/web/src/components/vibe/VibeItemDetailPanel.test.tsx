@@ -4699,7 +4699,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         expect(section.textContent).toContain("Set by you.");
         expect(section.textContent).toContain(outcome);
         expect(section.querySelector("button")).toBeNull();
-        expect(panel.container.textContent).not.toContain("Ready to release");
+        expect(panel.container.textContent).not.toContain("Ready to merge");
       } finally {
         await panel.unmount();
       }

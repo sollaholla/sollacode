@@ -99,7 +99,7 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         const history = toVibeReleaseHistoryEntry(older);
         assert.isTrue(history.supersededByDeploy);
         assert.isFalse(history.blockedByNewerDeploy);
-        assert.include(history.deploySummary, "Superseded by release twin");
+        assert.include(history.deploySummary, "Superseded by merge twin");
         assert.isTrue(history.hasPreviousDeployAttempts);
         const large = yield* sql`SELECT count(*) AS total, count(duplicate_of) AS duplicates,
           max(duplicate_of) AS newest FROM vibe_releases WHERE project_id='large'`;

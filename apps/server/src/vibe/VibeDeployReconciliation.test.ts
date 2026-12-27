@@ -1308,7 +1308,7 @@ describe("Vibe deploy reconciliation (isolated SQLite persistence & synthetic wo
               const recovery = items[0]!;
               assert.ok(recovery.title.includes("v1.0.20..v1.0.22"));
               assert.ok(recovery.title.includes("2 carried"));
-              assert.ok(recovery.description.includes("carried 2 earlier uncertified releases"));
+              assert.ok(recovery.description.includes("carried 2 earlier uncertified merges"));
               assert.strictEqual(
                 recovery.deployRecovery?.earliestUncertifiedRelease?.releaseId,
                 earlierReleaseId,

@@ -2567,7 +2567,7 @@ describe("VibeBoardPage", () => {
       try {
         await render();
         await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
-        const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
+        const view = page.getByRole("button", { name: /^Merged archive \(1\) View$/ });
         const archive = view.element();
         const scrollport = archive.closest<HTMLElement>(boardScrollportSelector);
         if (!scrollport) throw new Error("Missing Done scrollport");
@@ -5673,7 +5673,7 @@ describe("VibeBoardPage", () => {
             const warning = panel.nextElementSibling!;
             const body = warning.querySelector("span")!;
             expect(body.textContent).toBe(
-              "Something on the computer stopped the deploy, so fix that and retry it in Release History.",
+              "Something on the computer stopped the deploy, so fix that and retry it in Merge History.",
             );
             expect(warning.querySelector("svg")).not.toBeNull();
             expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight + 1);
@@ -7534,12 +7534,12 @@ describe("VibeBoardPage", () => {
           expect(
             rows.map((row) => row.querySelector("summary > span > span + span")!.textContent),
           ).toEqual([
-            "Hidden Git settingsShipped1 flagged file",
+            "Hidden Git settingsMerged1 flagged file",
             "Waits for a deploy",
             "Open in a chat",
             "Held by a failed deploy",
-            "Reason unknownShipped",
-            "Ready to removeShipped",
+            "Reason unknownMerged",
+            "Ready to removeMerged",
           ]);
           for (const row of rows) {
             await act(async () => row.querySelector("summary")!.click());
@@ -10304,7 +10304,7 @@ describe("VibeBoardPage", () => {
             if (width < 768) await openLane(container, "Staged");
             await act(async () =>
               [...container.querySelectorAll("button")]
-                .find((button) => button.textContent?.startsWith("Shipped archive"))!
+                .find((button) => button.textContent?.startsWith("Merged archive"))!
                 .click(),
             );
             if (width < 768) await openLane(container, "Queue");
@@ -10373,7 +10373,7 @@ describe("VibeBoardPage", () => {
             if (width < 768) await openLane(container, "Staged");
             await act(async () =>
               [...container.querySelectorAll("button")]
-                .find((button) => button.textContent?.startsWith("Shipped archive"))!
+                .find((button) => button.textContent?.startsWith("Merged archive"))!
                 .click(),
             );
             const added = { ...makeItem("added", "ready-to-release"), position: -1 };
@@ -14385,10 +14385,10 @@ describe("VibeBoardPage", () => {
         expect(board.find("vibe-item-merge-hold-held")?.textContent).toBe(
           "Merges after Add shared schema: needs the new field",
         );
-        expect(card.textContent).not.toContain("Ready to release");
+        expect(card.textContent).not.toContain("Ready to merge");
         expect(board.find("vibe-item-stuck-wait-held")).toBeNull();
         expect(board.find("vibe-board-release-banner")).toBeNull();
-        expect(board.container.textContent).not.toMatch(/\d+ ready to release/u);
+        expect(board.container.textContent).not.toMatch(/\d+ ready to merge/u);
       } finally {
         await board.close();
       }
@@ -14580,10 +14580,10 @@ describe("VibeBoardPage", () => {
         expect(board.find("vibe-item-merge-group-schema")?.textContent).toBe(
           "Merges together with Build dashboard card: one release",
         );
-        expect(line.parentElement!.textContent).not.toContain("Ready to release");
+        expect(line.parentElement!.textContent).not.toContain("Ready to merge");
         expect(board.find("vibe-item-stuck-wait-held")).toBeNull();
         expect(board.find("vibe-board-release-banner")).toBeNull();
-        expect(board.container.textContent).not.toMatch(/\d+ ready to release/u);
+        expect(board.container.textContent).not.toMatch(/\d+ ready to merge/u);
       } finally {
         await board.close();
       }
@@ -18305,7 +18305,7 @@ describe("VibeBoardPage", () => {
         ],
         [
           { kind: "merge-blocked", message: "The release check of 3 tickets failed.", at },
-          "The release check found a problem in this merge group, so read it, then retry or undo the group.",
+          "The merge check found a problem in this merge group, so read it, then retry or undo the group.",
         ],
         [{ kind: "no-submit", message: "Inspection blocked. C1 · no device", at, ask }, ask],
       ];
@@ -19422,7 +19422,7 @@ describe("VibeBoardPage", () => {
               expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
               if (lane === "Staged") {
                 const archived = [...board.container.querySelectorAll("button .truncate")].find(
-                  (entry) => entry.textContent === "120 of 120 shipped",
+                  (entry) => entry.textContent === "120 of 120 merged",
                 )!;
                 expect(archived.scrollWidth).toBeLessThanOrEqual(archived.clientWidth);
               }

@@ -1397,7 +1397,7 @@ export const make = Effect.gen(function* () {
    */
   const preserveThreadSummary = (input: {
     readonly threadId: ThreadId;
-    readonly role: "Builder" | "Reviewer" | "Advisor" | "Release";
+    readonly role: "Builder" | "Reviewer" | "Advisor" | "Merge";
     readonly item?: VibeItemRecord;
     readonly review?: VibeReviewRecord;
   }) =>
@@ -1447,7 +1447,7 @@ export const make = Effect.gen(function* () {
             : null,
         ).pipe(Effect.ignoreCause({ log: false }));
       } else if (
-        input.role === "Release" &&
+        input.role === "Merge" &&
         (!item.releaseSummary || item.releaseSummary.trim().length === 0)
       ) {
         yield* patchItem(item, (latest, now) =>
@@ -1475,14 +1475,18 @@ export const make = Effect.gen(function* () {
 
       // Also save a concise bounded summary note once if not already present.
       const prefix = `${input.role} summary: `;
+      const matchPrefixes = input.role === "Merge" ? [prefix, "Release summary: "] : [prefix];
       const existingNotes = yield* store
         .listItemNotes(item.itemId, 20)
         .pipe(Effect.orElseSucceed(() => []));
       const alreadyRecorded = existingNotes.some(
         (entry) =>
           entry.itemId === item.itemId &&
-          entry.text.startsWith(prefix) &&
-          entry.text.slice(prefix.length, prefix.length + 80) === bounded.slice(0, 80),
+          matchPrefixes.some(
+            (candidate) =>
+              entry.text.startsWith(candidate) &&
+              entry.text.slice(candidate.length, candidate.length + 80) === bounded.slice(0, 80),
+          ),
       );
       if (!alreadyRecorded) {
         yield* note(item, `${prefix}${bounded}`);
@@ -1583,7 +1587,7 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
       const threadEntries: Array<{
         readonly threadId: ThreadId;
-        readonly role: "Builder" | "Reviewer" | "Advisor" | "Release";
+        readonly role: "Builder" | "Reviewer" | "Advisor" | "Merge";
         readonly review?: VibeReviewRecord;
       }> = [];
       if (item.workerThreadId) {
@@ -1596,7 +1600,7 @@ export const make = Effect.gen(function* () {
         item.releaseThreadId &&
         !isProjectSharedReleaseThread(item.releaseThreadId, item.projectId)
       ) {
-        threadEntries.push({ threadId: item.releaseThreadId, role: "Release" });
+        threadEntries.push({ threadId: item.releaseThreadId, role: "Merge" });
       }
       for (const review of reviews) {
         threadEntries.push({ threadId: review.reviewerThreadId, role: "Reviewer", review });
@@ -1696,7 +1700,7 @@ export const make = Effect.gen(function* () {
       const suffix = threadId.slice(VIBE_RELEASE_THREAD_ID_PREFIX.length);
       const projectKey = suffix.split(":", 1)[0] ?? suffix;
       if (mergingProjectIds.has(suffix) || mergingProjectIds.has(projectKey)) continue;
-      yield* preserveThreadSummary({ threadId, role: "Release" });
+      yield* preserveThreadSummary({ threadId, role: "Merge" });
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-release");
     }
 

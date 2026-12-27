@@ -102,7 +102,7 @@ export const cleanConnectedRequest = (
     ...request,
     projectTitle: oneLine(request.projectTitle, 160) || "Untitled project",
     computer: deployComputerLabel(request.computer),
-    release: oneLine(request.release, 160) || "a release",
+    release: oneLine(request.release, 160) || "a merge",
     until,
   };
 };

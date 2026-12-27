@@ -2092,7 +2092,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(filteredPanel?.textContent).toContain("View merge details");
       expect(filteredPanel?.textContent).not.toContain("v2.0.0");
 
-      // Full top-20 History rows already render inline details and do not show a redundant View release details button.
+      // Full top-20 History rows already render inline details and do not show a redundant View merge details button.
       await act(async () => {
         root.render(
           <TooltipProvider>
@@ -2112,7 +2112,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const fullHistoryPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(fullHistoryPanel?.textContent).toContain("v2.0.0");
-      expect(fullHistoryPanel?.textContent).not.toContain("View release details");
+      expect(fullHistoryPanel?.textContent).not.toContain("View merge details");
     } finally {
       await act(async () => {
         root.unmount();
@@ -4698,7 +4698,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 
           const releaseChatButtons = Array.from(
-            row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open Release chat for "]'),
+            row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open Merge chat for "]'),
           );
           expect(releaseChatButtons).toHaveLength(2);
           for (const button of releaseChatButtons) {
@@ -4738,7 +4738,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   );
 
   defineTest.runIf(inBrowser)(
-    "lines Open Release chat and Open Deploy chat up as matching buttons in light and dark",
+    "lines Open Merge chat and Open Deploy chat up as matching buttons in light and dark",
     async () => {
       await import("../../index.css");
       const { page } = await import("vite-plus/test/browser");
@@ -4779,7 +4779,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           for (const isDark of [false, true]) {
             document.documentElement.classList.toggle("dark", isDark);
             const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
-            const release = buttons.find((b) => b.textContent?.trim() === "Open Release chat")!;
+            const release = buttons.find((b) => b.textContent?.trim() === "Open Merge chat")!;
             const deploy = buttons.find((b) => b.textContent?.trim() === "Open Deploy chat")!;
             expectRoleChatButtonLayout(release, "lucide-rocket");
             expectRoleChatButtonLayout(deploy, "lucide-cloud-upload");

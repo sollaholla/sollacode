@@ -2741,7 +2741,7 @@ const boardPauseResumeNote = (
           files.length > 0
             ? ` Merging the target branch left conflicts in ${listed}${more}. Resolve them first.`
             : ""
-        } Check the branch still holds up and call vibe_submit_work to start its review and release again.`;
+        } Check the branch still holds up and call vibe_submit_work to start its review and merge again.`;
       }
       default:
         return "The board was paused while this item was in progress. Pick up right where you left off.";
@@ -20787,7 +20787,7 @@ export const make = Effect.gen(function* () {
         seenIds.add(fallback.releaseId);
         carriedRefs.push({
           releaseId: fallback.releaseId,
-          label: displayDeployRef(fallback.label.slice(0, 160)) ?? "release",
+          label: displayDeployRef(fallback.label.slice(0, 160)) ?? "merge",
         });
       }
       const earliestUncertifiedRelease = carriedRefs[0];
