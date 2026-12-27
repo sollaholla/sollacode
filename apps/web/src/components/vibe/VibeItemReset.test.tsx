@@ -91,7 +91,9 @@ describe("VibeItemReset", () => {
     expect(dialog()).toBeNull();
     await click("Reset…");
     const text = dialog()!.textContent;
-    expect(text).toContain("The worktree (5.00 MB) and its branch are removed.");
+    expect(text).toContain(
+      "The worktree and its branch are removed. This frees up to 5 MB. Files shared with other copies stay in use, so it can be less.",
+    );
     expect(text).toContain("3 uncommitted files and 1 unmerged commit will be deleted for good.");
     expect(text).not.toContain("hidden copy");
     expect(text).toContain("such as .env and build output, are deleted too.");
@@ -224,5 +226,54 @@ describe("VibeItemReset", () => {
       }),
     );
     expect(onReset).toHaveBeenCalledOnce();
+  });
+
+  it("shows honest freed space for shared worktrees and reports observed space returned", async () => {
+    const GB = 1024 ** 3;
+    fixture.previewItemReset.mockResolvedValueOnce(
+      preview({ worktreeBytes: 75 * GB, worktreePrivateBytes: 11 * GB }),
+    );
+    fixture.resetItem.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        worktreeRemoved: true,
+        savedWorkRef: null,
+        notes: [],
+        freedBytes: Math.round(11.2 * GB),
+      },
+    });
+    await render();
+    await click("Reset…");
+    expect(dialog()!.textContent).toContain(
+      "The worktree and its branch are removed. This frees at least 11 GB. The folder is 75 GB, but most of it is shared with other copies.",
+    );
+    await click("Reset item");
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "success",
+        title: "Item reset",
+        description:
+          "About 11.2 GB of disk space came back. Its next start is a fresh checkout in a new chat.",
+      }),
+    );
+
+    // Nearly all private: no shared note; omitted freedBytes leaves the came-back sentence out.
+    fixture.toast.mockClear();
+    fixture.previewItemReset.mockResolvedValueOnce(
+      preview({ worktreeBytes: 10 * GB, worktreePrivateBytes: 9.5 * GB }),
+    );
+    await click("Reset…");
+    expect(dialog()!.textContent).toContain(
+      "The worktree and its branch are removed. This frees about 9.50 GB.",
+    );
+    expect(dialog()!.textContent).not.toContain("shared with other copies");
+    await click("Reset item");
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "success",
+        title: "Item reset",
+        description: "Its next start is a fresh checkout in a new chat.",
+      }),
+    );
   });
 });

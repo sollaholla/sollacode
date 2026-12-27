@@ -19,8 +19,12 @@ import {
   draftToVibeSchedule,
   type VibeScheduleDraft,
 } from "@t3tools/client-runtime/state/vibe-schedule";
-import { formatBytes } from "@t3tools/shared/formatBytes";
-import { normalizeVibeHumanTags, resolveVibeAllowedTags } from "@t3tools/shared/vibe";
+import {
+  describeVibeUnmeasured,
+  normalizeVibeHumanTags,
+  resolveVibeAllowedTags,
+  sumVibeWorktreeSpace,
+} from "@t3tools/shared/vibe";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -69,7 +73,12 @@ import {
 } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
-import { resetDiscardLabel, ResetUnsavedWorkNotes, ResetUnsavedWorkSummary } from "./VibeItemReset";
+import {
+  resetDiscardLabel,
+  ResetFrees,
+  ResetUnsavedWorkNotes,
+  ResetUnsavedWorkSummary,
+} from "./VibeItemReset";
 import { useVibeLaneSearchView } from "./VibeLaneSearch";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { vibeBulkToggleId, vibeCommandFailure, type VibeBulkSelect } from "./useVibeBulkSelect";
@@ -127,7 +136,7 @@ export function VibeBulkSelectToggle({
       onClick={() => (active ? bulk.exit() : bulk.enter(lane))}
     >
       <ListChecksIcon className="size-3.5" aria-hidden="true" />
-      {/* Most phones need the room for the lane's own switches and its search. */}
+      {/* Most phones need the room for the lane's search bar beside it. */}
       <span className="max-[399px]:hidden md:hidden">Select</span>
     </Button>
   );
@@ -858,7 +867,13 @@ function BulkResetForm({
   const ready = check?.ready ?? [];
   const total = (read: (preview: VibeItemResetPreview) => number | null) =>
     ready.reduce((sum, { preview }) => sum + (read(preview) ?? 0), 0);
-  const bytes = total((preview) => preview.worktreeBytes);
+  const space = sumVibeWorktreeSpace(
+    ready.map(({ preview }) => ({
+      bytes: preview.worktreeBytes,
+      privateBytes: preview.worktreePrivateBytes,
+    })),
+  );
+  const unmeasured = describeVibeUnmeasured(space.count, space.unmeasured);
   const kept = ready.filter(({ preview }) => preview.keepWorktree).length;
   const discarded = resetDiscardLabel({
     uncommittedFiles: total((preview) => preview.uncommittedFiles),
@@ -910,8 +925,14 @@ function BulkResetForm({
                 {ready.length === 1
                   ? "worktree and its branch are"
                   : "worktrees and their branches are"}{" "}
-                removed
-                {bytes > 0 ? <> ({formatBytes(bytes)})</> : null}.
+                removed.
+                {space.unmeasured < space.count ? (
+                  <>
+                    {" "}
+                    <ResetFrees space={space} />
+                  </>
+                ) : null}
+                {unmeasured === null ? null : ` ${unmeasured}`}
               </li>
               <li className="wrap-anywhere">
                 <ResetUnsavedWorkSummary discarded={discarded} />

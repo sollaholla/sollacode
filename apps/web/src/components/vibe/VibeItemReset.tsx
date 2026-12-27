@@ -1,7 +1,11 @@
 import type { EnvironmentId, VibeItem, VibeItemResetPreview } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { formatBytes } from "@t3tools/shared/formatBytes";
-import { vibeItemCanReset } from "@t3tools/shared/vibe";
+import {
+  describeVibeSpaceCameBack,
+  describeVibeWorktreeFreed,
+  vibeItemCanReset,
+  type VibeWorktreeSpace,
+} from "@t3tools/shared/vibe";
 import { RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
@@ -99,6 +103,17 @@ export function ResetUnsavedWorkNotes({
 const failureMessage = (failure: unknown, fallback: string) =>
   failure instanceof Error && failure.message ? failure.message : fallback;
 
+/** What a reset gives back: "This frees at least 11 GB. The folder is …" */
+export function ResetFrees({ space }: { readonly space: VibeWorktreeSpace }) {
+  const { frees, note } = describeVibeWorktreeFreed(space);
+  return (
+    <>
+      This <span className="font-medium tabular-nums">{frees}</span>.
+      {note === null ? null : ` ${note}`}
+    </>
+  );
+}
+
 function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview }) {
   const discarded = resetDiscardLabel(preview);
   return (
@@ -114,16 +129,18 @@ function ResetConsequences({ preview }: { readonly preview: VibeItemResetPreview
       ) : null}
       <ul className="list-disc space-y-1.5 pl-4 marker:text-muted-foreground">
         <li className="wrap-anywhere">
-          The worktree
+          The worktree and its branch are removed.
           {preview.worktreeBytes === null ? null : (
             <>
               {" "}
-              (
-              <span className="font-medium tabular-nums">{formatBytes(preview.worktreeBytes)}</span>
-              )
+              <ResetFrees
+                space={{
+                  bytes: preview.worktreeBytes,
+                  privateBytes: preview.worktreePrivateBytes,
+                }}
+              />
             </>
-          )}{" "}
-          and its branch are removed.
+          )}
         </li>
         <li className="wrap-anywhere">
           <ResetUnsavedWorkSummary discarded={discarded} />
@@ -224,7 +241,14 @@ export function VibeItemReset({
           ? {
               type: "success",
               title: "Item reset",
-              description: "Its next start is a fresh checkout in a new chat.",
+              description: [
+                result.value.freedBytes === undefined
+                  ? null
+                  : describeVibeSpaceCameBack(result.value.freedBytes),
+                "Its next start is a fresh checkout in a new chat.",
+              ]
+                .filter((sentence) => sentence !== null)
+                .join(" "),
             }
           : {
               type: "warning",

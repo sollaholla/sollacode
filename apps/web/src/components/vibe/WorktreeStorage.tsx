@@ -1,5 +1,6 @@
 import type { VibeKeptWorktreeDetail, VibeStorageCleanupResult } from "@t3tools/contracts";
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import { describeVibeWorktreeFreed, sumVibeWorktreeSpace } from "@t3tools/shared/vibe";
 import { ChevronDownIcon, CopyIcon } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
@@ -17,6 +18,10 @@ const tones = {
   review: "bg-amber-500",
   unverified: "bg-muted-foreground/70",
 };
+
+/** What removing a row gives back. Null while its size is unknown. */
+const rowFreed = ({ bytes, privateBytes }: Pick<Row, "bytes" | "privateBytes">) =>
+  bytes === null ? null : describeVibeWorktreeFreed({ bytes, privateBytes });
 
 /** Why a kept row stays. Null for one cleanup can remove, active work, and older servers. */
 function rowReason(row: Row, canDiscard: boolean) {
@@ -81,6 +86,9 @@ export function storageRows(
       worktreePath,
       title: title ?? measurement?.title ?? null,
       bytes: measurement?.bytes ?? null,
+      ...(measurement?.privateBytes === undefined
+        ? {}
+        : { privateBytes: measurement.privateBytes }),
       detail,
       state: detail.keepWorktree
         ? "protected"
@@ -91,7 +99,10 @@ export function storageRows(
             : "unverified",
     });
   }
-  return [...rows.values()].map(withReasonState).sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1));
+  const shown = (row: Row) => rowFreed(row)?.bytes ?? -1;
+  return [...rows.values()]
+    .map(withReasonState)
+    .sort((a, b) => shown(b) - shown(a) || (b.bytes ?? -1) - (a.bytes ?? -1));
 }
 
 export function KeepWorktreeSwitch({
@@ -136,17 +147,14 @@ export function StorageSummary({
 }) {
   const totals = { clean: 0, review: 0, protected: 0, unverified: 0 };
   let measured = 0;
-  let cleanSizeKnown = true;
   for (const row of rows) {
-    if (row.bytes == null) {
-      if (row.state === "clean") cleanSizeKnown = false;
-      continue;
-    }
+    if (row.bytes == null) continue;
     totals[row.state] += row.bytes;
     measured++;
   }
   const used = Object.values(totals).reduce((sum, n) => sum + n, 0);
-  const ready = cleanSizeKnown ? totals.clean : null;
+  const clean = sumVibeWorktreeSpace(rows.filter((row) => row.state === "clean"));
+  const cleanFreed = clean.unmeasured > 0 ? null : describeVibeWorktreeFreed(clean);
   const partial = truncated || measured < rows.length;
   const segments = (["clean", "review", "protected", "unverified"] as const).filter(
     (state) => totals[state] > 0,
@@ -161,19 +169,23 @@ export function StorageSummary({
     <div className="space-y-3 rounded-xl bg-muted/40 p-3.5 ring-1 ring-inset ring-foreground/10">
       <dl className="grid grid-cols-3 divide-x divide-foreground/10">
         {[
-          { label: partial ? "Measured" : "In worktrees", bytes: measured ? used : null },
-          { label: "Removable", bytes: ready },
-          { label: "Disk free", bytes: freeBytes },
-        ].map(({ label, bytes }) => (
+          { label: "Folder sizes", value: measured ? formatBytes(used) : null },
+          { label: "Removable", value: cleanFreed?.amount ?? null },
+          { label: "Disk free", value: freeBytes == null ? null : formatBytes(freeBytes) },
+        ].map(({ label, value }) => (
           <div key={label} className="min-w-0 px-2 first:pl-0 last:pr-0 sm:px-5">
             <dt className="text-caption text-muted-foreground">{label}</dt>
             <dd
               className={cn(
-                "mt-0.5 text-sm font-semibold tabular-nums tracking-tight sm:text-lg",
-                label === "Removable" && !!bytes && "text-emerald-700 dark:text-emerald-400",
+                "mt-0.5 text-sm font-semibold tabular-nums tracking-tight text-balance sm:text-lg",
+                label === "Removable" &&
+                  cleanFreed !== null &&
+                  cleanFreed.bytes > 0 &&
+                  cleanFreed.amount !== "very little" &&
+                  "text-emerald-700 dark:text-emerald-400",
               )}
             >
-              {bytes == null ? null : formatBytes(bytes)}
+              {value}
             </dd>
           </div>
         ))}
@@ -190,6 +202,7 @@ export function StorageSummary({
             ))}
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
+            <span>By folder size:</span>
             {segments.map((state) => (
               <span key={state} className="inline-flex items-center gap-1.5">
                 <span className={cn("size-2 rounded-full", tones[state])} />
@@ -229,7 +242,8 @@ export function WorktreeRow({
   onCollapse: () => void;
   children?: ReactNode;
 }) {
-  const { detail, worktreePath, state, bytes } = row;
+  const { detail, worktreePath, state } = row;
+  const freed = rowFreed(row);
   const parts = worktreePath.split(/[\\/]/u).filter(Boolean);
   const folder = parts.at(-1) ?? worktreePath;
   // The rest of the path names the account and home folder. Copy path has all of it.
@@ -292,9 +306,15 @@ export function WorktreeRow({
             ) : null}
           </span>
         </span>
-        {bytes != null ? (
-          <span className="shrink-0 text-xs font-semibold tabular-nums sm:text-body">
-            {formatBytes(bytes)}
+        {freed ? (
+          <span className="shrink-0 text-right text-xs font-semibold tabular-nums sm:text-body">
+            <span className="sr-only">Removing it frees </span>
+            {freed.amount}
+            {freed.folderSize === null ? null : (
+              <span className="block text-caption font-normal leading-4 text-muted-foreground">
+                {freed.folderSize} folder
+              </span>
+            )}
           </span>
         ) : null}
         {state === "clean" && onRemove ? (
@@ -324,6 +344,11 @@ export function WorktreeRow({
           </p>
         ) : state === "protected" && !detail?.keepWorktree ? (
           <p>Reserved for current work or deployment. Cleanup skips this checkout.</p>
+        ) : null}
+        {freed?.note ? (
+          <p>
+            Removing it {freed.frees}. {freed.note}
+          </p>
         ) : null}
         {detail?.itemId === null && state !== "clean" ? (
           <p>

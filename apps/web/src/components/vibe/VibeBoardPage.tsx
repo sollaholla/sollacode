@@ -359,7 +359,6 @@ import {
   VibeLaneBody,
   VibeLaneMatches,
   VibeLaneNoMatches,
-  VibeLaneSearchButton,
   VibeLaneSearchField,
   VibeSearchableLane,
   VibeTicketTitle,
@@ -631,7 +630,10 @@ const DRAG_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 const NO_RELEASES: ReadonlyArray<VibeReleaseHistoryEntry> = [];
 const NO_ITEMS: ReadonlyArray<VibeItem> = [];
 
-/** On a phone the lane tabs name the lane, so this only holds its search. */
+/**
+ * The lane's name, its search bar, then its own controls, so that the bars line up across the board.
+ * On a phone the lane tabs name the lane, and the bar comes first.
+ */
 const LANE_HEADER_CLASS =
   "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b px-3 py-1.5 md:px-3.5 md:py-2.5";
 const COLUMN_BODY_CLASS = cn(
@@ -1945,7 +1947,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -2109,7 +2111,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -8412,7 +8414,7 @@ export function VibeBoardPage({
                       <>
                         <div
                           data-slot="vibe-queue-column-header"
-                          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
+                          className={cn(LANE_HEADER_CLASS, "border-border/70")}
                         >
                           <div className="contents min-w-0 items-center gap-2 md:flex">
                             {bulkToggle("queue")}
@@ -8434,7 +8436,25 @@ export function VibeBoardPage({
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Add item to queue"
+                                  className="-my-1 -mr-1 hidden text-muted-foreground hover:text-foreground md:inline-flex"
+                                  onClick={() => setCreateOpen(true)}
+                                />
+                              }
+                            >
+                              <PlusIcon className="size-3.5" />
+                            </TooltipTrigger>
+                            <TooltipPopup>Add item to queue</TooltipPopup>
+                          </Tooltip>
+                          <VibeLaneSearchField />
+                          <div className="flex min-w-0 basis-full flex-wrap items-center gap-1.5">
                             <Tooltip>
                               <TooltipTrigger
                                 render={
@@ -8482,39 +8502,20 @@ export function VibeBoardPage({
                                 )}
                               />
                             ) : null}
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    aria-label="Add item to queue"
-                                    className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
-                                    onClick={() => setCreateOpen(true)}
-                                  />
-                                }
-                              >
-                                <PlusIcon className="size-3.5" />
-                              </TooltipTrigger>
-                              <TooltipPopup>Add item to queue</TooltipPopup>
-                            </Tooltip>
-                            <VibeLaneSearchButton />
+                            <Button
+                              type="button"
+                              size="xs"
+                              data-testid="vibe-queue-mobile-new-item"
+                              className={cn(
+                                "ml-auto h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden",
+                                VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
+                              )}
+                              onClick={() => setCreateOpen(true)}
+                            >
+                              <PlusIcon className="size-3" aria-hidden="true" />
+                              New item
+                            </Button>
                           </div>
-                          <Button
-                            type="button"
-                            size="xs"
-                            data-testid="vibe-queue-mobile-new-item"
-                            className={cn(
-                              "h-6 rounded-full px-2.5 text-caption sm:text-caption md:hidden",
-                              VIBE_LANE_HEADER_LABEL_ONLY_CLASS,
-                            )}
-                            onClick={() => setCreateOpen(true)}
-                          >
-                            <PlusIcon className="size-3" aria-hidden="true" />
-                            New item
-                          </Button>
-                          <VibeLaneSearchField />
                         </div>
                         {bulkBar("queue")}
                       </>
@@ -8716,7 +8717,6 @@ export function VibeBoardPage({
                               : cancelledItems.length}
                           </span>
                         </div>
-                        <VibeLaneSearchButton className="max-md:ml-auto" />
                         <VibeLaneSearchField />
                       </div>
                       {bulkBar("needs-you")}
@@ -8821,13 +8821,7 @@ export function VibeBoardPage({
                     draggingQueuedItem={canDropDraggedQueuedToInProgress}
                     dropHint={inProgressDropHint}
                     header={
-                      <div
-                        className={cn(
-                          LANE_HEADER_CLASS,
-                          "border-border/70",
-                          columns.inProgress.length === 0 && "max-md:hidden",
-                        )}
-                      >
+                      <div className={cn(LANE_HEADER_CLASS, "border-border/70")}>
                         <div className="hidden items-center gap-2 md:flex">
                           <span className="size-2 rounded-full bg-sky-500" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
@@ -8846,7 +8840,6 @@ export function VibeBoardPage({
                             <TooltipPopup>{inProgressDescription}</TooltipPopup>
                           </Tooltip>
                         </div>
-                        <VibeLaneSearchButton className="max-md:ml-auto" />
                         <VibeLaneSearchField />
                       </div>
                     }
@@ -8991,13 +8984,7 @@ export function VibeBoardPage({
                       effectiveMobileColumn !== "in-review" && "max-md:hidden",
                     )}
                   >
-                    <div
-                      className={cn(
-                        LANE_HEADER_CLASS,
-                        "border-border/70",
-                        columns.inReview.length === 0 && "max-md:hidden",
-                      )}
-                    >
+                    <div className={cn(LANE_HEADER_CLASS, "border-border/70")}>
                       <div className="hidden items-center gap-2 md:flex">
                         <span className="size-2 rounded-full bg-violet-500" />
                         <span className="text-xs font-semibold tracking-tight text-foreground">
@@ -9007,7 +8994,6 @@ export function VibeBoardPage({
                           {columns.inReview.length}
                         </span>
                       </div>
-                      <VibeLaneSearchButton className="max-md:ml-auto" />
                       <VibeLaneSearchField />
                     </div>
                     <VibeLaneBody className={COLUMN_BODY_CLASS}>
@@ -9098,12 +9084,7 @@ export function VibeBoardPage({
                       <>
                         <div
                           data-slot="vibe-done-column-header"
-                          className={cn(
-                            "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
-                            !(snapshot?.usesWorktrees && board) &&
-                              stagedAndShipped.length === 0 &&
-                              "max-md:hidden",
-                          )}
+                          className={cn(LANE_HEADER_CLASS, "border-border/70")}
                         >
                           <div className="contents min-w-0 items-center gap-2 md:flex">
                             {bulkToggle("done")}
@@ -9115,8 +9096,9 @@ export function VibeBoardPage({
                               {columns.done.length}
                             </span>
                           </div>
+                          <VibeLaneSearchField />
                           {snapshot?.usesWorktrees && board ? (
-                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:flex-1">
+                            <div className="flex min-w-0 basis-full flex-wrap items-center gap-1.5">
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
@@ -9210,12 +9192,8 @@ export function VibeBoardPage({
                                   />
                                 </span>
                               </button>
-                              <VibeLaneSearchButton />
                             </div>
-                          ) : (
-                            <VibeLaneSearchButton className="ml-auto" />
-                          )}
-                          <VibeLaneSearchField />
+                          ) : null}
                         </div>
                         {bulkBar("done")}
                       </>
