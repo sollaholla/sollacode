@@ -19407,9 +19407,15 @@ describe("VibeBoardPage", () => {
               for (const part of element.children) {
                 expect(Math.abs(centerOf(part).y - middle), at).toBeLessThanOrEqual(1);
               }
-              expect(inside(input, bar).width).toBeGreaterThan(60);
-              // iOS zooms in on anything smaller.
-              if (phone) expect(parseFloat(getComputedStyle(input).fontSize)).toBe(16);
+              const inputBox = inside(input, bar);
+              expect(inputBox.width).toBeGreaterThan(60);
+              const inputStyle = getComputedStyle(input);
+              const computedFontSize = parseFloat(inputStyle.fontSize);
+              const effectiveFontSize =
+                computedFontSize * (inputBox.height / parseFloat(inputStyle.height));
+              // iOS zooms in on anything smaller than 16px, while rendered text stays ~12px.
+              if (phone) expect(computedFontSize, at).toBe(16);
+              expect(effectiveFontSize, at).toBeCloseTo(12, 1);
               const clearButton = inside(board.button("Clear search")!, bar);
               expect(clearButton.height).toBeLessThanOrEqual(24);
               expect(clearButton.width).toBeLessThanOrEqual(24);

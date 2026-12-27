@@ -171,35 +171,43 @@ export function VibeLaneSearchField() {
     >
       {/* On top of the input, so that a tap on the icon starts typing too. */}
       <SearchIcon
-        className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
+        className="pointer-events-none absolute left-2 z-1 size-3.5 text-muted-foreground"
         aria-hidden="true"
       />
-      <input
-        ref={inputRef}
-        type="search"
-        value={text}
-        maxLength={VIBE_TICKET_SEARCH_MAX_LENGTH}
-        placeholder="Search tickets"
-        aria-label={`Search ${lane}`}
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        enterKeyHint="search"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          // Escape also ends an unfinished character in a Japanese or Chinese keyboard.
-          if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-          // With nothing to clear, Escape leaves the bar and still reaches the rest of the board.
-          if (text === "") {
-            event.currentTarget.blur();
-            return;
-          }
-          event.preventDefault();
-          event.stopPropagation();
-          clear();
-        }}
-        className="h-full min-w-0 flex-1 rounded-[inherit] bg-transparent pl-7 text-base text-foreground outline-none placeholder:text-muted-foreground/75 md:text-xs pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
-      />
+      {/*
+        Keep a 16px computed font size on mobile/coarse pointers so iOS WebKit does not auto-zoom on
+        focus, scaled by 0.75 from top-left with inverse box dimensions so placeholder and typed
+        text visually match text-xs (12px). overflow-clip keeps the unscaled layout box from
+        widening the page without turning this wrapper into a scroll container.
+      */}
+      <div className="relative h-full min-w-0 flex-1 overflow-clip rounded-l-[inherit]">
+        <input
+          ref={inputRef}
+          type="search"
+          value={text}
+          maxLength={VIBE_TICKET_SEARCH_MAX_LENGTH}
+          placeholder="Search tickets"
+          aria-label={`Search ${lane}`}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          enterKeyHint="search"
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            // Escape also ends an unfinished character in a Japanese or Chinese keyboard.
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            // With nothing to clear, Escape leaves the bar and still reaches the rest of the board.
+            if (text === "") {
+              event.currentTarget.blur();
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            clear();
+          }}
+          className="absolute top-0 left-0 h-full w-full origin-top-left appearance-none bg-transparent py-0 pr-0 pl-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/75 max-md:h-[calc(100%/0.75)] max-md:w-[calc(100%/0.75)] max-md:scale-75 max-md:pl-[calc(1.75rem/0.75)] max-md:text-base pointer-coarse:h-[calc(100%/0.75)] pointer-coarse:w-[calc(100%/0.75)] pointer-coarse:scale-75 pointer-coarse:pl-[calc(1.75rem/0.75)] pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none"
+        />
+      </div>
       <span
         role="status"
         className="shrink-0 whitespace-nowrap text-caption tabular-nums text-muted-foreground"
