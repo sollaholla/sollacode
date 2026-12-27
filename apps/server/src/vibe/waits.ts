@@ -589,6 +589,10 @@ export interface BuilderMessage {
   /** The sender as its message records it, which also names a connected computer's chat. */
   readonly senderThreadId: ThreadId;
   readonly senderTitle: string | null;
+  /** The chat that wrote it, where `senderThreadId` names the one whose request it carries out. */
+  readonly writtenBy?: ThreadId | undefined;
+  /** Written in the person's place, so it is only kept by a ticket that waits for that very chat. */
+  readonly forPerson?: boolean | undefined;
   readonly text: string;
 }
 
@@ -621,6 +625,14 @@ export const holdMessageTx = (input: {
     if (item === null || (item.status !== "waiting-merge" && item.status !== "queued")) return null;
     const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
     if (row === null) return null;
+    const fromAwaitedChat = [message.senderThreadId, message.writtenBy].some((id) => {
+      if (id === undefined || row.kind !== "chat") return false;
+      const sender = senderOf(id);
+      return (
+        row.chat?.threadId === sender.threadId && row.chat.environmentId === sender.environmentId
+      );
+    });
+    if (message.forPerson && !fromAwaitedChat) return null;
 
     const undelivered = outstandingMessages(yield* store.listHeldMessages(item.itemId), null);
     const chars = undelivered.reduce((total, held) => total + held.text.length, 0);
@@ -642,13 +654,7 @@ export const holdMessageTx = (input: {
       createdAt: now,
     });
     const from = message.senderTitle ? `the chat "${message.senderTitle}"` : "another chat";
-    const sender = senderOf(message.senderThreadId);
-    const endsWait =
-      row.state === "waiting" &&
-      row.kind === "chat" &&
-      row.chat?.threadId === sender.threadId &&
-      row.chat.environmentId === sender.environmentId;
-    if (!endsWait) {
+    if (!fromAwaitedChat || row.state !== "waiting") {
       yield* addSystemNote(
         item,
         `A message from ${from} is kept for the Builder. The ticket still waits.`,

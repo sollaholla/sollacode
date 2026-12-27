@@ -5,9 +5,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderInstanceId,
   type ModelSelection,
@@ -33,13 +35,17 @@ import {
   type VibeMergeWaitInput,
   type VibeMergeWaitResult,
 } from "../../mcp/toolkits/vibe/types.ts";
+import { handleWorkspaceOrchestration } from "../../mcp/toolkits/workspace/handlers.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeVibeStoreLayer } from "../../persistence/Layers/VibeStore.ts";
 import * as NodeSqliteClient from "../../persistence/NodeSqliteClient.ts";
+import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { TerminalManager } from "../../terminal/Manager.ts";
 import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
+import { AgentCalls } from "../../vm/AgentCalls.ts";
 import { type VibeBoards, VibeBoardsLive } from "../VibeBoards.ts";
 import { VibeSchedulerLive } from "../VibeScheduler.ts";
 
@@ -315,6 +321,49 @@ export const callMergeWait = (
       providerInstanceId: ProviderInstanceId.make("mock-provider"),
       providerSessionId: "test-session",
       capabilities: new Set(["vibe"] as const),
+      issuedAt: Date.parse("2026-12-14T12:00:00.000Z"),
+    }),
+  );
+
+/** The Orchestrator writes to `threadId` with its own tool, for `senders` when they asked it to. */
+export const orchestratorSends = (
+  world: HarnessWorld,
+  threadId: ThreadId,
+  message: string,
+  senders: ReadonlyArray<ThreadId> = [],
+) =>
+  handleWorkspaceOrchestration({ action: "send_to_thread", threadId, message }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionSnapshotQuery)({
+          getShellSnapshot: () =>
+            Effect.succeed({
+              snapshotSequence: 0,
+              projects: [...world.projects.values()],
+              threads: [...world.shells.values()],
+              updatedAt: "2026-12-14T12:00:00.000Z",
+            }),
+          getTurnTrigger: () =>
+            Effect.succeed(
+              Option.some({
+                senderThreadId: senders[0] ?? null,
+                delegationId: null,
+                senderThreadIds: senders,
+              }),
+            ),
+        }),
+        Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(TerminalManager)({}),
+        Layer.mock(AgentCalls)({}),
+        NodeCrypto.layer,
+      ),
+    ),
+    Effect.provideService(McpInvocationContext, {
+      environmentId: EnvironmentId.make("env-local"),
+      threadId: ORCHESTRATOR_THREAD_ID,
+      providerInstanceId: ProviderInstanceId.make("mock-provider"),
+      providerSessionId: "test-session",
+      capabilities: new Set(["collaboration"] as const),
       issuedAt: Date.parse("2026-12-14T12:00:00.000Z"),
     }),
   );

@@ -32,7 +32,7 @@ import {
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentScheduledSideChatStore } from "../../../persistence/Services/VmAgentScheduledSideChats.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
-import { sendOrHold } from "../../../vibe/sendOrHold.ts";
+import { heldMessageDetail, sendOrHold } from "../../../vibe/sendOrHold.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
@@ -540,11 +540,7 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
         callerThreadId: invocation.threadId,
         target: relatedChatSummary(family.caller, target, nowMs),
         delivered: !outcome.held,
-        ...(outcome.held
-          ? {
-              detail: `Saved, so do not send it again. The Vibe ticket "${outcome.itemTitle}" is waiting without an agent slot, and its Builder reads this when the ticket goes on.`,
-            }
-          : {}),
+        ...(outcome.held ? { detail: heldMessageDetail(outcome.itemTitle) } : {}),
       };
     }
   }

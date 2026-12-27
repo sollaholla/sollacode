@@ -3026,6 +3026,22 @@ it.effect("ask keeps a message for a waiting ticket's Builder and starts nothing
   }),
 );
 
+it.effect("a kept message says which chat wrote it when that chat acts for another computer", () =>
+  Effect.gen(function* () {
+    const kept: Array<BuilderMessage> = [];
+    const farOrchestrator = makeRemoteThreadId(windowsEnvironmentId, ORCHESTRATOR_THREAD_ID);
+    const { layer } = makeHarness({
+      threads: [...orchestratorThreads(), builderThreadShell],
+      senders: { [ORCHESTRATOR_THREAD_ID]: farOrchestrator },
+    });
+    yield* consultAsk(ask(builderThreadId), layer, { caller: ORCHESTRATOR_THREAD_ID }).pipe(
+      Effect.provide(waitingBoard(kept)),
+    );
+    assert.strictEqual(kept[0]?.senderThreadId, farOrchestrator);
+    assert.strictEqual(kept[0]?.writtenBy, ORCHESTRATOR_THREAD_ID);
+  }),
+);
+
 it.effect("a kept message still counts toward how often a chat may ask", () =>
   Effect.gen(function* () {
     const kept: Array<BuilderMessage> = [];

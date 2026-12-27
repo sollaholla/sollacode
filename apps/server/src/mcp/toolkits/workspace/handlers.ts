@@ -40,6 +40,8 @@ import {
 } from "../../../orchestration/modelAccessPolicy.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import { TerminalManager } from "../../../terminal/Manager.ts";
+import { heldMessageDetail, sendOrHold } from "../../../vibe/sendOrHold.ts";
+import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import { AgentCalls, type AgentCallRingOutcome } from "../../../vm/AgentCalls.ts";
 import { WorkspaceOrchestrationToolkit } from "./tools.ts";
 import {
@@ -464,25 +466,6 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
       const nowDateTime = yield* DateTime.now;
       const now = DateTime.formatIso(nowDateTime);
       const nowMs = DateTime.toEpochMillis(nowDateTime);
-      const providers = yield* readProviderSnapshots();
-      const usageLimit = detectThreadUsageLimit(thread, providers, nowMs);
-      if (usageLimit !== null) {
-        const alternatives = availableAlternativeProviders(
-          providers,
-          usageLimit.providerInstanceId,
-          nowMs,
-        );
-        return yield* new WorkspaceOrchestrationRefusedError({
-          reason: formatMessageUsageLimitRefusal({
-            targetLabel: `"${thread.title}"`,
-            usageLimit,
-            alternatives,
-            canSwitchTargetModel: true,
-          }),
-          code: usageLimitErrorCode(usageLimit),
-          usageLimit,
-        });
-      }
       const randomId = crypto.randomUUIDv4.pipe(
         Effect.mapError(
           () =>
@@ -514,34 +497,77 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
           ),
       });
 
-      yield* engine
-        .dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make(yield* randomId),
+      const messageId = MessageId.make(yield* randomId);
+      const senderThreadId = relayedFrom ?? invocation.threadId;
+      const senderThreadTitle = "Orchestrator";
+      const send = Effect.gen(function* () {
+        const providers = yield* readProviderSnapshots();
+        const usageLimit = detectThreadUsageLimit(thread, providers, nowMs);
+        if (usageLimit !== null) {
+          const alternatives = availableAlternativeProviders(
+            providers,
+            usageLimit.providerInstanceId,
+            nowMs,
+          );
+          return yield* new WorkspaceOrchestrationRefusedError({
+            reason: formatMessageUsageLimitRefusal({
+              targetLabel: `"${thread.title}"`,
+              usageLimit,
+              alternatives,
+              canSwitchTargetModel: true,
+            }),
+            code: usageLimitErrorCode(usageLimit),
+            usageLimit,
+          });
+        }
+        yield* engine
+          .dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(yield* randomId),
+            threadId: thread.id,
+            message: {
+              messageId,
+              role: "user",
+              senderThreadId,
+              senderThreadTitle,
+              text: message,
+              attachments: [],
+            },
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              () =>
+                new WorkspaceOrchestrationOperationFailedError({
+                  operation: "sending a message",
+                  threadId: thread.id,
+                }),
+            ),
+          );
+      });
+      const outcome = yield* sendOrHold({
+        boards: yield* Effect.serviceOption(VibeBoards),
+        message: {
           threadId: thread.id,
-          message: {
-            messageId: MessageId.make(yield* randomId),
-            role: "user",
-            senderThreadId: relayedFrom ?? invocation.threadId,
-            senderThreadTitle: "Orchestrator",
-            text: message,
-            attachments: [],
-          },
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-          createdAt: now,
-        })
-        .pipe(
-          Effect.mapError(
-            () =>
-              new WorkspaceOrchestrationOperationFailedError({
-                operation: "sending a message",
-                threadId: thread.id,
-              }),
-          ),
-        );
+          messageId,
+          senderThreadId,
+          senderTitle: senderThreadTitle,
+          writtenBy: invocation.threadId,
+          forPerson: relayedFrom === undefined,
+          text: message,
+        },
+        send,
+        onBoardError: (error) => new WorkspaceOrchestrationRefusedError({ reason: error.message }),
+      });
 
-      return { action: "send_to_thread" as const, threadId: thread.id, delivered: true };
+      return {
+        action: "send_to_thread" as const,
+        threadId: thread.id,
+        delivered: !outcome.held,
+        ...(outcome.held ? { detail: heldMessageDetail(outcome.itemTitle) } : {}),
+      };
     }
 
     case "interrupt_thread": {

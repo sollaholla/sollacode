@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   NonNegativeInt,
+  ORCHESTRATOR_THREAD_ID,
   ThreadId,
   VibeHostResourceName,
   VibeItemId,
@@ -30,6 +31,7 @@ import {
   type HarnessWorld,
   makeWorld,
   model,
+  orchestratorSends,
   projectA,
   withTempRepos,
 } from "./testing/waitHarness.ts";
@@ -333,6 +335,112 @@ describe("a ticket that waits for a chat", () => {
           assert.include(resumed, text);
         }
         assert.include(resumed, "environmentId env-studio", "the Builder can answer that chat");
+      }),
+    ),
+  );
+
+  it.effect("goes on when the Orchestrator it waits for answers with its own tool", () =>
+    scenario((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, store } = yield* setUp(world);
+        yield* addChat(world, ORCHESTRATOR_THREAD_ID, "Orchestrator");
+        const waiting = yield* addItem("Publish the report");
+        const behind = yield* addItem("Add a menu");
+        yield* scheduler.drain;
+        const builder = yield* workerOf(waiting.itemId);
+        yield* callMergeWait(builder, {
+          action: "wait",
+          chatThreadId: ORCHESTRATOR_THREAD_ID,
+          reason: SENTENCE,
+        });
+        finishTurn(world, builder);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* record(behind.itemId)).status, "working");
+
+        // The board's only slot is taken, so its answers are kept and start nothing.
+        for (const text of ["All ten passed.", "The log is attached."]) {
+          const sent = yield* orchestratorSends(world, builder, text);
+          assert.deepInclude(sent, { action: "send_to_thread", delivered: false });
+          assert.include("detail" in sent ? sent.detail : "", "do not send it again");
+        }
+        yield* scheduler.drain;
+        const row = Option.getOrThrow(yield* store.getMergeWait(waiting.itemId));
+        assert.strictEqual(row.state, "ready");
+        assert.strictEqual(row.outcome, "message");
+        assert.lengthOf(yield* store.listHeldMessages(waiting.itemId), 2);
+        assert.lengthOf(promptsTo(world, builder), 1);
+        assert.deepStrictEqual(
+          (yield* boards.slotHolders()).map(({ itemId }) => itemId),
+          [behind.itemId],
+        );
+
+        yield* boards.setWait(
+          { itemId: behind.itemId, request: { target: results, sentence: "the menu labels" } },
+          { kind: "owner" },
+        );
+        yield* scheduler.drain;
+        const prompts = promptsTo(world, builder);
+        assert.lengthOf(prompts, 2);
+        assert.include(prompts[1], `You were waiting for Orchestrator chat (${SENTENCE})`);
+        assert.include(prompts[1], "> All ten passed.");
+        assert.include(prompts[1], "> The log is attached.");
+
+        // This one waits for another chat, so what the Orchestrator posts for the person arrives at
+        // once, as if they had typed it, and the wait goes on.
+        const other = yield* workerOf(behind.itemId);
+        finishTurn(world, other);
+        const before = promptsTo(world, other).length;
+        assert.deepInclude(yield* orchestratorSends(world, other, "Use blue."), {
+          delivered: true,
+        });
+        assert.strictEqual(promptsTo(world, other).at(-1), "Use blue.");
+        assert.lengthOf(promptsTo(world, other), before + 1);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getMergeWait(behind.itemId)).state,
+          "waiting",
+        );
+      }),
+    ),
+  );
+
+  it.effect("the Orchestrator may answer while it works for another computer", () =>
+    scenario((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, store } = yield* setUp(world, 2);
+        yield* addChat(world, ORCHESTRATOR_THREAD_ID, "Orchestrator");
+        const waiting = yield* addItem("Publish the report");
+        const other = yield* addItem("Add a menu");
+        yield* scheduler.drain;
+        const builder = yield* workerOf(waiting.itemId);
+        const otherBuilder = yield* workerOf(other.itemId);
+        for (const [itemId, target] of [
+          [waiting.itemId, chatTarget(ORCHESTRATOR_THREAD_ID, "Orchestrator")],
+          [other.itemId, results],
+        ] as const) {
+          yield* boards.setWait({ itemId, request: { target, sentence: SENTENCE } }, steering);
+        }
+        yield* scheduler.drain;
+        finishTurn(world, builder);
+        finishTurn(world, otherBuilder);
+        const far = makeRemoteThreadId(EnvironmentId.make("env-studio"), ORCHESTRATOR_THREAD_ID);
+
+        // It speaks for that computer, not for the person here, so this counts as any chat's message.
+        const prompts = promptsTo(world, otherBuilder).length;
+        assert.deepInclude(yield* orchestratorSends(world, otherBuilder, "Use blue.", [far]), {
+          delivered: false,
+        });
+        assert.lengthOf(promptsTo(world, otherBuilder), prompts);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getMergeWait(other.itemId)).state,
+          "waiting",
+        );
+
+        yield* orchestratorSends(world, builder, "All ten passed.", [far]);
+        const [kept] = yield* store.listHeldMessages(waiting.itemId);
+        assert.strictEqual(kept?.senderThreadId, far, "it keeps the sender approvals read");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* record(waiting.itemId)).status, "working");
+        assert.include(promptsTo(world, builder).at(-1), "> All ten passed.");
       }),
     ),
   );

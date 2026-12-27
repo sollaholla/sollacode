@@ -340,6 +340,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
         messageId,
         senderThreadId,
         senderTitle: senderThreadTitle,
+        ...(relayedFrom === undefined ? {} : { writtenBy: actor.threadId }),
         text: question,
       },
       send,

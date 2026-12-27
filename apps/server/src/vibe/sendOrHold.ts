@@ -9,6 +9,10 @@ export type SendOrHoldResult<A> =
   | { readonly held: true; readonly itemTitle: string }
   | { readonly held: false; readonly sent: A };
 
+/** What a chat is told about a message that was kept. */
+export const heldMessageDetail = (itemTitle: string) =>
+  `Saved, so do not send it again. The Vibe ticket "${itemTitle}" is waiting without an agent slot, and its Builder reads this when the ticket goes on.`;
+
 /**
  * Hands one chat's message to `send`, unless it is for the Builder of a ticket that waits. That one
  * is kept and read when the ticket goes on, so it starts no work outside the board's agent slots.

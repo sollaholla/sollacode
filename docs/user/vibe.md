@@ -841,7 +841,7 @@ Sometimes an item is finished except for something that no person has to do: tes
 
 **When the wait ends**, the item goes on by itself on the next free agent slot. The Builder gets the chat's message once, together with the reason it was waiting. This also works after Solla restarts.
 
-**Other messages.** A message from any other chat does not end the wait. Vibe keeps it and gives it to the Builder when the item goes on. What you type in the Builder chat yourself reaches the Builder right away.
+**Other messages.** A message from any other chat does not end the wait. Vibe keeps it and gives it to the Builder when the item goes on. What you type in the Builder chat yourself reaches the Builder right away. So does what the orchestrator posts there for you, unless the item waits for the orchestrator: then its message ends the wait like any other chat's.
 
 **Ending it yourself:**
 
