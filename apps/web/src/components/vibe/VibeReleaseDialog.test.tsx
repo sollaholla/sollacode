@@ -5377,4 +5377,77 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("clears the Deploy tab alert for a repaired failed deploy while keeping failed details in History without person acknowledgment", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.releaseHistoryAtom.mockReset();
+    const onOpenThread = vi.fn();
+    const repairedFailure: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      deployFailureAcknowledgedAt: null,
+      deployFailureRepairedAt: "2026-12-10T10:14:00.000Z",
+    };
+    const emptyFailures = Atom.make(
+      AsyncResult.success<VibeReleaseHistoryPage>({ releases: [], next: null }),
+    );
+    const historyPage = Atom.make(
+      AsyncResult.success<VibeReleaseHistoryPage>({ releases: [repairedFailure], next: null }),
+    );
+    fixture.releaseHistoryAtom.mockImplementation(({ input }: { input: VibeReleaseHistoryInput }) =>
+      input.failuresOnly ? emptyFailures : historyPage,
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="auto"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[repairedFailure]}
+              failedDeployTotal={0}
+              onOpenThread={onOpenThread}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const deployTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (element) => element.textContent?.startsWith("Deploy"),
+      )!;
+      expect(deployTab.textContent).not.toContain("Failed:");
+      expect(document.querySelector('section[aria-label="Deploy failures"]')).toBeNull();
+
+      const historyTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (element) => element.textContent?.startsWith("History"),
+      )!;
+      await act(async () => historyTab.click());
+      const panel = document.querySelector('[role="tabpanel"]')!;
+      expect(panel.textContent).toContain("Deploy failed (fix merged)");
+      expect(panel.textContent).not.toContain("Failure acknowledged");
+      expect(panel.textContent).not.toContain("Clear deploy alert");
+      expect(panel.textContent).toContain("Timeout reaching staging");
+      expect(panel.textContent).toContain("Smoke check failed");
+      expect(panel.textContent).toContain("Deploy started");
+      expect(panel.textContent).toContain("Failed");
+      expect(panel.textContent).toContain("Retry Deploy");
+      expect(panel.textContent).toContain("Open Deploy chat");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+    }
+  });
 });

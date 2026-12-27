@@ -4845,26 +4845,291 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
     ),
   );
 
-  it.effect("leaves the deploy to the owner on a board that deploys manually", () =>
-    deployRecoveryFixture((world) =>
-      Effect.gen(function* () {
-        const scheduler = yield* VibeScheduler;
-        const repair = yield* auditingRepair(world, { deployMode: "manual" });
-        yield* approveRelease(repair.releaseThreadId);
-        yield* drainSettled;
-        yield* scheduler.drain;
-        const landed = yield* getItem(repair.itemId);
-        assert.strictEqual(landed.status, "done");
-        assert.ok(landed.mergedCommit);
-        assert.strictEqual((yield* releaseOf(repair.releaseId)).deployStatus, "failed");
-        assert.lengthOf(deployTurns(world), repair.turnsBefore);
-        assert.isTrue(
-          (yield* noteTexts(repair.itemId)).some((text) =>
-            text.includes("Deploy v3.0.0 from Release History when you are ready."),
-          ),
-        );
-      }),
-    ),
+  it.effect(
+    "clears the red alert and leaves an accurate manual-deploy note when a repair merges on a manual-deploy board",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repair = yield* auditingRepair(world, { deployMode: "manual" });
+
+          // Before landing, the failed deploy alert is active across snapshot, overview, history, and vibe_board.
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 1);
+          assert.lengthOf(
+            (yield* boards.overview).boards.find((entry) => entry.projectId === projectId)
+              ?.deployFailures ?? [],
+            1,
+          );
+
+          yield* approveRelease(repair.releaseThreadId);
+          yield* drainSettled;
+          yield* scheduler.drain;
+
+          const landed = yield* getItem(repair.itemId);
+          assert.strictEqual(landed.status, "done");
+          assert.ok(landed.mergedCommit);
+          assert.lengthOf(deployTurns(world), repair.turnsBefore);
+
+          // Red alert is cleared everywhere, without marking the failure as acknowledged by a person.
+          const afterSnapshot = yield* boards.snapshot(projectId);
+          assert.strictEqual(afterSnapshot.failedDeployCount, 0);
+          const overviewBoard = (yield* boards.overview).boards.find(
+            (entry) => entry.projectId === projectId,
+          );
+          assert.isUndefined(overviewBoard?.deployFailures);
+          const failuresPage = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+          assert.isEmpty(failuresPage.releases);
+
+          // vibe_board get_board omits failedDeployCount when cleared.
+          const mcpBoard = yield* handleVibeBoard({ action: "get_board", projectId }).pipe(
+            Effect.provideService(McpInvocationContext, {
+              environmentId: EnvironmentId.make("test"),
+              threadId: ThreadId.make("regular-chat"),
+              providerInstanceId: ProviderInstanceId.make("mock"),
+              providerSessionId: "test",
+              capabilities: new Set(["collaboration"] as const),
+              issuedAt: 1,
+            }),
+            Effect.provide(
+              Layer.merge(
+                Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+                noConnectedComputers,
+              ),
+            ),
+          );
+          assert.notInclude(mcpBoard.detail, "failedDeployCount");
+
+          // Release History keeps the failed outcome, error, times, and deploy chat, not acknowledged.
+          const historyEntry = (yield* boards.releaseHistory({ projectId })).releases.find(
+            (entry) => entry.releaseId === repair.releaseId,
+          );
+          assert.ok(historyEntry);
+          assert.strictEqual(historyEntry.deployStatus, "failed");
+          assert.isNull(historyEntry.deployFailureAcknowledgedAt);
+          assert.ok(historyEntry.deployFailureRepairedAt);
+          assert.isUndefined(historyEntry.deployFailureSuperseded);
+          assert.ok(historyEntry.deployError);
+          assert.ok(historyEntry.deployCompletedAt);
+          assert.ok(historyEntry.deployThreadId);
+
+          // Stale acknowledgeDeployFailure does not mark a repaired failure as cleared by a person.
+          const acked = yield* boards.acknowledgeDeployFailure({
+            projectId,
+            releaseId: repair.releaseId,
+            deployCompletedAt: historyEntry.deployCompletedAt,
+            deployThreadId: historyEntry.deployThreadId,
+          });
+          assert.isNull(acked.deployFailureAcknowledgedAt);
+          assert.strictEqual(acked.deployFailureRepairedAt, historyEntry.deployFailureRepairedAt);
+
+          // Activity note explains that retrying deploys the current branch tip (including this fix),
+          // not the failed commit, and notes what to do if the release tag was already published.
+          const notes = yield* noteTexts(repair.itemId);
+          assert.isTrue(
+            notes.some(
+              (text) =>
+                text.includes(
+                  "This board deploys manually. Cleared the deploy alert for v3.0.0.",
+                ) &&
+                text.includes(
+                  "retrying v3.0.0 deploys the current tip of main (including this fix), not the failed commit.",
+                ) &&
+                text.includes("If a tag for v3.0.0 was already published"),
+            ),
+          );
+
+          // Retrying the failed release deploys the current tip of main (the merged repair commit),
+          // clears the calm repaired state, and raises a fresh red alert if that retry fails.
+          yield* boards.deployRelease({ releaseId: repair.releaseId });
+          yield* scheduler.drain;
+          const retried = yield* releaseOf(repair.releaseId);
+          assert.strictEqual(retried.deployStatus, "running");
+          assert.strictEqual(retried.deployedCommit, landed.mergedCommit);
+          assert.isUndefined(retried.deployFailureRepairedAt);
+          assert.include(retried.landedCommits, landed.mergedCommit);
+          assert.include(deployTurns(world).at(-1)?.message.text, landed.mergedCommit);
+
+          yield* failRunningDeploy(repair.releaseId);
+          yield* scheduler.drain;
+          const afterRefail = yield* boards.snapshot(projectId);
+          assert.strictEqual(afterRefail.failedDeployCount, 1);
+          assert.lengthOf(
+            (yield* boards.overview).boards.find((entry) => entry.projectId === projectId)
+              ?.deployFailures ?? [],
+            1,
+          );
+          const refailedEntry = (yield* boards.releaseHistory({ projectId })).releases.find(
+            (entry) => entry.releaseId === repair.releaseId,
+          );
+          assert.isUndefined(refailedEntry?.deployFailureRepairedAt);
+          assert.isNull(refailedEntry?.deployFailureAcknowledgedAt);
+        }),
+      ),
+  );
+
+  it.effect(
+    "clears all failed releases covered by a manual-deploy repair while keeping alerts on other branches or workspaces",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const repair = yield* auditingRepair(world, { deployMode: "manual" });
+          const newest = yield* releaseOf(repair.releaseId);
+
+          const olderCoveredId = VibeReleaseId.make("release-manual-older-covered");
+          yield* store.insertRelease({
+            ...newest,
+            releaseId: olderCoveredId,
+            releaseVersion: "v2.9.0" as VibeReleaseRecord["releaseVersion"],
+            createdAt: "2026-05-31T12:00:00.000Z" as VibeReleaseRecord["createdAt"],
+            deployThreadId: null,
+            deployPromptMessageId: null,
+          });
+          const otherBranchId = VibeReleaseId.make("release-manual-other-branch");
+          yield* store.insertRelease({
+            ...newest,
+            releaseId: otherBranchId,
+            baseBranch: "staging",
+            releaseVersion: "v1.4.0" as VibeReleaseRecord["releaseVersion"],
+            createdAt: "2026-06-01T12:00:00.000Z" as VibeReleaseRecord["createdAt"],
+            deployThreadId: null,
+            deployPromptMessageId: null,
+          });
+          const otherWorkspaceId = VibeReleaseId.make("release-manual-other-workspace");
+          yield* store.insertRelease({
+            ...newest,
+            releaseId: otherWorkspaceId,
+            workspaceRoot: NodePath.join(world.workspaceRoot, "other-deploy-target"),
+            releaseVersion: "v1.5.0" as VibeReleaseRecord["releaseVersion"],
+            createdAt: "2026-06-01T12:05:00.000Z" as VibeReleaseRecord["createdAt"],
+            deployThreadId: null,
+            deployPromptMessageId: null,
+          });
+
+          const item = yield* getItem(repair.itemId);
+          assert.ok(item.deployRecovery);
+          yield* store.saveItem({
+            ...item,
+            deployRecovery: {
+              ...item.deployRecovery,
+              linkedReleaseIds: [olderCoveredId, repair.releaseId],
+            },
+          });
+
+          // Three distinct targets have unacknowledged failures before landing.
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 3);
+
+          yield* approveRelease(repair.releaseThreadId);
+          yield* drainSettled;
+          yield* scheduler.drain;
+
+          // Both covered releases on main are cleared; staging and other workspace keep their alerts.
+          const afterMain = yield* releaseOf(repair.releaseId);
+          const afterOlder = yield* releaseOf(olderCoveredId);
+          assert.ok(afterMain.deployFailureRepairedAt);
+          assert.ok(afterOlder.deployFailureRepairedAt);
+          assert.isNull(afterMain.deployFailureAcknowledgedAt);
+          assert.isNull(afterOlder.deployFailureAcknowledgedAt);
+          assert.isUndefined((yield* releaseOf(otherBranchId)).deployFailureRepairedAt);
+          assert.isUndefined((yield* releaseOf(otherWorkspaceId)).deployFailureRepairedAt);
+
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 2);
+          const remainingFailureIds = (yield* boards.releaseHistory({
+            projectId,
+            failuresOnly: true,
+          })).releases
+            .map((entry) => entry.releaseId)
+            .toSorted();
+          assert.deepStrictEqual(remainingFailureIds, [otherBranchId, otherWorkspaceId]);
+
+          assert.isTrue(
+            (yield* noteTexts(repair.itemId)).some((text) =>
+              text.includes("Cleared the deploy alerts for v3.0.0 and v2.9.0."),
+            ),
+          );
+
+          // A newer release failing on main afterwards raises a fresh red alert on main too.
+          const newerMain = yield* launchTestDeploy("v3.1.0", [VibeItemId.make("later-work")]);
+          assert.strictEqual((yield* releaseOf(newerMain.releaseId)).deployStatus, "running");
+          const duringNewer = (yield* boards.releaseHistory({ projectId })).releases.find(
+            (entry) => entry.releaseId === repair.releaseId,
+          );
+          assert.isTrue(duringNewer?.blockedByNewerDeploy);
+
+          yield* failRunningDeploy(newerMain.releaseId);
+          yield* scheduler.drain;
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 3);
+          const historyAfterNewerFail = (yield* boards.releaseHistory({ projectId })).releases;
+          assert.isTrue(
+            historyAfterNewerFail.find((entry) => entry.releaseId === repair.releaseId)
+              ?.deployFailureSuperseded,
+          );
+          assert.isUndefined(
+            historyAfterNewerFail.find((entry) => entry.releaseId === newerMain.releaseId)
+              ?.deployFailureRepairedAt,
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps the red deploy alert on Cancel blocker, Veto hold, and refused auto-redeploy",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repair = yield* auditingRepair(world);
+
+          // 1. Refused auto-redeploy goes to Needs you -> red alert stays.
+          yield* boards.updateBoard({ projectId, deployPrompt: null });
+          yield* approveRelease(repair.releaseThreadId);
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(repair.itemId)).status, "needs-you");
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 1);
+          assert.isUndefined((yield* releaseOf(repair.releaseId)).deployFailureRepairedAt);
+
+          // 2. Veto hold on a failed deploy recovery -> red alert stays.
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "manual",
+            deployPrompt: "Run deploy verification.",
+          });
+          const second = yield* launchTestDeploy("v3.1.0", [VibeItemId.make("veto-work")]);
+          yield* failRunningDeploy(second.releaseId);
+          yield* scheduler.drain;
+          const recoveryBeforeHold = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.deployRecovery?.releaseId === second.releaseId,
+          );
+          assert.ok(recoveryBeforeHold?.deployRecovery);
+          yield* boards.decideHold(
+            {
+              itemId: recoveryBeforeHold.itemId,
+              decision: "veto",
+              expectedFailedAt: recoveryBeforeHold.deployRecovery.failedAt,
+            },
+            "Owner",
+          );
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 1);
+          assert.isUndefined((yield* releaseOf(second.releaseId)).deployFailureRepairedAt);
+
+          // 3. Cancel blocker -> red alert stays.
+          yield* boards.decideHold(
+            {
+              itemId: recoveryBeforeHold.itemId,
+              decision: "cancel",
+              expectedFailedAt: recoveryBeforeHold.deployRecovery.failedAt,
+            },
+            "Owner",
+          );
+          assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 1);
+          assert.isUndefined((yield* releaseOf(second.releaseId)).deployFailureRepairedAt);
+        }),
+      ),
   );
 
   it.effect("hands a second failed deploy of the merged fix to the owner", () =>

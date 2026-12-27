@@ -38,6 +38,7 @@ const preview = (change: Partial<VibeItemResetPreview> = {}) => ({
     unmergedCommits: 1,
     worktreeBytes: 5 * 1024 ** 2,
     keepWorktree: false,
+    unsavedWorkNote: null,
     ...change,
   },
 });
@@ -84,25 +85,60 @@ afterEach(async () => {
 });
 
 describe("VibeItemReset", () => {
-  it("names what is discarded, with the size and a warning for a kept worktree", async () => {
+  it("names what is deleted for good, with the size, kept-worktree warning, and no backup checkbox", async () => {
     fixture.previewItemReset.mockResolvedValue(preview({ keepWorktree: true }));
     await render();
     expect(dialog()).toBeNull();
     await click("Reset…");
     const text = dialog()!.textContent;
-    expect(text).toContain("The worktree (5.00 MB) and its branch are removed.");
-    expect(text).toContain("3 uncommitted files and 1 unmerged commit will be discarded.");
-    expect(text).toContain("such as .env and build output, are removed without a copy");
+    expect(text).toContain(
+      "The worktree and its branch are removed. This frees up to 5 MB. Files shared with other copies stay in use, so it can be less.",
+    );
+    expect(text).toContain("3 uncommitted files and 1 unmerged commit will be deleted for good.");
+    expect(text).not.toContain("hidden copy");
+    expect(text).toContain("such as .env and build output, are deleted too.");
     expect(text).toContain("You chose to keep this worktree. Reset removes it anyway.");
+    expect(dialog()!.querySelector('[role="checkbox"]')).toBeNull();
     expect(fixture.resetItem).not.toHaveBeenCalled();
     await click("Cancel");
     expect(fixture.resetItem).not.toHaveBeenCalled();
   });
 
-  it("leaves out an unknown size and says when there is nothing to lose", async () => {
+  it("names nested Git repositories or unresolved conflicts before confirming and still allows reset", async () => {
     fixture.previewItemReset.mockResolvedValue(
-      preview({ uncommittedFiles: 0, unmergedCommits: 0, worktreeBytes: null }),
+      preview({
+        uncommittedFiles: 2,
+        unmergedCommits: 0,
+        unsavedWorkNote:
+          "Contains another Git repository (vendor), whose files and history will also be deleted.",
+      }),
     );
+    await render();
+    await click("Reset…");
+    const text = dialog()!.textContent;
+    expect(text).toContain("2 uncommitted files will be deleted for good.");
+    expect(text).toContain(
+      "Contains another Git repository (vendor), whose files and history will also be deleted.",
+    );
+    expect(button("Reset item")!.disabled).toBe(false);
+    await click("Reset item");
+    expect(fixture.resetItem).toHaveBeenCalledExactlyOnceWith({
+      environmentId: ENV_ID,
+      input: { itemId: item.itemId },
+    });
+  });
+
+  it("leaves out an unknown size, tolerates previews without unsavedWorkNote, and says when there is nothing to lose", async () => {
+    fixture.previewItemReset.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        refusal: null,
+        uncommittedFiles: 0,
+        unmergedCommits: 0,
+        worktreeBytes: null,
+        keepWorktree: false,
+      },
+    });
     await render();
     await click("Reset…");
     const text = dialog()!.textContent;
@@ -190,5 +226,54 @@ describe("VibeItemReset", () => {
       }),
     );
     expect(onReset).toHaveBeenCalledOnce();
+  });
+
+  it("shows honest freed space for shared worktrees and reports observed space returned", async () => {
+    const GB = 1024 ** 3;
+    fixture.previewItemReset.mockResolvedValueOnce(
+      preview({ worktreeBytes: 75 * GB, worktreePrivateBytes: 11 * GB }),
+    );
+    fixture.resetItem.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        worktreeRemoved: true,
+        savedWorkRef: null,
+        notes: [],
+        freedBytes: Math.round(11.2 * GB),
+      },
+    });
+    await render();
+    await click("Reset…");
+    expect(dialog()!.textContent).toContain(
+      "The worktree and its branch are removed. This frees at least 11 GB. The folder is 75 GB, but most of it is shared with other copies.",
+    );
+    await click("Reset item");
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "success",
+        title: "Item reset",
+        description:
+          "About 11.2 GB of disk space came back. Its next start is a fresh checkout in a new chat.",
+      }),
+    );
+
+    // Nearly all private: no shared note; omitted freedBytes leaves the came-back sentence out.
+    fixture.toast.mockClear();
+    fixture.previewItemReset.mockResolvedValueOnce(
+      preview({ worktreeBytes: 10 * GB, worktreePrivateBytes: 9.5 * GB }),
+    );
+    await click("Reset…");
+    expect(dialog()!.textContent).toContain(
+      "The worktree and its branch are removed. This frees about 9.50 GB.",
+    );
+    expect(dialog()!.textContent).not.toContain("shared with other copies");
+    await click("Reset item");
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "success",
+        title: "Item reset",
+        description: "Its next start is a fresh checkout in a new chat.",
+      }),
+    );
   });
 });

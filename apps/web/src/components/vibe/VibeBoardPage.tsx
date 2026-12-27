@@ -113,6 +113,7 @@ import {
   resolveVibeAllowedTags,
   resolveVibeItemWorkflowChats,
   resolveVibeManualDeployBannerState,
+  resolveVibeRepairedDeployBannerState,
   sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
@@ -1947,7 +1948,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -2111,7 +2112,7 @@ function VibeItemCard({
               {attachmentsCount}
             </span>
           ) : null}
-          <VibeWorktreeSizePill bytes={item.worktreeBytes} />
+          <VibeWorktreeSizePill item={item} />
           {item.branch ? (
             <span
               data-slot="vibe-card-branch"
@@ -5064,6 +5065,24 @@ export function VibeBoardPage({
   const manualDeployLabel = manualDeployBanner
     ? formatVibeReleaseDeployLabel(manualDeployBanner.latestRelease)
     : null;
+  const repairedDeployBanner = useMemo(
+    () =>
+      snapshot
+        ? resolveVibeRepairedDeployBannerState({
+            board: snapshot.board,
+            recentReleases: snapshot.recentReleases ?? [],
+            usesWorktrees: snapshot.usesWorktrees,
+            deployWorkspaceRoot: snapshot.deployWorkspaceRoot,
+            workspaceRoot: snapshot.workspaceRoot,
+            repositoryRoot: snapshot.repositoryRoot,
+            baseBranch: snapshot.baseBranch,
+          })
+        : null,
+    [snapshot],
+  );
+  const repairedDeployLabel = repairedDeployBanner
+    ? formatVibeReleaseDeployLabel(repairedDeployBanner.targetRelease)
+    : null;
   const clearOptimisticQueuedDeploy = useCallback((releaseId: VibeReleaseId) => {
     const timer = optimisticQueuedTimersRef.current.get(releaseId);
     if (timer !== undefined) {
@@ -5117,7 +5136,8 @@ export function VibeBoardPage({
       const entry = releasesById.get(releaseId);
       if (
         !entry ||
-        entry.deployStatus !== null ||
+        isActiveDeploy(entry) ||
+        entry.deployStatus === "succeeded" ||
         entry.supersededByDeploy ||
         entry.blockedByNewerDeploy
       ) {
@@ -6382,13 +6402,26 @@ export function VibeBoardPage({
   const soleReadyTitle =
     readyToReleaseItems.length === 1 ? readyToReleaseItems[0]?.title : undefined;
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
+  const repairedDeployTargetId = repairedDeployBanner?.targetRelease.releaseId ?? null;
+  const repairedDeployOptimisticallyQueued =
+    repairedDeployTargetId !== null && optimisticQueuedDeployIds.has(repairedDeployTargetId);
+  const repairedDeployBusy =
+    repairedDeployTargetId !== null && manualDeployingReleaseId === repairedDeployTargetId;
+  const showRepairedDeployBanner =
+    repairedDeployBanner !== null &&
+    repairedDeployLabel !== null &&
+    !repairedDeployOptimisticallyQueued;
+  const repairedDeployCanDeploy =
+    repairedDeployBanner !== null &&
+    (repairedDeployBanner.targetRelease.deployConfigured ?? deployConfigured);
   const finishedWorktrees = snapshot?.finishedWorktrees;
   const hasBoardAlerts =
     schedulerStall !== undefined ||
     showQueueHoldBanner ||
     showAttentionBanner ||
     finishedWorktrees !== undefined ||
-    showReleaseBanner;
+    showReleaseBanner ||
+    showRepairedDeployBanner;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -8203,6 +8236,73 @@ export function VibeBoardPage({
                         <RocketIcon aria-hidden="true" className="size-3" />
                         {quickShipping ? "Shipping…" : "Approve & Ship"}
                       </Button>
+                    </VibeBoardStripActions>
+                  }
+                />
+              ) : null}
+
+              {/* Priority 4: Calm post-repair deploy strip when a failed deploy's fix merged without queueing a deploy */}
+              {showRepairedDeployBanner && repairedDeployBanner && repairedDeployLabel ? (
+                <VibeBoardStrip
+                  data-testid="vibe-board-repaired-deploy-banner"
+                  tone="emerald"
+                  icon={<CloudUploadIcon aria-hidden="true" className="size-4" />}
+                  statusLabel="Fix merged"
+                  title="Fix merged. Deploy when you're ready."
+                  detail={
+                    <>
+                      <span>{repairedDeployLabel}</span>
+                      {repairedDeployBanner.targetRelease.baseBranch ? (
+                        <>
+                          {" · deploys current "}
+                          <RedactedInlineText
+                            text={repairedDeployBanner.targetRelease.baseBranch}
+                          />
+                        </>
+                      ) : null}
+                      {repairedDeployBanner.pendingTargetCount > 1
+                        ? ` · +${repairedDeployBanner.pendingTargetCount - 1} other ${
+                            repairedDeployBanner.pendingTargetCount - 1 === 1 ? "target" : "targets"
+                          }`
+                        : null}
+                    </>
+                  }
+                  actions={
+                    <VibeBoardStripActions>
+                      {repairedDeployCanDeploy ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={repairedDeployBusy}
+                          aria-busy={repairedDeployBusy || undefined}
+                          aria-label={
+                            repairedDeployBusy
+                              ? `Queueing deploy ${repairedDeployLabel}`
+                              : `Deploy ${repairedDeployLabel}`
+                          }
+                          className={VIBE_DETAIL_ACTION_CONTROL_CLASS}
+                          onClick={() =>
+                            void handleManualDeployRelease(repairedDeployBanner.targetRelease)
+                          }
+                        >
+                          {repairedDeployBusy ? (
+                            <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+                          ) : (
+                            <CloudUploadIcon aria-hidden="true" className="size-3" />
+                          )}
+                          {repairedDeployBusy ? "Queueing…" : "Deploy"}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className={vibeBoardStripActionClass("emerald")}
+                          onClick={() => openReleaseDialog("deploy")}
+                        >
+                          Open deployments
+                        </Button>
+                      )}
                     </VibeBoardStripActions>
                   }
                 />

@@ -19,8 +19,12 @@ import {
   draftToVibeSchedule,
   type VibeScheduleDraft,
 } from "@t3tools/client-runtime/state/vibe-schedule";
-import { formatBytes } from "@t3tools/shared/formatBytes";
-import { normalizeVibeHumanTags, resolveVibeAllowedTags } from "@t3tools/shared/vibe";
+import {
+  describeVibeUnmeasured,
+  normalizeVibeHumanTags,
+  resolveVibeAllowedTags,
+  sumVibeWorktreeSpace,
+} from "@t3tools/shared/vibe";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -69,7 +73,12 @@ import {
 } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
-import { resetDiscardLabel } from "./VibeItemReset";
+import {
+  resetDiscardLabel,
+  ResetFrees,
+  ResetUnsavedWorkNotes,
+  ResetUnsavedWorkSummary,
+} from "./VibeItemReset";
 import { useVibeLaneSearchView } from "./VibeLaneSearch";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { vibeBulkToggleId, vibeCommandFailure, type VibeBulkSelect } from "./useVibeBulkSelect";
@@ -522,7 +531,7 @@ export function VibeBulkBar({
         open={dialog === "reset"}
         onOpenChange={(open) => setDialog(open ? "reset" : null)}
       >
-        <AlertDialogPopup finalFocus={returnFocus}>
+        <AlertDialogPopup data-testid="vibe-bulk-reset-dialog" finalFocus={returnFocus}>
           <BulkResetForm bulk={bulk} environmentId={environmentId} onDone={() => setDialog(null)} />
         </AlertDialogPopup>
       </AlertDialog>
@@ -858,12 +867,23 @@ function BulkResetForm({
   const ready = check?.ready ?? [];
   const total = (read: (preview: VibeItemResetPreview) => number | null) =>
     ready.reduce((sum, { preview }) => sum + (read(preview) ?? 0), 0);
-  const bytes = total((preview) => preview.worktreeBytes);
+  const space = sumVibeWorktreeSpace(
+    ready.map(({ preview }) => ({
+      bytes: preview.worktreeBytes,
+      privateBytes: preview.worktreePrivateBytes,
+    })),
+  );
+  const unmeasured = describeVibeUnmeasured(space.count, space.unmeasured);
   const kept = ready.filter(({ preview }) => preview.keepWorktree).length;
   const discarded = resetDiscardLabel({
     uncommittedFiles: total((preview) => preview.uncommittedFiles),
     unmergedCommits: total((preview) => preview.unmergedCommits),
   });
+  const extraWorkNotes = ready.flatMap(({ item, preview }) =>
+    preview.unsavedWorkNote
+      ? [{ id: item.itemId, title: item.title, note: preview.unsavedWorkNote }]
+      : [],
+  );
 
   return (
     <>
@@ -900,22 +920,29 @@ function BulkResetForm({
               </p>
             ) : null}
             <ul className="list-disc space-y-1.5 pl-4 marker:text-muted-foreground">
-              <li>
+              <li className="wrap-anywhere">
                 {ready.length}{" "}
                 {ready.length === 1
                   ? "worktree and its branch are"
                   : "worktrees and their branches are"}{" "}
-                removed
-                {bytes > 0 ? <> ({formatBytes(bytes)})</> : null}.
+                removed.
+                {space.unmeasured < space.count ? (
+                  <>
+                    {" "}
+                    <ResetFrees space={space} />
+                  </>
+                ) : null}
+                {unmeasured === null ? null : ` ${unmeasured}`}
               </li>
-              <li>
-                {discarded
-                  ? `${discarded} will be discarded. A hidden copy stays in Git until each ticket is done or deleted.`
-                  : "There are no uncommitted files or unmerged commits to lose."}
+              <li className="wrap-anywhere">
+                <ResetUnsavedWorkSummary discarded={discarded} />
               </li>
-              <li>Files Git ignores, such as .env and build output, are removed without a copy.</li>
-              <li>Their chats are archived. You can restore them.</li>
+              <li className="wrap-anywhere">
+                Files Git ignores, such as .env and build output, are deleted too.
+              </li>
+              <li className="wrap-anywhere">Their chats are archived. You can restore them.</li>
             </ul>
+            <ResetUnsavedWorkNotes items={extraWorkNotes} />
           </>
         ) : null}
         {check !== null && check.refused.length > 0 ? (

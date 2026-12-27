@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, VibeItem, VibeItemId, VibeTag } from "@t3tools/contracts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import { describeVibeSpaceCameBack } from "@t3tools/shared/vibe";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useLatestRef } from "../../hooks/useLatestRef";
@@ -228,6 +229,7 @@ export function useVibeBulkSelect({
     const startedIn = { board, lane };
     const leftAlone = selectedItems.length - targets.length;
     let keptWorktrees = 0;
+    let freedBytes = 0;
 
     const queue = (items ?? NO_ITEMS)
       .filter((item) => item.status === "queued")
@@ -262,7 +264,10 @@ export function useVibeBulkSelect({
           );
         case "reset": {
           const result = await resetItem({ environmentId, input: { itemId } });
-          if (result._tag === "Success" && !result.value.worktreeRemoved) keptWorktrees += 1;
+          if (result._tag === "Success") {
+            if (!result.value.worktreeRemoved) keptWorktrees += 1;
+            freedBytes += result.value.freedBytes ?? 0;
+          }
           return vibeCommandFailure(result, fallback);
         }
         default: {
@@ -313,6 +318,7 @@ export function useVibeBulkSelect({
 
     const done = targets.length - failures.length;
     const notes = [
+      freedBytes > 0 ? describeVibeSpaceCameBack(freedBytes) : null,
       leftAlone > 0
         ? `${ticketCount(leftAlone)} left as ${leftAlone === 1 ? "it was" : "they were"}.`
         : null,

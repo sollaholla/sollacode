@@ -28,6 +28,20 @@ export interface RecoveryRedeployCandidate {
  */
 export type RecoveryRedeployPlan = ReadonlyArray<RecoveryRedeployCandidate>;
 
+/** One manual-deploy target whose failed alert(s) cleared when the repair landed. */
+export interface ManualRecoveryRedeployTarget {
+  /** Failed release labels cleared on this target, newest first. */
+  readonly clearedLabels: ReadonlyArray<string>;
+  /** Newest failed release label on this target. */
+  readonly releaseLabel: string;
+  /** Target branch deployed on retry, or `null` for a branchless workspace. */
+  readonly branch: string | null;
+  /** Newly shipped release label when the recovery shipped its own release, else `null`. */
+  readonly shippedReleaseLabel: string | null;
+  /** Whether the landing added a new commit on the target branch. */
+  readonly hasCommit: boolean;
+}
+
 /** What became of each failed release once its repair landed; labels are owner-facing. */
 export interface RecoveryRedeployOutcome {
   readonly queued: ReadonlyArray<string>;
@@ -37,7 +51,7 @@ export interface RecoveryRedeployOutcome {
     readonly by: string;
     readonly state: "queued" | "running" | "deployed";
   }>;
-  readonly manual: ReadonlyArray<string>;
+  readonly manual: ReadonlyArray<ManualRecoveryRedeployTarget>;
   readonly refused: ReadonlyArray<{
     readonly releaseId: VibeReleaseId;
     readonly label: string;
@@ -61,6 +75,18 @@ const COVERED_STATE = {
   running: "is already deploying. This fix goes out with the next deploy after it",
   deployed: "is already deployed. This fix goes out with the next deploy",
 } as const;
+
+const manualTargetNote = (target: ManualRecoveryRedeployTarget): string => {
+  const alertNoun = target.clearedLabels.length === 1 ? "deploy alert" : "deploy alerts";
+  const commitTarget = target.branch
+    ? `the current tip of ${target.branch}`
+    : "the current workspace HEAD";
+  const withFix = target.hasCommit ? " (including this fix)" : "";
+  if (target.shippedReleaseLabel) {
+    return `Cleared the ${alertNoun} for ${names(target.clearedLabels)}. Deploy ${target.shippedReleaseLabel} when you are ready — it deploys ${commitTarget}${withFix}.`;
+  }
+  return `Cleared the ${alertNoun} for ${names(target.clearedLabels)}. Deploy when you are ready — retrying ${target.releaseLabel} deploys ${commitTarget}${withFix}, not the failed commit. If a tag for ${target.releaseLabel} was already published, deploy a newer release or use Deploy workspace instead.`;
+};
 
 /** A failed release still waiting for a deploy: not abandoned, and not replaced by another. */
 export const awaitsRecoveryRedeploy = (release: VibeReleaseRecord) =>
@@ -89,9 +115,7 @@ export const recoveryRedeployNote = (outcome: RecoveryRedeployOutcome): string |
     );
   }
   if (outcome.manual.length > 0) {
-    parts.push(
-      `This board deploys manually. Deploy ${names(outcome.manual)} from Release History when you are ready.`,
-    );
+    parts.push(`This board deploys manually. ${outcome.manual.map(manualTargetNote).join(" ")}`);
   }
   return parts.length > 0 ? parts.join(" ") : null;
 };

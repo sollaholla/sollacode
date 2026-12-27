@@ -255,3 +255,52 @@ it.each([true, false])(
     }
   },
 );
+
+it("closes an active deploy failure toast when the overview drops the cleared deploy failure", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const root = createRoot(document.createElement("div"));
+  const renderFailures = async (
+    deployFailures: ReadonlyArray<{
+      releaseId: string;
+      releaseVersion: string | null;
+      error: string;
+      at: string;
+    }>,
+  ) => {
+    fixture.overview = AsyncResult.success({
+      boards: [
+        {
+          projectId: "proj-1",
+          ...(deployFailures.length > 0 ? { deployFailures } : {}),
+        },
+      ],
+    });
+    await act(async () => {
+      for (const listener of fixture.listeners) listener();
+      root.render(<VibeNotificationHost />);
+    });
+  };
+  try {
+    await renderFailures([]);
+    await renderFailures([
+      {
+        releaseId: "rel-1",
+        releaseVersion: "v0.1.1234",
+        error: "Build failed",
+        at: "2026-12-27T09:53:00.000Z",
+      },
+    ]);
+    expect(fixture.add).toHaveBeenCalledTimes(1);
+    expect(fixture.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Vibe · Vibe board deploy failed",
+        type: "error",
+      }),
+    );
+    await renderFailures([]);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

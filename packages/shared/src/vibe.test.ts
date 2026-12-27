@@ -29,7 +29,11 @@ import {
   compareVibeReleaseOrder,
   describeVibeAcceptOutcome,
   describeVibeFinishedWorktrees,
+  describeVibeSpaceCameBack,
   describeVibeStuckWait,
+  describeVibeUnmeasured,
+  describeVibeWorktreeFreed,
+  sumVibeWorktreeSpace,
   findNewerActiveDeploy,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
@@ -47,6 +51,7 @@ import {
   formatVibeReleaseDeployLabel,
   formatVibeStuckBadge,
   getVibeItemAcceptIneligibilityReason,
+  hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
   isKnownVibeItemStatus,
@@ -65,6 +70,7 @@ import {
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
   resolveVibeManualDeployBannerState,
+  resolveVibeRepairedDeployBannerState,
   isVibeTagAllowed,
   latestAcceptableVibeReview,
   lowestVibeGrade,
@@ -2719,6 +2725,72 @@ describe("resolveVibeManualDeployBannerState", () => {
       }),
     ).toBeNull();
   });
+
+  it("treats repaired failed deploys as cleared alerts and resolves the calm post-repair deploy banner", () => {
+    const failedRepaired = makeRelease("rel-1", "v0.1.1", "2026-12-27T09:50:00.000Z", {
+      deployStatus: "failed",
+      deployError: "Build failed",
+      deployCompletedAt: "2026-12-27T09:53:00.000Z",
+      deployFailureRepairedAt: "2026-12-27T10:14:00.000Z",
+    });
+    const failedUnrepaired = makeRelease("rel-2", "v0.1.2", "2026-12-27T09:55:00.000Z", {
+      baseBranch: "staging",
+      deployStatus: "failed",
+      deployError: "Staging failed",
+      deployCompletedAt: "2026-12-27T09:56:00.000Z",
+    });
+
+    expect(hasUnacknowledgedDeployFailure(failedRepaired)).toBe(false);
+    expect(hasUnacknowledgedDeployFailure(failedUnrepaired)).toBe(true);
+
+    const calm = resolveVibeRepairedDeployBannerState({
+      board: baseBoard,
+      recentReleases: [failedUnrepaired, failedRepaired],
+      repositoryRoot: "/repo",
+    });
+    expect(calm?.repairedRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(calm?.targetRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(calm?.pendingTargetCount).toBe(1);
+
+    // A newer undeployed shipped release on the same target becomes the Deploy button target.
+    const newerUndeployed = makeRelease("rel-3", "v0.1.3", "2026-12-27T10:20:00.000Z");
+    const withNewer = resolveVibeRepairedDeployBannerState({
+      board: baseBoard,
+      recentReleases: [newerUndeployed, failedRepaired],
+      repositoryRoot: "/repo",
+    });
+    expect(withNewer?.repairedRelease.releaseId).toBe(failedRepaired.releaseId);
+    expect(withNewer?.targetRelease.releaseId).toBe(newerUndeployed.releaseId);
+
+    // Queueing a newer deploy on that target ends the calm state.
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [{ ...newerUndeployed, deployStatus: "queued" }, failedRepaired],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+
+    // A newer deploy failing on that target also ends the calm state (red alert replaces it).
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [{ ...newerUndeployed, deployStatus: "failed" }, failedRepaired],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+
+    // Retrying the repaired release itself (queued or failed again without repair) ends the calm state.
+    expect(
+      resolveVibeRepairedDeployBannerState({
+        board: baseBoard,
+        recentReleases: [
+          { ...failedRepaired, deployStatus: "failed", deployFailureRepairedAt: null },
+        ],
+        repositoryRoot: "/repo",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("merges held on purpose", () => {
@@ -2969,22 +3041,155 @@ describe("priority resource allocation order", () => {
   });
 });
 
+describe("worktree space wording", () => {
+  const MiB = 1024 ** 2;
+  const GB = 1024 ** 3;
+
+  it("describes shared, nearly private, very little, zero and unknown private sizes", () => {
+    expect(describeVibeWorktreeFreed({ bytes: 0 })).toEqual({
+      amount: "0 B",
+      frees: "frees 0 B",
+      note: null,
+      folderSize: null,
+      bytes: 0,
+    });
+
+    expect(describeVibeWorktreeFreed({ bytes: 75 * GB })).toEqual({
+      amount: "up to 75 GB",
+      frees: "frees up to 75 GB",
+      note: "Files shared with other copies stay in use, so it can be less.",
+      folderSize: null,
+      bytes: 75 * GB,
+    });
+
+    expect(describeVibeWorktreeFreed({ bytes: 75 * GB, privateBytes: 68 * GB })).toEqual({
+      amount: "about 68 GB",
+      frees: "frees about 68 GB",
+      note: null,
+      folderSize: null,
+      bytes: 68 * GB,
+    });
+
+    expect(
+      describeVibeWorktreeFreed({ bytes: 75 * GB, privateBytes: 68 * GB, count: 2, unmeasured: 1 }),
+    ).toEqual({
+      amount: "at least 68 GB",
+      frees: "frees at least 68 GB",
+      note: null,
+      folderSize: null,
+      bytes: 68 * GB,
+    });
+
+    expect(describeVibeWorktreeFreed({ bytes: 75 * GB, privateBytes: 11 * GB })).toEqual({
+      amount: "at least 11 GB",
+      frees: "frees at least 11 GB",
+      note: "The folder is 75 GB, but most of it is shared with other copies.",
+      folderSize: "75 GB",
+      bytes: 11 * GB,
+    });
+
+    expect(describeVibeWorktreeFreed({ bytes: 75 * GB, privateBytes: 50 * GB })).toEqual({
+      amount: "at least 50 GB",
+      frees: "frees at least 50 GB",
+      note: "The folder is 75 GB, but part of it is shared with other copies.",
+      folderSize: "75 GB",
+      bytes: 50 * GB,
+    });
+
+    expect(describeVibeWorktreeFreed({ bytes: 10 * GB, privateBytes: 512 * 1024 })).toEqual({
+      amount: "very little",
+      frees: "may free very little",
+      note: "The folder is 10 GB, but most of it is shared with other copies.",
+      folderSize: "10 GB",
+      bytes: 512 * 1024,
+    });
+
+    expect(describeVibeSpaceCameBack(11.2 * GB)).toBe("About 11.2 GB of disk space came back.");
+    expect(describeVibeUnmeasured(2, 0)).toBeNull();
+    expect(describeVibeUnmeasured(1, 1)).toBe("Its size isn't known yet.");
+    expect(describeVibeUnmeasured(3, 3)).toBe("Their sizes aren't known yet.");
+    expect(describeVibeUnmeasured(3, 1)).toBe("1 size isn't known yet.");
+    expect(describeVibeUnmeasured(3, 2)).toBe("2 sizes aren't known yet.");
+  });
+
+  it("totals mixed known, unknown and unmeasured worktrees without overpromising", () => {
+    const mixed = sumVibeWorktreeSpace([
+      { bytes: 75 * GB, privateBytes: 11 * GB },
+      { bytes: 25 * GB, privateBytes: undefined },
+    ]);
+    expect(mixed).toEqual({
+      count: 2,
+      bytes: 100 * GB,
+      privateBytes: 11 * GB,
+      partial: true,
+      unmeasured: 0,
+    });
+    expect(describeVibeWorktreeFreed(mixed)).toEqual({
+      amount: "at least 11 GB",
+      frees: "frees at least 11 GB",
+      note: "The folders are 100 GB together, and some of that may be shared with other copies.",
+      folderSize: "100 GB",
+      bytes: 11 * GB,
+    });
+
+    const tinyKnownPlusUnknown = sumVibeWorktreeSpace([
+      { bytes: 10 * GB, privateBytes: MiB - 1 },
+      { bytes: 20 * GB, privateBytes: null },
+    ]);
+    expect(tinyKnownPlusUnknown.privateBytes).toBeUndefined();
+    expect(describeVibeWorktreeFreed(tinyKnownPlusUnknown).amount).toBe("up to 30 GB");
+
+    const allUnmeasured = sumVibeWorktreeSpace([{ bytes: null }, { bytes: null }]);
+    expect(allUnmeasured).toEqual({ count: 2, bytes: 0, unmeasured: 2 });
+
+    const withUnmeasured = sumVibeWorktreeSpace([
+      { bytes: 75 * GB, privateBytes: 11 * GB },
+      { bytes: null },
+    ]);
+    expect(describeVibeWorktreeFreed(withUnmeasured)).toEqual({
+      amount: "at least 11 GB",
+      frees: "frees at least 11 GB",
+      note: "The measured folder is 75 GB, but most of it is shared with other copies.",
+      folderSize: "75 GB",
+      bytes: 11 * GB,
+    });
+  });
+});
+
 describe("describeVibeFinishedWorktrees", () => {
   const GB = 1024 ** 3;
-  const line = (count: number, gb: number, unmeasured = 0) =>
-    describeVibeFinishedWorktrees({ count, bytes: gb * GB, unmeasured });
+  const line = (count: number, gb: number, unmeasured = 0, privateGb?: number) =>
+    describeVibeFinishedWorktrees({
+      count,
+      bytes: gb * GB,
+      ...(privateGb === undefined ? {} : { privateBytes: privateGb * GB }),
+      unmeasured,
+    });
 
-  it("gives the number of tickets and their total size", () => {
-    expect(line(3, 52)).toBe("3 finished tickets still use 52 GB here");
-    expect(line(1, 4.5)).toBe("1 finished ticket still uses 4.50 GB here");
+  it("gives what removing finished worktrees frees, and uses up to when private size is unknown", () => {
+    expect(line(3, 52)).toBe(
+      "3 finished tickets still have worktrees here. Removing them frees up to 52 GB.",
+    );
+    expect(line(1, 4.5)).toBe(
+      "1 finished ticket still has a worktree here. Removing it frees up to 4.50 GB.",
+    );
+    expect(line(3, 75, 0, 11)).toBe(
+      "3 finished tickets still have worktrees here. Removing them frees at least 11 GB.",
+    );
+    expect(line(2, 10, 0, 9.5)).toBe(
+      "2 finished tickets still have worktrees here. Removing them frees about 9.50 GB.",
+    );
+    expect(line(1, 10, 0, 0)).toBe(
+      "1 finished ticket still has a worktree here. Removing it may free very little.",
+    );
   });
 
   it("says when sizes are missing from the total", () => {
     expect(line(3, 40, 1)).toBe(
-      "3 finished tickets still use at least 40 GB here. 1 size isn't known yet.",
+      "3 finished tickets still have worktrees here. Removing them frees up to 40 GB. 1 size isn't known yet.",
     );
-    expect(line(4, 40, 2)).toBe(
-      "4 finished tickets still use at least 40 GB here. 2 sizes aren't known yet.",
+    expect(line(4, 40, 2, 40)).toBe(
+      "4 finished tickets still have worktrees here. Removing them frees at least 40 GB. 2 sizes aren't known yet.",
     );
     expect(line(3, 0, 3)).toBe(
       "3 finished tickets still have worktrees here. Their sizes aren't known yet.",

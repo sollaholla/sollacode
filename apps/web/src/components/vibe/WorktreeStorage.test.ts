@@ -101,6 +101,38 @@ describe("worktree storage rows", () => {
     expect(row?.state).toBe("review");
     expect(statusLabel(row!)).toBe("Held by a failed deploy");
   });
+
+  it("sorts rows by the freed amount shown, breaking ties by folder size", () => {
+    const GB = 1024 ** 3;
+    const rows = storageRows(
+      [
+        {
+          worktreePath: "/Users/me/worktrees/acme/vibe-huge-cloned",
+          title: "Huge cloned",
+          bytes: NonNegativeInt.make(75 * GB),
+          privateBytes: NonNegativeInt.make(5 * GB),
+          state: "clean",
+        },
+        {
+          worktreePath: "/Users/me/worktrees/acme/vibe-mostly-private",
+          title: "Mostly private",
+          bytes: NonNegativeInt.make(12 * GB),
+          privateBytes: NonNegativeInt.make(11 * GB),
+          state: "clean",
+        },
+        {
+          worktreePath: "/Users/me/worktrees/acme/vibe-small-tie",
+          title: "Small tie",
+          bytes: NonNegativeInt.make(10 * GB),
+          privateBytes: NonNegativeInt.make(5 * GB),
+          state: "clean",
+        },
+      ],
+      [],
+      new Set(),
+    );
+    expect(rows.map((row) => row.title)).toEqual(["Mostly private", "Huge cloned", "Small tie"]);
+  });
 });
 
 describe("why a worktree is kept", () => {
