@@ -1,13 +1,32 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { briefNumbersCriteria } from "../../vibe/reviewCriteria.ts";
+
+const criterionId = /\bC[1-9]\d{0,2}\b/iu;
+/** Every form of a waiver line that `waiverApplies` can accept, and harmlessly a few more. */
+const waiverLine =
+  /^(?:[-*+] |\d+[.)] )?\s*(?:(?:owner(?: waiver)?|waiver)\s*:\s*)?(?:please )?(?:waive|skip|do not run|do not test)\s|\b(?:waived|out of scope|not required)\.?$/iu;
+
+/**
+ * Whether the brief itself holds a waiver or another reference that the current rules could move
+ * to a different criterion. An ID is safe only in a brief that numbers every criterion itself,
+ * where it means the brief's own number. A waiver by name can reach further once lines are joined.
+ */
+const refersToCriteria = (item: { readonly title: string; readonly description: string }) =>
+  item.description
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .some((line) => waiverLine.test(line) && !criterionId.test(line)) ||
+  (criterionId.test(item.description) && !briefNumbersCriteria(item));
+
 /**
  * Adds `vibe_items.line_numbered_criteria`, which keeps a ticket on the numbering from before
  * briefs could number their own criteria: one criterion per line, C1, C2 and so on by position.
  *
  * Inspection records, review checks, receipts, steering and open cards name a criterion by ID
- * alone, so every ticket that may already have one keeps it. Only a ticket that never ran and was
- * never steered gets the new rules.
+ * alone, so every ticket that may already have one keeps it. Only a ticket that never ran, was
+ * never steered and holds no waiver in its brief gets the new rules.
  */
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -47,5 +66,13 @@ export default Effect.gen(function* () {
         )
       )
     `;
+    const unstarted = yield* sql<{
+      readonly item_id: string;
+      readonly title: string;
+      readonly description: string;
+    }>`SELECT item_id, title, description FROM vibe_items WHERE line_numbered_criteria = 0`;
+    for (const { item_id } of unstarted.filter(refersToCriteria)) {
+      yield* sql`UPDATE vibe_items SET line_numbered_criteria = 1 WHERE item_id = ${item_id}`;
+    }
   }
 });

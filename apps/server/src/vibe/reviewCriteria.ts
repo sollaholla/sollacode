@@ -292,6 +292,25 @@ function unstructuredCandidates(
   ];
 }
 
+/** The criteria under the current rules, each with the number it carries, if any. */
+function readBrief(item: Pick<CriteriaBrief, "title" | "description">) {
+  const lines = briefLines(item.description);
+  const section = lines.filter(({ inSection }) => inSection);
+  const candidates = section.length
+    ? sectionCandidates(section)
+    : unstructuredCandidates(item.title, lines.map(lineCandidate), (leaf) =>
+        ownerMarker.test(readNumber(leaf).leaf),
+      );
+  const read = candidates.map(({ leaf, title }) => (title ? { id: null, leaf } : readNumber(leaf)));
+  const numbered =
+    read.every(({ id }) => id !== null) && new Set(read.map(({ id }) => id)).size === read.length;
+  return { candidates, read, numbered };
+}
+
+/** Whether the brief numbers every criterion itself, so an ID in it can only mean its own number. */
+export const briefNumbersCriteria = (item: Pick<CriteriaBrief, "title" | "description">) =>
+  readBrief(item).numbered;
+
 /**
  * Extracts review criteria from the item brief.
  *
@@ -306,9 +325,9 @@ function unstructuredCandidates(
  * records name IDs from before briefs could number their own criteria.
  */
 export function reviewCriteria(item: CriteriaBrief) {
-  const lines = briefLines(item.description);
-  const section = lines.filter(({ inSection }) => inSection);
   if (item.lineNumberedCriteria) {
+    const lines = briefLines(item.description);
+    const section = lines.filter(({ inSection }) => inSection);
     const candidates = section.length
       ? section.map(lineCandidate)
       : unstructuredCandidates(item.title, lines.map(lineCandidate), (leaf) =>
@@ -319,14 +338,7 @@ export function reviewCriteria(item: CriteriaBrief) {
       return { id: `C${index + 1}`, text, required: requiredKind(text, item.title, leaf) };
     });
   }
-  const candidates = section.length
-    ? sectionCandidates(section)
-    : unstructuredCandidates(item.title, lines.map(lineCandidate), (leaf) =>
-        ownerMarker.test(readNumber(leaf).leaf),
-      );
-  const read = candidates.map(({ leaf, title }) => (title ? { id: null, leaf } : readNumber(leaf)));
-  const numbered =
-    read.every(({ id }) => id !== null) && new Set(read.map(({ id }) => id)).size === read.length;
+  const { candidates, read, numbered } = readBrief(item);
   return candidates.slice(0, VIBE_MAX_REVIEW_CHECKS).map(({ context, leaf }, index) => {
     const own = read[index]!;
     return {

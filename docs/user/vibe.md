@@ -362,7 +362,7 @@ From support:
 - Vibe uses your numbers only if **every** criterion has one and no two are the same. Otherwise it numbers all of them by position, `C1`, `C2` and so on from the top, and shows your text as you wrote it. A label you wrote can then differ from the ID, as in `C2 C1: Drafts load`; the ID in front is the one that counts.
 - Unnumbered items indented under a numbered one are criteria too, so they switch the whole list to positions. Number them as well, or write them into the line above.
 
-Tickets that had already run or been steered when Solla got these rules keep the earlier numbering for good, recurring tickets included: every line is one criterion, numbered by position. Their waivers, attestations, reviews and receipts keep naming the same checks. Create a new ticket to use your own numbers.
+Tickets that had already run or been steered when Solla got these rules keep the earlier numbering for good, recurring tickets included. So does a ticket that had not started if its brief waived a check by name, or mentioned a criterion by ID (such as "Skip C3") without numbering every criterion itself. On these tickets every line is one criterion, numbered by position. Their waivers, attestations, reviews and receipts keep naming the same checks. Create a new ticket to use your own numbers.
 
 ## Verification runner
 
