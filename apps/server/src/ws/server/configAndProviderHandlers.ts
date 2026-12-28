@@ -8,8 +8,11 @@ import * as Stream from "effect/Stream";
 import {
   AuthTerminalOperateScope,
   GlobalStandingRulesError,
+  NonNegativeInt,
   ProviderAccountSwitchError,
   WS_METHODS,
+  type CodexResetFeedStatus,
+  type ServerConfigStreamCodexResetFeedStatusEvent,
   type ServerConfigStreamProviderStatusesEvent,
   type ServerConfigStreamProviderStatusesPatchEvent,
 } from "@t3tools/contracts";
@@ -29,7 +32,10 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Keybindings from "../../keybindings.ts";
 import { listAllCatalogMcpTools } from "../../mcp/McpToolCatalog.ts";
 import * as ExternalLauncher from "../../process/externalLauncher.ts";
-import { CodexResetFeedWatcher } from "../../provider/CodexResetFeedWatcher.ts";
+import {
+  CodexResetFeedWatcher,
+  codexResetFeedStatusEquals,
+} from "../../provider/CodexResetFeedWatcher.ts";
 import { GlobalStandingRules } from "../../provider/globalStandingRules.ts";
 import { ProviderNewModelWatcher } from "../../provider/ProviderNewModelWatcher.ts";
 import * as ProviderRegistry from "../../provider/Services/ProviderRegistry.ts";
@@ -55,6 +61,7 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverProbe
   | typeof WS_METHODS.serverGetConfig
   | typeof WS_METHODS.serverRefreshProviders
+  | typeof WS_METHODS.serverCheckCodexResetFeed
   | typeof WS_METHODS.serverConsumeProviderUsageReset
   | typeof WS_METHODS.serverStartProviderAccountSwitch
   | typeof WS_METHODS.serverLegacyStartProviderAccountSwitch
@@ -145,16 +152,20 @@ export const makeConfigAndProviderServerHandlers = (
       // Editor discovery is the slow one (a PATH scan per editor); it is
       // cached process-wide by ExternalLauncher, so only the first connect
       // after startup pays for it at all.
-      const [keybindingsConfig, providers, rawSettings, environment, auth] = yield* Effect.all(
-        [
-          keybindings.loadConfigState,
-          providerRegistry.getProviders,
-          serverSettings.getSettings,
-          serverEnvironment.getDescriptor,
-          serverAuth.getDescriptor(),
-        ],
-        { concurrency: "unbounded" },
-      );
+      const [keybindingsConfig, providers, rawSettings, environment, auth, codexResetFeedStatus] =
+        yield* Effect.all(
+          [
+            keybindings.loadConfigState,
+            providerRegistry.getProviders,
+            serverSettings.getSettings,
+            serverEnvironment.getDescriptor,
+            serverAuth.getDescriptor(),
+            Option.isSome(codexResetFeedWatcher)
+              ? codexResetFeedWatcher.value.getStatus
+              : Effect.void,
+          ],
+          { concurrency: "unbounded" },
+        );
       const settings = redactSettings(rawSettings);
 
       return {
@@ -189,6 +200,7 @@ export const makeConfigAndProviderServerHandlers = (
         vibeContinueAnyway: true,
         providerAccountManagement: true,
         threadResumeCompletionMarker: true,
+        ...(codexResetFeedStatus !== undefined ? { codexResetFeedStatus } : {}),
         storageCleanupThreads: true,
         storageCleanupAskChats: true,
         sollaToolMentions: listAllCatalogMcpTools().map(({ category, name, summary }) => ({
@@ -215,6 +227,18 @@ export const makeConfigAndProviderServerHandlers = (
             ? providerRegistry.refreshInstance(input.instanceId)
             : providerRegistry.refresh()
           ).pipe(Effect.map((providers) => ({ providers }))),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverCheckCodexResetFeed]: (_input) =>
+        observeRpcEffect(
+          WS_METHODS.serverCheckCodexResetFeed,
+          Option.isSome(codexResetFeedWatcher)
+            ? codexResetFeedWatcher.value.checkNow
+            : Effect.succeed({
+                state: "disabled" as const,
+                handles: [],
+                consecutiveFailures: NonNegativeInt.make(0),
+              }),
           { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.serverConsumeProviderUsageReset]: (input) =>
@@ -552,6 +576,10 @@ export const makeConfigAndProviderServerHandlers = (
               .refreshStale(CONNECT_PROVIDER_REFRESH_MAX_AGE_MS, { onConnect: true })
               .pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
 
+            const lastSentCodexResetFeedStatus = yield* Ref.make<CodexResetFeedStatus | undefined>(
+              undefined,
+            );
+
             const codexResetTweetUpdates = Option.isSome(codexResetFeedWatcher)
               ? (yield* codexResetFeedWatcher.value.subscribeAlerts).pipe(
                   Stream.map((alert) => ({
@@ -559,6 +587,32 @@ export const makeConfigAndProviderServerHandlers = (
                     type: "codexResetTweet" as const,
                     payload: { alert },
                   })),
+                )
+              : Stream.empty;
+
+            const codexResetFeedStatusUpdates = Option.isSome(codexResetFeedWatcher)
+              ? (yield* codexResetFeedWatcher.value.subscribeStatus).pipe(
+                  Stream.filterMapEffect((status) =>
+                    Ref.modify(
+                      lastSentCodexResetFeedStatus,
+                      (
+                        previous,
+                      ): readonly [
+                        Result.Result<ServerConfigStreamCodexResetFeedStatusEvent, void>,
+                        CodexResetFeedStatus | undefined,
+                      ] =>
+                        codexResetFeedStatusEquals(previous, status)
+                          ? [Result.failVoid, previous]
+                          : [
+                              Result.succeed({
+                                version: 1 as const,
+                                type: "codexResetFeedStatus" as const,
+                                payload: { status },
+                              }),
+                              status,
+                            ],
+                    ),
+                  ),
                 )
               : Stream.empty;
 
@@ -575,16 +629,23 @@ export const makeConfigAndProviderServerHandlers = (
             const liveUpdates = Stream.merge(
               providerNewModelsUpdates,
               Stream.merge(
-                codexResetTweetUpdates,
+                codexResetFeedStatusUpdates,
                 Stream.merge(
-                  editorUpdates,
-                  Stream.merge(keybindingsUpdates, Stream.merge(providerStatuses, settingsUpdates)),
+                  codexResetTweetUpdates,
+                  Stream.merge(
+                    editorUpdates,
+                    Stream.merge(
+                      keybindingsUpdates,
+                      Stream.merge(providerStatuses, settingsUpdates),
+                    ),
+                  ),
                 ),
               ),
             );
 
             const snapshotConfig = yield* loadServerConfig;
             yield* Ref.set(lastSentProviders, rememberProviderStatuses(snapshotConfig.providers));
+            yield* Ref.set(lastSentCodexResetFeedStatus, snapshotConfig.codexResetFeedStatus);
             return Stream.concat(
               Stream.make({
                 version: 1 as const,

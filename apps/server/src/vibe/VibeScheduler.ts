@@ -10059,6 +10059,7 @@ export const make = Effect.gen(function* () {
             return { ok: true as const, threadId: freshId };
           });
 
+        const expectedSharedReleaseTitle = `Merge Agent (${context.title})`;
         let releaseThreadId =
           reuseReleaseThreadId ??
           ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`);
@@ -10068,15 +10069,21 @@ export const make = Effect.gen(function* () {
           const currentReuseShell = yield* getShell(releaseThreadId);
           if (Option.isSome(currentReuseShell) && currentReuseShell.value.archivedAt === null) {
             usingExistingReleaseChat = true;
-            if (!sameModelSelection(currentReuseShell.value.modelSelection, releaseModel)) {
+            const needsTitleReset = currentReuseShell.value.title !== expectedSharedReleaseTitle;
+            const needsModelUpdate = !sameModelSelection(
+              currentReuseShell.value.modelSelection,
+              releaseModel,
+            );
+            if (needsTitleReset || needsModelUpdate) {
               yield* engine
                 .dispatch({
                   type: "thread.meta.update",
                   commandId: CommandId.make(
-                    `vibe-release-model:${releaseThreadId}:${randomSuffix()}`,
+                    `vibe-release-meta:${releaseThreadId}:${randomSuffix()}`,
                   ),
                   threadId: releaseThreadId,
-                  modelSelection: releaseModel,
+                  ...(needsTitleReset ? { title: expectedSharedReleaseTitle } : {}),
+                  ...(needsModelUpdate ? { modelSelection: releaseModel } : {}),
                 })
                 .pipe(Effect.ignoreCause({ log: true }));
             }
@@ -10098,7 +10105,7 @@ export const make = Effect.gen(function* () {
             item,
             title:
               reuseReleaseThreadId !== null
-                ? `Merge Agent (${context.title})`
+                ? expectedSharedReleaseTitle
                 : `Merge (${targetBranch}): ${item.title}`,
             modelSelection: releaseModel,
             context,

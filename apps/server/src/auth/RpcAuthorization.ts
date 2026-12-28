@@ -44,6 +44,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverProbe]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverCheckCodexResetFeed]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverConsumeProviderUsageReset]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverStartProviderAccountSwitch]: AuthTerminalOperateScope,
   [WS_METHODS.serverLegacyStartProviderAccountSwitch]: AuthTerminalOperateScope,
