@@ -45,11 +45,17 @@ import {
 } from "../../../observability/Metrics.ts";
 import { isProviderHandoffTurnInput } from "../../../orchestration/ProviderHandoff.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import {
   type ProviderAdapterError,
   ProviderAdapterRequestError,
   ProviderAdapterSessionNotFoundError,
 } from "../../Errors.ts";
+import {
+  formatGlobalStandingRulesBlock,
+  GlobalStandingRules,
+  resolveConfiguredGlobalStandingRules,
+} from "../../globalStandingRules.ts";
 import * as SessionAgentContext from "../../sessionAgentContext.ts";
 import { withPromotedChatContext } from "../../sideChatContext.ts";
 import { withVmAgentRulesOverflowNotice } from "../../vmAgentContext.ts";
@@ -64,11 +70,14 @@ import {
   readPersistedCwd,
   readSessionGeneration,
   readSideChatContextSent,
+  readSollaGlobalRulesHashForProvider,
   readSollaInstructionHashForProvider,
   readSollaKnownToolsForProvider,
   sameToolNameList,
   sollaSystemPromptHash,
   toValidationError,
+  withoutSollaGlobalRulesHashForProvider,
+  withSollaGlobalRulesHashForProvider,
   withSollaInstructionHashForProvider,
   withSollaKnownToolsForProvider,
   type ProviderServiceMethod,
@@ -320,6 +329,47 @@ export function makeProviderTurnDispatch(
                 McpProviderSession.isStandaloneSlashCommandInput(contextInput);
               const hasUsableTextInput =
                 contextInput !== undefined && contextInput.trim().length > 0 && !isStandaloneSlash;
+              const settingsService =
+                runtime.serverSettings ??
+                Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+              const configuredGlobalStandingRules =
+                settingsService !== undefined
+                  ? yield* settingsService.getSettings.pipe(
+                      Effect.map((current) => current.globalStandingRules),
+                      Effect.orElseSucceed(() => ""),
+                    )
+                  : "";
+              const globalStandingRulesService =
+                runtime.globalStandingRules ??
+                Option.getOrUndefined(yield* Effect.serviceOption(GlobalStandingRules));
+              const resolvedGlobalStandingRules =
+                globalStandingRulesService !== undefined
+                  ? yield* globalStandingRulesService
+                      .resolveForDriver(adapter.provider, configuredGlobalStandingRules)
+                      .pipe(Effect.orElseSucceed(() => null))
+                  : resolveConfiguredGlobalStandingRules(configuredGlobalStandingRules);
+              const deliveredGlobalRulesHash = readSollaGlobalRulesHashForProvider(
+                bindingBeforeNativeDispatch.runtimePayload,
+                instanceId,
+              );
+              const currentGlobalRulesHash = resolvedGlobalStandingRules?.hash;
+              const shouldSendGlobalStandingRules =
+                resolvedGlobalStandingRules !== null &&
+                input.liveSteerTarget === undefined &&
+                hasUsableTextInput &&
+                deliveredGlobalRulesHash !== currentGlobalRulesHash;
+              const globalStandingRulesBlock = shouldSendGlobalStandingRules
+                ? formatGlobalStandingRulesBlock({
+                    content: resolvedGlobalStandingRules.content,
+                    source: resolvedGlobalStandingRules.source,
+                    reason: deliveredGlobalRulesHash !== undefined ? "updated" : "initial",
+                  })
+                : undefined;
+              const shouldRecordGlobalRulesHash =
+                input.liveSteerTarget === undefined &&
+                hasUsableTextInput &&
+                (shouldSendGlobalStandingRules ||
+                  (currentGlobalRulesHash === undefined && deliveredGlobalRulesHash !== undefined));
               const shouldSendSollaInitialization =
                 !nativeHostTools &&
                 mcpSession !== undefined &&
@@ -398,7 +448,9 @@ export function makeProviderTurnDispatch(
               const toolMentions = buildSollaToolMentionContext(input.input, currentTools);
               const augmentedInput = McpProviderSession.appendMcpShellBridgeInstructions(
                 contextInput,
-                [toolMentions, hostToolsBlock].filter(Boolean).join("\n\n") || undefined,
+                [globalStandingRulesBlock, toolMentions, hostToolsBlock]
+                  .filter(Boolean)
+                  .join("\n\n") || undefined,
               );
               const shouldRecordSollaIntroduction =
                 !alreadyIntroduced &&
@@ -478,6 +530,7 @@ export function makeProviderTurnDispatch(
                 "provider.input.message_chars": input.input?.length ?? 0,
                 "provider.input.continue_rules_chars": continueRulesChars,
                 "provider.input.agent_context_chars": agentContextChars,
+                "provider.input.global_rules_chars": globalStandingRulesBlock?.length ?? 0,
                 "provider.input.host_tools_chars": hostToolsChars,
                 "provider.input.ade_injection_tokens": adeInjection.totalTokens,
               });
@@ -544,6 +597,8 @@ export function makeProviderTurnDispatch(
                 shouldRecordSollaIntroduction,
                 shouldRecordSollaInstructionHash,
                 currentInstructionHash,
+                shouldRecordGlobalRulesHash,
+                currentGlobalRulesHash,
                 shouldRecordSollaKnownTools,
                 currentToolNames,
                 deliveredSollaToolUpdate,
@@ -636,6 +691,8 @@ export function makeProviderTurnDispatch(
             shouldRecordSollaIntroduction,
             shouldRecordSollaInstructionHash,
             currentInstructionHash,
+            shouldRecordGlobalRulesHash,
+            currentGlobalRulesHash,
             shouldRecordSollaKnownTools,
             currentToolNames,
             deliveredSollaToolUpdate,
@@ -679,6 +736,21 @@ export function makeProviderTurnDispatch(
                           acceptedRoute.instanceId,
                           currentInstructionHash,
                         ),
+                      }
+                    : {}),
+                  ...(shouldRecordGlobalRulesHash
+                    ? {
+                        sollaGlobalRulesHashesByProvider:
+                          currentGlobalRulesHash !== undefined
+                            ? withSollaGlobalRulesHashForProvider(
+                                bindingBeforeNativeDispatch.runtimePayload,
+                                acceptedRoute.instanceId,
+                                currentGlobalRulesHash,
+                              )
+                            : withoutSollaGlobalRulesHashForProvider(
+                                bindingBeforeNativeDispatch.runtimePayload,
+                                acceptedRoute.instanceId,
+                              ),
                       }
                     : {}),
                   ...(shouldRecordSollaKnownTools

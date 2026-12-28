@@ -33,6 +33,7 @@ Solla Code is an independent fork. Start with [fork identity and compatibility n
   - [Provider usage and resets](./user/provider-usage.md)
   - [Idle Claude chats: compacting before an expensive re-read](./user/idle-claude-chats.md)
   - [Solla skills and project checks: verified work by default](./user/claude-skills-and-checks.md)
+  - [Global standing rules across providers](./user/global-standing-rules.md)
   - [Project actions](./user/project-actions.md)
   - [Vibe boards on a phone](./user/vibe.md)
   - [Paused threads](./user/paused-threads.md)

@@ -71,6 +71,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       folder's switch and free-space number. Clients show only the folder
       without it: an older server drops the other settings silently. */
   backupWorktreesControls: Schema.optionalKey(Schema.Boolean),
+  /** Server answers server.getGlobalStandingRulesStatus and
+      server.importGlobalStandingRules, and delivers `globalStandingRules`
+      across providers. Clients hide the status and import UI when absent. */
+  globalStandingRules: Schema.optionalKey(Schema.Boolean),
   /** Server relays remote-control video over the binary media channel
       (`/ws/media`) and answers remoteControl.mediaTicket. Viewers stay on the
       watch stream's MediaRecorder/JPEG picture without it. */

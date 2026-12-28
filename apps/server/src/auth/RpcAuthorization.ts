@@ -74,6 +74,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   // Answers `noAccess`, and never looks at the folder, without terminal access.
   [WS_METHODS.serverGetBackupWorktreesStatus]: AuthOrchestrationReadScope,
+  // Answers `noAccess`, and never reads native home files, without terminal access.
+  [WS_METHODS.serverGetGlobalStandingRulesStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverImportGlobalStandingRules]: AuthTerminalOperateScope,
   [WS_METHODS.serverPreviewChatHistoryCleanup]: AuthOrchestrationReadScope,
   [WS_METHODS.serverDeleteChatHistory]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverScheduleDatabaseCompaction]: AuthOrchestrationOperateScope,
@@ -377,6 +380,7 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
     patch.archivedThreadAutoDelete !== undefined ||
     patch.attachmentRetentionHours !== undefined ||
     patch.sourceControlWritingStyle !== undefined ||
+    patch.globalStandingRules !== undefined ||
     patch.remoteElevationApproval !== undefined ||
     patch.passkeyApprovalRequired !== undefined ||
     patch.shareConnectedComputers !== undefined ||

@@ -8,6 +8,8 @@ import {
   ClientSettingsPatch,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
+  GlobalStandingRules,
+  MAX_GLOBAL_STANDING_RULES_BYTES,
   McpBridgeSettings,
   OrchestratorSettings,
   ServerSettings,
@@ -590,5 +592,34 @@ describe("background turn limits", () => {
     expect(
       decodeServerSettingsPatch({ backgroundTurnLimits: { global: 1 } }).backgroundTurnLimits,
     ).toEqual({ global: 1 });
+  });
+});
+
+describe("global standing rules", () => {
+  const decodeRules = Schema.decodeUnknownSync(GlobalStandingRules);
+
+  it("defaults to an empty string and trims surrounding whitespace", () => {
+    expect(DEFAULT_SERVER_SETTINGS.globalStandingRules).toBe("");
+    expect(decodeServerSettings({}).globalStandingRules).toBe("");
+    expect(decodeRules("  Keep tests focused.  \n")).toBe("Keep tests focused.");
+    expect(
+      decodeServerSettingsPatch({ globalStandingRules: "  Use targeted checks.  " })
+        .globalStandingRules,
+    ).toBe("Use targeted checks.");
+    expect(decodeServerSettingsPatch({ globalStandingRules: "" }).globalStandingRules).toBe("");
+  });
+
+  it("enforces the 16 KiB UTF-8 byte cap cleanly", () => {
+    const exactAscii = "a".repeat(MAX_GLOBAL_STANDING_RULES_BYTES);
+    expect(decodeRules(exactAscii)).toBe(exactAscii);
+
+    const overAscii = "a".repeat(MAX_GLOBAL_STANDING_RULES_BYTES + 1);
+    expect(() => decodeRules(overAscii)).toThrow(/16 KiB/i);
+    expect(() => decodeServerSettingsPatch({ globalStandingRules: overAscii })).toThrow(/16 KiB/i);
+
+    // 4-byte UTF-8 emoji: 4,096 chars = 16,384 bytes (fits), 4,097 chars = 16,388 bytes (rejected).
+    const exactUtf8 = "😀".repeat(MAX_GLOBAL_STANDING_RULES_BYTES / 4);
+    expect(decodeRules(exactUtf8)).toBe(exactUtf8);
+    expect(() => decodeRules(`${exactUtf8}a`)).toThrow(/16 KiB/i);
   });
 });

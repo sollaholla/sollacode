@@ -23,7 +23,7 @@ import {
 import { EditorId } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
-import { ServerSettings } from "./settings.ts";
+import { GlobalStandingRules, ServerSettings } from "./settings.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
@@ -718,6 +718,66 @@ export const BackupWorktreesStatus = Schema.Union([
   Schema.Struct({ state: Schema.Literal("unusable"), reason: TrimmedNonEmptyString }),
 ]);
 export type BackupWorktreesStatus = typeof BackupWorktreesStatus.Type;
+
+export const NativeGlobalRulesSource = Schema.Literals(["claudeAgent", "codex", "antigravity"]);
+export type NativeGlobalRulesSource = typeof NativeGlobalRulesSource.Type;
+
+export const NativeGlobalRulesFileState = Schema.Literals([
+  "present",
+  "empty",
+  "missing",
+  "unreadable",
+]);
+export type NativeGlobalRulesFileState = typeof NativeGlobalRulesFileState.Type;
+
+/**
+ * Path-free, content-free summary of one native CLI global rules file on the
+ * host (`Claude (CLAUDE.md)`, `Codex (AGENTS.md)`, `Antigravity (GEMINI.md)`).
+ */
+export const GlobalStandingRulesNativeFileStatus = Schema.Struct({
+  source: NativeGlobalRulesSource,
+  state: NativeGlobalRulesFileState,
+  byteLength: NonNegativeInt,
+  truncated: Schema.Boolean,
+  contentHash: Schema.NullOr(TrimmedNonEmptyString),
+  differsFromOthers: Schema.Boolean,
+});
+export type GlobalStandingRulesNativeFileStatus = typeof GlobalStandingRulesNativeFileStatus.Type;
+
+export const GlobalStandingRulesStatus = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("noAccess") }),
+  Schema.Struct({
+    state: Schema.Literal("ready"),
+    files: Schema.Array(GlobalStandingRulesNativeFileStatus),
+    hasDrift: Schema.Boolean,
+    activeFallbackSource: Schema.NullOr(NativeGlobalRulesSource),
+  }),
+]);
+export type GlobalStandingRulesStatus = typeof GlobalStandingRulesStatus.Type;
+
+export const GlobalStandingRulesImportInput = Schema.Struct({
+  source: NativeGlobalRulesSource,
+});
+export type GlobalStandingRulesImportInput = typeof GlobalStandingRulesImportInput.Type;
+
+export const GlobalStandingRulesImportResult = Schema.Struct({
+  source: NativeGlobalRulesSource,
+  content: GlobalStandingRules,
+  truncated: Schema.Boolean,
+  originalByteLength: NonNegativeInt,
+});
+export type GlobalStandingRulesImportResult = typeof GlobalStandingRulesImportResult.Type;
+
+export class GlobalStandingRulesError extends Schema.TaggedErrorClass<GlobalStandingRulesError>()(
+  "GlobalStandingRulesError",
+  {
+    detail: TrimmedNonEmptyString,
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
 
 export const HostRepairStartResult = Schema.Struct({
   projectId: ProjectId,

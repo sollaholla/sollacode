@@ -230,7 +230,7 @@ export function redactServerSettingsForClient(
       : settings.providers.opencode;
   return {
     ...settings,
-    ...(options.showHostPaths ? {} : { backupWorktreesDir: "" }),
+    ...(options.showHostPaths ? {} : { backupWorktreesDir: "", globalStandingRules: "" }),
     providers: {
       ...settings.providers,
       opencode: redactedOpencode,

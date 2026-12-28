@@ -223,6 +223,8 @@ export const WS_METHODS = {
   serverProjectStorage: "server.projectStorage",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverGetBackupWorktreesStatus: "server.getBackupWorktreesStatus",
+  serverGetGlobalStandingRulesStatus: "server.getGlobalStandingRulesStatus",
+  serverImportGlobalStandingRules: "server.importGlobalStandingRules",
   serverPreviewChatHistoryCleanup: "server.previewChatHistoryCleanup",
   serverDeleteChatHistory: "server.deleteChatHistory",
   serverScheduleDatabaseCompaction: "server.scheduleDatabaseCompaction",

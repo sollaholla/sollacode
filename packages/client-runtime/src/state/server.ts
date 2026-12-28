@@ -644,6 +644,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:backup-worktrees-status",
       tag: WS_METHODS.serverGetBackupWorktreesStatus,
     }),
+    globalStandingRulesStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:global-standing-rules-status",
+      tag: WS_METHODS.serverGetGlobalStandingRulesStatus,
+    }),
+    importGlobalStandingRules: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-global-standing-rules",
+      tag: WS_METHODS.serverImportGlobalStandingRules,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     previewChatHistoryCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:preview-chat-history-cleanup",
       tag: WS_METHODS.serverPreviewChatHistoryCleanup,
