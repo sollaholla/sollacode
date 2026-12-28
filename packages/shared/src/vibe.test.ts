@@ -290,10 +290,10 @@ describe("vibe columns", () => {
       });
     const queued = { status: "queued" as const, mergeResolution };
     expect(hold(queued)).toBe(
-      "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. Other board work waits until it lands.",
     );
     expect(hold({ status: "queued", mergeResolution: null, deployRecovery })).toBe(
-      "It takes the next free agent slot. New starts and merges wait until it finishes.",
+      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. New starts and merges wait until it finishes.",
     );
     expect(hold(queued, { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",
@@ -314,7 +314,7 @@ describe("vibe columns", () => {
           { ...usagePause, attention: { ...usagePause.attention, message: "Reviewer paused." } },
         ],
       }),
-    ).toContain("starts as soon as an agent slot frees up");
+    ).toContain("pauses a running item to start immediately when slots are full");
     expect(hold({ ...queued, status: "working" })).toBe(
       "It is running now. Other board work waits until it lands.",
     );
@@ -779,7 +779,7 @@ describe("vibe columns", () => {
     const entry = (id: string, status: VibeItem["status"]) => ({
       itemId: VibeItemId.make(id),
       status,
-      attention: null,
+      attention: null as VibeItem["attention"],
     });
     const idle = [entry("queued", "queued"), entry("parked", "merging"), entry("shipped", "done")];
     const hold = (
@@ -798,7 +798,24 @@ describe("vibe columns", () => {
     const reviewing = entry("reviewing", "reviewing");
 
     expect(hold("queued", [building, reviewing])).toBe(
-      "It takes the next free agent slot. 2 running items carry on; new starts and merges wait until it finishes.",
+      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. New starts and merges wait until it finishes.",
+    );
+    // Non-runnable or usage-limited queued recoveries leave running items carrying on.
+    expect(
+      hold("queued", [
+        building,
+        {
+          itemId: VibeItemId.make("usage"),
+          status: "needs-you" as const,
+          attention: {
+            kind: "usage-limit" as const,
+            message: "Builder paused on a usage limit.",
+            at: "2026-06-01T12:00:00.000Z",
+          },
+        },
+      ]),
+    ).toBe(
+      "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now. 1 running item carries on; new starts and merges wait until it finishes.",
     );
     // The recovery itself is not one of the items that carry on.
     expect(hold("working", [building])).toBe(

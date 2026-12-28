@@ -5081,7 +5081,7 @@ describe("VibeBoardPage", () => {
       await render();
       const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
       expect(region?.textContent).toContain(
-        "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+        "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. Other board work waits until it lands.",
       );
       expect(region?.textContent).not.toContain("paused until the blocker is resolved");
 

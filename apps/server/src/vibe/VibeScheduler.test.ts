@@ -16,6 +16,7 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeReleaseId,
   type ModelSelection,
   type OrchestrationThreadShell,
   type VibeItemCreateInput,
@@ -3133,6 +3134,96 @@ describe("VibeScheduler in a git project", () => {
           priorityResourceAllocation: false,
         };
         assert.isUndefined(choose([make("low", { priority: "low" })], [], ordinary));
+
+        // A runnable board-holding blocker outranks ordinary AND priority-allocated work
+        // (pausing ordinary before priority-allocated, lower priority first, working before
+        // reviewing, newest startedAt first), while still respecting all safety protections.
+        const boardBlocker: VibeItemRecord = {
+          ...base,
+          itemId: VibeItemId.make("board-blocker"),
+          status: "queued",
+          priority: "blocker",
+          priorityResourceAllocation: false,
+          mergePriority: true,
+        };
+        const allocatedBlocker = make("allocated-blocker", { ...flag, priority: "blocker" });
+        assert.strictEqual(
+          choose([allocatedBlocker, make("ord-high", { priority: "high" })], [], boardBlocker),
+          "ord-high",
+        );
+        assert.strictEqual(choose([allocatedBlocker], [], boardBlocker), "allocated-blocker");
+        assert.strictEqual(
+          choose(
+            [
+              make("alloc-high", { ...flag, priority: "high", startedAt: later }),
+              make("alloc-low-old", { ...flag, priority: "low" }),
+              make("alloc-low-new", { ...flag, priority: "low", startedAt: later }),
+            ],
+            [],
+            boardBlocker,
+          ),
+          "alloc-low-new",
+        );
+        assert.strictEqual(
+          choose(
+            [
+              make("rev", { status: "reviewing", startedAt: later }),
+              make("work-old"),
+              make("work-new", { startedAt: later }),
+            ],
+            [],
+            boardBlocker,
+          ),
+          "work-new",
+        );
+        for (const patch of protectedItems) {
+          const item = make("protected-from-blocker", { priority: "low", ...patch });
+          assert.isUndefined(choose([item], [], boardBlocker), Object.keys(patch).join(", "));
+        }
+        assert.isUndefined(
+          choose(
+            [make("busy-from-blocker", { priority: "low" })],
+            ["busy-from-blocker"],
+            boardBlocker,
+          ),
+        );
+        // Vetoed holds and non-runnable deploy holds never pause anything.
+        const vetoedHold: VibeItemRecord = {
+          ...boardBlocker,
+          mergePriority: false,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("rel-vetoed"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: later,
+            manual: false,
+            holdVetoedAt: later,
+          },
+        };
+        const capacityHold: VibeItemRecord = {
+          ...boardBlocker,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("rel-cap"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: later,
+            manual: true,
+            capacityHold: true,
+          },
+        };
+        const noTargetHold: VibeItemRecord = {
+          ...boardBlocker,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("rel-no-target"),
+            targetBranch: null,
+            deployThreadId: null,
+            failedAt: later,
+            manual: true,
+          },
+        };
+        for (const nonRunnable of [vetoedHold, capacityHold, noTargetHold]) {
+          assert.isUndefined(choose([make("low", { priority: "low" })], [], nonRunnable));
+        }
       }).pipe(Effect.provide(makeLayer(newWorld()))),
     );
   });

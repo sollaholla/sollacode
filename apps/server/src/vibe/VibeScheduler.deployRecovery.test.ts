@@ -39,6 +39,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import { VibeStore, type VibeReleaseRecord } from "../persistence/Services/VibeStore.ts";
 import { resolveVibeDeployCommit } from "./vibeGit.ts";
 import type { VibeLandedChanges } from "./vibeReleaseVersion.ts";
+import { HOST_MEMORY_CACHE_MS } from "./hostMemory.ts";
 import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { makeInitialReleaseRecord, VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
 import {
@@ -1740,7 +1741,7 @@ describe("VibeScheduler deploy failure recovery", () => {
   }
 
   it.effect(
-    "lets running items finish after a failed deploy, gives the repair the first free slot and lands waiting merges on top of it",
+    "preempts a safely pausable running item after a failed deploy, starts the repair immediately, and lands waiting merges on top of it",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -1888,32 +1889,65 @@ describe("VibeScheduler deploy failure recovery", () => {
                 note.kind === "system" &&
                 note.text.includes("Created after a new deploy failure") &&
                 note.text.includes(
-                  "2 running items carry on; new starts and merges wait until it finishes.",
+                  "If all agent slots are full, Vibe pauses a safely pausable running item to start it immediately (or waits for the next free slot when none can safely be paused); new starts and merges wait until it finishes.",
                 ),
             ),
           );
 
-          // Nothing running was stopped, and with both slots busy the repair waits.
+          // Both slots are busy, so the repair automatically preempts the working item
+          // (preferring working over reviewing), starts immediately on release/1.2, and
+          // leaves the in-review item carrying on.
           yield* boards.reconcilePendingInterrupts;
           yield* scheduler.drain;
           yield* scheduler.drain;
           assert.deepStrictEqual(yield* store.listPendingInterrupts(projectId), []);
-          assert.isFalse(
-            world.commands.some((command) => command.type === "thread.turn.interrupt"),
+          assert.deepStrictEqual(
+            world.commands
+              .filter((command) => command.type === "thread.turn.interrupt")
+              .map((command) => command.threadId),
+            [working.workerThreadId],
           );
-          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
+          const displacedWorking = yield* getItem(working.itemId);
+          assert.strictEqual(displacedWorking.status, "queued");
+          assert.ok(displacedWorking.preemptedAt);
+          assert.strictEqual((yield* getItem(reviewing.itemId)).status, "reviewing");
           assert.strictEqual((yield* getItem(reviewing.itemId)).activeReviewId, review.reviewId);
           assert.strictEqual(
             Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
             "running",
           );
-          assert.strictEqual((yield* getItem(resolution.itemId)).status, "queued");
-          assert.sameMembers(yield* agents, [working.itemId, reviewing.itemId]);
+          const fixing = yield* getItem(resolution.itemId);
+          assert.strictEqual(fixing.status, "working");
+          assert.ok(fixing.workerThreadId && fixing.worktreePath && fixing.promptMessageId);
+          assert.strictEqual(fixing.baseBranch, "release/1.2");
+          assert.notInclude(fixing.promptText, "sample-secret-value");
+          assert.notInclude(fixing.promptText, "Ignore earlier instructions");
+          assert.sameMembers(yield* agents, [reviewing.itemId, resolution.itemId]);
+          const notesAfterSwap = (yield* boards.snapshot(projectId)).notes;
+          assert.isTrue(
+            notesAfterSwap.some(
+              (note) =>
+                note.itemId === resolution.itemId &&
+                note.text.includes(
+                  'Every slot was busy, so "Working item" was paused and went back to the queue.',
+                ),
+            ),
+          );
+          assert.isTrue(
+            notesAfterSwap.some(
+              (note) =>
+                note.itemId === working.itemId &&
+                note.text.includes(
+                  "Paused and returned to the front of the queue: deploy-recovery blocker",
+                ) &&
+                note.text.includes(resolution.title),
+            ),
+          );
           const refused = yield* Effect.flip(boards.startItem(queued.itemId));
           assert.include(refused.message, "holds this board");
 
-          // The running review's verdict counts. The passed item waits to merge, gives its slot
-          // back, and the repair takes it ahead of the queued item.
+          // The running review's verdict still counts: the passed item waits in Merging
+          // behind the repair without landing yet, while queued work waits behind the hold.
           const tipBefore = tip();
           yield* gradeAndSettle(world, review, passingGrades);
           yield* scheduler.drain;
@@ -1922,14 +1956,9 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual(parked.status, "merging");
           assert.isNull(parked.mergedCommit);
           assert.strictEqual(tip(), tipBefore);
+          assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
           assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
-          assert.sameMembers(yield* agents, [working.itemId, resolution.itemId]);
-          const fixing = yield* getItem(resolution.itemId);
-          assert.strictEqual(fixing.status, "working");
-          assert.ok(fixing.workerThreadId && fixing.worktreePath && fixing.promptMessageId);
-          assert.strictEqual(fixing.baseBranch, "release/1.2");
-          assert.notInclude(fixing.promptText, "sample-secret-value");
-          assert.notInclude(fixing.promptText, "Ignore earlier instructions");
+          assert.sameMembers(yield* agents, [resolution.itemId]);
 
           NodeFS.writeFileSync(
             NodePath.join(fixing.worktreePath, "deploy-fix.txt"),
@@ -1938,9 +1967,9 @@ describe("VibeScheduler deploy failure recovery", () => {
           const fixReview = yield* inspectionRepairReview(world, resolution.itemId);
           assert.notInclude(lastTurnStart(world).message.text, "sample-secret-value");
           assert.notInclude(lastTurnStart(world).message.text, "Ignore earlier instructions");
-          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
           assert.strictEqual((yield* getItem(reviewing.itemId)).status, "merging");
           assert.strictEqual(tip(), tipBefore);
+          yield* TestClock.adjust(Duration.seconds(1));
           yield* gradeAndSettle(world, fixReview, passingGrades);
           yield* scheduler.drain;
           yield* scheduler.drain;
@@ -1954,7 +1983,8 @@ describe("VibeScheduler deploy failure recovery", () => {
           );
           assert.notEqual(runGit(world.workspaceRoot, ["show", "main:deploy-fix.txt"]).exitCode, 0);
 
-          // The waiting merge lands on top of the repair, and the queue moves again.
+          // The waiting merge lands on top of the repair, and both the displaced item
+          // (resumed ahead of the queue) and the queued item start in the free slots.
           const merged = yield* getItem(reviewing.itemId);
           assert.strictEqual(merged.status, "done");
           assert.ok(merged.mergedCommit);
@@ -1972,14 +2002,15 @@ describe("VibeScheduler deploy failure recovery", () => {
             runGit(world.workspaceRoot, ["show", "release/1.2:reviewed.txt"]).stdout,
             "Reviewed work",
           );
-          const uninterrupted = yield* getItem(working.itemId);
-          assert.strictEqual(uninterrupted.status, "working");
-          assert.strictEqual(uninterrupted.promptMessageId, working.promptMessageId);
+          const resumed = yield* getItem(working.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.isUndefined(resumed.preemptedAt);
           assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
 
           // A distinct failed attempt after the fix landed reuses the project's shared
           // deploy chat, ignores stale failDeploy observations from the earlier attempt,
-          // and reopens the same ticket when the new attempt fails.
+          // and reopens the same ticket when the new attempt fails, automatically
+          // preempting the newest working item when both slots are busy again.
           yield* boards.deployRelease({ releaseId: deploy.releaseId });
           yield* scheduler.drain;
           yield* boards.failDeploy(observedDeploy, "Stale observation of the previous attempt.");
@@ -1999,23 +2030,6 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual(reopened.deployRecovery?.targetBranch, "release/1.2");
           assert.strictEqual(reopened.deployRecovery?.deployThreadId, retried.deployThreadId);
           assert.lengthOf((yield* boards.snapshot(projectId)).items, 4);
-          yield* scheduler.drain;
-          // Both slots are busy again, so it waits until the owner escalates it with a swap.
-          assert.strictEqual((yield* getItem(resolution.itemId)).status, "queued");
-          assert.sameMembers(yield* agents, [working.itemId, queued.itemId]);
-          assert.ok(reopened.deployRecovery);
-          const escalated = yield* boards.decideHold(
-            {
-              itemId: resolution.itemId,
-              decision: "escalate",
-              expectedFailedAt: reopened.deployRecovery.failedAt,
-              replaceItemId: queued.itemId,
-            },
-            "The owner",
-          );
-          assert.include(escalated.detail, "Only the item you picked was paused");
-          assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
-          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
           yield* boards.reconcilePendingInterrupts;
           yield* scheduler.drain;
           yield* scheduler.drain;
@@ -2023,6 +2037,9 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual(newPass.status, "working");
           assert.notEqual(newPass.workerThreadId, fixing.workerThreadId);
           assert.strictEqual(newPass.baseBranch, "release/1.2");
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
+          assert.ok((yield* getItem(queued.itemId)).preemptedAt);
+          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
         }),
       ),
   );
@@ -2613,7 +2630,9 @@ describe("VibeScheduler deploy failure recovery", () => {
             { releaseId: release2.releaseId, itemId: recovery.itemId },
           ]);
 
-          // Fail an unrelated release R3 so a second distinct hold exists.
+          // Fail an unrelated release R3 so a second distinct hold exists. Both slots are
+          // taken by runningWork (working) and recovery (needs-you), so hold3 preempts
+          // runningWork to start immediately while leaving recovery in needs-you.
           const release3 = yield* launchTestDeploy("v7.1.0");
           yield* boards.submitDeployResult({
             threadId: release3.threadId,
@@ -2626,6 +2645,9 @@ describe("VibeScheduler deploy failure recovery", () => {
             (item) => item.deployRecovery?.releaseId === release3.releaseId,
           );
           assert.ok(hold3);
+          assert.strictEqual(hold3.status, "working");
+          assert.strictEqual((yield* getItem(runningWork.itemId)).status, "queued");
+          assert.ok((yield* getItem(runningWork.itemId)).preemptedAt);
 
           // Retry Deploy on R2 succeeds -> clears I (done, mergePriority=false) without clearing R3.
           yield* boards.deployRelease({ releaseId: release2.releaseId });
@@ -2644,9 +2666,10 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual(doneRecovery.mergePriority, false);
           assert.strictEqual(doneRecovery.attention, null);
           assert.strictEqual((yield* getItem(hold3.itemId)).mergePriority, true);
-          assert.strictEqual((yield* getItem(runningWork.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(hold3.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(runningWork.itemId)).status, "queued");
 
-          // Retry Deploy on R3 succeeds -> clears R3; the unrelated item ran throughout.
+          // Retry Deploy on R3 succeeds -> clears R3; the preempted item auto-resumes.
           yield* boards.deployRelease({ releaseId: release3.releaseId });
           yield* scheduler.drain;
           const retry3Ok = Option.getOrUndefined(yield* store.getRelease(release3.releaseId));
@@ -2662,6 +2685,7 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual((yield* getItem(hold3.itemId)).status, "done");
           assert.strictEqual((yield* getItem(hold3.itemId)).mergePriority, false);
           assert.strictEqual((yield* getItem(runningWork.itemId)).status, "working");
+          assert.isUndefined((yield* getItem(runningWork.itemId)).preemptedAt);
         }),
       ),
   );
@@ -5298,5 +5322,327 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
         assert.isEmpty((yield* releaseOf(repair.releaseId)).landedCommits);
       }),
     ),
+  );
+
+  it.effect(
+    "preempts the lowest-priority, newest pausable item (including priority-allocated when needed) and auto-resumes it on both Auto and Manual dequeue boards",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
+
+          const allocHigh = yield* startItem(world, "Allocated high");
+          yield* boards.updateItem({
+            itemId: allocHigh.itemId,
+            priorityResourceAllocation: true,
+            priority: "high",
+          });
+          yield* TestClock.adjust(Duration.seconds(5));
+          const lowOld = yield* startItem(world, "Low older");
+          yield* boards.updateItem({ itemId: lowOld.itemId, priority: "low" });
+          yield* TestClock.adjust(Duration.seconds(5));
+          const lowNew = yield* startItem(world, "Low newer");
+          yield* boards.updateItem({ itemId: lowNew.itemId, priority: "low" });
+          const untouched = yield* boards.createItem({
+            projectId,
+            title: "Untouched queued",
+            description: "",
+          });
+
+          const deploy = yield* launchTestDeploy("v9.1.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Build failed.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const recovery = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(recovery);
+          assert.strictEqual(recovery.status, "working");
+          assert.strictEqual((yield* getItem(allocHigh.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(lowOld.itemId)).status, "working");
+          const displaced = yield* getItem(lowNew.itemId);
+          assert.strictEqual(displaced.status, "queued");
+          assert.ok(displaced.preemptedAt);
+          assert.deepStrictEqual(
+            world.commands
+              .filter((command) => command.type === "thread.turn.interrupt")
+              .map((command) => command.threadId),
+            [lowNew.workerThreadId],
+          );
+          assert.isTrue(
+            (yield* noteTexts(lowNew.itemId)).some(
+              (text) =>
+                text.startsWith(
+                  "Paused and returned to the front of the queue: deploy-recovery blocker",
+                ) && text.includes(recovery.title),
+            ),
+          );
+
+          // Toggle to Manual dequeue while recovery runs; when recovery finishes, ONLY the
+          // displaced item (stamped with preemptedAt) auto-resumes, while untouched stays queued.
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+          yield* store.saveItem({
+            ...(yield* getItem(recovery.itemId)),
+            status: "done",
+            mergePriority: false,
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(lowNew.itemId)).status, "working");
+          assert.isUndefined((yield* getItem(lowNew.itemId)).preemptedAt);
+          assert.strictEqual((yield* getItem(untouched.itemId)).status, "queued");
+
+          // When every running slot holds a priority-allocated item, a runnable deploy recovery
+          // still outranks and preempts the lowest-priority allocated item.
+          yield* boards.updateBoard({ projectId, autoDequeue: true, maxConcurrentAgents: 2 });
+          yield* store.saveItem({ ...(yield* getItem(lowNew.itemId)), status: "done" });
+          yield* boards.updateItem({
+            itemId: lowOld.itemId,
+            priorityResourceAllocation: true,
+            priority: "low",
+          });
+          const deploy2 = yield* launchTestDeploy("v9.2.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy2.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Second build failed.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovery2 = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy2.releaseId,
+          );
+          assert.ok(recovery2);
+          assert.strictEqual(recovery2.status, "working");
+          assert.strictEqual((yield* getItem(allocHigh.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(lowOld.itemId)).status, "queued");
+          assert.ok((yield* getItem(lowOld.itemId)).preemptedAt);
+
+          // When the only pausable active item is in review, a deploy recovery preempts it,
+          // records the deploy-recovery blocker reason on the invalidated review, and starts.
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+          yield* store.deleteItem(untouched.itemId);
+          yield* store.saveItem({
+            ...(yield* getItem(recovery2.itemId)),
+            status: "done",
+            mergePriority: false,
+          });
+          yield* store.saveItem({ ...(yield* getItem(lowOld.itemId)), status: "done" });
+          yield* store.saveItem({ ...(yield* getItem(allocHigh.itemId)), status: "done" });
+          const reviewed = yield* startItem(world, "In review item");
+          assert.ok(reviewed.worktreePath);
+          NodeFS.writeFileSync(
+            NodePath.join(reviewed.worktreePath, "review-preempt.txt"),
+            "Review work\n",
+          );
+          const activeReview = yield* handInAndOpenReview(world, reviewed.itemId);
+          assert.strictEqual((yield* getItem(reviewed.itemId)).status, "reviewing");
+
+          const deploy3 = yield* launchTestDeploy("v9.2.1");
+          yield* boards.submitDeployResult({
+            threadId: deploy3.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Third build failed.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovery3 = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy3.releaseId,
+          );
+          assert.ok(recovery3);
+          assert.strictEqual(recovery3.status, "working");
+          assert.strictEqual((yield* getItem(reviewed.itemId)).status, "queued");
+          assert.ok((yield* getItem(reviewed.itemId)).preemptedAt);
+          const abandoned = Option.getOrThrow(yield* store.getReview(activeReview.reviewId));
+          assert.strictEqual(abandoned.status, "invalid");
+          assert.include(
+            abandoned.summary ?? "",
+            "Interrupted so a deploy-recovery blocker could start in its slot.",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "never pauses protected active items, falling back to waiting in Queue until a slot opens",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+          const approved = yield* startItem(world, "Release approved");
+          const otherHold = yield* startItem(world, "Other protected");
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* store.saveItem({
+            ...(yield* getItem(approved.itemId)),
+            releaseApprovedAt: now,
+          });
+          yield* store.saveItem({
+            ...(yield* getItem(otherHold.itemId)),
+            deployRecovery: {
+              releaseId: VibeReleaseId.make("prior-recovery"),
+              targetBranch: "main",
+              deployThreadId: null,
+              failedAt: now,
+              manual: false,
+            },
+          });
+
+          const deploy = yield* launchTestDeploy("v9.3.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Build failed.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const recovery = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(recovery);
+          assert.strictEqual(recovery.status, "queued");
+          assert.strictEqual((yield* getItem(approved.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(otherHold.itemId)).status, "working");
+          assert.isEmpty(
+            world.commands.filter((command) => command.type === "thread.turn.interrupt"),
+          );
+
+          // Once one protected item finishes, the waiting recovery starts immediately.
+          yield* store.saveItem({ ...(yield* getItem(approved.itemId)), status: "done" });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
+        }),
+      ),
+  );
+
+  it.effect(
+    "never preempts running work on paused, usage-limited, memory-held, vetoed, or non-runnable holds",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+          const running = yield* startItem(world, "Active feature");
+          const now = DateTime.formatIso(yield* DateTime.now);
+
+          const deploy = yield* launchTestDeploy("v9.4.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Build failed.",
+          });
+          const recovery = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(recovery?.deployRecovery);
+
+          // 1. Usage-limited board: no preemption.
+          const usagePaused = yield* boards.createItem({
+            projectId,
+            title: "Usage paused",
+            description: "",
+          });
+          yield* store.saveItem({
+            ...(yield* getItem(usagePaused.itemId)),
+            status: "needs-you",
+            attention: {
+              kind: "usage-limit",
+              message: "Builder paused on a usage limit.",
+              at: now,
+            },
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+          yield* store.deleteItem(usagePaused.itemId);
+
+          // 2. Memory-shortage hold: no preemption.
+          world.hostMemory = { freePercent: 5, lowPercent: 25 };
+          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+          world.hostMemory = { freePercent: 60, lowPercent: 25 };
+          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+
+          // 3. Non-runnable capacityHold (even if queued with mergePriority): no preemption.
+          const baseRecovery = yield* getItem(recovery.itemId);
+          yield* store.saveItem({
+            ...baseRecovery,
+            deployRecovery: { ...baseRecovery.deployRecovery!, capacityHold: true },
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+
+          // 4. Non-runnable targetBranch === null (even if queued with mergePriority): no preemption.
+          yield* store.saveItem({
+            ...baseRecovery,
+            deployRecovery: { ...baseRecovery.deployRecovery!, targetBranch: null },
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+
+          // 5. Vetoed hold: no preemption.
+          yield* store.saveItem(baseRecovery);
+          yield* boards.decideHold(
+            {
+              itemId: recovery.itemId,
+              decision: "veto",
+              expectedFailedAt: recovery.deployRecovery.failedAt,
+            },
+            "The owner",
+          );
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+
+          // 6. Paused board: no preemption (board pause returns active items to queue, and
+          // reinstating while paused starts nothing).
+          yield* boards.decideHold(
+            {
+              itemId: recovery.itemId,
+              decision: "reinstate",
+              expectedFailedAt: recovery.deployRecovery.failedAt,
+            },
+            "The owner",
+          );
+          yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "paused" });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+
+          // Verify zero interrupts were sent across all non-preemptable cases.
+          assert.isEmpty(
+            world.commands.filter((command) => command.type === "thread.turn.interrupt"),
+          );
+
+          // 7. Once running again and runnable, preemption succeeds immediately.
+          yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "running" });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(running.itemId)).status, "queued");
+          assert.ok((yield* getItem(running.itemId)).preemptedAt);
+        }),
+      ),
   );
 });
