@@ -3,6 +3,7 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeURL from "node:url";
 
 const require = NodeModule.createRequire(import.meta.url);
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone repair script has no Effect runtime.
@@ -176,7 +177,55 @@ export function ensureElectronRuntime() {
   return electronPath;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function tryRealpath(filePath) {
+  try {
+    return NodeFS.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+function normalizeFileUrlForComparison(fileUrl, platform = hostPlatform) {
+  return platform === "win32" ? fileUrl.toLowerCase() : fileUrl;
+}
+
+export function isDirectCliInvocation(
+  argvEntry = process.argv[1],
+  moduleUrl = import.meta.url,
+  cwd = process.cwd(),
+  platform = hostPlatform,
+) {
+  if (
+    typeof argvEntry !== "string" ||
+    argvEntry.length === 0 ||
+    typeof moduleUrl !== "string" ||
+    moduleUrl.length === 0
+  ) {
+    return false;
+  }
+
+  const resolvedArgvPath = NodePath.resolve(cwd, argvEntry);
+  const expectedUrl = normalizeFileUrlForComparison(moduleUrl, platform);
+  const directUrl = normalizeFileUrlForComparison(
+    NodeURL.pathToFileURL(resolvedArgvPath).href,
+    platform,
+  );
+  if (expectedUrl === directUrl) {
+    return true;
+  }
+
+  const realArgvPath = tryRealpath(resolvedArgvPath);
+  if (realArgvPath === resolvedArgvPath) {
+    return false;
+  }
+
+  return (
+    expectedUrl ===
+    normalizeFileUrlForComparison(NodeURL.pathToFileURL(realArgvPath).href, platform)
+  );
+}
+
+if (isDirectCliInvocation()) {
   const electronPath = ensureElectronRuntime();
   process.stdout.write(`${electronPath}\n`);
 }
