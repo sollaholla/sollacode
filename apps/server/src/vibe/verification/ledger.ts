@@ -145,13 +145,15 @@ export function ledgerCheckKey(
 interface LedgerDirs {
   readonly entries: string;
   readonly latest: string;
+  readonly latestDeploy: string;
 }
 
 function ensureLedgerDirs(store: ReceiptStore): LedgerDirs | undefined {
   const root = ensurePrivateDirectory(store.ledger);
   const entries = root && ensurePrivateDirectory(NodePath.join(root, "entries"));
   const latest = root && ensurePrivateDirectory(NodePath.join(root, "latest"));
-  return entries && latest ? { entries, latest } : undefined;
+  const latestDeploy = root && ensurePrivateDirectory(NodePath.join(root, "latest-deploy"));
+  return entries && latest && latestDeploy ? { entries, latest, latestDeploy } : undefined;
 }
 
 function encodeBoundedEntry(entry: VerificationLedgerEntry): string {
@@ -189,9 +191,9 @@ async function readLedgerFile(path: string): Promise<VerificationLedgerEntry | u
 }
 
 /**
- * Persists a passing verification ledger entry under both its exact
- * `(repositoryRoot, checkId, inputHash)` key and its `(repositoryRoot, checkId)`
- * latest pointer.
+ * Persists a passing verification ledger entry under its exact
+ * `(repositoryRoot, checkId, inputHash)` key, its `(repositoryRoot, checkId)`
+ * latest pointer, and (when `stage === "deploy"`) its deploy-stage baseline pointer.
  */
 export async function recordLedgerEntry(
   store: ReceiptStore,
@@ -207,13 +209,18 @@ export async function recordLedgerEntry(
   );
   writeFileAtomic(entryPath, encoded);
 
-  const latestPath = NodePath.join(
-    dirs.latest,
-    `${ledgerCheckKey(entry.repositoryRoot, entry.checkId)}.json`,
-  );
+  const checkFile = `${ledgerCheckKey(entry.repositoryRoot, entry.checkId)}.json`;
+  const latestPath = NodePath.join(dirs.latest, checkFile);
   const previous = await readLedgerFile(latestPath);
   if (!previous || entry.verifiedAt >= previous.verifiedAt) {
     writeFileAtomic(latestPath, encoded);
+  }
+  if (entry.stage === "deploy") {
+    const latestDeployPath = NodePath.join(dirs.latestDeploy, checkFile);
+    const previousDeploy = await readLedgerFile(latestDeployPath);
+    if (!previousDeploy || entry.verifiedAt >= previousDeploy.verifiedAt) {
+      writeFileAtomic(latestDeployPath, encoded);
+    }
   }
   return true;
 }
@@ -285,25 +292,37 @@ export async function lookupVerifiedLedgerMatch(
   return intact ? { entry, receipt } : undefined;
 }
 
-/** Looks up the newest passing ledger entry recorded for `(repositoryRoot, checkId)`. */
+/**
+ * Looks up the newest passing ledger entry recorded for `(repositoryRoot, checkId)`.
+ * When `stage: "deploy"` is requested, prefers the newest deploy-stage entry so
+ * intermediate branch runs do not overwrite Deploy's diff baseline, falling back
+ * to `latest/` when no deploy-stage entry exists yet.
+ */
 export async function latestLedgerEntry(
   store: ReceiptStore,
-  query: { readonly repositoryRoot: string; readonly checkId: string },
+  query: {
+    readonly repositoryRoot: string;
+    readonly checkId: string;
+    readonly stage?: "deploy";
+  },
 ): Promise<VerificationLedgerEntry | undefined> {
-  const latestPath = NodePath.join(
-    store.ledger,
-    "latest",
-    `${ledgerCheckKey(query.repositoryRoot, query.checkId)}.json`,
-  );
-  const entry = await readLedgerFile(latestPath);
-  if (!entry) return undefined;
-  if (
-    !sameVerificationRepositoryRoot(entry.repositoryRoot, query.repositoryRoot) ||
-    entry.checkId !== query.checkId
-  ) {
-    return undefined;
+  const checkFile = `${ledgerCheckKey(query.repositoryRoot, query.checkId)}.json`;
+  const readChecked = async (subDir: string) => {
+    const entry = await readLedgerFile(NodePath.join(store.ledger, subDir, checkFile));
+    if (
+      !entry ||
+      !sameVerificationRepositoryRoot(entry.repositoryRoot, query.repositoryRoot) ||
+      entry.checkId !== query.checkId
+    ) {
+      return undefined;
+    }
+    return entry;
+  };
+  if (query.stage === "deploy") {
+    const deployEntry = await readChecked("latest-deploy");
+    if (deployEntry) return deployEntry;
   }
-  return entry;
+  return readChecked("latest");
 }
 
 /**
@@ -358,6 +377,7 @@ export async function pruneLedger(
 ): Promise<void> {
   const entriesDir = NodePath.join(store.ledger, "entries");
   const latestDir = NodePath.join(store.ledger, "latest");
+  const latestDeployDir = NodePath.join(store.ledger, "latest-deploy");
 
   const listJsonFiles = async (directory: string) => {
     let dir: NodeFS.Dir;
@@ -379,29 +399,22 @@ export async function pruneLedger(
     return files.toSorted((left, right) => right.mtimeMs - left.mtimeMs);
   };
 
-  const entryFiles = await listJsonFiles(entriesDir);
-  let kept = 0;
-  for (const file of entryFiles) {
-    const filePath = NodePath.join(entriesDir, file.name);
-    const entry = await readLedgerFile(filePath);
-    const backing = entry ? await readReceipt(store, entry.receiptId) : undefined;
-    if (entry && backing && kept < maxEntries) {
-      kept += 1;
-      continue;
+  const pruneDirectory = async (directory: string) => {
+    const files = await listJsonFiles(directory);
+    let kept = 0;
+    for (const file of files) {
+      const filePath = NodePath.join(directory, file.name);
+      const entry = await readLedgerFile(filePath);
+      const backing = entry ? await readReceipt(store, entry.receiptId) : undefined;
+      if (entry && backing && kept < maxEntries) {
+        kept += 1;
+        continue;
+      }
+      await NodeFS.promises.rm(filePath, { force: true }).catch(() => undefined);
     }
-    await NodeFS.promises.rm(filePath, { force: true }).catch(() => undefined);
-  }
+  };
 
-  const latestFiles = await listJsonFiles(latestDir);
-  let keptLatest = 0;
-  for (const file of latestFiles) {
-    const filePath = NodePath.join(latestDir, file.name);
-    const entry = await readLedgerFile(filePath);
-    const backing = entry ? await readReceipt(store, entry.receiptId) : undefined;
-    if (entry && backing && keptLatest < maxEntries) {
-      keptLatest += 1;
-      continue;
-    }
-    await NodeFS.promises.rm(filePath, { force: true }).catch(() => undefined);
-  }
+  await pruneDirectory(entriesDir);
+  await pruneDirectory(latestDir);
+  await pruneDirectory(latestDeployDir);
 }

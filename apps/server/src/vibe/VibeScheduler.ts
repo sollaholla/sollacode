@@ -85,6 +85,7 @@ import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlA
 import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
+  citedRunnerChecks,
   classifyVerificationOnlyFailure,
   criterionNames,
   evidencePrompt,
@@ -92,7 +93,7 @@ import {
   ownerCriteriaStatus,
   releaseBlockers,
   reviewBlockers,
-  reviewProofBoundToCommit,
+  reviewProofStrictlyBoundToCommit,
   reviewRevision,
   reviewCriteria,
 } from "./reviewEvidence.ts";
@@ -101,7 +102,16 @@ import {
   typecheckNote,
   typecheckReviewLine,
 } from "./verification/handInTypecheck.ts";
-import { VibeVerification, runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  VERIFICATION_LEDGER_STATUS_HEADER,
+  formatVerificationLedgerStatus,
+} from "./verification/promptStatus.ts";
+import {
+  type CommitChecksReport,
+  VibeVerification,
+  evaluateCommitChecksForPrompt,
+  runnerGateFor,
+} from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -2890,6 +2900,7 @@ export const make = Effect.gen(function* () {
       readonly freshChat: boolean;
       readonly note?: string | null;
       readonly openFindings?: ReadonlyArray<VibeDisciplineGrade>;
+      readonly verificationStatus?: CommitChecksReport | null;
     },
   ): string =>
     vibeWorkerMergeResolutionPrompt({
@@ -2907,12 +2918,14 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
     openFindings: ReadonlyArray<VibeDisciplineGrade>,
     isFreshThread = false,
+    verificationStatus?: CommitChecksReport | null,
   ): string => {
     if (item.mergeResolution) {
       return mergeResolutionPrompt(item, item.mergeResolution, board, context, {
         freshChat: isFreshThread || item.promptSeq === 0,
         note: item.resumeNote,
         openFindings,
+        ...(verificationStatus !== undefined ? { verificationStatus } : {}),
       });
     }
     const brief = itemBrief(item, board, context);
@@ -4021,6 +4034,29 @@ export const make = Effect.gen(function* () {
       const workerThreadId = item.workerThreadId;
       // Only a waiting ticket keeps messages, so none can be added while this one works.
       const held = outstandingMessages(yield* store.listHeldMessages(item.itemId), null);
+      const needsMergeResolutionLedger =
+        item.mergeResolution !== null &&
+        !resolveVibeFastMode(item, board) &&
+        (item.promptText === null || !item.promptText.includes(VERIFICATION_LEDGER_STATUS_HEADER));
+      let workerVerificationStatus: CommitChecksReport | null = null;
+      if (needsMergeResolutionLedger) {
+        const mergeCommit =
+          (item.worktreePath
+            ? yield* headCommit(boards.git, item.worktreePath).pipe(
+                Effect.orElseSucceed(() => null),
+              )
+            : null) ??
+          item.mergeResolution?.reviewedCommit ??
+          null;
+        if (mergeCommit) {
+          workerVerificationStatus = yield* evaluateCommitChecksForPrompt({
+            repositoryRoot: item.repositoryRoot,
+            worktreePath: item.worktreePath,
+            commit: mergeCommit,
+            stage: "merge",
+          });
+        }
+      }
       const compose = (latest: VibeItemRecord, now: string) => {
         if (
           latest.status !== "working" ||
@@ -4030,12 +4066,28 @@ export const make = Effect.gen(function* () {
         ) {
           return null;
         }
-        const finalText =
+        const baseText =
           latest.promptText !== null
             ? latest.resumeNote && latest.resumeNote.trim().length > 0
               ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
               : latest.promptText
-            : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
+            : defaultWorkerPrompt(
+                latest,
+                board,
+                context,
+                openFindings,
+                isFreshThread,
+                workerVerificationStatus,
+              );
+        const extraLedgerLines =
+          latest.promptText !== null &&
+          latest.mergeResolution !== null &&
+          !resolveVibeFastMode(latest, board) &&
+          !baseText.includes(VERIFICATION_LEDGER_STATUS_HEADER)
+            ? formatVerificationLedgerStatus(workerVerificationStatus, "builder")
+            : [];
+        const finalText =
+          extraLedgerLines.length > 0 ? `${baseText}\n\n${extraLedgerLines.join("\n")}` : baseText;
         const standard = !resolveVibeFastMode(latest, board) && !latest.mergeResolution;
         const { inspection: _previous, ...base } = latest;
         const guided =
@@ -4126,26 +4178,39 @@ export const make = Effect.gen(function* () {
           (): VibeMergeResolutionCheckout => ({ kind: "edited", reason: "Git could not read it" }),
         ),
       );
-      return { checkout, targetBranch, review: latest };
+      return { checkout, targetBranch, review: latest, repositoryRoot };
     },
   );
 
   /**
    * True when a passed review still speaks for a merge resolution built on it.
-   * Owner attestations, runner receipts and attested CI prove only the reviewed
-   * commit, and required runner commands must pass at the commit that lands, so
-   * any of them means the resolution needs its own review round.
+   * `[owner]` criteria, owner attestations and attested CI remain strictly
+   * bound to the reviewed commit. Cited runner receipts and required `item`-
+   * scoped runner commands carry forward when their content-hashed `inputHash`
+   * is verified unchanged (and artifacts intact) on the merged HEAD.
    */
-  const reviewProofCarriesOver = (item: VibeItemRecord, review: VibeReviewRecord) =>
-    Effect.gen(function* () {
-      if (reviewProofBoundToCommit(item, review)) return false;
-      const runner = yield* runnerGateFor({
-        repositoryRoot: item.repositoryRoot,
-        worktreePath: item.worktreePath,
-        commit: review.reviewedCommit,
-      });
-      return runner.provenReceipts.size === 0 && runner.blockers.length === 0;
+  const reviewProofCarriesOver = Effect.fn("VibeScheduler.reviewProofCarriesOver")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    mergedHeadCommit: string | null,
+    repositoryRoot: string | null | undefined = item.repositoryRoot,
+  ) {
+    if (reviewProofStrictlyBoundToCommit(item, review)) return false;
+    if (!mergedHeadCommit) return false;
+    const cited = citedRunnerChecks(review);
+    const mergedRunner = yield* runnerGateFor({
+      repositoryRoot: repositoryRoot ?? item.repositoryRoot,
+      worktreePath: item.worktreePath,
+      commit: mergedHeadCommit,
     });
+    if (mergedRunner.blockers.length > 0) return false;
+    for (const check of cited) {
+      if (!check.receiptId) return false;
+      const proven = mergedRunner.provenReceipts.get(check.receiptId);
+      if (!proven || !proven.criteria.includes(check.criterion)) return false;
+    }
+    return true;
+  });
 
   /**
    * Sends a handed-in merge resolution straight to the Release Agent when its
@@ -4183,10 +4248,12 @@ export const make = Effect.gen(function* () {
       yield* note(item, "Full review: nothing changed since the Merge Agent sent it back.");
       return false;
     }
-    if (!(yield* reviewProofCarriesOver(item, review))) {
+    if (!(yield* reviewProofCarriesOver(item, review, checkout.head, classified.repositoryRoot))) {
       yield* note(
         item,
-        "Full review: the passed review's proof is bound to its commit (owner attestation, runner or attested CI).",
+        reviewProofStrictlyBoundToCommit(item, review)
+          ? "Full review: the passed review's proof is bound to its commit (owner attestation or attested CI)."
+          : "Full review: the passed review's proof is bound to its commit or invalidated on the merged HEAD (stale or missing runner verification).",
       );
       return false;
     }
@@ -5039,6 +5106,17 @@ export const make = Effect.gen(function* () {
       const previousFailed = failed.length >= 2 ? (failed.at(-2) ?? null) : null;
       const latestGrade = latestFailed ? lowestVibeGrade(latestFailed.grades) : null;
       const previousGrade = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
+      const advisorVerificationStatus =
+        item.advisorReason === "stuck" &&
+        latestFailed?.reviewedCommit &&
+        !resolveVibeFastMode(item, board)
+          ? yield* evaluateCommitChecksForPrompt({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: latestFailed.reviewedCommit,
+              stage: "review",
+            })
+          : null;
 
       const saved = yield* patchItem(item, (latest, now) => {
         if (
@@ -5059,6 +5137,7 @@ export const make = Effect.gen(function* () {
                   grades: latestFailed.grades,
                   summary: latestFailed.summary,
                   advisorGuidance: guidance,
+                  verificationStatus: advisorVerificationStatus,
                   ...(!guidance && previousGrade !== null && latestGrade !== null
                     ? {
                         stalled: {
@@ -7040,15 +7119,26 @@ export const make = Effect.gen(function* () {
         }
         return;
       }
+      const revisionVerificationStatus =
+        !resolveVibeFastMode(item, board) && review.reviewedCommit
+          ? yield* evaluateCommitChecksForPrompt({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: review.reviewedCommit,
+              stage: item.mergeResolution ? "merge" : "review",
+            })
+          : null;
       const prompt = item.mergeResolution
         ? mergeResolutionPrompt(item, item.mergeResolution, board, context, {
             freshChat: false,
             openFindings: review.grades,
+            verificationStatus: revisionVerificationStatus,
           })
         : vibeWorkerRevisionPrompt({
             item: itemBrief(item, board, context),
             grades: review.grades,
             summary: review.summary,
+            verificationStatus: revisionVerificationStatus,
             ...(gradeStalled && previousLowest !== null && latestLowest !== null
               ? {
                   stalled: {
@@ -7188,6 +7278,15 @@ export const make = Effect.gen(function* () {
       review.fastMode === true
         ? null
         : typecheckReviewLine(yield* knownTypecheck(item, review.reviewedCommit));
+    const verificationStatus =
+      review.fastMode === true || !review.reviewedCommit
+        ? null
+        : yield* evaluateCommitChecksForPrompt({
+            repositoryRoot: item.repositoryRoot,
+            worktreePath: item.worktreePath,
+            commit: review.reviewedCommit,
+            stage: "review",
+          });
     const fullPrompt = (lockedDisciplines: ReadonlyArray<string>) => ({
       text: vibeReviewerPrompt({
         item: brief,
@@ -7198,6 +7297,7 @@ export const make = Effect.gen(function* () {
         ownerSteering,
         ownerDecisions,
         typecheck,
+        verificationStatus,
       }),
       deltaBaseCommit: null as string | null,
     });
@@ -7249,6 +7349,7 @@ export const make = Effect.gen(function* () {
         ownerSteering,
         ownerDecisions,
         typecheck,
+        verificationStatus,
         lockedDisciplines,
         previousReviewedCommit,
         priorPassedCommit,
@@ -8664,7 +8765,12 @@ export const make = Effect.gen(function* () {
             const classified = yield* classifyResolutionCheckout(member, board, context, latest);
             return (
               classified?.checkout.kind === "resolution-only" &&
-              (yield* reviewProofCarriesOver(member, latest))
+              (yield* reviewProofCarriesOver(
+                member,
+                latest,
+                classified.checkout.head,
+                classified.repositoryRoot,
+              ))
             );
           });
           if (!latest?.workspaceFingerprint) {
@@ -8886,6 +8992,21 @@ export const make = Effect.gen(function* () {
               .latestReview(targetItem.itemId)
               .pipe(Effect.orElseSucceed(() => Option.none())),
           );
+          const conflictCommit =
+            (targetItem.worktreePath
+              ? yield* headCommit(boards.git, targetItem.worktreePath).pipe(
+                  Effect.orElseSucceed(() => null),
+                )
+              : null) ?? (passed?.status === "passed" ? passed.reviewedCommit : null);
+          const conflictVerificationStatus =
+            !resolveVibeFastMode(targetItem, board) && conflictCommit
+              ? yield* evaluateCommitChecksForPrompt({
+                  repositoryRoot: targetItem.repositoryRoot,
+                  worktreePath: targetItem.worktreePath,
+                  commit: conflictCommit,
+                  stage: "merge",
+                })
+              : null;
           yield* patchItem(targetItem, (latest, now) => {
             if (
               latest.status !== "merging" &&
@@ -8911,6 +9032,7 @@ export const make = Effect.gen(function* () {
             };
             const prompt = mergeResolutionPrompt(latest, mergeResolution, board, context, {
               freshChat: latest.workerThreadId === null,
+              verificationStatus: conflictVerificationStatus,
             });
             return {
               ...latest,
@@ -10027,6 +10149,18 @@ export const make = Effect.gen(function* () {
           prepared.success.kind === "clean" ? targetBranch : (item.baseBranch ?? targetBranch),
           releaseOwnerSteering,
         );
+        const candidateMergeCommit =
+          groupCandidate?.commit ??
+          (yield* headCommit(boards.git, auditDirectory).pipe(Effect.orElseSucceed(() => null)));
+        const releaseVerificationStatus =
+          board.fastRelease !== true && candidateMergeCommit
+            ? yield* evaluateCommitChecksForPrompt({
+                repositoryRoot,
+                worktreePath: auditDirectory,
+                commit: candidateMergeCommit,
+                stage: "merge",
+              })
+            : null;
         const prompt = vibeReleaseAgentPrompt({
           item: {
             ...itemBrief(item, board, context),
@@ -10050,6 +10184,7 @@ export const make = Effect.gen(function* () {
           ownerSteering: releaseOwnerSteering,
           ownerDecisions: yield* ownerDecisionsBrief(item),
           unreviewedResolution,
+          verificationStatus: releaseVerificationStatus,
           ...(flaggedDocsScreenshots.length > 0 ? { flaggedDocsScreenshots } : {}),
         });
         const now = yield* nowIso;
@@ -13242,6 +13377,26 @@ export const make = Effect.gen(function* () {
     return exclusions;
   });
 
+  const deployVerificationStatus = Effect.fn("VibeScheduler.deployVerificationStatus")(function* (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    workspaceRoot: string,
+  ) {
+    if (execution.fastDeploy === true) return null;
+    const commit =
+      release.deployedCommit ??
+      release.landedCommits.at(-1) ??
+      (yield* resolveVibeDeployCommit(boards.git, workspaceRoot, release.baseBranch).pipe(
+        Effect.orElseSucceed(() => null),
+      ));
+    if (!commit) return null;
+    return yield* evaluateCommitChecksForPrompt({
+      repositoryRoot: workspaceRoot,
+      commit,
+      stage: "deploy",
+    });
+  });
+
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
@@ -13252,10 +13407,12 @@ export const make = Effect.gen(function* () {
       steering: string;
       waivers: string | null;
     }> = [],
+    verificationStatus: CommitChecksReport | null = null,
   ) => {
     const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
     return vibeDeployAgentPrompt({
       ownerExclusions,
+      verificationStatus,
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
@@ -13663,6 +13820,7 @@ export const make = Effect.gen(function* () {
           context,
           workspaceRoot,
           yield* deployOwnerExclusions(saved, saved.deployExecution ?? execution),
+          yield* deployVerificationStatus(saved, saved.deployExecution ?? execution, workspaceRoot),
         );
         if (!(yield* validateExecution(saved))) return;
         const dispatched = yield* dispatchTurn({
@@ -13845,6 +14003,7 @@ export const make = Effect.gen(function* () {
           context,
           workspaceRoot,
           yield* deployOwnerExclusions(release, execution),
+          yield* deployVerificationStatus(release, execution, workspaceRoot),
         );
         const sent = yield* dispatchTurn({
           commandId: `vibe-deploy-retry:${deployThreadId}:${randomSuffix()}`,

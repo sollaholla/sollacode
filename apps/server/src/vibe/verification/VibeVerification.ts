@@ -12,7 +12,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { ProjectId, ThreadId, VibeItemId } from "@t3tools/contracts";
+import {
+  isVibeDeployThreadId,
+  isVibeReleaseThreadId,
+  type ProjectId,
+  type ThreadId,
+  type VibeItemId,
+} from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
 import { ServerConfig } from "../../config.ts";
@@ -33,15 +39,17 @@ import { storagePolicy, worktreeReserveBytes } from "../vibeStoragePolicy.ts";
 import {
   CommandCriteria,
   type VerificationCommand,
+  type VerificationCommandScope,
   type VerificationProject,
   commandHash,
+  commandScope,
   loadVerificationConfig,
   insideCheckout,
   programProblem,
   projectFor,
   stateOverlaps,
 } from "./config.ts";
-import { hashFile, isWindows, sha256Hex } from "./files.ts";
+import { hashFile, isWindows, readBoundedFile, sha256Hex } from "./files.ts";
 import {
   HAND_IN_CHECK_LIMIT,
   type HandInItem,
@@ -112,6 +120,7 @@ import {
   type GitSource,
   changedPaths,
   createCommitTreeReader,
+  headCommit,
   openObjectStore,
   resolveCommit,
   resolveCommitIn,
@@ -148,6 +157,7 @@ export type CommitCheckStatus = "valid" | "stale" | "missing";
 
 export interface VerificationCommandView {
   readonly id: string;
+  readonly scope: VerificationCommandScope;
   readonly required: boolean;
   readonly unsupported?: string;
   readonly snapshot: { readonly kind: "full" | "partial"; readonly roots: ReadonlyArray<string> };
@@ -197,6 +207,7 @@ export interface ReceiptSummary {
 
 export interface EvaluatedCommitCheck {
   readonly checkId: string;
+  readonly scope: VerificationCommandScope;
   readonly adHoc: boolean;
   readonly required: boolean;
   readonly criteria: ReadonlyArray<string>;
@@ -1479,8 +1490,124 @@ export const makeWith = (options: VerificationOptions = {}) =>
         catch: () => fail("The runner's receipts could not be read or written."),
       });
 
-    /** The reviewer's own review, item, repository and exact commit. Nothing comes from the caller. */
+    /**
+     * Reads HEAD for either a primary repository checkout or a git worktree whose
+     * `.git` file points inside `repositoryRoot/.git`, without spawning git.
+     */
+    const checkoutHeadCommit = (
+      checkoutPath: string | null | undefined,
+      repositoryRoot: string | null | undefined,
+    ): string | undefined => {
+      if (!checkoutPath) return undefined;
+      const direct = headCommit(checkoutPath);
+      if (direct) return direct;
+      const dotGitPath = NodePath.join(checkoutPath, ".git");
+      const raw = readBoundedFile(dotGitPath, 4096, { singleLink: true })?.toString("utf8").trim();
+      const match = raw ? /^gitdir:\s*(.+)$/mu.exec(raw) : null;
+      const gitDirRaw = match?.[1]?.trim();
+      if (!gitDirRaw) return undefined;
+      const gitDir = NodePath.resolve(checkoutPath, gitDirRaw);
+      const commonGitDir = repositoryRoot ? NodePath.join(repositoryRoot, ".git") : undefined;
+      if (commonGitDir && !insideCheckout(gitDir, commonGitDir)) return undefined;
+      const headRaw = readBoundedFile(NodePath.join(gitDir, "HEAD"), 4096, { singleLink: true })
+        ?.toString("utf8")
+        .trim();
+      if (!headRaw) return undefined;
+      if (/^[0-9a-f]{40,64}$/u.test(headRaw)) return headRaw;
+      const ref = /^ref: (.+)$/u.exec(headRaw)?.[1];
+      if (
+        !ref ||
+        !/^[A-Za-z0-9._/-]+$/u.test(ref) ||
+        ref.split("/").some((part) => part === ".." || part === "")
+      ) {
+        return undefined;
+      }
+      const refBase = commonGitDir ?? gitDir;
+      const loose = readBoundedFile(NodePath.join(refBase, ...ref.split("/")), 4096, {
+        singleLink: true,
+      })
+        ?.toString("utf8")
+        .trim();
+      if (loose && /^[0-9a-f]{40,64}$/u.test(loose)) return loose;
+      const packed = readBoundedFile(NodePath.join(refBase, "packed-refs"), 8 * 1024 * 1024, {
+        singleLink: true,
+      });
+      for (const line of packed?.toString("utf8").split("\n") ?? []) {
+        const [oid, name] = line.trim().split(" ");
+        if (name === ref && oid && /^[0-9a-f]{40,64}$/u.test(oid)) return oid;
+      }
+      return undefined;
+    };
+
+    /**
+     * Resolves the caller chat's authoritative verification scope (Reviewer,
+     * Merge Agent, or Deploy Agent). Nothing comes from the caller arguments.
+     */
     const scopeFor = Effect.fn("VibeVerification.scopeFor")(function* (threadId: ThreadId) {
+      if (isVibeReleaseThreadId(threadId)) {
+        const item = yield* vibeStore.getItemByReleaseThread(threadId).pipe(
+          Effect.mapError(() => fail("Could not read this chat's merge audit item.")),
+          Effect.flatMap(Effect.fromOption),
+          Effect.mapError(() => fail("This chat is not auditing a Vibe merge.")),
+        );
+        let mergeCommit: string | null = null;
+        let mergeWorktreePath: string | null | undefined = item.worktreePath;
+        if (item.mergeGroupId != null && typeof vibeStore.listMergeGroups === "function") {
+          const groups = yield* vibeStore
+            .listMergeGroups(item.projectId)
+            .pipe(Effect.orElseSucceed(() => []));
+          const group = groups.find((entry) => entry.groupId === item.mergeGroupId);
+          if (group?.candidate) {
+            mergeCommit = group.candidate.commit;
+            mergeWorktreePath = group.candidate.checkout;
+          }
+        }
+        if (!mergeCommit) {
+          mergeCommit = checkoutHeadCommit(mergeWorktreePath, item.repositoryRoot) ?? null;
+        }
+        if (!mergeCommit && typeof vibeStore.latestReview === "function") {
+          const latest = yield* vibeStore
+            .latestReview(item.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(latest)) {
+            mergeCommit = latest.value.reviewedCommit;
+          }
+        }
+        return {
+          kind: "merge" as const,
+          stage: "merge" as const,
+          projectId: item.projectId,
+          repositoryRoot: item.repositoryRoot,
+          worktreePath: mergeWorktreePath,
+          commit: mergeCommit,
+          canRun: false as const,
+          workerThreadId: item.workerThreadId,
+          allowAdHoc: true,
+        };
+      }
+      if (isVibeDeployThreadId(threadId)) {
+        const release = yield* vibeStore.getReleaseByDeployThread(threadId).pipe(
+          Effect.mapError(() => fail("Could not read this chat's deployment.")),
+          Effect.flatMap(Effect.fromOption),
+          Effect.mapError(() => fail("This chat is not running a Vibe deployment.")),
+        );
+        const deployCommit =
+          release.deployedCommit ??
+          release.landedCommits.at(-1) ??
+          (release.workspaceRoot ? headCommit(release.workspaceRoot) : undefined) ??
+          null;
+        return {
+          kind: "deploy" as const,
+          stage: "deploy" as const,
+          projectId: release.projectId,
+          repositoryRoot: release.workspaceRoot,
+          worktreePath: null,
+          commit: deployCommit,
+          canRun: release.deployStatus === "running",
+          workerThreadId: null,
+          allowAdHoc: false,
+        };
+      }
       const review = yield* vibeStore.getReviewByThread(threadId).pipe(
         Effect.mapError(() => fail("Could not read this chat's review.")),
         Effect.flatMap(Effect.fromOption),
@@ -1491,7 +1618,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
         Effect.flatMap(Effect.fromOption),
         Effect.mapError(() => fail("The reviewed item no longer exists.")),
       );
-      return { review, item };
+      return {
+        kind: "review" as const,
+        stage: "review" as const,
+        projectId: item.projectId,
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: item.worktreePath,
+        commit: review.reviewedCommit,
+        canRun: isReviewOpenToReviewer(item, review),
+        workerThreadId: item.workerThreadId,
+        allowAdHoc: true,
+        review,
+        item,
+      };
     });
 
     /**
@@ -1614,16 +1753,24 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
     const list: VibeVerificationShape["list"] = (threadId) =>
       Effect.gen(function* () {
-        const { review, item } = yield* scopeFor(threadId);
-        const setup = configured(item.repositoryRoot, item.worktreePath);
-        const fullAccess = yield* hasFullAccessForItem(item);
+        const scope = yield* scopeFor(threadId);
+        const setup = configured(scope.repositoryRoot, scope.worktreePath);
+        const fullAccess = scope.allowAdHoc
+          ? yield* hasFullAccessForItem({ workerThreadId: scope.workerThreadId })
+          : false;
         const adHoc =
-          !("project" in setup) && setup.broken
+          !scope.allowAdHoc || (!("project" in setup) && setup.broken)
             ? null
             : fullAccess
-              ? adHocHostReady(item.repositoryRoot, item.worktreePath)
+              ? adHocHostReady(scope.repositoryRoot, scope.worktreePath)
               : null;
-        const commit = review.reviewedCommit;
+        const commit = scope.commit;
+        const missingCommitReason =
+          scope.kind === "deploy"
+            ? "This deployment has no exact commit to verify."
+            : scope.kind === "merge"
+              ? "This merge audit has no exact commit to verify."
+              : "This review has no exact commit to verify.";
 
         if (!("project" in setup)) {
           if (!adHoc) return { enabled: false, reason: setup.reason, commands: [] };
@@ -1682,7 +1829,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           return {
             enabled: true,
             adHocSupported: true,
-            ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
+            ...(commit ? { commit } : { reason: missingCommitReason }),
             hint: "Ad-hoc isolated worktree verification is active on this Full Access board (no vibe-verification.json needed). Call vibe_verification with action='run' and argv=[...] (e.g. ['flutter','test','<test>'], ['pytest','<test>'], ['python','-m','unittest','<test>'], ['pnpm','exec','vp','test','run','<test>'], or ['node','--test','<file>']) and criteria=['C1', …] naming the criteria the command proves, to run commands against a clean temporary checkout of this exact commit with your host toolchains and obtain a Solla-proven receipt. The receipt can be cited only for those criteria.",
             commands: [],
             adHocReceipts,
@@ -1741,6 +1888,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
                   latestLedgerEntry(setup.store, {
                     repositoryRoot: project.repositoryRoot,
                     checkId: command.id,
+                    ...(scope.stage === "deploy" ? { stage: "deploy" as const } : {}),
                   }),
                 )
               : undefined;
@@ -1813,6 +1961,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
                   : undefined;
           commands.push({
             id: command.id,
+            scope: commandScope(command),
             required: command.required === true,
             ...(command.unsupported ? { unsupported: command.unsupported } : {}),
             snapshot: command.includeRoots
@@ -1891,7 +2040,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           enabled: true,
           hint: `Cite a receipt only for a criterion its command lists in criteria (ad-hoc runs: the criteria given with argv). A command with no criteria proves none until the owner binds it in vibe-verification.json${adHoc ? "; use an ad-hoc run with criteria instead" : ""}.`,
           ...(adHoc ? { adHocSupported: true } : {}),
-          ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
+          ...(commit ? { commit } : { reason: missingCommitReason }),
           ...(tree ? { tree } : {}),
           commands,
           ...(adHocReceipts.length > 0 ? { adHocReceipts } : {}),
@@ -1900,8 +2049,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
     const get: VibeVerificationShape["get"] = (threadId, receiptId, waitSeconds) =>
       Effect.gen(function* () {
-        const { review, item } = yield* scopeFor(threadId);
-        const setup = configured(item.repositoryRoot, item.worktreePath);
+        const scope = yield* scopeFor(threadId);
+        const setup = configured(scope.repositoryRoot, scope.worktreePath);
         const receiptStore = "project" in setup ? setup.store : !setup.broken ? store : undefined;
         if (!receiptStore) {
           return yield* fail(
@@ -1909,11 +2058,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
         }
         const found = yield* io(() => readReceipt(receiptStore, receiptId));
-        const realRepo = item.repositoryRoot ? realPathSafe(item.repositoryRoot) : undefined;
+        const realRepo = scope.repositoryRoot ? realPathSafe(scope.repositoryRoot) : undefined;
         const allowedRoots = [
           "project" in setup ? setup.project.repositoryRoot : undefined,
           realRepo,
-          item.repositoryRoot ?? undefined,
+          scope.repositoryRoot ?? undefined,
         ].filter((v): v is string => Boolean(v));
         if (
           !found ||
@@ -1926,7 +2075,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           receipt = (yield* io(() => readReceipt(receiptStore, receiptId))) ?? found;
         }
         return yield* io(async () => {
-          const reviewedCommit = review.reviewedCommit;
+          const targetCommit = scope.commit;
           let provesCommit =
             "project" in setup && !receipt.adHoc
               ? await provesOwnCommit(receiptStore, receipt, setup.project)
@@ -1935,16 +2084,16 @@ export const makeWith = (options: VerificationOptions = {}) =>
                   commit: receipt.commit,
                   commandHash: receipt.commandHash,
                 }));
-          // When viewing a receipt from an earlier commit during review of a
-          // newer commit, prove it only if its content-hashed inputs match.
-          if (reviewedCommit && receipt.commit !== reviewedCommit) {
+          // When viewing a receipt from an earlier commit during review, merge, or
+          // deploy of a newer commit, prove it only if its content-hashed inputs match.
+          if (targetCommit && receipt.commit !== targetCommit) {
             provesCommit = false;
             if (receipt.inputHash) {
               const hashProgram = makeProgramHasher();
               if ("project" in setup && !receipt.adHoc) {
                 const command = setup.project.commands.find((c) => c.id === receipt.commandId);
                 const reader = command
-                  ? await openCommitReader(setup.project, reviewedCommit)
+                  ? await openCommitReader(setup.project, targetCommit)
                   : undefined;
                 if (command && reader) {
                   const fp = await computeCommandFingerprint(
@@ -1966,7 +2115,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
                   checkId: receipt.commandId,
                   inputHash: receipt.inputHash,
                 });
-                const adHoc = adHocHostReady(item.repositoryRoot, item.worktreePath);
+                const adHoc = adHocHostReady(scope.repositoryRoot, scope.worktreePath);
                 const gitSource =
                   "project" in setup
                     ? setup.project
@@ -1975,7 +2124,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
                       : undefined;
                 const reader =
                   entry?.adHocSpec && gitSource
-                    ? await openCommitReader(gitSource, reviewedCommit)
+                    ? await openCommitReader(gitSource, targetCommit)
                     : undefined;
                 if (entry && reader) {
                   const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
@@ -2012,12 +2161,26 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const run: VibeVerificationShape["run"] = (threadId, commandId, requestedWait) =>
       Effect.gen(function* () {
         const waitSeconds = verificationWaitSeconds(requestedWait);
-        const { review, item } = yield* scopeFor(threadId);
-        if (!isReviewOpenToReviewer(item, review))
-          return yield* fail("Only the open review can start a run.");
-        const commit = review.reviewedCommit;
-        if (!commit) return yield* fail("This review has no exact commit to verify.");
-        const setup = configured(item.repositoryRoot, item.worktreePath);
+        const scope = yield* scopeFor(threadId);
+        if (scope.kind === "merge") {
+          return yield* fail("Merge Agent chats have read-only access to the verification runner.");
+        }
+        if (!scope.canRun) {
+          return yield* fail(
+            scope.kind === "deploy"
+              ? "Only an actively running deployment can start a verification run."
+              : "Only the open review can start a run.",
+          );
+        }
+        const commit = scope.commit;
+        if (!commit) {
+          return yield* fail(
+            scope.kind === "deploy"
+              ? "This deployment has no exact commit to verify."
+              : "This review has no exact commit to verify.",
+          );
+        }
+        const setup = configured(scope.repositoryRoot, scope.worktreePath);
         if (!("project" in setup)) return yield* fail(setup.reason);
         const { project } = setup;
         const command = project.commands.find((entry) => entry.id === commandId);
@@ -2047,11 +2210,42 @@ export const makeWith = (options: VerificationOptions = {}) =>
               (receipt) => receiptProves(setup.store, receipt, { commit, commandHash: hash }),
             ),
           );
-          if (existing)
+          if (existing) {
+            if (scope.stage === "deploy" && existing.inputHash && existing.inputScope) {
+              const reader = yield* Effect.promise(() => openCommitReader(project, commit));
+              const fp = reader
+                ? yield* Effect.promise(() =>
+                    computeCommandFingerprint(reader, project, command, makeProgramHasher()),
+                  )
+                : undefined;
+              if (fp && fp.inputHash === existing.inputHash) {
+                const toolSha256 = fp.toolSha256 ?? existing.tool?.sha256;
+                yield* io(() =>
+                  recordLedgerEntry(setup.store, {
+                    version: 1,
+                    repositoryRoot: existing.repositoryRoot,
+                    checkId: existing.commandId,
+                    inputHash: existing.inputHash!,
+                    inputScope: existing.inputScope!,
+                    commandHash: existing.commandHash,
+                    ...(toolSha256 ? { toolSha256 } : {}),
+                    receiptId: existing.receiptId,
+                    commit: existing.commit,
+                    tree: existing.tree ?? fp.tree,
+                    criteria: [...(command.criteria ?? [])],
+                    stage: "deploy",
+                    verifiedAt: existing.finishedAt ?? existing.startedAt,
+                    ...(fp.inputManifestTruncated ? { inputManifestTruncated: true } : {}),
+                    inputBlobs: [...fp.inputBlobs],
+                  }),
+                ).pipe(Effect.ignore);
+              }
+            }
             return {
               receipt: yield* io(() => summary(setup.store, existing, project)),
               reused: true,
             };
+          }
           // Content-hashed carry-forward from the durable ledger when inputs are unchanged.
           const reader = yield* Effect.promise(() => openCommitReader(project, commit));
           const fingerprint = reader
@@ -2069,6 +2263,14 @@ export const makeWith = (options: VerificationOptions = {}) =>
               }),
             );
             if (carried) {
+              if (scope.stage === "deploy" && carried.entry.stage !== "deploy") {
+                yield* io(() =>
+                  recordLedgerEntry(setup.store, {
+                    ...carried.entry,
+                    stage: "deploy",
+                  }),
+                ).pipe(Effect.ignore);
+              }
               const fromCommit =
                 carried.receipt.commit !== commit ? carried.receipt.commit : undefined;
               return {
@@ -2082,7 +2284,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
               };
             }
           }
-          const place = yield* placeRunsFor(item.projectId, project.repositoryRoot);
+          const place = yield* placeRunsFor(scope.projectId, project.repositoryRoot);
           const request: AdHocRequest = {
             store: setup.store,
             runsDirectory: place.runsDirectory,
@@ -2105,7 +2307,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
             try: () => saveReceipt(setup.store, first),
             catch: () => fail("The runner's receipts could not be read or written."),
           });
-          enqueue(request, undefined, fingerprint ? { fingerprint, stage: "review" } : undefined);
+          enqueue(
+            request,
+            undefined,
+            fingerprint ? { fingerprint, stage: scope.stage } : undefined,
+          );
           accepted = true;
           yield* waitForSettled(receiptId, waitSeconds);
           const latest = (yield* io(() => readReceipt(setup.store, receiptId))) ?? first;
@@ -2251,9 +2457,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
     const runAdHoc: VibeVerificationShape["runAdHoc"] = (threadId, input) =>
       Effect.gen(function* () {
-        const { review, item } = yield* scopeFor(threadId);
-        if (!isReviewOpenToReviewer(item, review))
-          return yield* fail("Only the open review can start a run.");
+        const scope = yield* scopeFor(threadId);
+        if (scope.kind !== "review") {
+          return yield* fail("Only a Vibe reviewer can start an ad-hoc verification run.");
+        }
+        const { review, item } = scope;
+        if (!scope.canRun) return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");
         const setup = configured(item.repositoryRoot, item.worktreePath);
@@ -2472,9 +2681,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
     const citeHandIn: VibeVerificationShape["citeHandIn"] = (threadId, receiptId, requested) =>
       Effect.gen(function* () {
-        const { review, item } = yield* scopeFor(threadId);
-        if (!isReviewOpenToReviewer(item, review))
-          return yield* fail("Only the open review can cite this check.");
+        const scope = yield* scopeFor(threadId);
+        if (scope.kind !== "review") {
+          return yield* fail("Only a Vibe reviewer can cite the hand-in typecheck.");
+        }
+        const { review, item } = scope;
+        if (!scope.canRun) return yield* fail("Only the open review can cite this check.");
         const criteria = yield* checkedCriteria(requested);
         const setup = configured(item.repositoryRoot, item.worktreePath);
         if (!("project" in setup) && setup.broken) return yield* fail(setup.reason);
@@ -2572,9 +2784,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
       const receiptStore = "project" in setup ? setup.store : adHoc!.store;
       const repoRoot = "project" in setup ? setup.project.repositoryRoot : adHoc!.repositoryRoot;
       const gitSource =
-        "project" in setup ? setup.project : yield* Effect.promise(() => adHocGitSource(adHoc!));
+        "project" in setup
+          ? setup.project
+          : yield* Effect.promise((signal) => adHocGitSource(adHoc!, signal));
       const reader = gitSource
-        ? yield* Effect.promise(() => openCommitReader(gitSource, commit))
+        ? yield* Effect.promise((signal) => openCommitReader(gitSource, commit, signal))
         : undefined;
       const hashProgram = makeProgramHasher();
       const checks: EvaluatedCommitCheck[] = [];
@@ -2586,9 +2800,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const { project } = setup;
         for (const command of project.commands) {
           const hash = commandHash(project, command);
+          const scope = commandScope(command);
           if (command.unsupported) {
             checks.push({
               checkId: command.id,
+              scope,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2598,8 +2814,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
             continue;
           }
           const fingerprint = reader
-            ? yield* Effect.promise(() =>
-                computeCommandFingerprint(reader, project, command, hashProgram),
+            ? yield* Effect.promise((signal) =>
+                computeCommandFingerprint(reader, project, command, hashProgram, undefined, signal),
               )
             : undefined;
           const exactPassed = yield* io(() =>
@@ -2624,6 +2840,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             const fromCommit = matchedReceipt.commit !== commit ? matchedReceipt.commit : undefined;
             checks.push({
               checkId: command.id,
+              scope,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2648,6 +2865,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             latestLedgerEntry(receiptStore, {
               repositoryRoot: repoRoot,
               checkId: command.id,
+              ...(stage === "deploy" ? { stage: "deploy" as const } : {}),
             }),
           );
           if (prior && fingerprint && prior.inputHash !== fingerprint.inputHash) {
@@ -2655,26 +2873,24 @@ export const makeWith = (options: VerificationOptions = {}) =>
             const nonCommandChanges = rawDiff.changedInputs.filter(
               (c) => c.path !== "<command>" && c.path !== "<tool>",
             );
-            const resolvedDiff =
+            const finalDiff =
               nonCommandChanges.length === 0 && rawDiff.truncated && gitSource
-                ? (() => {
-                    return fallbackDiffFromChangedPaths(gitSource, prior.commit, commit).then(
-                      (fb) => ({
-                        changedInputs: [
-                          ...fb.changedInputs,
-                          ...rawDiff.changedInputs.filter(
-                            (c) => c.path === "<command>" || c.path === "<tool>",
-                          ),
-                        ],
-                        truncated: fb.truncated,
-                        commandChanged: rawDiff.commandChanged,
-                      }),
-                    );
-                  })()
-                : Promise.resolve(rawDiff);
-            const finalDiff = yield* Effect.promise(() => resolvedDiff);
+                ? yield* Effect.promise(() =>
+                    fallbackDiffFromChangedPaths(gitSource, prior.commit, commit).then((fb) => ({
+                      changedInputs: [
+                        ...fb.changedInputs,
+                        ...rawDiff.changedInputs.filter(
+                          (c) => c.path === "<command>" || c.path === "<tool>",
+                        ),
+                      ],
+                      truncated: fb.truncated,
+                      commandChanged: rawDiff.commandChanged,
+                    })),
+                  )
+                : rawDiff;
             checks.push({
               checkId: command.id,
+              scope,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2693,6 +2909,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           }
           checks.push({
             checkId: command.id,
+            scope,
             adHoc: false,
             required: command.required === true,
             criteria: command.criteria ?? [],
@@ -2717,7 +2934,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
         if (!entry.adHoc || !entry.adHocSpec) continue;
         seenAdHocCheckIds.add(entry.checkId);
         const fingerprint = reader
-          ? yield* Effect.promise(() => computeAdHocSpecFingerprint(reader, entry, hashProgram))
+          ? yield* Effect.promise((signal) =>
+              computeAdHocSpecFingerprint(reader, entry, hashProgram, signal),
+            )
           : undefined;
         const exactPassed = yield* io(() =>
           findAsync(
@@ -2746,6 +2965,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const fromCommit = matchedReceipt.commit !== commit ? matchedReceipt.commit : undefined;
           checks.push({
             checkId: entry.checkId,
+            scope: "item",
             adHoc: true,
             required: false,
             criteria: matchedReceipt.criteria ?? entry.criteria,
@@ -2786,6 +3006,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
               : rawDiff;
           checks.push({
             checkId: entry.checkId,
+            scope: "item",
             adHoc: true,
             required: false,
             criteria: entry.criteria,
@@ -2803,6 +3024,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         } else if (fingerprint) {
           checks.push({
             checkId: entry.checkId,
+            scope: "item",
             adHoc: true,
             required: false,
             criteria: entry.criteria,
@@ -2825,6 +3047,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           seenAdHocCheckIds.add(receipt.commandId);
           checks.push({
             checkId: receipt.commandId,
+            scope: "item",
             adHoc: true,
             required: false,
             criteria: receipt.criteria ?? [],
@@ -2930,7 +3153,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
           available: adHoc !== null,
         };
       }
-      const required = setup.project.commands.filter((command) => command.required);
+      const required = setup.project.commands.filter(
+        (command) => command.required && commandScope(command) !== "whole-system",
+      );
       if (!commit)
         return {
           provenReceipts: new Map<string, ProvenReceipt>(),
@@ -2992,7 +3217,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             adHoc: false,
             criteria: command.criteria ?? [],
           });
-        if (command.required && passed.length === 0) {
+        if (command.required && commandScope(command) !== "whole-system" && passed.length === 0) {
           const latest = receipts.find(
             (receipt) =>
               !receipt.adHoc && receipt.commandId === command.id && receipt.commandHash === hash,
@@ -3101,6 +3326,32 @@ export const noRunnerGate: RunnerGate = {
   blockers: [],
   available: false,
 };
+
+/** How long prompt-injection ledger evaluation may take before degrading cleanly. */
+export const PROMPT_VERIFICATION_TIMEOUT_MS = 5_000;
+
+/**
+ * Evaluates commit checks for prompt injection with a short bounded timeout,
+ * degrading cleanly to `null` whenever verification is unconfigured,
+ * unavailable, errors, or times out so turn dispatch is never stalled.
+ */
+export const evaluateCommitChecksForPrompt = (
+  input: EvaluateCommitChecksInput,
+  timeoutMs: number = PROMPT_VERIFICATION_TIMEOUT_MS,
+): Effect.Effect<CommitChecksReport | null> =>
+  Effect.serviceOption(VibeVerification).pipe(
+    Effect.flatMap((service) =>
+      Option.isSome(service)
+        ? service.value.evaluateCommitChecks(input).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(timeoutMs),
+              orElse: () => Effect.succeed(null),
+            }),
+            Effect.catchCause(() => Effect.succeed(null)),
+          )
+        : Effect.succeed(null),
+    ),
+  );
 
 /**
  * The runner's answer for one commit, or `RunnerGateUnanswered` when it does

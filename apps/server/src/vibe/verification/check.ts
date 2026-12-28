@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import {
   type VerificationCommand,
   type VerificationProject,
+  commandScope,
   insideCheckout,
   loadVerificationConfig,
   programProblem,
@@ -320,6 +321,15 @@ async function checkCommand(
       : regularFile(program)
         ? ok(`${name} program`, "argv[0] exists and is an accepted native program.")
         : problem(`${name} program`, "argv[0] does not exist."),
+  );
+  const scope = commandScope(command);
+  checks.push(
+    ok(
+      `${name} scope`,
+      scope === "whole-system"
+        ? "whole-system (post-merge deploy gate on targetBranch; excluded from per-branch required blockers)."
+        : "item (per-branch review and merge check).",
+    ),
   );
   if (command.unsupported)
     checks.push(skipped(`${name} runs`, "The owner marked this command unsupported here."));

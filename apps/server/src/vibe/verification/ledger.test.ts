@@ -39,7 +39,7 @@ import {
   storeArtifact,
 } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
-import { VibeVerification, makeWith } from "./VibeVerification.ts";
+import { VibeVerification, evaluateCommitChecksForPrompt, makeWith } from "./VibeVerification.ts";
 
 let root: string;
 let stateDir: string;
@@ -810,6 +810,274 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           const gate2 = yield* verification.gate({ repositoryRoot: repo, commit: commit2 });
           NodeAssert.equal(gate2.blockers.length, 1);
         }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  effectIt.effect(
+    "excludes whole-system commands from per-branch required blockers, supports read-only Merge and deploy-stage Deploy verification runs, and diffs Deploy against latest-deploy",
+    () =>
+      Effect.gen(function* () {
+        runGit(repo, "init", "-q", "-b", "main");
+        writeRepoFile("src/calc.ts", "export const double = (x: number) => x * 2;\n");
+        writeRepoFile(
+          "test/calc.test.ts",
+          'import { double } from "../src/calc";\nif (double(2) !== 4) process.exit(1);\n',
+        );
+        writeRepoFile("sim/scenario.txt", "v1\n");
+        writeRepoFile("README.md", "hello\n");
+        const commit1 = commitRepo("initial");
+
+        const gitPath = resolveGitBinary(repo);
+        const gitPin = { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) };
+        const nodePath = NodeFS.realpathSync.native(process.execPath);
+        const configuredProject: VerificationProject = {
+          repositoryRoot: repo,
+          codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+          git: gitPin,
+          commands: [
+            {
+              id: "item-tests",
+              argv: [nodePath, "test/calc.test.ts"],
+              timeoutSeconds: 60,
+              resultFiles: [],
+              captureStdout: true,
+              criteria: ["C1"],
+              required: true,
+              scope: "item",
+            },
+            {
+              id: "whole-sim",
+              argv: [nodePath, "-e", "process.exit(0)"],
+              includeRoots: ["sim"],
+              timeoutSeconds: 600,
+              resultFiles: [],
+              captureStdout: true,
+              criteria: ["C2"],
+              required: true,
+              scope: "whole-system",
+            },
+          ],
+        };
+        NodeFS.writeFileSync(
+          NodePath.join(stateDir, VERIFICATION_CONFIG_FILE),
+          encodeConfig({ version: 1, projects: [configuredProject] }),
+        );
+
+        let reviewedCommit = commit1;
+        let deployedCommit = commit1;
+        let deployStatus: "running" | "succeeded" = "running";
+        let runCount = 0;
+        const layer = Layer.effect(
+          VibeVerification,
+          makeWith({
+            runner: async (request) => {
+              runCount += 1;
+              const base = startingReceipt(request);
+              const stdoutArtifact = storeArtifact(
+                request.store,
+                base.receiptId,
+                "stdout.txt",
+                Buffer.from(`ok #${runCount}\n`),
+              );
+              const passed: VerificationReceipt = {
+                ...base,
+                status: "passed",
+                selfTest: { passed: true, checks: [{ name: "isolated", passed: true }] },
+                process: {
+                  exitCode: 0,
+                  signal: null,
+                  timedOut: false,
+                  outputLimit: false,
+                  survivors: false,
+                  durationMs: 5,
+                },
+                artifacts: [stdoutArtifact],
+                stdoutTail: `ok #${runCount}\n`,
+                finishedAt: request.now(),
+              };
+              saveReceipt(request.store, passed);
+              return passed;
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(
+              VibeStore,
+              VibeStore.of({
+                getReviewByThread: () =>
+                  Effect.succeed(
+                    Option.some({
+                      reviewId: "r-scope",
+                      itemId: "i-scope",
+                      status: "running",
+                      reviewedCommit,
+                    }),
+                  ),
+                getItem: () =>
+                  Effect.succeed(
+                    Option.some({
+                      itemId: "i-scope",
+                      projectId: "p-scope",
+                      activeReviewId: "r-scope",
+                      repositoryRoot: repo,
+                    }),
+                  ),
+                getItemByReleaseThread: () =>
+                  Effect.succeed(
+                    Option.some({
+                      itemId: "i-scope",
+                      projectId: "p-scope",
+                      repositoryRoot: repo,
+                      worktreePath: repo,
+                      mergeGroupId: null,
+                    }),
+                  ),
+                getReleaseByDeployThread: () =>
+                  Effect.succeed(
+                    Option.some({
+                      releaseId: "rel-scope",
+                      projectId: "p-scope",
+                      workspaceRoot: repo,
+                      deployedCommit,
+                      landedCommits: [deployedCommit],
+                      deployStatus,
+                    }),
+                  ),
+                getBoard: () => Effect.succeed(Option.none()),
+              } as never),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          const reviewThread = "vibe-review:i-scope" as never;
+          const mergeThread = "vibe-release:i-scope" as never;
+          const deployThread = "vibe-deploy:rel-scope" as never;
+
+          // Gate blocks ONLY on required item-scoped command (NOT whole-system).
+          const gateBefore = yield* verification.gate({ repositoryRoot: repo, commit: commit1 });
+          NodeAssert.equal(gateBefore.blockers.length, 1);
+          NodeAssert.match(gateBefore.blockers[0]!, /item-tests/u);
+          NodeAssert.ok(!gateBefore.blockers.some((b) => b.includes("whole-sim")));
+
+          // Reviewer runs item-tests -> per-branch gate is completely clear even without whole-sim.
+          const itemRun = yield* verification.run(reviewThread, "item-tests", 30);
+          NodeAssert.equal(itemRun.receipt.status, "passed");
+          const gateAfterItem = yield* verification.gate({ repositoryRoot: repo, commit: commit1 });
+          NodeAssert.deepEqual(gateAfterItem.blockers, []);
+
+          // Merge thread has read-only list & get, and run is rejected cleanly.
+          const mergeList = yield* verification.list(mergeThread);
+          NodeAssert.equal(mergeList.enabled, true);
+          NodeAssert.equal(mergeList.commands.find((c) => c.id === "item-tests")?.scope, "item");
+          NodeAssert.equal(
+            mergeList.commands.find((c) => c.id === "whole-sim")?.scope,
+            "whole-system",
+          );
+          const mergeGet = yield* verification.get(mergeThread, itemRun.receipt.receiptId);
+          NodeAssert.equal(mergeGet.provesCommit, true);
+          const mergeRunErr = yield* Effect.flip(verification.run(mergeThread, "whole-sim", 30));
+          NodeAssert.match(mergeRunErr.detail, /read-only/u);
+
+          // Deploy thread runs whole-sim on commit1 -> records deploy-stage baseline.
+          const deployRun1 = yield* verification.run(deployThread, "whole-sim", 30);
+          NodeAssert.equal(deployRun1.reused, false);
+          NodeAssert.equal(deployRun1.receipt.status, "passed");
+          NodeAssert.equal(runCount, 2);
+
+          // Deploy thread cannot call ad-hoc or citeHandIn.
+          const deployAdHocErr = yield* Effect.flip(
+            verification.runAdHoc(deployThread, { argv: [nodePath, "-v"], criteria: ["C1"] }),
+          );
+          NodeAssert.match(deployAdHocErr.detail, /reviewer/u);
+
+          // Commit 2: unrelated README edit -> Deploy evaluates whole-sim as VALID (carried forward) and reuses without running!
+          writeRepoFile("README.md", "hello v2\n");
+          const commit2 = commitRepo("docs only");
+          deployedCommit = commit2;
+          const evalDeploy2 = yield* verification.evaluateCommitChecks({
+            repositoryRoot: repo,
+            commit: commit2,
+            stage: "deploy",
+          });
+          const wholeEval2 = evalDeploy2.checks.find((c) => c.checkId === "whole-sim");
+          NodeAssert.equal(wholeEval2?.scope, "whole-system");
+          NodeAssert.equal(wholeEval2?.status, "valid");
+          NodeAssert.equal(wholeEval2?.carriedForwardFromCommit, commit1);
+          NodeAssert.equal(wholeEval2?.receiptId, deployRun1.receipt.receiptId);
+          const deployRun2 = yield* verification.run(deployThread, "whole-sim", 30);
+          NodeAssert.equal(deployRun2.reused, true);
+          NodeAssert.equal(deployRun2.receipt.receiptId, deployRun1.receipt.receiptId);
+          NodeAssert.equal(runCount, 2);
+
+          // Intermediate branch review run of whole-sim on commit3 must NOT overwrite Deploy's baseline from commit1.
+          writeRepoFile("sim/scenario.txt", "v2-branch\n");
+          const commit3 = commitRepo("branch sim tweak");
+          reviewedCommit = commit3;
+          const branchWhole = yield* verification.run(reviewThread, "whole-sim", 30);
+          NodeAssert.equal(branchWhole.reused, false);
+          // Even when run on branch, gate().provenReceipts includes whole-sim for explicit brief citations.
+          const gateBranch = yield* verification.gate({ repositoryRoot: repo, commit: commit3 });
+          NodeAssert.ok(gateBranch.provenReceipts.has(branchWhole.receipt.receiptId));
+
+          // Commit 4 edits sim/scenario.txt again (and adds sim/extra.txt) -> Deploy diffs against commit1 (last verified deploy), not commit3!
+          writeRepoFile("sim/scenario.txt", "v3-deploy\n");
+          writeRepoFile("sim/extra.txt", "added\n");
+          const commit4 = commitRepo("deploy sim update");
+          deployedCommit = commit4;
+          const evalDeploy4 = yield* verification.evaluateCommitChecks({
+            repositoryRoot: repo,
+            commit: commit4,
+            stage: "deploy",
+          });
+          const wholeEval4 = evalDeploy4.checks.find((c) => c.checkId === "whole-sim");
+          NodeAssert.equal(wholeEval4?.status, "stale");
+          NodeAssert.equal(wholeEval4?.verifiedCommit, commit1);
+          NodeAssert.deepEqual(wholeEval4?.changedInputs?.map((entry) => entry.path).toSorted(), [
+            "sim/extra.txt",
+            "sim/scenario.txt",
+          ]);
+
+          // Completed deployment cannot start new runs.
+          deployStatus = "succeeded";
+          const closedErr = yield* Effect.flip(verification.run(deployThread, "whole-sim", 30));
+          NodeAssert.match(closedErr.detail, /actively running deployment/u);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  effectIt.live(
+    "evaluateCommitChecksForPrompt degrades cleanly to null on timeout, error, or absent service",
+    () =>
+      Effect.gen(function* () {
+        // Absent service -> null
+        const absent = yield* evaluateCommitChecksForPrompt({
+          repositoryRoot: repo,
+          commit: "a".repeat(40),
+        });
+        NodeAssert.equal(absent, null);
+
+        // Timed-out probe -> null without stalling
+        const slowLayer = Layer.mock(VibeVerification)({
+          evaluateCommitChecks: () => Effect.never,
+        });
+        const timedOut = yield* evaluateCommitChecksForPrompt(
+          { repositoryRoot: repo, commit: "a".repeat(40) },
+          15,
+        ).pipe(Effect.provide(slowLayer));
+        NodeAssert.equal(timedOut, null);
+
+        // Failing probe -> null
+        const failingLayer = Layer.mock(VibeVerification)({
+          evaluateCommitChecks: () => Effect.die(new Error("boom")),
+        });
+        const failed = yield* evaluateCommitChecksForPrompt({
+          repositoryRoot: repo,
+          commit: "a".repeat(40),
+        }).pipe(Effect.provide(failingLayer));
+        NodeAssert.equal(failed, null);
       }),
   );
 });

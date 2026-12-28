@@ -12,7 +12,12 @@ import {
   type HostPlatform,
   checkVerificationConfig,
 } from "./check.ts";
-import { VERIFICATION_CONFIG_FILE, commandHash, loadVerificationConfig } from "./config.ts";
+import {
+  VERIFICATION_CONFIG_FILE,
+  commandHash,
+  commandScope,
+  loadVerificationConfig,
+} from "./config.ts";
 import { hashFile, isWindows, sha256Hex } from "./files.ts";
 
 // The real git behind the one on PATH, pinned the way an owner pins it.
@@ -527,5 +532,90 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.equal(absent.status, "problem");
     NodeAssert.match(absent.detail, /^Not in the repository's HEAD/u);
     NodeAssert.equal(report.problems, 1);
+  });
+
+  it("decodes optional command scope, keeps commandHash backwards-compatible, validates invalid scopes, and reports scope in check_verification_config", async () => {
+    // Omitted scope defaults to "item", and omitted / "item" / "whole-system" produce identical commandHash.
+    writeConfig({ version: 1, projects: [project()] });
+    const omitted = loadVerificationConfig(stateDir);
+    writeConfig({
+      version: 1,
+      projects: [{ ...project(), commands: [{ ...command, scope: "item" }] }],
+    });
+    const explicitItem = loadVerificationConfig(stateDir);
+    writeConfig({
+      version: 1,
+      projects: [{ ...project(), commands: [{ ...command, scope: "whole-system" }] }],
+    });
+    const wholeSystem = loadVerificationConfig(stateDir);
+    NodeAssert.equal(omitted.status, "ok");
+    NodeAssert.equal(explicitItem.status, "ok");
+    NodeAssert.equal(wholeSystem.status, "ok");
+    if (omitted.status !== "ok" || explicitItem.status !== "ok" || wholeSystem.status !== "ok")
+      return;
+    const [pOmitted, pItem, pWhole] = [
+      omitted.config.projects[0]!,
+      explicitItem.config.projects[0]!,
+      wholeSystem.config.projects[0]!,
+    ];
+    NodeAssert.equal(commandScope(pOmitted.commands[0]!), "item");
+    NodeAssert.equal(commandScope(pItem.commands[0]!), "item");
+    NodeAssert.equal(commandScope(pWhole.commands[0]!), "whole-system");
+    NodeAssert.equal(
+      commandHash(pOmitted, pOmitted.commands[0]!),
+      commandHash(pItem, pItem.commands[0]!),
+    );
+    NodeAssert.equal(
+      commandHash(pOmitted, pOmitted.commands[0]!),
+      commandHash(pWhole, pWhole.commands[0]!),
+    );
+
+    // Invalid scope fails closed with a located expectation and without quoting file values.
+    writeConfig({
+      version: 1,
+      projects: [{ ...project(), commands: [{ ...command, scope: "secret-bad-scope" }] }],
+    });
+    const invalid = loadVerificationConfig(stateDir);
+    NodeAssert.equal(invalid.status, "invalid");
+    if (invalid.status !== "invalid") return;
+    NodeAssert.equal(
+      invalid.reason,
+      'projects[0].commands[0].scope: expected "item" or "whole-system"',
+    );
+    NodeAssert.ok(!invalid.reason.includes("secret-bad-scope"));
+
+    // check_verification_config reports each command's scope clearly.
+    commitRepository();
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          codex: fakeCodex(),
+          git: gitPin,
+          commands: [
+            { ...command, id: "unit-tests", argv: [program()] },
+            {
+              ...command,
+              id: "full-sim",
+              argv: [program()],
+              scope: "whole-system",
+              required: true,
+            },
+          ],
+        },
+      ],
+    });
+    const report = await run("macos");
+    NodeAssert.equal(report.file, "ok");
+    NodeAssert.equal(report.problems, 0);
+    const checks = report.projects[0]!.checks;
+    const itemScope = find(checks, "command unit-tests scope");
+    NodeAssert.equal(itemScope.status, "ok");
+    NodeAssert.match(itemScope.detail, /^item\b/u);
+    const wholeScope = find(checks, "command full-sim scope");
+    NodeAssert.equal(wholeScope.status, "ok");
+    NodeAssert.match(wholeScope.detail, /^whole-system\b/u);
+    NodeAssert.match(wholeScope.detail, /excluded from per-branch required blockers/u);
   });
 });
