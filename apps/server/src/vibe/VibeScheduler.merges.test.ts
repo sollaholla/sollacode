@@ -2126,5 +2126,145 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           );
         }),
     );
+
+    it.effect(
+      "keeps an owner-stopped mergePriority blocker parked in Queue across drains without pausing the board, until started, escalated, or released",
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.updateBoard({
+              projectId,
+              status: "running",
+              autoDequeue: true,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+
+            // 1. Stop a running merge-resolution blocker with pauseAutoDequeue=true while
+            //    unrelated work runs in the other slot.
+            const unrelated = yield* startItem(world, "Unrelated running item");
+            const mergeBlocker = yield* boards.createItem({
+              projectId,
+              title: "Active merge blocker",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(mergeBlocker.itemId)),
+              mergePriority: true,
+              mergeResolution: {
+                source: "release-kickback",
+                targetBranch: "main",
+                conflictFiles: [],
+                reviewedCommit: null,
+                detail: "Fix review finding before landing.",
+                since: now,
+              },
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "working");
+
+            const stopped = yield* boards.moveItem({
+              itemId: mergeBlocker.itemId,
+              beforeItemId: null,
+              pauseAutoDequeue: true,
+            });
+            assert.strictEqual(stopped.status, "queued");
+            assert.isTrue(stopped.mergePriority);
+            assert.isDefined(stopped.mergeResolution?.holdStoppedAt);
+            assert.strictEqual((yield* boards.ensureBoard(projectId)).status, "running");
+            assert.isFalse((yield* boards.ensureBoard(projectId)).autoDequeue);
+
+            // Draining (including under low memory) must leave the stopped blocker parked
+            // while keeping its activation gate hold and leaving unrelated work running.
+            world.hostMemory = { freePercent: 5, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "queued");
+            assert.isUndefined(yield* spaceWaitOf(mergeBlocker.itemId));
+            world.hostMemory = { freePercent: 60, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(unrelated.itemId)).status, "working");
+            assert.strictEqual(
+              (yield* boards.activationGate(projectId)).blockerId,
+              mergeBlocker.itemId,
+            );
+            assert.isTrue(Option.isNone(yield* store.nextQueuedItem(projectId, now)));
+
+            // Starting it manually clears holdStoppedAt and resumes work.
+            const started = yield* boards.startItem(mergeBlocker.itemId);
+            assert.strictEqual(started.status, "working");
+            assert.isUndefined(started.mergeResolution?.holdStoppedAt);
+
+            // Stopping it again on an already-Manual board (pauseAutoDequeue omitted, as UI does)
+            // also parks it across drains so Veto hold and Cancel blocker succeed afterwards.
+            yield* boards.moveItem({ itemId: mergeBlocker.itemId, beforeItemId: null });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "queued");
+            assert.isDefined((yield* getItem(mergeBlocker.itemId)).mergeResolution?.holdStoppedAt);
+
+            const vetoed = yield* boards.decideHold(
+              { itemId: mergeBlocker.itemId, decision: "veto", expectedFailedAt: now },
+              "Owner",
+            );
+            assert.strictEqual(vetoed.item?.mergePriority, false);
+            assert.isUndefined(vetoed.item?.mergeResolution?.holdStoppedAt);
+            assert.isDefined(vetoed.item?.mergeResolution?.holdVetoedAt);
+
+            const cancelled = yield* boards.decideHold(
+              { itemId: mergeBlocker.itemId, decision: "cancel", expectedFailedAt: now },
+              "Owner",
+            );
+            assert.strictEqual(cancelled.item?.mergePriority, false);
+            assert.isNull(cancelled.item?.mergeResolution ?? null);
+
+            // 2. Stop a running deploy-recovery blocker on a Manual board -> stays parked
+            //    across drains, deployRelease still works, and Escalate clears holdStoppedAt.
+            const failed = yield* launchTestDeploy("v2.0.0");
+            yield* boards.submitDeployResult({
+              threadId: failed.threadId,
+              status: "failed",
+              failureCategory: "rollout",
+              summary: "Rollout failed.",
+            });
+            yield* scheduler.drain;
+            const recovery = (yield* boards.snapshot(projectId)).items.find(
+              (entry) => entry.deployRecovery?.releaseId === failed.releaseId,
+            );
+            assert.ok(recovery?.deployRecovery);
+            assert.strictEqual(recovery.status, "working");
+
+            yield* boards.moveItem({ itemId: recovery.itemId, beforeItemId: null });
+            yield* scheduler.drain;
+            const parkedRecovery = yield* getItem(recovery.itemId);
+            assert.strictEqual(parkedRecovery.status, "queued");
+            assert.isTrue(parkedRecovery.mergePriority);
+            assert.isDefined(parkedRecovery.deployRecovery?.holdStoppedAt);
+            assert.strictEqual((yield* boards.ensureBoard(projectId)).status, "running");
+            assert.strictEqual((yield* getItem(unrelated.itemId)).status, "working");
+
+            // Retrying the failed deploy directly still succeeds while the recovery stays parked.
+            yield* boards.deployRelease({ releaseId: failed.releaseId });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+
+            // Escalating clears holdStoppedAt and starts the recovery cleanly.
+            const escalated = yield* boards.decideHold(
+              {
+                itemId: recovery.itemId,
+                decision: "escalate",
+                expectedFailedAt: recovery.deployRecovery.failedAt,
+              },
+              "Owner",
+            );
+            assert.strictEqual(escalated.item?.status, "working");
+            assert.isUndefined(escalated.item?.deployRecovery?.holdStoppedAt);
+          }),
+        ),
+    );
   });
 });

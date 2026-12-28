@@ -5108,6 +5108,12 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           assert.ok(recoveryBeforeHold?.deployRecovery);
           assert.strictEqual(recoveryBeforeHold.status, "working");
           yield* boards.moveItem({ itemId: recoveryBeforeHold.itemId, beforeItemId: null });
+          // An owner-stopped blocker stays parked in Queue across scheduler drains so hold decisions succeed.
+          yield* scheduler.drain;
+          const parkedRecovery = yield* getItem(recoveryBeforeHold.itemId);
+          assert.strictEqual(parkedRecovery.status, "queued");
+          assert.isTrue(parkedRecovery.mergePriority);
+          assert.isDefined(parkedRecovery.deployRecovery?.holdStoppedAt);
           yield* boards.decideHold(
             {
               itemId: recoveryBeforeHold.itemId,

@@ -2123,7 +2123,8 @@ export function formatVibeRecoveryHoldScope(runningItems: number, until: string)
 export function describeVibeBoardHold(input: {
   readonly blocker: Pick<VibeItem, "itemId" | "status" | "deployRecovery" | "mergeResolution">;
   readonly boardStatus: "running" | "paused" | null | undefined;
-  readonly autoDequeue: boolean;
+  /** Optional compatibility field; runnable blockers auto-dequeue regardless of lane mode. */
+  readonly autoDequeue?: boolean | undefined;
   readonly items: ReadonlyArray<
     Pick<VibeItem, "itemId" | "status" | "attention" | "releaseAuditRunning">
   >;
@@ -2154,6 +2155,11 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
         ? "It stopped before landing and still holds the board. Open it to retry, or decide on the hold."
         : "It stopped and needs you. Open it to see why and retry, or decide on the hold.";
     case "queued":
+      if (vibeItemHoldStopped(blocker)) {
+        return input.boardStatus === "paused"
+          ? "The board is paused and you stopped the blocker. Resume the board and start it to continue, or decide on the hold."
+          : "You stopped it and returned it to Queue. Start or escalate it to resume, or decide on the hold.";
+      }
       if (input.boardStatus === "paused")
         return "The board is paused. Resume it to start the blocker.";
       if (
@@ -2353,6 +2359,7 @@ export function findVibeStuckWaits(input: {
         }
         if (vibeItemHoldVetoed(item)) return stoppedAt(item, "hold-vetoed");
         if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
+        if (vibeItemHoldStopped(item)) return stoppedAt(item, "needs-start", "start");
         const heldBySchedule = isVibeItemHeldBySchedule(item, nowMs);
         // A started ticket waiting for disk space, or a runnable merge-priority hold, starts by
         // itself on Manual too.
@@ -2608,6 +2615,16 @@ export function vibeItemHoldVetoed(
   return (
     item.deployRecovery?.holdVetoedAt !== undefined ||
     item.mergeResolution?.holdVetoedAt !== undefined
+  );
+}
+
+/** True when the owner explicitly stopped this running blocker and returned it to Queue. */
+export function vibeItemHoldStopped(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): boolean {
+  return (
+    item.deployRecovery?.holdStoppedAt !== undefined ||
+    item.mergeResolution?.holdStoppedAt !== undefined
   );
 }
 

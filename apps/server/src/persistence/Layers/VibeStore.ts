@@ -1578,6 +1578,12 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdVetoedAt') END) IS NULL",
     );
 
+    // An owner-stopped blocker stays parked in Queue (keeping its hold) until the owner starts/escalates it or releases the hold.
+    const notHoldStopped = sql.literal(
+      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdStoppedAt') END) IS NULL" +
+        " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdStoppedAt') END) IS NULL",
+    );
+
     const nextQueuedItemRow = SqlSchema.findOneOption({
       Request: Schema.Struct({ projectId: ProjectId, nowIso: Schema.String }),
       Result: ItemDbRow,
@@ -1586,6 +1592,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE project_id = ${projectId}
         AND status = 'queued'
         AND ${notHoldVetoed}
+        AND ${notHoldStopped}
         AND (
           started_at IS NOT NULL
           OR worker_thread_id IS NOT NULL
@@ -3324,6 +3331,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE project_id = ${projectId}
               AND status = 'queued'
               AND merge_priority = 1
+              AND ${notHoldStopped}
               AND NOT ${sql.literal(MERGE_HELD)}
               AND NOT ${sql.literal(HAS_WAIT)}
               ${preemptedFilter}
@@ -3345,6 +3353,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHERE project_id = ${projectId}
               AND status = 'queued'
               AND ${notHoldVetoed}
+              AND ${notHoldStopped}
               AND NOT ${sql.literal(CONTAINED)}
               AND NOT ${sql.literal(HAS_WAIT)}
               ${preemptedFilter}

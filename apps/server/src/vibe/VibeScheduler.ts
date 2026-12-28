@@ -135,6 +135,7 @@ import {
   vibeCanResume,
   isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
+  vibeItemHoldStopped,
   vibeItemHoldVetoed,
   compareVibeAllocationRank,
   vibeAllocationOutranks,
@@ -10665,8 +10666,11 @@ export const make = Effect.gen(function* () {
     const isNonRunnableDeployHold = (item: Pick<VibeItemRecord, "deployRecovery">) =>
       item.deployRecovery?.capacityHold === true || item.deployRecovery?.targetBranch === null;
     const isRunnableQueuedMergePriority = (
-      item: Pick<VibeItemRecord, "status" | "mergePriority" | "mergeAfter" | "deployRecovery">,
-    ) => vibeItemHoldsBoard(item) && !isNonRunnableDeployHold(item);
+      item: Pick<
+        VibeItemRecord,
+        "status" | "mergePriority" | "mergeAfter" | "deployRecovery" | "mergeResolution"
+      >,
+    ) => vibeItemHoldsBoard(item) && !isNonRunnableDeployHold(item) && !vibeItemHoldStopped(item);
     const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeStoredBoard>) =>
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
@@ -10699,6 +10703,7 @@ export const make = Effect.gen(function* () {
                 isRunnableQueuedMergePriority(item)) &&
               !isNonRunnableDeployHold(item) &&
               !vibeItemHoldVetoed(item) &&
+              !vibeItemHoldStopped(item) &&
               (item.startedAt !== null ||
                 item.workerThreadId !== null ||
                 (!isVibeItemSchedulePaused(item) &&
@@ -11627,7 +11632,8 @@ export const make = Effect.gen(function* () {
               next === null ||
               next.status !== "queued" ||
               isVibeContained(next) ||
-              isNonRunnableDeployHold(next)
+              isNonRunnableDeployHold(next) ||
+              vibeItemHoldStopped(next)
             )
               continue;
             // Pausing can requeue an item while its merge step is still landing. Let that

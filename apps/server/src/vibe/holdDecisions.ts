@@ -25,6 +25,39 @@ export const withoutHoldVeto = <T extends VibeDeployRecovery | VibeMergeResoluti
   return rest as T;
 };
 
+export const withoutHoldStop = <T extends VibeDeployRecovery | VibeMergeResolution>(hold: T): T => {
+  const { holdStoppedAt: _stopped, ...rest } = hold;
+  return rest as T;
+};
+
+/**
+ * Marks a running board-holding blocker that the owner explicitly stopped and returned
+ * to Queue so the scheduler leaves it parked while its hold remains active.
+ */
+export const stopHold = (item: VibeItemRecord, now: string): VibeItemRecord => ({
+  ...item,
+  ...(item.deployRecovery
+    ? { deployRecovery: { ...item.deployRecovery, holdStoppedAt: now } }
+    : {}),
+  ...(item.mergeResolution
+    ? { mergeResolution: { ...item.mergeResolution, holdStoppedAt: now } }
+    : {}),
+});
+
+/** Clears the owner-stopped mark when the blocker starts, retries, or changes hold state. */
+export const clearHoldStop = (item: VibeItemRecord): VibeItemRecord => {
+  if (!item.deployRecovery?.holdStoppedAt && !item.mergeResolution?.holdStoppedAt) return item;
+  return {
+    ...item,
+    ...(item.deployRecovery?.holdStoppedAt
+      ? { deployRecovery: withoutHoldStop(item.deployRecovery) }
+      : {}),
+    ...(item.mergeResolution?.holdStoppedAt
+      ? { mergeResolution: withoutHoldStop(item.mergeResolution) }
+      : {}),
+  };
+};
+
 /** Which hold an item carries; a deploy recovery wins when both are present. */
 export type VibeHoldKind = "deploy-recovery" | "merge-resolution";
 
@@ -34,28 +67,34 @@ export const holdKindOf = (
   item.deployRecovery ? "deploy-recovery" : item.mergeResolution ? "merge-resolution" : null;
 
 /** Keeps the item, its attention, status and deploy-hold rows; only the board hold lifts. */
-export const vetoHold = (item: VibeItemRecord, now: string): VibeItemRecord => ({
-  ...item,
-  mergePriority: false,
-  ...(item.deployRecovery
-    ? { deployRecovery: { ...item.deployRecovery, holdVetoedAt: now } }
-    : item.mergeResolution
-      ? { mergeResolution: { ...item.mergeResolution, holdVetoedAt: now } }
-      : {}),
-  updatedAt: now,
-});
+export const vetoHold = (item: VibeItemRecord, now: string): VibeItemRecord => {
+  const base = clearHoldStop(item);
+  return {
+    ...base,
+    mergePriority: false,
+    ...(base.deployRecovery
+      ? { deployRecovery: { ...base.deployRecovery, holdVetoedAt: now } }
+      : base.mergeResolution
+        ? { mergeResolution: { ...base.mergeResolution, holdVetoedAt: now } }
+        : {}),
+    updatedAt: now,
+  };
+};
 
 /** Restores the hold. Running work is left alone; new starts wait behind it again. */
-export const reinstateHold = (item: VibeItemRecord, now: string): VibeItemRecord => ({
-  ...item,
-  mergePriority: true,
-  ...(item.deployRecovery
-    ? { deployRecovery: withoutHoldVeto(item.deployRecovery) }
-    : item.mergeResolution
-      ? { mergeResolution: withoutHoldVeto(item.mergeResolution) }
-      : {}),
-  updatedAt: now,
-});
+export const reinstateHold = (item: VibeItemRecord, now: string): VibeItemRecord => {
+  const base = clearHoldStop(item);
+  return {
+    ...base,
+    mergePriority: true,
+    ...(base.deployRecovery
+      ? { deployRecovery: withoutHoldVeto(base.deployRecovery) }
+      : base.mergeResolution
+        ? { mergeResolution: withoutHoldVeto(base.mergeResolution) }
+        : {}),
+    updatedAt: now,
+  };
+};
 
 /** Who made the decision, for the item's notes. */
 export const holdDecisionNote = (

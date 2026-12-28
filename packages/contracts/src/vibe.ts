@@ -1136,6 +1136,12 @@ export const VibeDeployRecovery = Schema.Struct({
    * it automatically. A newer deploy failure or Reinstate clears it.
    */
   holdVetoedAt: Schema.optionalKey(IsoDateTime),
+  /**
+   * Set when the owner explicitly stopped or returned this running recovery to Queue:
+   * it keeps its board hold (`mergePriority` stays true) while staying parked in Queue
+   * until the owner starts/escalates, retries, releases the hold, or a newer failure lands.
+   */
+  holdStoppedAt: Schema.optionalKey(IsoDateTime),
 });
 export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
 
@@ -1183,6 +1189,13 @@ export const VibeMergeResolution = Schema.Struct({
    * it automatically. A newer kickback or Reinstate clears it.
    */
   holdVetoedAt: Schema.optionalKey(IsoDateTime),
+  /**
+   * Set when the owner explicitly stopped or returned this running merge-priority
+   * blocker to Queue: it keeps its board hold (`mergePriority` stays true) while
+   * staying parked in Queue until the owner starts/escalates, retries, releases
+   * the hold, or a newer kickback/conflict replaces it.
+   */
+  holdStoppedAt: Schema.optionalKey(IsoDateTime),
 });
 export type VibeMergeResolution = typeof VibeMergeResolution.Type;
 

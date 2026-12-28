@@ -103,6 +103,7 @@ import {
   vibeColumnForStatus,
   isVibeReviewerResourceWait,
   vibeHoldDecisionRefusal,
+  vibeItemHoldStopped,
   vibeItemHoldVetoed,
   vibeGradeMeetsTarget,
   vibeItemHasLegacyTags,
@@ -307,6 +308,36 @@ describe("vibe columns", () => {
     expect(
       hold({ status: "queued", mergeResolution: null, deployRecovery }, { autoDequeue: false }),
     ).toBe("It takes the next free agent slot. New starts and merges wait until it finishes.");
+    // A blocker explicitly stopped by the owner stays parked in Queue until started/escalated or decided.
+    expect(
+      hold({ status: "queued", mergeResolution: { ...mergeResolution, holdStoppedAt: at } }),
+    ).toBe(
+      "You stopped it and returned it to Queue. Start or escalate it to resume, or decide on the hold.",
+    );
+    expect(
+      hold(
+        { status: "queued", mergeResolution: { ...mergeResolution, holdStoppedAt: at } },
+        { boardStatus: "paused" },
+      ),
+    ).toBe(
+      "The board is paused and you stopped the blocker. Resume the board and start it to continue, or decide on the hold.",
+    );
+    expect(
+      hold({
+        status: "queued",
+        mergeResolution: null,
+        deployRecovery: { ...deployRecovery, holdStoppedAt: at },
+      }),
+    ).toBe(
+      "You stopped it and returned it to Queue. Start or escalate it to resume, or decide on the hold. New starts and merges wait until it finishes.",
+    );
+    expect(
+      vibeItemHoldStopped({ mergeResolution: { ...mergeResolution, holdStoppedAt: at } }),
+    ).toBe(true);
+    expect(vibeItemHoldStopped({ deployRecovery: { ...deployRecovery, holdStoppedAt: at } })).toBe(
+      true,
+    );
+    expect(vibeItemHoldStopped({ mergeResolution, deployRecovery })).toBe(false);
     const usagePause = {
       itemId: VibeItemId.make("usage-paused"),
       status: "needs-you" as const,
@@ -540,6 +571,17 @@ describe("vibe columns", () => {
       );
       expect(stuckOn([waiter, parked, { ...blocker, status: "needs-you" }], auto)).toBe(
         "C needs-you open",
+      );
+      // An owner-stopped queued blocker stays parked until started, on both Manual and Auto.
+      const ownerStoppedBlocker = item("C", "queued", {
+        mergePriority: true,
+        mergeResolution: { ...mergeResolution, holdStoppedAt: at },
+      });
+      expect(stuckOn([waiter, parked, ownerStoppedBlocker])).toBe("C needs-start start");
+      expect(stuckOn([waiter, parked, ownerStoppedBlocker], auto)).toBe("C needs-start start");
+      expect(stuckOn([item("A", "merging"), ownerStoppedBlocker])).toBe("C needs-start start");
+      expect(stuckOn([waiter, parked, ownerStoppedBlocker], { boardStatus: "paused" })).toBe(
+        "C board-paused open",
       );
       // A merge-priority item whose own merge is held on purpose does not hold the board, so Manual still needs Start.
       expect(

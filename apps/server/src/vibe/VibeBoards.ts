@@ -300,11 +300,13 @@ import {
   evidenceBytes,
 } from "./reviewEvidence.ts";
 import {
+  clearHoldStop,
   holdDecisionNote,
   holdKindOf,
   reinstateHold,
   STALE_HOLD_REFUSAL,
   STALE_MERGE_HOLD_REFUSAL,
+  stopHold,
   VETOED_HOLD_REFUSAL,
   vetoHold,
   withoutHoldVeto,
@@ -2118,7 +2120,7 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
           scheduleRunCount: NonNegativeInt.make((item.scheduleRunCount ?? 0) + 1),
         }
       : {};
-  return {
+  return clearHoldStop({
     ...item,
     ...scheduleUpdates,
     status: "working",
@@ -2129,7 +2131,7 @@ export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemReco
     lastWorkerActivityAt: IsoDateTime.make(now),
     consecutiveInterruptCount: NonNegativeInt.make(0),
     updatedAt: now,
-  };
+  });
 };
 
 /** A startup warning can outlive its delivery. Reuse only this builder prompt's receipt. */
@@ -10494,7 +10496,9 @@ export const make = Effect.gen(function* () {
                 !item.deployRecovery &&
                 !resolvingMerge &&
                 (item.mergePriority || item.releaseDecision === "changes-requested");
-              const next: VibeItemRecord = returningToQueue
+              const keepsBoardHold =
+                returningToQueue && !cancellingRelease && item.mergePriority === true;
+              const returned: VibeItemRecord = returningToQueue
                 ? {
                     ...item,
                     ...CLEARED_REVIEW_FIELDS,
@@ -10524,6 +10528,7 @@ export const make = Effect.gen(function* () {
                   }
                 : // Placed by hand, so an earlier restart or preemption no longer decides its turn.
                   { ...item, position, restartCutAt: null, preemptedAt: null, updatedAt: now };
+              const next: VibeItemRecord = keepsBoardHold ? stopHold(returned, now) : returned;
 
               yield* store.saveItem(next);
               if (cancellingRelease) {
@@ -14006,7 +14011,7 @@ export const make = Effect.gen(function* () {
           ? `Retried while finishing its merge. It stopped because: ${stopReason}`
           : baseResumeNote;
         const resumeNote = priorSteering ? `${reason}\n\n${priorSteering}` : reason;
-        const next: VibeItemRecord = {
+        const next: VibeItemRecord = clearHoldStop({
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a
           // prompt ID tells pickup to reconcile that delivery before sending.
@@ -14054,7 +14059,7 @@ export const make = Effect.gen(function* () {
           lastWorkerActivityAt: now,
           consecutiveInterruptCount: 0,
           updatedAt: now,
-        };
+        });
         yield* store
           .withTransaction(
             Effect.gen(function* () {

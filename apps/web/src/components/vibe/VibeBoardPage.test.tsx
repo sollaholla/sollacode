@@ -1426,6 +1426,25 @@ describe("VibeBoardPage", () => {
       expect(startButton(held)?.disabled).toBe(true);
       expect(startButton(blocker)?.disabled).toBe(false);
 
+      // When the owner explicitly stopped the running recovery and returned it to Queue,
+      // the banner explains that it stays parked until started, escalated, or decided.
+      const stoppedBlocker: VibeItem = {
+        ...blocker,
+        deployRecovery: {
+          ...blocker.deployRecovery!,
+          holdStoppedAt: "2026-12-10T11:05:00.000Z",
+        },
+      };
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [stoppedBlocker, held], autoDequeue: false }),
+      );
+      await board.render();
+      expect(container.textContent).toContain(
+        "You stopped it and returned it to Queue. Start or escalate it to resume, or decide on the hold.",
+      );
+      expect(startButton(held)?.disabled).toBe(true);
+      expect(startButton(stoppedBlocker)?.disabled).toBe(false);
+
       fixture.boardResult = AsyncResult.success({ ...snapshot, pendingInterrupts: true });
       await board.render();
       expect(container.textContent).toContain("Waiting for the interrupted chats to stop.");
@@ -14323,6 +14342,45 @@ describe("VibeBoardPage", () => {
       } finally {
         await queuedBoard.close();
       }
+
+      const ownerStoppedBoard = await open({
+        autoDequeue: false,
+        usesWorktrees: true,
+        items: [
+          waiting,
+          { ...target, status: "merging", workspaceKind: "worktree" },
+          {
+            ...makeItem("blocker", "queued"),
+            title: "Fix login redirect",
+            mergePriority: true,
+            mergeResolution: {
+              source: "release-kickback",
+              targetBranch: "main",
+              conflictFiles: [],
+              reviewedCommit: null,
+              detail: null,
+              since: "2026-12-10T10:00:00.000Z",
+              holdStoppedAt: "2026-12-10T10:05:00.000Z",
+            },
+          },
+        ],
+      });
+      try {
+        expect(ownerStoppedBoard.badge()?.textContent).toBe(
+          "Held up by Fix login redirect · Needs Start",
+        );
+        expect(ownerStoppedBoard.badge("target")?.textContent).toBe(
+          "Waiting to merge behind Fix login redirect · Needs Start",
+        );
+        await act(async () => ownerStoppedBoard.unblock("target")!.click());
+        expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith({
+          environmentId: ENV_ID,
+          input: { itemId: "blocker" },
+        });
+      } finally {
+        await ownerStoppedBoard.close();
+      }
+      fixture.startItem.mockClear();
 
       const stoppedBoard = await open({
         autoDequeue: false,
