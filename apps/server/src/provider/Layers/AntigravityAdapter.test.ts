@@ -575,6 +575,99 @@ rl.on('line', (line) => {
       return;
     }
 
+    if (
+      mode === 'api-404-not-found' ||
+      mode === 'api-404-recovered' ||
+      mode === 'api-404-same-chunk-recovered' ||
+      mode === 'api-400-invalid-argument' ||
+      mode === 'api-non-matching-warning-prefix'
+    ) {
+      const chunksByMode = {
+        'api-404-not-found': [
+          'Work before the 404. ',
+          '\\n⚠ NOT_FOUND',
+          ' (code 404):',
+          ' Requested entity was not found.',
+          '\\n',
+        ],
+        'api-404-recovered': [
+          'Work before the 404. ',
+          '\\n⚠ NOT_FOUND (code 404):',
+          ' Requested entity was not found.\\n',
+          'Carried on after the 404.',
+        ],
+        'api-404-same-chunk-recovered': [
+          'Before. ',
+          '\\n⚠ NOT_FOUND (code 404): Requested entity was not found.\\nRecovered in same chunk.',
+        ],
+        'api-400-invalid-argument': [
+          'Work before the 400. ',
+          '\\n⚠ INVALID_ARGUMENT (code 400):',
+          ' Request contains an invalid argument.\\n',
+        ],
+        'api-non-matching-warning-prefix': [
+          'Before. ',
+          '⚠ Warning',
+          ': tests failed. ',
+          '⚠ NOT_FOUND',
+        ],
+      };
+      for (const text of chunksByMode[mode]) {
+        update(state.sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+        });
+      }
+      send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
+    if (mode === 'reactive-api-404' || mode === 'reactive-api-400') {
+      update(state.sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_bg_api_1',
+        name: 'run_command',
+        status: 'in_progress',
+        kind: 'execute',
+        title: 'Run background check',
+      });
+      update(state.sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Waiting on check.' },
+      });
+      send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      const flag = path.join(dir, 'finish-reactive-api');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(flag)) return;
+        clearInterval(timer);
+        update(state.sessionId, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_bg_api_1',
+          name: 'run_command',
+          status: 'completed',
+          kind: 'execute',
+          title: 'Run background check',
+          rawOutput: { output: 'DONE', exitCode: 0 },
+        });
+        setTimeout(() => {
+          update(state.sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: {
+              type: 'text',
+              text:
+                mode === 'reactive-api-404'
+                  ? '\\n⚠ NOT_FOUND (code 404): Requested entity was not found.\\n'
+                  : '\\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\\n',
+            },
+          });
+          setTimeout(() => {
+            update(state.sessionId, { sessionUpdate: 'usage_update', used: 2400, size: 1048576 });
+          }, 30);
+        }, 25);
+      }, 25);
+      return;
+    }
+
     if (Object.hasOwn(usageWarnings, mode)) {
       const warning = usageWarnings[mode];
       for (const text of ['Work before the warning. ', ...warning]) {
@@ -5620,6 +5713,229 @@ it.live("drops agy's network notice when the turn carries on after it", () =>
         .join(""),
     ).toBe("Work before the notice. Carried on after the notice.");
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "withholds split NOT_FOUND (code 404) CLI notices and fails as a retryable upstream error",
+  () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setup("api-404-not-found");
+      const { events, first } = yield* observe(adapter);
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Continue working",
+        messageId: MessageId.make("api-404-1"),
+      });
+      yield* Deferred.await(first);
+
+      const detail = "Antigravity: NOT_FOUND (code 404): Requested entity was not found.";
+      expect(
+        events.filter((event) => event.type === "runtime.error").map((event) => event.payload),
+      ).toEqual([{ message: detail, failureKind: "retryable-upstream" }]);
+      expect(
+        events.filter((event) => event.type === "turn.completed").map((event) => event.payload),
+      ).toEqual([
+        expect.objectContaining({
+          state: "failed",
+          errorMessage: detail,
+          failureKind: "retryable-upstream",
+        }),
+      ]);
+      expect(
+        events
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta)
+          .join(""),
+      ).toBe("Work before the 404. ");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("drops retryable NOT_FOUND (code 404) notice when assistant text continues after it", () =>
+  Effect.gen(function* () {
+    const { adapter } = yield* setup("api-404-recovered");
+    const { events, first } = yield* observe(adapter);
+    yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    yield* adapter.sendTurn({
+      threadId,
+      input: "Continue working",
+      messageId: MessageId.make("api-404-2"),
+    });
+    yield* Deferred.await(first);
+
+    expect(events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(
+      events.filter((event) => event.type === "turn.completed").map((event) => event.payload.state),
+    ).toEqual(["completed"]);
+    expect(
+      events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event.payload.delta)
+        .join(""),
+    ).toBe("Work before the 404. Carried on after the 404.");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "drops retryable NOT_FOUND (code 404) notice when recovery text arrives in the same chunk",
+  () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setup("api-404-same-chunk-recovered");
+      const { events, first } = yield* observe(adapter);
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Continue working",
+        messageId: MessageId.make("api-404-3"),
+      });
+      yield* Deferred.await(first);
+
+      expect(events.filter((event) => event.type === "runtime.error")).toEqual([]);
+      expect(
+        events
+          .filter((event) => event.type === "turn.completed")
+          .map((event) => event.payload.state),
+      ).toEqual(["completed"]);
+      expect(
+        events
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta)
+          .join(""),
+      ).toBe("Before. Recovered in same chunk.");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "fails without retryable-upstream on non-retryable INVALID_ARGUMENT (code 400) CLI notices",
+  () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setup("api-400-invalid-argument");
+      const { events, first } = yield* observe(adapter);
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Continue working",
+        messageId: MessageId.make("api-400-1"),
+      });
+      yield* Deferred.await(first);
+
+      const detail =
+        "Antigravity: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+      expect(
+        events.filter((event) => event.type === "runtime.error").map((event) => event.payload),
+      ).toEqual([{ message: detail }]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed.map((event) => event.payload)).toEqual([
+        expect.objectContaining({
+          state: "failed",
+          errorMessage: detail,
+        }),
+      ]);
+      expect(completed[0]?.payload.failureKind).toBeUndefined();
+      expect(
+        events
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta)
+          .join(""),
+      ).toBe("Work before the 400. ");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("flushes non-matching warning prose and trailing prefix cleanly on turn settle", () =>
+  Effect.gen(function* () {
+    const { adapter } = yield* setup("api-non-matching-warning-prefix");
+    const { events, first } = yield* observe(adapter);
+    yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    yield* adapter.sendTurn({
+      threadId,
+      input: "Summarize warnings",
+      messageId: MessageId.make("api-prefix-flush-1"),
+    });
+    yield* Deferred.await(first);
+
+    expect(events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(
+      events.filter((event) => event.type === "turn.completed").map((event) => event.payload.state),
+    ).toEqual(["completed"]);
+    expect(
+      events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event.payload.delta)
+        .join(""),
+    ).toBe("Before. ⚠ Warning: tests failed. ⚠ NOT_FOUND");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("keeps retryable NOT_FOUND notices visible on synthetic reactive wakeup turns", () =>
+  Effect.gen(function* () {
+    const { adapter, dir } = yield* setup("reactive-api-404");
+    const { events, first, second, taskCompleted } = yield* observe(adapter);
+    yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    yield* adapter.sendTurn({
+      threadId,
+      input: "Start check",
+      messageId: MessageId.make("reactive-api-404-1"),
+    });
+    yield* Deferred.await(first);
+
+    yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "finish-reactive-api"), ""));
+    yield* Deferred.await(taskCompleted);
+    yield* Deferred.await(second);
+
+    expect(events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(
+      events.filter((event) => event.type === "turn.completed").map((event) => event.payload.state),
+    ).toEqual(["completed", "completed"]);
+    expect(
+      events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event.payload.delta)
+        .join(""),
+    ).toContain("⚠ NOT_FOUND (code 404): Requested entity was not found.");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "fails synthetic reactive wakeup turns visibly on fatal INVALID_ARGUMENT (code 400) notices",
+  () =>
+    Effect.gen(function* () {
+      const { adapter, dir } = yield* setup("reactive-api-400", undefined, {
+        reactiveSettleAfterPlannerEndMs: 40,
+      });
+      const { events, first, second, taskCompleted } = yield* observe(adapter);
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Start check",
+        messageId: MessageId.make("reactive-api-400-1"),
+      });
+      yield* Deferred.await(first);
+
+      yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "finish-reactive-api"), ""));
+      yield* Deferred.await(taskCompleted);
+      yield* Deferred.await(second);
+
+      const detail =
+        "Antigravity: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+      expect(
+        events.filter((event) => event.type === "runtime.error").map((event) => event.payload),
+      ).toEqual([{ message: detail }]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed.map((event) => event.payload.state)).toEqual(["completed", "failed"]);
+      expect(completed[1]?.payload).toEqual(
+        expect.objectContaining({
+          state: "failed",
+          errorMessage: detail,
+        }),
+      );
+      expect(completed[1]?.payload.failureKind).toBeUndefined();
+      expect(
+        events
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta)
+          .join(""),
+      ).toBe("Waiting on check.");
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 describe("Antigravity transient 401 authentication retries", () => {

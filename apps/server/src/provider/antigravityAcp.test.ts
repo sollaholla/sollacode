@@ -300,6 +300,102 @@ describe("antigravityAcp helpers", () => {
     ).toBe("none");
   });
 
+  it("classifies agy CLI API warnings, split prefixes, retryability, and non-matching prose", () => {
+    const notFound = "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
+    const notFoundColonEnd = notFound.indexOf(":") + 1;
+    for (let length = notFound.indexOf("⚠") + 1; length <= notFoundColonEnd; length++) {
+      expect(classifyAntigravityAssistantChunk(notFound.slice(0, length))).toBe(
+        length === notFoundColonEnd ? "retryable-api-error" : "prefix",
+      );
+    }
+    expect(classifyAntigravityAssistantChunk(notFound)).toBe("retryable-api-error");
+    expect(
+      classifyAntigravityAssistantChunk("⚠️ NOT_FOUND (code 404): Requested entity was not found."),
+    ).toBe("retryable-api-error");
+
+    for (const retryableNotice of [
+      "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+      "⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded.",
+      "⚠ INTERNAL (code 500): Internal error encountered.",
+      "⚠ BAD_GATEWAY (code 502): Upstream reset.",
+      "⚠ UNAVAILABLE (code 503): The service is currently unavailable.",
+      "⚠ DEADLINE_EXCEEDED (code 504): Deadline exceeded.",
+      "⚠ ABORTED (code 409): Operation aborted.",
+      "⚠ request failed (code 404): Not Found",
+      "⚠ request failed (code 429): Too Many Requests",
+      "⚠ request failed (code 500): Internal Server Error",
+      "⚠ request failed (code 502): Bad Gateway",
+      "⚠ request failed (code 503): Service Unavailable",
+      "⚠ request failed (code 504): Gateway Timeout",
+      "⚠ request failed with empty body (code 404)",
+      "⚠ request failed with empty body (code 429)",
+      "⚠ request failed with empty body (code 500)",
+      "⚠ request failed with empty body (code 502)",
+      "⚠ request failed with empty body (code 503)\n",
+      "⚠ request failed with empty body (code 504).\nCarried on.",
+    ]) {
+      expect(classifyAntigravityAssistantChunk(retryableNotice)).toBe("retryable-api-error");
+    }
+
+    for (const fatalNotice of [
+      "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "⚠ PERMISSION_DENIED (code 403): The caller does not have permission.",
+      "⚠ FAILED_PRECONDITION (code 400): Precondition failed.",
+      "⚠ ALREADY_EXISTS (code 409): Resource already exists.",
+      "⚠ request failed (code 400): Bad Request",
+      "⚠ request failed (code 403): Forbidden",
+      "⚠ request failed with empty body (code 400)",
+      "⚠ request failed with empty body (code 403)",
+    ]) {
+      expect(classifyAntigravityAssistantChunk(fatalNotice)).toBe("fatal-api-error");
+    }
+
+    const requestFailed = "\n⚠ request failed (code 502): Bad Gateway";
+    const requestFailedColonEnd = requestFailed.indexOf(":") + 1;
+    for (let length = requestFailed.indexOf("⚠") + 1; length <= requestFailedColonEnd; length++) {
+      expect(classifyAntigravityAssistantChunk(requestFailed.slice(0, length))).toBe(
+        length === requestFailedColonEnd ? "retryable-api-error" : "prefix",
+      );
+    }
+
+    const emptyBody = "\n⚠ request failed with empty body (code 503)";
+    const emptyBodyCloseEnd = emptyBody.indexOf(")") + 1;
+    for (let length = emptyBody.indexOf("⚠") + 1; length <= emptyBodyCloseEnd; length++) {
+      expect(classifyAntigravityAssistantChunk(emptyBody.slice(0, length))).toBe(
+        length === emptyBodyCloseEnd ? "retryable-api-error" : "prefix",
+      );
+    }
+
+    // Precedence: 401 stays on the auth-error path even with the warning icon.
+    expect(
+      classifyAntigravityAssistantChunk(
+        "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.",
+      ),
+    ).toBe("auth-error");
+
+    // False-positive protection: missing icon, ordinary warnings, malformed codes, newline bridging.
+    for (const ordinaryProse of [
+      "NOT_FOUND (code 404): Requested entity was not found.",
+      "The API returned NOT_FOUND (code 404)",
+      "request failed (code 503): Service Unavailable",
+      "request failed with empty body (code 503)",
+      "⚠ Warning: tests failed",
+      "⚠ TODO: fix cache key",
+      "⚠ A warning message",
+      "⚠ NOT_FOUND (code 4): short code",
+      "⚠ NOT_FOUND (code 40): two digits",
+      "⚠ NOT_FOUND (code 4044): four digits",
+      "⚠ request failed because the server closed early",
+      "⚠ request failed with empty body (code 503) in the test fixture",
+      "⚠\nNOT_FOUND (code 404): Requested entity was not found.",
+      "⚠ NOT_FOUND\n(code 404): newline before paren",
+      "⚠\n",
+      `⚠ ${"A".repeat(41)}`,
+    ]) {
+      expect(classifyAntigravityAssistantChunk(ordinaryProse)).toBe("none");
+    }
+  });
+
   it("holds split native credits warnings without turning normal prose into errors", () => {
     const warning = `\n⚠️ ${ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE}`;
     for (let length = warning.indexOf("⚠") + 1; length < warning.length; length++) {

@@ -141,6 +141,7 @@ export function makeTurnPromptRecovery(
     if (turn.authRecoveryInFlight) return;
     if (
       turn.assistantUsageError === null &&
+      (turn.assistantApiError === null || turn.assistantApiError.retryable) &&
       turn.transientAuthFailure !== null &&
       !turn.interrupted &&
       !turn.settled
@@ -175,7 +176,11 @@ export function makeTurnPromptRecovery(
       return;
     }
 
-    if (!turn.textReceived && turn.lastPermissionError !== null) {
+    if (
+      !turn.textReceived &&
+      turn.lastPermissionError !== null &&
+      turn.assistantApiError === null
+    ) {
       yield* settleTurn(context, turn, {
         kind: "failed",
         failure: error(
@@ -193,6 +198,7 @@ export function makeTurnPromptRecovery(
       pollOutcome.sawWakeupSystemMessageDuringSettle || turn.sawWakeupSystemMessageDuringTurn;
     if (
       turn.assistantUsageError === null &&
+      turn.assistantApiError === null &&
       completedBackgroundTask &&
       !proc.closed &&
       !hasLiveActiveTurn(context, proc)
@@ -368,6 +374,7 @@ export function makeTurnPromptRecovery(
       active.authRecoveryInFlight = true;
       active.transientAuthFailure = null;
       active.assistantWarningBuffer = "";
+      active.assistantApiError = null;
       active.suppressingAuthErrorSegment = false;
       const recovered = yield* respawnAfterTransientAuthFailure(authDetail).pipe(
         Effect.ensuring(
@@ -551,6 +558,7 @@ export function makeTurnPromptRecovery(
       turn.authRecoveryInFlight = true;
       turn.transientAuthFailure = null;
       turn.assistantWarningBuffer = "";
+      turn.assistantApiError = null;
       turn.suppressingAuthErrorSegment = false;
 
       // Still the same turn, so it keeps the options it was running with.
