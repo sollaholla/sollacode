@@ -52,6 +52,7 @@ export const LedgerAdHocSpec = Schema.Struct({
   cwdRelative: Schema.optionalKey(Text(512)),
   includeRoots: Schema.optionalKey(Schema.Array(Text(512)).check(Schema.isMaxLength(64))),
   watchPaths: Schema.optionalKey(Schema.Array(Text(512)).check(Schema.isMaxLength(64))),
+  env: Schema.optionalKey(Schema.Record(Text(64), Text(4096)).check(Schema.isMaxProperties(32))),
 });
 export type LedgerAdHocSpec = typeof LedgerAdHocSpec.Type;
 

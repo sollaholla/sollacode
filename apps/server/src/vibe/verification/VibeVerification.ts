@@ -1324,36 +1324,50 @@ export const makeWith = (options: VerificationOptions = {}) =>
       command: VerificationCommand,
       hashProgram: (program: string | undefined) => Promise<string | undefined>,
       cwdRelative?: string,
-    ): Promise<InputFingerprint> => {
-      const toolSha256 = await hashProgram(command.argv[0]);
-      return computeInputHash({
-        reader,
-        commandHash: commandHash(project, command),
-        ...(toolSha256 ? { toolSha256 } : {}),
-        argv: command.argv,
-        ...(cwdRelative ? { cwdRelative } : {}),
-        ...(command.includeRoots ? { includeRoots: command.includeRoots } : {}),
-        ...(command.watchPaths ? { watchPaths: command.watchPaths } : {}),
-      });
+      signal?: AbortSignal,
+    ): Promise<InputFingerprint | undefined> => {
+      try {
+        const toolSha256 = await hashProgram(command.argv[0]);
+        return await computeInputHash({
+          reader,
+          commandHash: commandHash(project, command),
+          ...(toolSha256 ? { toolSha256 } : {}),
+          argv: command.argv,
+          ...(cwdRelative ? { cwdRelative } : {}),
+          ...(command.includeRoots ? { includeRoots: command.includeRoots } : {}),
+          ...(command.watchPaths ? { watchPaths: command.watchPaths } : {}),
+          ...(project.env ? { env: project.env } : {}),
+        });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return undefined;
+      }
     };
 
     const computeAdHocSpecFingerprint = async (
       reader: CommitTreeReader,
       entry: VerificationLedgerEntry,
       hashProgram: (program: string | undefined) => Promise<string | undefined>,
+      signal?: AbortSignal,
     ): Promise<InputFingerprint | undefined> => {
       const spec = entry.adHocSpec;
       if (!spec) return undefined;
-      const toolSha256 = await hashProgram(spec.argv[0]);
-      return computeInputHash({
-        reader,
-        commandHash: entry.commandHash,
-        ...(toolSha256 ? { toolSha256 } : {}),
-        argv: spec.argv,
-        ...(spec.cwdRelative ? { cwdRelative: spec.cwdRelative } : {}),
-        ...(spec.includeRoots ? { includeRoots: spec.includeRoots } : {}),
-        ...(spec.watchPaths ? { watchPaths: spec.watchPaths } : {}),
-      });
+      try {
+        const toolSha256 = await hashProgram(spec.argv[0]);
+        return await computeInputHash({
+          reader,
+          commandHash: entry.commandHash,
+          ...(toolSha256 ? { toolSha256 } : {}),
+          argv: spec.argv,
+          ...(spec.cwdRelative ? { cwdRelative: spec.cwdRelative } : {}),
+          ...(spec.includeRoots ? { includeRoots: spec.includeRoots } : {}),
+          ...(spec.watchPaths ? { watchPaths: spec.watchPaths } : {}),
+          ...(spec.env ? { env: spec.env } : {}),
+        });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return undefined;
+      }
     };
 
     const maybeRecordLedger = async (
@@ -1743,12 +1757,20 @@ export const makeWith = (options: VerificationOptions = {}) =>
             | undefined;
           if (priorDiffers && commit) {
             const rawDiff = diffInputManifests(priorLedger, fingerprint);
-            if (rawDiff.changedInputs.length === 0 && rawDiff.truncated) {
+            const nonCommandChanges = rawDiff.changedInputs.filter(
+              (c) => c.path !== "<command>" && c.path !== "<tool>",
+            );
+            if (nonCommandChanges.length === 0 && rawDiff.truncated) {
               const fallbackDiff = yield* Effect.promise(() =>
                 fallbackDiffFromChangedPaths(project, priorLedger.commit, commit),
               );
               staleDiff = {
-                changedInputs: fallbackDiff.changedInputs,
+                changedInputs: [
+                  ...fallbackDiff.changedInputs,
+                  ...rawDiff.changedInputs.filter(
+                    (c) => c.path === "<command>" || c.path === "<tool>",
+                  ),
+                ],
                 truncated: fallbackDiff.truncated,
                 commandChanged: rawDiff.commandChanged,
               };
@@ -1776,16 +1798,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
             carried && commit && carried.receipt.commit !== commit
               ? carried.receipt.commit
               : undefined;
-          const viewReceipt = current
-            ? yield* io(() => summary(setup.store, current, project))
-            : carried
-              ? yield* io(() =>
-                  summary(setup.store, carried.receipt, project, false, {
-                    ...(carriedFrom ? { carriedForwardFromCommit: carriedFrom } : {}),
-                    provesCommitOverride: true,
-                  }),
-                )
-              : undefined;
+          const viewReceipt =
+            currentProves && current
+              ? yield* io(() => summary(setup.store, current, project))
+              : carried
+                ? yield* io(() =>
+                    summary(setup.store, carried.receipt, project, false, {
+                      ...(carriedFrom ? { carriedForwardFromCommit: carriedFrom } : {}),
+                      provesCommitOverride: true,
+                    }),
+                  )
+                : current
+                  ? yield* io(() => summary(setup.store, current, project))
+                  : undefined;
           commands.push({
             id: command.id,
             required: command.required === true,
@@ -1928,10 +1953,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
                     command,
                     hashProgram,
                   );
-                  provesCommit = await receiptProvesInputHash(receiptStore, receipt, {
-                    commandHash: commandHash(setup.project, command),
-                    inputHash: fp.inputHash,
-                  });
+                  if (fp) {
+                    provesCommit = await receiptProvesInputHash(receiptStore, receipt, {
+                      commandHash: commandHash(setup.project, command),
+                      inputHash: fp.inputHash,
+                    });
+                  }
                 }
               } else if (receipt.adHoc) {
                 const entry = await lookupLedgerEntry(receiptStore, {
@@ -2320,6 +2347,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             ...(input.cwd ? { cwdRelative: input.cwd } : {}),
             ...(input.includeRoots ? { includeRoots: [...input.includeRoots] } : {}),
             ...(input.watchPaths ? { watchPaths: [...input.watchPaths] } : {}),
+            ...(resolved.extraEnv ? { env: resolved.extraEnv } : {}),
           },
           options: {
             linkNodeModules: resolved.linkNodeModules,
@@ -2624,15 +2652,27 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
           if (prior && fingerprint && prior.inputHash !== fingerprint.inputHash) {
             const rawDiff = diffInputManifests(prior, fingerprint);
+            const nonCommandChanges = rawDiff.changedInputs.filter(
+              (c) => c.path !== "<command>" && c.path !== "<tool>",
+            );
             const resolvedDiff =
-              rawDiff.changedInputs.length === 0 && rawDiff.truncated && gitSource
-                ? {
-                    ...(yield* Effect.promise(() =>
-                      fallbackDiffFromChangedPaths(gitSource, prior.commit, commit),
-                    )),
-                    commandChanged: rawDiff.commandChanged,
-                  }
-                : rawDiff;
+              nonCommandChanges.length === 0 && rawDiff.truncated && gitSource
+                ? (() => {
+                    return fallbackDiffFromChangedPaths(gitSource, prior.commit, commit).then(
+                      (fb) => ({
+                        changedInputs: [
+                          ...fb.changedInputs,
+                          ...rawDiff.changedInputs.filter(
+                            (c) => c.path === "<command>" || c.path === "<tool>",
+                          ),
+                        ],
+                        truncated: fb.truncated,
+                        commandChanged: rawDiff.commandChanged,
+                      }),
+                    );
+                  })()
+                : Promise.resolve(rawDiff);
+            const finalDiff = yield* Effect.promise(() => resolvedDiff);
             checks.push({
               checkId: command.id,
               adHoc: false,
@@ -2645,9 +2685,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
               receiptId: prior.receiptId,
               verifiedCommit: prior.commit,
               verifiedAt: prior.verifiedAt,
-              changedInputs: resolvedDiff.changedInputs,
-              changedInputsTruncated: resolvedDiff.truncated,
-              commandChanged: resolvedDiff.commandChanged,
+              changedInputs: finalDiff.changedInputs,
+              changedInputsTruncated: finalDiff.truncated,
+              commandChanged: finalDiff.commandChanged,
             });
             continue;
           }
@@ -2726,14 +2766,23 @@ export const makeWith = (options: VerificationOptions = {}) =>
           });
         } else if (fingerprint && entry.inputHash !== fingerprint.inputHash) {
           const rawDiff = diffInputManifests(entry, fingerprint);
-          const resolvedDiff =
-            rawDiff.changedInputs.length === 0 && rawDiff.truncated && gitSource
-              ? {
-                  ...(yield* Effect.promise(() =>
-                    fallbackDiffFromChangedPaths(gitSource, entry.commit, commit),
-                  )),
-                  commandChanged: rawDiff.commandChanged,
-                }
+          const nonCommandChanges = rawDiff.changedInputs.filter(
+            (c) => c.path !== "<command>" && c.path !== "<tool>",
+          );
+          const finalDiff =
+            nonCommandChanges.length === 0 && rawDiff.truncated && gitSource
+              ? yield* Effect.promise(() =>
+                  fallbackDiffFromChangedPaths(gitSource, entry.commit, commit).then((fb) => ({
+                    changedInputs: [
+                      ...fb.changedInputs,
+                      ...rawDiff.changedInputs.filter(
+                        (c) => c.path === "<command>" || c.path === "<tool>",
+                      ),
+                    ],
+                    truncated: fb.truncated,
+                    commandChanged: rawDiff.commandChanged,
+                  })),
+                )
               : rawDiff;
           checks.push({
             checkId: entry.checkId,
@@ -2747,9 +2796,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
             receiptId: entry.receiptId,
             verifiedCommit: entry.commit,
             verifiedAt: entry.verifiedAt,
-            changedInputs: resolvedDiff.changedInputs,
-            changedInputsTruncated: resolvedDiff.truncated,
-            commandChanged: resolvedDiff.commandChanged,
+            changedInputs: finalDiff.changedInputs,
+            changedInputsTruncated: finalDiff.truncated,
+            commandChanged: finalDiff.commandChanged,
           });
         } else if (fingerprint) {
           checks.push({
@@ -2857,7 +2906,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             );
             for (const entry of latestEntries) {
               if (!entry.adHoc || !entry.adHocSpec) continue;
-              const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
+              const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram, signal);
               if (!fp) continue;
               const carried = await lookupVerifiedLedgerMatch(
                 adHoc.store,
@@ -2913,17 +2962,26 @@ export const makeWith = (options: VerificationOptions = {}) =>
             passed.push(receipt);
         // Also carry forward an intact passing ledger receipt whose `(checkId, inputHash)` matches.
         if (reader && !command.unsupported) {
-          const fp = await computeCommandFingerprint(reader, project, command, hashProgram);
-          const carried = await lookupVerifiedLedgerMatch(
-            setup.store,
-            {
-              repositoryRoot: project.repositoryRoot,
-              checkId: command.id,
-              commandHash: hash,
-              inputHash: fp.inputHash,
-            },
+          const fp = await computeCommandFingerprint(
+            reader,
+            project,
+            command,
+            hashProgram,
+            undefined,
             signal,
           );
+          const carried = fp
+            ? await lookupVerifiedLedgerMatch(
+                setup.store,
+                {
+                  repositoryRoot: project.repositoryRoot,
+                  checkId: command.id,
+                  commandHash: hash,
+                  inputHash: fp.inputHash,
+                },
+                signal,
+              )
+            : undefined;
           if (carried && !passed.some((r) => r.receiptId === carried.receipt.receiptId)) {
             passed.push(carried.receipt);
           }
@@ -2969,7 +3027,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         );
         for (const entry of latestEntries) {
           if (!entry.adHoc || !entry.adHocSpec) continue;
-          const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
+          const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram, signal);
           if (!fp) continue;
           const carried = await lookupVerifiedLedgerMatch(
             setup.store,

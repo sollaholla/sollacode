@@ -16,6 +16,7 @@ import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
   VERIFICATION_CONFIG_FILE,
   VerificationConfig,
+  commandHash,
   type VerificationProject,
 } from "./config.ts";
 import { sha256Hex } from "./files.ts";
@@ -431,7 +432,16 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           NodeAssert.equal(eval2.checks[0]?.receiptId, firstRun.receipt.receiptId);
           NodeAssert.equal(eval2.checks[0]?.inputHash, firstRun.receipt.inputHash);
 
-          // list() surfaces VALID + carriedForwardFromCommit + proving receipt.
+          // list() surfaces VALID + carriedForwardFromCommit + proving receipt,
+          // even when commit2 also has an earlier non-proving receipt on disk.
+          saveReceipt(store, {
+            ...makePassingReceipt({
+              commit: commit2,
+              commandId: "math-tests",
+              commandHash: commandHash(configuredProject, configuredProject.commands[0]!),
+              status: "failed",
+            }),
+          });
           const listed2 = yield* verification.list(thread);
           NodeAssert.equal(listed2.commands[0]?.status, "valid");
           NodeAssert.equal(listed2.commands[0]?.carriedForwardFromCommit, commit1);
@@ -670,6 +680,135 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           NodeAssert.equal(runCount, 2);
           NodeAssert.equal(third.reused, false);
           NodeAssert.notEqual(third.receipt.receiptId, first.receipt.receiptId);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  effectIt.effect(
+    "forwards project.env.PYTHONPATH into inputHash and handles python3 <dir> without throwing in evaluateCommitChecks, list, and gate",
+    () =>
+      Effect.gen(function* () {
+        runGit(repo, "init", "-q", "-b", "main");
+        writeRepoFile("extra_lib/mod.py", "VAL = 1\n");
+        writeRepoFile("check.py", "import mod\nassert mod.VAL == 1\n");
+        writeRepoFile("empty_dir/notes.txt", "hello\n");
+        const commit1 = commitRepo("pythonpath initial");
+
+        const gitPath = resolveGitBinary(repo);
+        const gitPin = { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) };
+        const configuredProject: VerificationProject = {
+          repositoryRoot: repo,
+          codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+          git: gitPin,
+          env: { PYTHONPATH: "extra_lib" },
+          commands: [
+            {
+              id: "py-env-check",
+              argv: ["/usr/bin/python3", "check.py"],
+              timeoutSeconds: 60,
+              resultFiles: [],
+              criteria: ["C1"],
+              required: true,
+            },
+            {
+              id: "py-dir-check",
+              argv: ["/usr/bin/python3", "empty_dir"],
+              timeoutSeconds: 60,
+              resultFiles: [],
+            },
+          ],
+        };
+        NodeFS.writeFileSync(
+          NodePath.join(stateDir, VERIFICATION_CONFIG_FILE),
+          encodeConfig({ version: 1, projects: [configuredProject] }),
+        );
+
+        let reviewedCommit = commit1;
+        const layer = Layer.effect(
+          VibeVerification,
+          makeWith({
+            runner: async (request) => {
+              const passed: VerificationReceipt = {
+                ...startingReceipt(request),
+                status: "passed",
+                selfTest: { passed: true, checks: [{ name: "isolated", passed: true }] },
+                process: {
+                  exitCode: 0,
+                  signal: null,
+                  timedOut: false,
+                  outputLimit: false,
+                  survivors: false,
+                  durationMs: 5,
+                },
+                artifacts: [],
+                finishedAt: request.now(),
+              };
+              saveReceipt(request.store, passed);
+              return passed;
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(
+              VibeStore,
+              VibeStore.of({
+                getReviewByThread: () =>
+                  Effect.succeed(
+                    Option.some({
+                      reviewId: "r-py",
+                      itemId: "i-py",
+                      status: "running",
+                      reviewedCommit,
+                    }),
+                  ),
+                getItem: () =>
+                  Effect.succeed(
+                    Option.some({
+                      itemId: "i-py",
+                      projectId: "p-py",
+                      activeReviewId: "r-py",
+                      repositoryRoot: repo,
+                    }),
+                  ),
+                getBoard: () => Effect.succeed(Option.none()),
+              } as never),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          const thread = "vibe-review:i-py" as never;
+
+          const first = yield* verification.run(thread, "py-env-check", 30);
+          NodeAssert.equal(first.receipt.status, "passed");
+          NodeAssert.equal(first.receipt.inputScope, "traced");
+
+          // list(), evaluateCommitChecks(), and gate() all succeed cleanly with python3 <dir> present.
+          const listed = yield* verification.list(thread);
+          NodeAssert.equal(listed.commands.length, 2);
+          NodeAssert.equal(listed.commands[1]?.inputScope, "full-tree");
+
+          const gate1 = yield* verification.gate({ repositoryRoot: repo, commit: commit1 });
+          NodeAssert.deepEqual(gate1.blockers, []);
+
+          // Editing extra_lib/mod.py (resolved via project.env.PYTHONPATH) invalidates py-env-check!
+          writeRepoFile("extra_lib/mod.py", "VAL = 2\n");
+          const commit2 = commitRepo("edit pythonpath module");
+          reviewedCommit = commit2;
+
+          const eval2 = yield* verification.evaluateCommitChecks({
+            repositoryRoot: repo,
+            commit: commit2,
+          });
+          NodeAssert.equal(eval2.checks[0]?.status, "stale");
+          NodeAssert.deepEqual(eval2.checks[0]?.changedInputs, [
+            { path: "extra_lib/mod.py", category: "production", change: "modified" },
+          ]);
+
+          const gate2 = yield* verification.gate({ repositoryRoot: repo, commit: commit2 });
+          NodeAssert.equal(gate2.blockers.length, 1);
         }).pipe(Effect.provide(layer));
       }),
   );

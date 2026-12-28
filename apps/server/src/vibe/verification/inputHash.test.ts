@@ -83,7 +83,7 @@ describe("content-hashed dependency resolver (Dart / Flutter)", () => {
       [
         "import 'dart:async';",
         "import 'helpers/harness.dart';",
-        "void main() { runCheck(1); }",
+        "void main() { final part = 1; runCheck(part); }",
       ].join("\n"),
     );
     writeFile("README.md", "# Demo\n");
@@ -209,7 +209,7 @@ describe("content-hashed dependency resolver (TypeScript / JS & merge overlap)",
       "apps/web/test/calc.test.ts",
       [
         'import { sum } from "./helper";',
-        "// Comment mentioning dynamic import(foo) must not trigger fail-closed",
+        '// Comment mentioning dynamic import(foo) and `/// <reference path="..." />` must not trigger fail-closed',
         'const sample = "require(dynamicName)";',
         "export const ok = sum(1, 2) === 3 && sample.length > 0;",
       ].join("\n"),
@@ -341,6 +341,14 @@ describe("content-hashed dependency resolver (C / C++ / HLSL / Unity)", () => {
       "public static class CoreMath { public static int V = 1; }\n",
     );
     writeFile(
+      "Packages/com.acme.world/Runtime/CoreExtra/Acme.Core.Extra.asmref",
+      JSON.stringify({ reference: "Acme.Core" }),
+    );
+    writeFile(
+      "Packages/com.acme.world/Runtime/CoreExtra/ExtraHelper.cs",
+      "public static class ExtraHelper { public static int E = 1; }\n",
+    );
+    writeFile(
       "Packages/com.acme.world/Runtime/Ocean/Acme.Ocean.asmdef",
       JSON.stringify({
         name: "Acme.Ocean",
@@ -438,6 +446,25 @@ describe("content-hashed dependency resolver (C / C++ / HLSL / Unity)", () => {
     NodeAssert.deepEqual(diffInputManifests(fpCs1, fpCs2).changedInputs, [
       {
         path: "Packages/com.acme.world/Runtime/Core/CoreMath.cs",
+        category: "production",
+        change: "modified",
+      },
+    ]);
+
+    // Editing a `.cs` file in an external `.asmref` folder targeting Acme.Core also invalidates!
+    writeFile(
+      "Packages/com.acme.world/Runtime/CoreExtra/ExtraHelper.cs",
+      "public static class ExtraHelper { public static int E = 2; }\n",
+    );
+    const cAsmref = commitAll("edit asmref cs file");
+    const fpCs3 = await computeCommitInputHash(gitSource, cAsmref, {
+      commandHash: baseCmdHash,
+      argv: csArgv,
+    });
+    NodeAssert.notEqual(fpCs3.inputHash, fpCs2.inputHash);
+    NodeAssert.deepEqual(diffInputManifests(fpCs2, fpCs3).changedInputs, [
+      {
+        path: "Packages/com.acme.world/Runtime/CoreExtra/ExtraHelper.cs",
         category: "production",
         change: "modified",
       },
@@ -708,5 +735,263 @@ describe("fail-closed fallbacks", () => {
       includeRoots: ["scoped"],
     });
     NodeAssert.notEqual(opaqueScoped3.inputHash, opaqueScoped.inputHash);
+  });
+
+  it("covers python3 <dir>, extra script/module directory and opaque args, sys.path mutations, PYTHONPATH, TS template/regex scanning, triple-slash anchoring, pnpm-workspace.yaml, and truncated diffs", async () => {
+    // 1. python3 <dir> with and without __main__.py
+    writeFile("pydir_main/__main__.py", "import helper\nprint(helper.X)\n");
+    writeFile("pydir_main/helper.py", "X = 1\n");
+    writeFile("pydir_empty/readme.txt", "no main\n");
+
+    // 2. python3 <script> <dir> and python3 -m <mod> <dir>
+    writeFile("tools/__init__.py", "");
+    writeFile("tools/check.py", "import sys\nprint(sys.argv)\n");
+    writeFile("fixtures/data.txt", "v1\n");
+
+    // 3. Python sys.path mutation vs PYTHONPATH env
+    writeFile("custom_lib/custom_helper.py", "VAL = 1\n");
+    writeFile(
+      "scripts/uses_sys_path.py",
+      'import sys\nsys.path.insert(0, "custom_lib")\nimport custom_helper\nprint(custom_helper.VAL)\n',
+    );
+    writeFile("scripts/uses_pythonpath.py", "import custom_helper\nprint(custom_helper.VAL)\n");
+
+    // 4. JS/TS template `${...}` interpolation & regex literal with backtick
+    writeFile("ts_edge/real.ts", "export const v = 1;\n");
+    writeFile(
+      "ts_edge/tpl_dyn.ts",
+      "export async function f(n: string) { return `${await import(n)}`; }\n",
+    );
+    writeFile(
+      "ts_edge/tpl_static.ts",
+      'export async function g() { return `${await import("./real.js")}`; }\n',
+    );
+    writeFile(
+      "ts_edge/regex_dyn.ts",
+      "const r = /`/;\nexport async function h(n: string) { return [r, await import(n)]; }\n",
+    );
+    writeFile(
+      "ts_edge/regex_static.ts",
+      'const ratio = 10 / 2;\nconst r = /`/;\nimport { v } from "./real";\nexport const out = [ratio, r, v];\n',
+    );
+    writeFile("ts_edge/types.d.ts", "declare const GLOBAL_V: number;\n");
+    writeFile(
+      "ts_edge/triple_slash.ts",
+      [
+        '/// <reference path="./types.d.ts" />',
+        '// Docs mentioning `/// <reference path="fake.d.ts" />` must be ignored.',
+        "export const ok = 1;",
+      ].join("\n"),
+    );
+
+    // 5. Custom pnpm-workspace.yaml root (`libs/*`)
+    writeFile("pnpm-workspace.yaml", "packages:\n  - 'libs/*'\n");
+    writeFile(
+      "libs/custom-pkg/package.json",
+      JSON.stringify({ name: "@acme/custom-lib", exports: { ".": "./src/index.ts" } }),
+    );
+    writeFile("libs/custom-pkg/src/index.ts", "export const libVal = 1;\n");
+    writeFile(
+      "ts_edge/uses_pnpm_ws.ts",
+      'import { libVal } from "@acme/custom-lib";\nexport const x = libVal;\n',
+    );
+
+    const c1 = commitAll("edge cases base");
+
+    // python3 <dir> with __main__.py traces cleanly and does not throw; empty dir fails closed safely.
+    const fpPyDir = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "pydir_main"],
+    });
+    NodeAssert.equal(fpPyDir.inputScope, "traced");
+    const fpPyEmptyDir = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "pydir_empty"],
+    });
+    NodeAssert.equal(fpPyEmptyDir.inputScope, "full-tree");
+
+    // python3 <script> <dir> and python3 -m <mod> <dir> trace and hash directory contents.
+    const fpPyScriptDir1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "tools/check.py", "fixtures"],
+    });
+    const fpPyModDir1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "-m", "tools.check", "fixtures"],
+    });
+    const fpPyFlagDir1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "tools/check.py", "--input=fixtures"],
+    });
+    NodeAssert.equal(fpPyScriptDir1.inputScope, "traced");
+    NodeAssert.equal(fpPyModDir1.inputScope, "traced");
+    NodeAssert.equal(fpPyFlagDir1.inputScope, "traced");
+
+    // Opaque, glob, missing, and external Python extra args fail closed.
+    for (const opaqueArgv of [
+      ["/usr/bin/python3", "tools/check.py", "fixtures/*.txt"],
+      ["/usr/bin/python3", "tools/check.py", "missing_dir"],
+      ["/usr/bin/python3", "tools/check.py", "/tmp/external_dir"],
+      ["/usr/bin/python3", "tools/check.py", "--mode=custom"],
+      ["/usr/bin/python3", "-m", "tools.check", "missing_dir"],
+    ]) {
+      const fpOpaque = await computeCommitInputHash(gitSource, c1, {
+        commandHash: baseCmdHash,
+        argv: opaqueArgv,
+      });
+      NodeAssert.equal(fpOpaque.inputScope, "full-tree", JSON.stringify(opaqueArgv));
+    }
+
+    // Python sys.path mutation fails closed; PYTHONPATH env resolves repo dir and fails closed on external path.
+    const fpSysPath = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "scripts/uses_sys_path.py"],
+    });
+    NodeAssert.equal(fpSysPath.inputScope, "full-tree");
+
+    const fpPyPath1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "scripts/uses_pythonpath.py"],
+      env: { PYTHONPATH: "custom_lib" },
+    });
+    NodeAssert.equal(fpPyPath1.inputScope, "traced");
+
+    const fpExternalPyPath = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "scripts/uses_pythonpath.py"],
+      env: { PYTHONPATH: "/opt/external_py" },
+    });
+    NodeAssert.equal(fpExternalPyPath.inputScope, "full-tree");
+
+    // TS template `${await import(n)}` and regex backtick `/\`/` before dynamic import fail closed!
+    const fpTplDyn = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/tpl_dyn.ts"],
+    });
+    NodeAssert.equal(fpTplDyn.inputScope, "full-tree");
+
+    const fpRegexDyn = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/regex_dyn.ts"],
+    });
+    NodeAssert.equal(fpRegexDyn.inputScope, "full-tree");
+
+    // Static import inside `${...}`, after regex `/\`/`, leading triple-slash ref, and pnpm-workspace.yaml all trace cleanly!
+    const fpTplStatic1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/tpl_static.ts"],
+    });
+    const fpRegexStatic1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/regex_static.ts"],
+    });
+    const fpTriple1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/triple_slash.ts"],
+    });
+    const fpPnpmWs1 = await computeCommitInputHash(gitSource, c1, {
+      commandHash: baseCmdHash,
+      argv: ["/opt/example/node", "ts_edge/uses_pnpm_ws.ts"],
+    });
+    NodeAssert.equal(fpTplStatic1.inputScope, "traced");
+    NodeAssert.equal(fpRegexStatic1.inputScope, "traced");
+    NodeAssert.equal(fpTriple1.inputScope, "traced");
+    NodeAssert.equal(fpPnpmWs1.inputScope, "traced");
+
+    // Verify mutations invalidate each of the traced targets above.
+    writeFile("fixtures/data.txt", "v2\n");
+    writeFile("custom_lib/custom_helper.py", "VAL = 2\n");
+    writeFile("pydir_main/helper.py", "X = 2\n");
+    writeFile("ts_edge/real.ts", "export const v = 2;\n");
+    writeFile("ts_edge/types.d.ts", "declare const GLOBAL_V: string;\n");
+    writeFile("libs/custom-pkg/src/index.ts", "export const libVal = 2;\n");
+    const c2 = commitAll("mutate edge-case dependencies");
+
+    const fpPyDir2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "pydir_main"],
+    });
+    NodeAssert.notEqual(fpPyDir2.inputHash, fpPyDir.inputHash);
+
+    const fpPyScriptDir2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "tools/check.py", "fixtures"],
+    });
+    const fpPyModDir2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "-m", "tools.check", "fixtures"],
+    });
+    const fpPyFlagDir2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "tools/check.py", "--input=fixtures"],
+    });
+    NodeAssert.notEqual(fpPyScriptDir2.inputHash, fpPyScriptDir1.inputHash);
+    NodeAssert.notEqual(fpPyModDir2.inputHash, fpPyModDir1.inputHash);
+    NodeAssert.notEqual(fpPyFlagDir2.inputHash, fpPyFlagDir1.inputHash);
+    NodeAssert.deepEqual(diffInputManifests(fpPyScriptDir1, fpPyScriptDir2).changedInputs, [
+      { path: "fixtures/data.txt", category: "harness", change: "modified" },
+    ]);
+
+    const fpPyPath2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "scripts/uses_pythonpath.py"],
+      env: { PYTHONPATH: "custom_lib" },
+    });
+    NodeAssert.notEqual(fpPyPath2.inputHash, fpPyPath1.inputHash);
+    NodeAssert.deepEqual(diffInputManifests(fpPyPath1, fpPyPath2).changedInputs, [
+      { path: "custom_lib/custom_helper.py", category: "production", change: "modified" },
+    ]);
+
+    const fpSysPath2 = await computeCommitInputHash(gitSource, c2, {
+      commandHash: baseCmdHash,
+      argv: ["/usr/bin/python3", "scripts/uses_sys_path.py"],
+    });
+    NodeAssert.notEqual(fpSysPath2.inputHash, fpSysPath.inputHash);
+
+    NodeAssert.notEqual(
+      (
+        await computeCommitInputHash(gitSource, c2, {
+          commandHash: baseCmdHash,
+          argv: ["/opt/example/node", "ts_edge/tpl_static.ts"],
+        })
+      ).inputHash,
+      fpTplStatic1.inputHash,
+    );
+    NodeAssert.notEqual(
+      (
+        await computeCommitInputHash(gitSource, c2, {
+          commandHash: baseCmdHash,
+          argv: ["/opt/example/node", "ts_edge/regex_static.ts"],
+        })
+      ).inputHash,
+      fpRegexStatic1.inputHash,
+    );
+    NodeAssert.notEqual(
+      (
+        await computeCommitInputHash(gitSource, c2, {
+          commandHash: baseCmdHash,
+          argv: ["/opt/example/node", "ts_edge/triple_slash.ts"],
+        })
+      ).inputHash,
+      fpTriple1.inputHash,
+    );
+    NodeAssert.notEqual(
+      (
+        await computeCommitInputHash(gitSource, c2, {
+          commandHash: baseCmdHash,
+          argv: ["/opt/example/node", "ts_edge/uses_pnpm_ws.ts"],
+        })
+      ).inputHash,
+      fpPnpmWs1.inputHash,
+    );
+
+    // Transition from traced (non-empty) to truncated empty full-tree must not emit bogus "removed" entries.
+    const truncatedDiff = diffInputManifests(fpTriple1, {
+      commandHash: baseCmdHash,
+      inputBlobs: [],
+      inputManifestTruncated: true,
+    });
+    NodeAssert.equal(truncatedDiff.truncated, true);
+    NodeAssert.deepEqual(truncatedDiff.changedInputs, []);
   });
 });

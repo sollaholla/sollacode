@@ -53,6 +53,8 @@ export interface ComputeInputHashRequest {
   readonly cwdRelative?: string;
   readonly includeRoots?: ReadonlyArray<string>;
   readonly watchPaths?: ReadonlyArray<string>;
+  /** Command execution environment variables (e.g., `PYTHONPATH`). */
+  readonly env?: Readonly<Record<string, string>>;
   readonly limits?: InputHashLimits;
 }
 
@@ -300,19 +302,77 @@ function hasGlobChars(arg: string): boolean {
   return /[*?[\]{}]/u.test(arg);
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "of",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "export",
+  "default",
+]);
+
 /**
  * Strips C-style comments (`//`, `/* ... *\/`) while preserving string literals.
- * Also produces `codeOnly` where string literal bodies are blanked out so
- * dynamic call detection never triggers on strings containing code snippets.
+ * Also produces `codeOnly` where string/regex literal bodies are blanked out so
+ * dynamic call detection never triggers on strings, while preserving JS/TS
+ * template literal `${...}` interpolation code and recognizing regex literals.
  */
 function scanCStyleSource(
   source: string,
-  options: { readonly backticks?: boolean; readonly tripleQuotes?: boolean } = {},
+  options: {
+    readonly backticks?: boolean;
+    readonly tripleQuotes?: boolean;
+    readonly regexLiterals?: boolean;
+  } = {},
 ): { readonly noComments: string; readonly codeOnly: string } {
   const noComments: string[] = [];
   const codeOnly: string[] = [];
+  const templateBraceStack: number[] = [];
   const len = source.length;
   let i = 0;
+  let canStartRegex = true;
+
+  const scanTemplateTail = () => {
+    while (i < len) {
+      const c = source[i]!;
+      if (c === "\\" && i + 1 < len) {
+        noComments.push(c, source[i + 1]!);
+        codeOnly.push(" ", " ");
+        i += 2;
+        continue;
+      }
+      if (c === "`") {
+        noComments.push("`");
+        codeOnly.push("`");
+        i += 1;
+        canStartRegex = false;
+        return;
+      }
+      if (c === "$" && source[i + 1] === "{") {
+        noComments.push("$", "{");
+        codeOnly.push("$", "{");
+        templateBraceStack.push(1);
+        i += 2;
+        canStartRegex = true;
+        return;
+      }
+      noComments.push(c);
+      codeOnly.push(c === "\n" ? "\n" : " ");
+      i += 1;
+    }
+    canStartRegex = false;
+  };
+
   while (i < len) {
     const ch = source[i]!;
     const next = source[i + 1];
@@ -344,6 +404,58 @@ function scanCStyleSource(
       }
       continue;
     }
+    // JS/TS regex literal (before string scanning so `/\`/` cannot open a template literal).
+    if (options.regexLiterals && ch === "/" && canStartRegex) {
+      noComments.push("/");
+      codeOnly.push("/");
+      i += 1;
+      let inClass = false;
+      while (i < len) {
+        const rc = source[i]!;
+        if (rc === "\\" && i + 1 < len) {
+          noComments.push(rc, source[i + 1]!);
+          codeOnly.push(" ", " ");
+          i += 2;
+          continue;
+        }
+        if (rc === "\n") {
+          noComments.push("\n");
+          codeOnly.push("\n");
+          i += 1;
+          break;
+        }
+        if (rc === "[") {
+          inClass = true;
+          noComments.push(rc);
+          codeOnly.push(" ");
+          i += 1;
+          continue;
+        }
+        if (rc === "]" && inClass) {
+          inClass = false;
+          noComments.push(rc);
+          codeOnly.push(" ");
+          i += 1;
+          continue;
+        }
+        if (rc === "/" && !inClass) {
+          noComments.push("/");
+          codeOnly.push("/");
+          i += 1;
+          while (i < len && /[a-zA-Z]/u.test(source[i]!)) {
+            noComments.push(source[i]!);
+            codeOnly.push(source[i]!);
+            i += 1;
+          }
+          break;
+        }
+        noComments.push(rc);
+        codeOnly.push(" ");
+        i += 1;
+      }
+      canStartRegex = false;
+      continue;
+    }
     // Triple-quoted strings (Dart)
     if (
       options.tripleQuotes &&
@@ -372,10 +484,19 @@ function scanCStyleSource(
         codeOnly.push(source[i] === "\n" ? "\n" : " ");
         i += 1;
       }
+      canStartRegex = false;
       continue;
     }
-    // Single / double / backtick strings
-    if (ch === "'" || ch === '"' || (options.backticks && ch === "`")) {
+    // Template literal (JS/TS): preserves `${...}` expressions in `codeOnly`.
+    if (options.backticks && ch === "`") {
+      noComments.push("`");
+      codeOnly.push("`");
+      i += 1;
+      scanTemplateTail();
+      continue;
+    }
+    // Single / double strings
+    if (ch === "'" || ch === '"') {
       const q = ch;
       noComments.push(q);
       codeOnly.push(q);
@@ -393,21 +514,84 @@ function scanCStyleSource(
           i += 1;
           break;
         }
-        if (q !== "`" && source[i] === "\n") {
+        if (source[i] === "\n") {
           noComments.push("\n");
           codeOnly.push("\n");
           i += 1;
           break;
         }
         noComments.push(source[i]!);
-        codeOnly.push(source[i] === "\n" ? "\n" : " ");
+        codeOnly.push(" ");
         i += 1;
       }
+      canStartRegex = false;
+      continue;
+    }
+    if (options.backticks && ch === "{") {
+      if (templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1] =
+          templateBraceStack[templateBraceStack.length - 1]! + 1;
+      }
+      noComments.push("{");
+      codeOnly.push("{");
+      i += 1;
+      canStartRegex = true;
+      continue;
+    }
+    if (options.backticks && ch === "}") {
+      noComments.push("}");
+      codeOnly.push("}");
+      i += 1;
+      if (templateBraceStack.length > 0) {
+        const nextDepth = templateBraceStack[templateBraceStack.length - 1]! - 1;
+        if (nextDepth === 0) {
+          templateBraceStack.pop();
+          scanTemplateTail();
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] = nextDepth;
+      }
+      canStartRegex = true;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      noComments.push(ch);
+      codeOnly.push(ch);
+      i += 1;
+      continue;
+    }
+    if (options.regexLiterals && /[A-Za-z_$]/u.test(ch)) {
+      const start = i;
+      while (i < len && /[A-Za-z0-9_$]/u.test(source[i]!)) {
+        noComments.push(source[i]!);
+        codeOnly.push(source[i]!);
+        i += 1;
+      }
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(source.slice(start, i));
+      continue;
+    }
+    if (options.regexLiterals && /[0-9]/u.test(ch)) {
+      while (i < len && /[0-9a-fA-FxXoObBn._]/u.test(source[i]!)) {
+        noComments.push(source[i]!);
+        codeOnly.push(source[i]!);
+        i += 1;
+      }
+      canStartRegex = false;
+      continue;
+    }
+    if (options.regexLiterals && (ch === "+" || ch === "-") && next === ch) {
+      noComments.push(ch, next);
+      codeOnly.push(ch, next);
+      i += 2;
+      canStartRegex = false;
       continue;
     }
     noComments.push(ch);
     codeOnly.push(ch);
     i += 1;
+    if (options.regexLiterals) {
+      canStartRegex = ch !== ")" && ch !== "]";
+    }
   }
   return { noComments: noComments.join(""), codeOnly: codeOnly.join("") };
 }
@@ -494,6 +678,7 @@ interface ExtractedSeeds {
   readonly seedFiles: ReadonlyArray<{ readonly path: string; readonly category: InputCategory }>;
   readonly seedDirs: ReadonlyArray<{ readonly path: string; readonly pattern?: string }>;
   readonly configSeeds: ReadonlyArray<string>;
+  readonly watchedArgPaths: ReadonlyArray<string>;
   readonly includeDirs: ReadonlyArray<string>;
   readonly pythonRoots: ReadonlyArray<string>;
 }
@@ -591,6 +776,7 @@ async function extractSeeds(
   reader: CommitTreeReader,
   argv: ReadonlyArray<string>,
   cwdRelative?: string,
+  env?: Readonly<Record<string, string>>,
 ): Promise<ExtractedSeeds> {
   if (argv.length === 0) {
     return {
@@ -599,6 +785,7 @@ async function extractSeeds(
       seedFiles: [],
       seedDirs: [],
       configSeeds: [],
+      watchedArgPaths: [],
       includeDirs: [],
       pythonRoots: [],
     };
@@ -612,6 +799,7 @@ async function extractSeeds(
   const seedFiles: Array<{ readonly path: string; readonly category: InputCategory }> = [];
   const seedDirs: Array<{ readonly path: string; readonly pattern?: string }> = [];
   const configSeeds = new Set<string>();
+  const watchedArgPaths = new Set<string>();
   const includeDirs = new Set<string>();
   const pythonRoots = new Set<string>(effectiveCwd ? [effectiveCwd, "", "src"] : ["", "src"]);
 
@@ -621,9 +809,44 @@ async function extractSeeds(
     seedFiles: [],
     seedDirs: [],
     configSeeds: [],
+    watchedArgPaths: [],
     includeDirs: [],
     pythonRoots: [],
   });
+
+  // Resolve `PYTHONPATH` from the execution environment into `pythonRoots` (or fail closed
+  // if it names an external host directory or an unresolved repo path).
+  const pythonPathEntry = env
+    ? Object.entries(env).find(([key]) => key.toUpperCase() === "PYTHONPATH")?.[1]
+    : undefined;
+  if (pythonPathEntry !== undefined && pythonPathEntry.trim().length > 0) {
+    const rawParts = pythonPathEntry.includes(";")
+      ? pythonPathEntry.split(";")
+      : /^[A-Za-z]:[\\/]/u.test(pythonPathEntry)
+        ? [pythonPathEntry]
+        : pythonPathEntry.split(":");
+    for (const rawPart of rawParts) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      if (part === ".") {
+        pythonRoots.add(effectiveCwd ?? "");
+        continue;
+      }
+      if (looksAbsoluteOutsideRepo(part)) {
+        return failSeeds(`external PYTHONPATH entry cannot be traced: ${part}`);
+      }
+      const resolved =
+        resolveRepoRelative(part, effectiveCwd) ?? resolveRepoRelative(part, undefined);
+      if (!resolved) {
+        return failSeeds(`untraceable PYTHONPATH entry: ${part}`);
+      }
+      const entry = await reader.lookup(resolved);
+      if (!entry || entry.mode !== "40000") {
+        return failSeeds(`PYTHONPATH directory not found in commit: ${resolved}`);
+      }
+      pythonRoots.add(resolved);
+    }
+  }
 
   // Unwrap launcher shims injected by Solla's ad-hoc resolver (vp, pnpm, npm, flutter snapshot).
   let runnerKind: "python" | "pytest" | "dart" | "js" | "c" | "dotnet" | "generic" = "generic";
@@ -795,6 +1018,7 @@ async function extractSeeds(
             seedFiles,
             seedDirs,
             configSeeds: [...configSeeds],
+            watchedArgPaths: [...watchedArgPaths],
             includeDirs: [...includeDirs],
             pythonRoots: [...pythonRoots],
           };
@@ -811,22 +1035,14 @@ async function extractSeeds(
           path: modFile,
           category: isTestLikePath(modFile) ? "test" : "production",
         });
-        // Check remaining args for repo-tracked config/input files (fail closed on external script).
-        for (let r = 0; r < rest.length; r += 1) {
-          const tok = rest[r]!;
-          if (tok.startsWith("-")) continue;
-          if (tok.startsWith("{output}") || tok.startsWith("{tmp}")) continue;
-          const resolved = resolveRepoRelative(tok, effectiveCwd);
-          if (resolved) {
-            const entry = await reader.lookup(resolved);
-            if (entry && entry.mode !== "40000") configSeeds.add(resolved);
-          }
-        }
+        const extraCheck = await consumePythonExtraArgs(rest);
+        if (!extraCheck.ok) return failSeeds(extraCheck.reason);
         return {
           ok: true,
           seedFiles,
           seedDirs,
           configSeeds: [...configSeeds],
+          watchedArgPaths: [...watchedArgPaths],
           includeDirs: [...includeDirs],
           pythonRoots: [...pythonRoots],
         };
@@ -839,26 +1055,37 @@ async function extractSeeds(
         idx += 1;
         continue;
       }
-      // First positional argument is the Python script path.
-      const status = await addExistingTarget(arg, "test");
-      if (status !== "added") return failSeeds(`untraceable python script: ${arg}`);
-      const scriptDir = NodePath.posix.dirname(seedFiles[seedFiles.length - 1]!.path);
-      if (scriptDir && scriptDir !== ".") pythonRoots.add(scriptDir);
-      // Capture any repo-tracked files passed as extra script arguments.
-      for (let r = idx + 1; r < args.length; r += 1) {
-        const tok = args[r]!;
-        if (tok.startsWith("-") || tok.startsWith("{output}") || tok.startsWith("{tmp}")) continue;
-        const resolved = resolveRepoRelative(tok, effectiveCwd);
-        if (resolved) {
-          const entry = await reader.lookup(resolved);
-          if (entry && entry.mode !== "40000") configSeeds.add(resolved);
-        }
+      // First positional argument is the Python script path or executable package directory.
+      if (hasGlobChars(arg) || looksAbsoluteOutsideRepo(arg)) {
+        return failSeeds(`untraceable python script: ${arg}`);
       }
+      const scriptResolved =
+        resolveRepoRelative(arg, effectiveCwd) ?? resolveRepoRelative(arg, undefined);
+      if (!scriptResolved) return failSeeds(`untraceable python script: ${arg}`);
+      const scriptEntry = await reader.lookup(scriptResolved);
+      if (!scriptEntry) return failSeeds(`python script not found in commit: ${scriptResolved}`);
+      if (scriptEntry.mode === "40000") {
+        // `python3 <dir>` executes `<dir>/__main__.py` with `<dir>` on sys.path.
+        const mainPath = `${scriptResolved}/__main__.py`;
+        const mainEntry = await reader.lookup(mainPath);
+        if (!mainEntry || mainEntry.mode === "40000") {
+          return failSeeds(`python directory target has no __main__.py: ${scriptResolved}`);
+        }
+        seedFiles.push({ path: mainPath, category: "test" });
+        pythonRoots.add(scriptResolved);
+      } else {
+        seedFiles.push({ path: scriptResolved, category: "test" });
+        const scriptDir = NodePath.posix.dirname(scriptResolved);
+        if (scriptDir && scriptDir !== ".") pythonRoots.add(scriptDir);
+      }
+      const extraCheck = await consumePythonExtraArgs(args.slice(idx + 1));
+      if (!extraCheck.ok) return failSeeds(extraCheck.reason);
       return {
         ok: true,
         seedFiles,
         seedDirs,
         configSeeds: [...configSeeds],
+        watchedArgPaths: [...watchedArgPaths],
         includeDirs: [...includeDirs],
         pythonRoots: [...pythonRoots],
       };
@@ -866,6 +1093,52 @@ async function extractSeeds(
     if (runnerKind === "python") {
       return failSeeds("python invoked without script or module");
     }
+  }
+
+  /**
+   * Fail-closed parser for extra arguments passed to `python3 <script> ...` and
+   * `python3 -m <mod> ...`: captures existing repo files and directories into
+   * `watchedArgPaths` and fails closed on globs, external paths, or opaque values.
+   */
+  async function consumePythonExtraArgs(
+    rest: ReadonlyArray<string>,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+    const isScalar = (val: string) => /^(?:true|false|\d+(?:\.\d+)?)$/iu.test(val);
+    const classifyValue = async (
+      raw: string,
+      allowScalar: boolean,
+    ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> => {
+      if (!raw || raw.startsWith("{output}") || raw.startsWith("{tmp}")) return { ok: true };
+      if (hasGlobChars(raw) || looksAbsoluteOutsideRepo(raw)) {
+        return { ok: false, reason: `untraceable python argument: ${raw}` };
+      }
+      const resolved =
+        resolveRepoRelative(raw, effectiveCwd) ?? resolveRepoRelative(raw, undefined);
+      if (resolved) {
+        const entry = await reader.lookup(resolved);
+        if (entry) {
+          watchedArgPaths.add(resolved);
+          return { ok: true };
+        }
+      }
+      if (allowScalar && isScalar(raw)) return { ok: true };
+      return { ok: false, reason: `opaque python argument cannot be traced: ${raw}` };
+    };
+
+    for (const tok of rest) {
+      if (tok === "--" || tok.startsWith("{output}") || tok.startsWith("{tmp}")) continue;
+      if (tok.startsWith("-")) {
+        const eq = tok.indexOf("=");
+        if (eq > 0) {
+          const checked = await classifyValue(tok.slice(eq + 1), true);
+          if (!checked.ok) return checked;
+        }
+        continue;
+      }
+      const checked = await classifyValue(tok, false);
+      if (!checked.ok) return checked;
+    }
+    return { ok: true };
   }
 
   // --- Pytest / Dart / JS / C / dotnet / Generic ---
@@ -969,6 +1242,7 @@ async function extractSeeds(
     seedFiles,
     seedDirs,
     configSeeds: [...configSeeds],
+    watchedArgPaths: [...watchedArgPaths],
     includeDirs: [...includeDirs],
     pythonRoots: [...pythonRoots],
   };
@@ -985,18 +1259,17 @@ function extractDartUris(
   | { readonly ok: false; readonly reason: string } {
   const { noComments, codeOnly } = scanCStyleSource(source, { tripleQuotes: true });
   const uris: string[] = [];
-  // Match directive spans in `codeOnly` (so code inside multiline strings never
-  // false-triggers), then read the real quoted URIs from `noComments` at those offsets.
-  const directiveRe = /\b(?:import|export|part(?:\s+of)?)\s+([^;]+);/gu;
+  // Anchor directives to statement start with an immediate quoted URI so local
+  // variables like `final part = 1;` never trigger false fallbacks.
+  const directiveRe =
+    /(?:^|[;\n])[ \t]*(?:import|export|part(?:[ \t]+of)?)[ \t]+(?:r?['"][^;]*);/gu;
   for (const match of codeOnly.matchAll(directiveRe)) {
     const start = match.index!;
     const end = start + match[0]!.length;
-    const rawDirective = noComments.slice(start, end);
-    const bodyMatch = /^(?:import|export|part(?:\s+of)?)\s+([\s\S]+);$/u.exec(rawDirective);
+    const rawDirective = noComments.slice(start, end).replace(/^[;\s]+/u, "");
+    const bodyMatch = /^(?:import|export|part(?:[ \t]+of)?)[ \t]+([\s\S]+);$/u.exec(rawDirective);
     if (!bodyMatch) continue;
     const body = bodyMatch[1]!;
-    // `part of foo.bar;` (legacy library name, no quotes) has no file URI to resolve.
-    if (/^part\s+of\b/u.test(rawDirective) && !/['"]/u.test(body)) continue;
     let foundQuote = false;
     for (const q of body.matchAll(/(?:r)?(['"])([^'"\n]*)\1/gu)) {
       foundQuote = true;
@@ -1030,21 +1303,60 @@ function readQuotedAt(source: string, quoteOffset: number): string | undefined {
   return undefined;
 }
 
+/** Extracts TypeScript triple-slash `<reference path="..." />` directives from the leading prologue only. */
+function extractTripleSlashReferences(source: string): string[] {
+  const refs: string[] = [];
+  let inBlockComment = false;
+  for (const rawLine of source.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (inBlockComment) {
+      const endIdx = trimmed.indexOf("*/");
+      if (endIdx >= 0) {
+        inBlockComment = false;
+        const after = trimmed.slice(endIdx + 2).trim();
+        if (after && !after.startsWith("//") && !after.startsWith("/*")) break;
+      }
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("#!")) continue;
+    if (trimmed.startsWith("///")) {
+      const refMatch = /^\/\/\/[ \t]*<reference[ \t]+path=["']([^"']+)["'][ \t]*\/>/u.exec(trimmed);
+      if (refMatch) refs.push(refMatch[1]!);
+      continue;
+    }
+    if (trimmed.startsWith("//")) continue;
+    if (trimmed.startsWith("/*")) {
+      const endIdx = trimmed.indexOf("*/", 2);
+      if (endIdx < 0) {
+        inBlockComment = true;
+      } else {
+        const after = trimmed.slice(endIdx + 2).trim();
+        if (after && !after.startsWith("//")) break;
+      }
+      continue;
+    }
+    break;
+  }
+  return refs;
+}
+
 function extractTsSpecifiers(
   source: string,
 ):
   | { readonly ok: true; readonly specifiers: string[] }
   | { readonly ok: false; readonly reason: string } {
-  const { noComments, codeOnly } = scanCStyleSource(source, { backticks: true });
+  const { noComments, codeOnly } = scanCStyleSource(source, {
+    backticks: true,
+    regexLiterals: true,
+  });
   const specifiers: string[] = [];
 
   if (/\bimport\s*\.\s*meta\s*\.\s*glob\s*\(/u.test(codeOnly)) {
     return { ok: false, reason: "dynamic import.meta.glob" };
   }
 
-  // Triple-slash references: `/// <reference path="..." />` (from raw source).
-  for (const match of source.matchAll(/\/\/\/\s*<reference\s+path=["']([^"']+)["']/gu)) {
-    specifiers.push(match[1]!);
+  for (const ref of extractTripleSlashReferences(source)) {
+    specifiers.push(ref);
   }
 
   // Side-effect `import '...'` anchored on `codeOnly` so string literals never trigger.
@@ -1184,7 +1496,7 @@ function extractPythonImports(
   | { readonly ok: false; readonly reason: string } {
   const { codeOnly } = scanPythonSource(source);
 
-  // Detect dynamic module loading / runtime code execution outside strings & comments.
+  // Detect dynamic module loading / runtime code execution / sys.path mutation outside strings & comments.
   if (
     /\bimportlib\s*\.\s*import_module\s*\(/u.test(codeOnly) ||
     /\b__import__\s*\(/u.test(codeOnly) ||
@@ -1192,6 +1504,14 @@ function extractPythonImports(
     /(?<!\.)\b(?:exec|eval)\s*\(/u.test(codeOnly)
   ) {
     return { ok: false, reason: "dynamic Python import or exec/eval" };
+  }
+  if (
+    /\bsys\s*\.\s*path\s*(?:\.\s*(?:insert|append|extend)\s*\(|\[[^\]]*\]\s*=(?!=)|\+=|=(?!=))/u.test(
+      codeOnly,
+    ) ||
+    /\bsite\s*\.\s*addsitedir\s*\(/u.test(codeOnly)
+  ) {
+    return { ok: false, reason: "dynamic Python sys.path mutation" };
   }
 
   // Python import statements contain no string literals, so scanning `codeOnly`
@@ -1271,6 +1591,10 @@ interface UnityIndices {
   readonly asmdefByGuid: ReadonlyMap<string, string>;
   readonly asmdefByDir: ReadonlyMap<string, string>;
   readonly asmrefByDir: ReadonlyMap<string, string>;
+  readonly asmrefsByTargetAsmdef: ReadonlyMap<
+    string,
+    ReadonlyArray<{ readonly dir: string; readonly path: string }>
+  >;
   readonly guidToAsset: ReadonlyMap<string, string>;
   readonly shaderNameToPath: ReadonlyMap<string, string>;
 }
@@ -1587,7 +1911,7 @@ export async function computeInputHash(
   };
 
   // Step 1: Extract traceable seeds from argv.
-  const extracted = await extractSeeds(reader, request.argv, cwdRelative);
+  const extracted = await extractSeeds(reader, request.argv, cwdRelative, request.env);
   if (!extracted.ok) {
     return fallback(extracted.reason ?? "untraceable command");
   }
@@ -1923,11 +2247,24 @@ export async function computeInputHash(
     return null;
   };
 
-  /** Lazily indexes workspace JS/TS packages under repo root, `packages/*`, `apps/*`. */
+  /** Lazily indexes workspace JS/TS packages from `package.json`, `pnpm-workspace.yaml`, `packages/*`, `apps/*`. */
   const ensureTsWorkspacePackages = async (): Promise<ReadonlyMap<string, WorkspacePackage>> => {
     if (tsWorkspacePackages) return tsWorkspacePackages;
     tsWorkspacePackages = new Map();
     const candidateDirs = new Set<string>([""]);
+    const expandWorkspacePattern = async (pat: string) => {
+      const norm = normalizePosix(pat).replace(/^\.\//u, "");
+      if (!norm || norm.startsWith("!")) return;
+      if (norm.endsWith("/*")) {
+        const parent = norm.slice(0, -2);
+        const children = await reader.listDirectory(parent);
+        for (const child of children ?? []) {
+          if (child.mode === "40000") candidateDirs.add(`${parent}/${child.name}`);
+        }
+      } else if (!hasGlobChars(norm)) {
+        candidateDirs.add(norm);
+      }
+    };
     const rootPkgEntry = await reader.lookup("package.json");
     if (rootPkgEntry && rootPkgEntry.mode !== "40000") {
       const text = await readTextBlob(rootPkgEntry.oid, MAX_MANIFEST_READ_BYTES);
@@ -1942,20 +2279,31 @@ export async function computeInputHash(
               ? (parsed.workspaces as { packages: unknown[] }).packages
               : [];
           for (const pat of patterns) {
-            if (typeof pat !== "string") continue;
-            const norm = normalizePosix(pat).replace(/^\.\//u, "");
-            if (norm.endsWith("/*")) {
-              const parent = norm.slice(0, -2);
-              const children = await reader.listDirectory(parent);
-              for (const child of children ?? []) {
-                if (child.mode === "40000") candidateDirs.add(`${parent}/${child.name}`);
-              }
-            } else if (!hasGlobChars(norm)) {
-              candidateDirs.add(norm);
-            }
+            if (typeof pat === "string") await expandWorkspacePattern(pat);
           }
         } catch {
           // Ignore invalid JSON here.
+        }
+      }
+    }
+    const pnpmWsEntry = await reader.lookup("pnpm-workspace.yaml");
+    if (pnpmWsEntry && pnpmWsEntry.mode !== "40000") {
+      const text = await readTextBlob(pnpmWsEntry.oid, MAX_MANIFEST_READ_BYTES);
+      if (text) {
+        let inPackages = false;
+        for (const line of text.split(/\r?\n/u)) {
+          if (/^packages:\s*$/u.test(line)) {
+            inPackages = true;
+            continue;
+          }
+          if (inPackages) {
+            if (/^\S/u.test(line)) {
+              inPackages = false;
+            } else {
+              const item = /^\s*-\s*['"]?([^'"#\s]+)['"]?/u.exec(line)?.[1];
+              if (item) await expandWorkspacePattern(item);
+            }
+          }
         }
       }
     }
@@ -2136,9 +2484,30 @@ export async function computeInputHash(
       }
     }
 
+    const asmrefsByTargetAsmdef = new Map<
+      string,
+      Array<{ readonly dir: string; readonly path: string }>
+    >();
     for (const asmref of asmrefFiles) {
       const dir = NodePath.posix.dirname(asmref.path);
-      asmrefByDir.set(dir === "." ? "" : dir, asmref.path);
+      const normDir = dir === "." ? "" : dir;
+      asmrefByDir.set(normDir, asmref.path);
+      const text = await readTextBlob(asmref.oid, MAX_MANIFEST_READ_BYTES);
+      if (!text) continue;
+      try {
+        const parsed = JSON.parse(text) as { reference?: unknown };
+        const refName = typeof parsed.reference === "string" ? parsed.reference : "";
+        const target = refName.toUpperCase().startsWith("GUID:")
+          ? asmdefByGuid.get(refName.slice(5).trim().toLowerCase())
+          : asmdefByName.get(refName);
+        if (target) {
+          const list = asmrefsByTargetAsmdef.get(target) ?? [];
+          list.push({ dir: normDir, path: asmref.path });
+          asmrefsByTargetAsmdef.set(target, list);
+        }
+      } catch {
+        // Malformed asmref fails closed when visited directly.
+      }
     }
 
     for (const shader of shaderFiles) {
@@ -2153,6 +2522,7 @@ export async function computeInputHash(
       asmdefByGuid,
       asmdefByDir,
       asmrefByDir,
+      asmrefsByTargetAsmdef,
       guidToAsset,
       shaderNameToPath,
     };
@@ -2188,10 +2558,16 @@ export async function computeInputHash(
     }
 
     // Walk all `.cs` and `.cs.meta` files belonging to this asmdef's directory
+    // plus any external `.asmref` folders referencing this assembly
     // (stopping at nested subdirectories that declare their own `.asmdef` / `.asmref`).
     const asmDir = NodePath.posix.dirname(asmdefPath);
     const rootDir = asmDir === "." ? "" : asmDir;
     const dirQueue: string[] = [rootDir];
+    for (const refFolder of indices.asmrefsByTargetAsmdef.get(asmdefPath) ?? []) {
+      await hashIfPresent(refFolder.path, "config");
+      await includeSiblingMeta(refFolder.path, "config");
+      dirQueue.push(refFolder.dir);
+    }
     while (dirQueue.length > 0) {
       const curDir = dirQueue.shift()!;
       const entries = await reader.listDirectory(curDir);
@@ -2901,7 +3277,11 @@ export async function computeInputHash(
     }
   }
 
-  // Step 3: Always include every blob under declared `includeRoots` and `watchPaths`.
+  // Step 3: Always include every blob under declared `includeRoots`, `watchPaths`, and repo paths passed as script args.
+  if (extracted.watchedArgPaths.length > 0) {
+    const added = await addRootPaths(extracted.watchedArgPaths, "harness", limits.maxFallbackFiles);
+    if (!added.ok) return fallback(`script argument path walk failed: ${added.reason}`);
+  }
   if (includeRoots && includeRoots.length > 0) {
     const added = await addRootPaths(includeRoots, "harness", limits.maxFallbackFiles);
     if (!added.ok) return fallback(`includeRoots walk failed: ${added.reason}`);
@@ -2972,29 +3352,39 @@ export function diffInputManifests(
   const commandHashChanged = previous.commandHash !== current.commandHash;
   const toolChanged = (previous.toolSha256 ?? undefined) !== (current.toolSha256 ?? undefined);
   const commandChanged = commandHashChanged || toolChanged;
-
-  const prevMap = new Map<string, LedgerInputBlob>();
-  for (const blob of previous.inputBlobs) prevMap.set(blob.path, blob);
-  const currMap = new Map<string, LedgerInputBlob>();
-  for (const blob of current.inputBlobs) currMap.set(blob.path, blob);
+  const truncated = Boolean(previous.inputManifestTruncated || current.inputManifestTruncated);
 
   const changedInputs: ChangedInput[] = [];
-  for (const [path, curr] of currMap) {
-    const prev = prevMap.get(path);
-    if (!prev) {
-      changedInputs.push({ path, category: curr.category, change: "added" });
-    } else if (prev.oid !== curr.oid) {
-      changedInputs.push({ path, category: curr.category, change: "modified" });
+  // When either side fell back to a truncated empty manifest (e.g. a giant full-tree
+  // fallback), avoid fabricating bogus "removed"/"added" entries so callers fall back
+  // cleanly to git diff-tree (`changedPaths`).
+  const emptyTruncatedSide =
+    (previous.inputManifestTruncated === true && previous.inputBlobs.length === 0) ||
+    (current.inputManifestTruncated === true && current.inputBlobs.length === 0);
+
+  if (!emptyTruncatedSide) {
+    const prevMap = new Map<string, LedgerInputBlob>();
+    for (const blob of previous.inputBlobs) prevMap.set(blob.path, blob);
+    const currMap = new Map<string, LedgerInputBlob>();
+    for (const blob of current.inputBlobs) currMap.set(blob.path, blob);
+
+    for (const [path, curr] of currMap) {
+      const prev = prevMap.get(path);
+      if (!prev) {
+        changedInputs.push({ path, category: curr.category, change: "added" });
+      } else if (prev.oid !== curr.oid) {
+        changedInputs.push({ path, category: curr.category, change: "modified" });
+      }
     }
-  }
-  for (const [path, prev] of prevMap) {
-    if (!currMap.has(path)) {
-      changedInputs.push({ path, category: prev.category, change: "removed" });
+    for (const [path, prev] of prevMap) {
+      if (!currMap.has(path)) {
+        changedInputs.push({ path, category: prev.category, change: "removed" });
+      }
     }
+    changedInputs.sort((left, right) =>
+      left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+    );
   }
-  changedInputs.sort((left, right) =>
-    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
-  );
 
   if (commandHashChanged) {
     changedInputs.push({ path: "<command>", category: "config", change: "modified" });
@@ -3005,7 +3395,7 @@ export function diffInputManifests(
 
   return {
     changedInputs,
-    truncated: Boolean(previous.inputManifestTruncated || current.inputManifestTruncated),
+    truncated,
     commandChanged,
   };
 }
